@@ -2277,7 +2277,7 @@ theorem realizeWinnerPnl_stock_and_frame
                   · rw [eD4 _ (by decide) (by decide), eV3, eD2 _ (by decide) (by decide), eV1, hV1]
         · rw [ite_eq_right_of_eq_false _ _ (eq_false hpp)] at hc
           exact hFinish s1 hSt1 hV1 rfl (by rw [hFC1]; exact Nat.le_refl _) hL1 hc
-    by_cases hdef : (s.readU8 (mData + MktOff.deficitMode) != 0) = true
+    by_cases hdef : ((s.readU8 (mData + MktOff.deficitMode) != 0) || (forceHaircut && decide (rPool < totPnl))) = true
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hdef)] at h
       dsimp only [SolanaM.bind, rawLoadU64] at h
       by_cases hopen : (decide (s.readU64 (mData + MktOff.rawBasisLong) > 0) || decide (s.readU64 (mData + MktOff.rawBasisShort) > 0)) = true
@@ -2287,7 +2287,7 @@ theorem realizeWinnerPnl_stock_and_frame
       · rw [ite_eq_right_of_eq_false _ _ (eq_false hopen)] at h
         exact hHaircutCore true h
     rw [ite_eq_right_of_eq_false _ _ (eq_false hdef)] at h
-    by_cases hback : ((decide (rPool ≥ totPnl) && decide (totPnl > 0)) || forceHaircut) = true
+    by_cases hback : (decide (rPool ≥ totPnl) && decide (totPnl > 0)) = true
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hback)] at h
       exact hHaircutCore false h
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hback)] at h
@@ -3826,15 +3826,17 @@ theorem realizeWinnerPnl_ramp_pauses_fronting
   rw [ite_eq_right_of_eq_false _ _ (eq_false (by rw [hp0]; decide))] at h
   unfold loadU64 loadU16 loadU8 rawLoadU64 rawLoadU16 rawLoadU8 at h
   simp only [Bind.bind, SolanaM.bind] at h
-  have hdefF : (s.readU8 (mData + MktOff.deficitMode) != 0) = false := by rw [hNoDef]; rfl
+  have hdefF : ((s.readU8 (mData + MktOff.deficitMode) != 0) ||
+      (false && decide (s.readU64 (mData + MktOff.realizedPool) < s.readU64 (mData + MktOff.totalPosPnl)))) = false := by
+    rw [hNoDef]; rfl
   rw [ite_eq_right_of_eq_false _ _ (eq_false (by rw [hdefF]; decide))] at h
   have hNotGe : ¬ (s.readU64 (mData + MktOff.realizedPool) ≥ s.readU64 (mData + MktOff.totalPosPnl)) := by
     intro hge
     have h1 := UInt64.lt_iff_toNat_lt.mp hUnbacked
     have h2 := UInt64.le_iff_toNat_le.mp hge
     omega
-  have hBr1 : ((decide (s.readU64 (mData + MktOff.realizedPool) ≥ s.readU64 (mData + MktOff.totalPosPnl)) &&
-      decide (s.readU64 (mData + MktOff.totalPosPnl) > 0)) || false) = false := by
+  have hBr1 : (decide (s.readU64 (mData + MktOff.realizedPool) ≥ s.readU64 (mData + MktOff.totalPosPnl)) &&
+      decide (s.readU64 (mData + MktOff.totalPosPnl) > 0)) = false := by
     simp [hNotGe]
   rw [ite_eq_right_of_eq_false _ _ (eq_false (by rw [hBr1]; decide))] at h
   dsimp only [SolanaM.bind] at h

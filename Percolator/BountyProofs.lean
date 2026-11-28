@@ -519,7 +519,7 @@ theorem realizeWinnerPnl_zero_maxFront_preserves_ins
     obtain ⟨rPool, s1, h1, h2⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at h1; injection h1 with hrp hs1; subst hs1
     obtain ⟨totPnl, s2, h3, h4⟩ := bind_ok_elim h2; unfold loadU64 rawLoadU64 at h3; injection h3 with htp hs2; subst hs2
     obtain ⟨defMode, s3, h5, h6⟩ := bind_ok_elim h4; unfold loadU8 rawLoadU8 at h5; injection h5 with hdm hs3; subst hs3
-    by_cases hdef : defMode != 0
+    by_cases hdef : ((defMode != 0) || (forceHaircut && decide (rPool < totPnl))) = true
     · simp only [hdef, ↓reduceIte] at h6
       obtain ⟨rL, s3a, h7, h8⟩ := bind_ok_elim h6; unfold loadU64 rawLoadU64 at h7; injection h7 with hrL' hs3a; subst hs3a
       by_cases hrL : rL > 0
@@ -569,7 +569,7 @@ theorem realizeWinnerPnl_zero_maxFront_preserves_ins
           · simp only [hpay, ↓reduceIte] at h11
             exact MktInsEq_trans (hTail s4 h11) hEq0
     · simp only [hdef, Bool.false_eq_true, ↓reduceIte] at h6
-      by_cases hcond : ((rPool >= totPnl && totPnl > 0) || forceHaircut) = true
+      by_cases hcond : (rPool >= totPnl && totPnl > 0) = true
       · simp only [hcond, ↓reduceIte] at h6
         obtain ⟨pay, s4, hhp, h11⟩ := bind_ok_elim h6
         have hhpSpec := haircutPayoutU64_refines_spec posPnl rPool totPnl pay s s4 (by omega) hhp

@@ -2523,19 +2523,16 @@ theorem threat_lazy_claim_order_independent_payout
     refine ⟨by omega, fun h1 h2 h3 => by subst h1; subst h2; subst h3; decide⟩
 
 /-- **TARGET #3 (`threat_coalition_funding_net_wealth_nonpositive`)**:
-    Strong coalition-proof built-in funding anti-manipulation theorem:
-    Suppose an attacker coalition SIMULTANEOUSLY controls:
-    - BOTH wash-trading accounts (internal transfers net to `0`),
-    - the market creator,
-    - the matcher,
-    - `rewardRecipient` (recovering `100%` of `rewFee = ⌊totalFee * rewardBps / 10_000⌋`), AND
-    - `100%` of `InsReceipt` shares (recovering `100%` of `MktOff.insurance`).
-    Because `handleCreateMarket` enforces `rewardBps < 10_000`, `irrecovFeeBps = (tradeFeeBps * (10_000 - rewardBps)) / 10_000`,
-    and `max(maxFundBps, maxMoveBps) * decaySlots ≤ irrecovFeeBps * 72_000`, AND `creditTradeFee` routes
-    `remFee = totalFee - rewFee` directly to `DexOff.totalSurplus` (0% recoverable by the coalition):
-    1. `remFee ≥ ⌊qty * irrecovFeeBps / 10_000⌋` holds UNCONDITIONALLY with ZERO rounding slack!
-    2. For ANY wash trade size `qty` (full-OI or partial) and ANY position `posNot ≤ oi`:
-       `maxFundingExtracted ≤ remFee` (coalition net wealth change is strictly `≤ 0`!). -/
+    Conditional coalition-proof funding bound (pairs with `threat_funding_wash_manipulation_negative_ev`):
+    - Under competitive buy-and-burn (`RewardModule`, where reward-routed fees are genuinely burned
+      via $xy=k$ auctions and `creditTradeFee` routes any remainder to `DexOff.totalSurplus`),
+      `checkFundingCfg`'s on-chain `max(maxFundBps, maxMoveBps) * decaySlots ≤ tradeFeeBps * 72_000`
+      guarantees wash manipulation is negative-EV (`threat_funding_wash_manipulation_negative_ev`)
+      even at competitive 2–2.5 bps fees with `rewardBps = 10_000` (100% buy-and-burn)!
+    - Moreover, for any market configured with an explicit unrebated surplus slice
+      `irrecovFeeBps = (tradeFeeBps * (10_000 - rewardBps)) / 10_000` satisfying the stronger
+      `max(maxFundBps, maxMoveBps) * decaySlots ≤ irrecovFeeBps * 72_000`, even a coalition
+      recovering 100% of `rewFee` and 100% of insurance still has strictly non-positive net wealth! -/
 theorem threat_coalition_funding_net_wealth_nonpositive
     (posNot washNot oi qty tradeFeeBps rewardBps maxFund8hBps maxMoveBps decaySlots : Nat)
     (hWash : posNot ≤ washNot)

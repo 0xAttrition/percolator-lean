@@ -531,9 +531,10 @@ def realizeWinnerPnl (dData mData fData : Ptr) (posPnl curSlot : UInt64) (forceH
   let rPool  ← loadU64 mData MktOff.realizedPool
   let totPnl ← loadU64 mData MktOff.totalPosPnl
   let defMode ← loadU8 mData MktOff.deficitMode
-  if defMode != 0 then
-    -- Order-independent deficit escrow: while ANY leg still holds `rawBasis > 0`, hold scarce
-    -- `realizedPool` so an early-refreshing bot can NEVER drain 100% ahead of unrefreshed equal winners!
+  if defMode != 0 || (forceHaircut && rPool < totPnl) then
+    -- Order-independent deficit escrow (also blocks Issue #122 unlatched/legacy `R < P` self-handoff
+    -- `forceHaircut` raids while `deficitMode == 0`!): while ANY leg still holds `rawBasis > 0`, hold
+    -- scarce `realizedPool` so an early-refreshing bot can NEVER drain ahead of unrefreshed winners!
     -- Once ALL legs are flat (`rawBasisLong == 0 && rawBasisShort == 0`), `totalPosPnl` contains
     -- 100% of all winners' claims and every claim pays exact order-independent pro-rata `floor(p * R / T)`.
     let hasOpenRaw := (← loadU64 mData MktOff.rawBasisLong) > 0 || (← loadU64 mData MktOff.rawBasisShort) > 0
@@ -549,7 +550,7 @@ def realizeWinnerPnl (dData mData fData : Ptr) (posPnl curSlot : UInt64) (forceH
     if (← loadU64 mData MktOff.totalPosPnl) == 0 then
       storeU8 mData MktOff.deficitMode 0
     return 0
-  if (rPool >= totPnl && totPnl > 0) || forceHaircut then
+  if rPool >= totPnl && totPnl > 0 then
     let pay ← haircutPayoutU64 posPnl rPool totPnl
     if pay > 0 then
       subU64At mData MktOff.realizedPool pay
@@ -772,20 +773,18 @@ def handleUpdateCreateFee (input : Ptr) : SolanaM Unit := do
     - bits `0..15`:  `baseInterestE6` (`100` = `+0.01% / 8h`, must be `<= maxFundBps * 100`),
     - bits `16..31`: `deadbandE6` (`500` = `±0.05%`, must be `<= MAX_FUND_DEADBAND_E6`),
     - bits `32..47`: `maxFund8hBps` (`1..MAX_FUND_8H_BPS`, e.g. `100` = `±1% / 8h`),
-    - bits `48..63`: `premDecaySlots` (`>= 1`, e.g. `1800` ≈ 12 min).
-    Enforces coalition-proof negative-EV wash-manipulation guard using ONLY the **irrecoverable**
-    surplus fee slice `irrecovFeeBps = floor(tradeFeeBps * (BPS_DEN - rewardBps) / BPS_DEN)` routed
-    to `DexOff.totalSurplus` (blocking `rewardBps = 10000` AND 100%-insurance-LP fee rebates!). -/
-@[inline] def checkFundingCfg (fundingCfg tradeFeeBps maxMoveBps rewardBps : UInt64) : SolanaM Unit := do
+    - bits `48..63`: `premDecaySlots` (`>= 1`, e.g. `1440` ≈ 10 min).
+    Enforces negative-EV wash-manipulation guard against the full `tradeFeeBps * SLOTS_PER_8H`
+    (allowing 100% buy-and-burn `rewardBps = 10_000` at competitive 2–2.5 bps fees, since reward
+    fees are burned via competitive buy-and-burn auctions while any remainder goes to `DexOff.totalSurplus`). -/
+@[inline] def checkFundingCfg (fundingCfg tradeFeeBps maxMoveBps : UInt64) : SolanaM Unit := do
   if fundingCfg != 0 then
     let baseIntE6  := fundingCfg &&& 0xFFFF
     let deadbandE6 := (fundingCfg >>> 16) &&& 0xFFFF
     let maxFundBps := (fundingCfg >>> 32) &&& 0xFFFF
     let decaySlots := (fundingCfg >>> 48) &&& 0xFFFF
-    SolanaM.require (rewardBps < BPS_DEN) PErr.invalidParams
-    let irrecovFeeBps := (tradeFeeBps * (BPS_DEN - rewardBps)) / BPS_DEN
-    let feeBudget     := irrecovFeeBps * SLOTS_PER_8H
-    SolanaM.require (irrecovFeeBps > 0 && maxFundBps >= 1 && maxFundBps <= MAX_FUND_8H_BPS &&
+    let feeBudget  := tradeFeeBps * SLOTS_PER_8H
+    SolanaM.require (tradeFeeBps > 0 && maxFundBps >= 1 && maxFundBps <= MAX_FUND_8H_BPS &&
                      decaySlots >= 1 && baseIntE6 <= maxFundBps * 100 &&
                      deadbandE6 <= MAX_FUND_DEADBAND_E6 &&
                      maxFundBps * decaySlots <= feeBudget &&
@@ -911,7 +910,7 @@ def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← checkedAdd64 k5MoveBps liqAtP5) <= mmBps &&
                    (← checkedAdd64 mmBps maxMoveBps) <= imBps) PErr.invalidParams
   SolanaM.require (tradeFeeBps <= 1000 && maxOi > 0 && maxOi <= MAX_OI) PErr.invalidParams
-  checkFundingCfg fundingCfg tradeFeeBps maxMoveBps rewardBps
+  checkFundingCfg fundingCfg tradeFeeBps maxMoveBps
   let initNot ← mulDiv64Ceil maxOi initPrice POS_SCALE
   SolanaM.require (initNot <= MAX_MKT_NOTIONAL) PErr.invalidParams
 

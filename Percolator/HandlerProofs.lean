@@ -1099,10 +1099,11 @@ theorem handleTrade_preconditions_and_non_aliasing
     - `liqFeeBps ≤ mmBps < imBps ≤ 10_000` and `maxMoveBps ≤ 1_500` (closes PR #10!),
     - Exact `K+1 = 5` compounded solvency envelope `k5MoveBps_nat + liqAtP5_nat ≤ mmBps`
       AND `mmBps + maxMoveBps ≤ imBps`,
-    - When built-in funding is enabled (`fundingCfg ≠ 0`), enforces the coalition-proof negative-EV wash guard
-      using ONLY the irrecoverable surplus fee `irrecovFee = (tradeFeeBps * (10_000 - rewardBps)) / 10_000`:
-      `rewardBps < 10_000`, `irrecovFee > 0`, `1 ≤ maxFundBps ≤ 1_000`, `1 ≤ decaySlots`,
-      `maxFundBps * decaySlots ≤ irrecovFee * 72_000`, AND `maxMoveBps * decaySlots ≤ irrecovFee * 72_000`! -/
+    - When built-in funding is enabled (`fundingCfg ≠ 0`), enforces the negative-EV wash guard
+      against the full `tradeFeeBps * 72_000` (supporting 100% buy-and-burn `rewardBps ≤ 10_000`
+      at competitive 2–2.5 bps fees!):
+      `tradeFeeBps > 0`, `1 ≤ maxFundBps ≤ 1_000`, `1 ≤ decaySlots`,
+      `maxFundBps * decaySlots ≤ tradeFeeBps * 72_000`, AND `maxMoveBps * decaySlots ≤ tradeFeeBps * 72_000`! -/
 theorem handleCreateMarket_params_no_u64_wraparound
     (input : Ptr) (s s' : SvmState)
     (h : Program.handleCreateMarket input s = .ok () s') :
@@ -1114,8 +1115,6 @@ theorem handleCreateMarket_params_no_u64_wraparound
       let liqFeeBps   := (s.readU64 (ix.ptr + 52)).toNat
       let tradeFeeBps := (s.readU64 (ix.ptr + 60)).toNat
       let maxMoveBps  := (s.readU64 (ix.ptr + 68)).toNat
-      let rewardBps   := if ix.len ≥ 140 then (s.readU64 (ix.ptr + 100)).toNat else 0
-      let irrecovFee  := (tradeFeeBps * (10_000 - rewardBps)) / 10_000
       let k5          := 5 * maxMoveBps + (maxMoveBps * maxMoveBps * 12 + 9999) / 10000
       let liqAtP5     := liqFeeBps + (liqFeeBps * k5 + 9999) / 10000
       let maxFundBps  := ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat
@@ -1124,10 +1123,9 @@ theorem handleCreateMarket_params_no_u64_wraparound
       liqFeeBps ≤ mmBps ∧ maxMoveBps ≤ 1_500 ∧
       k5 + liqAtP5 ≤ mmBps ∧ mmBps + maxMoveBps ≤ imBps ∧
       (fundingCfg ≠ 0 →
-        rewardBps < 10_000 ∧
-        0 < irrecovFee ∧ 1 ≤ maxFundBps ∧ maxFundBps ≤ 1_000 ∧ 1 ≤ decaySlots ∧
-        maxFundBps * decaySlots ≤ irrecovFee * 72_000 ∧
-        maxMoveBps * decaySlots ≤ irrecovFee * 72_000) := by
+        0 < tradeFeeBps ∧ 1 ≤ maxFundBps ∧ maxFundBps ≤ 1_000 ∧ 1 ≤ decaySlots ∧
+        maxFundBps * decaySlots ≤ tradeFeeBps * 72_000 ∧
+        maxMoveBps * decaySlots ≤ tradeFeeBps * 72_000) := by
   unfold Program.handleCreateMarket at h
   obtain ⟨⟨dex, mkt, mint, oracleAuth, creatorRaw, creatorTok, feeVaultTokRaw, tokProg, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
   have hs₁ : s₁ = s := by
@@ -1214,10 +1212,6 @@ theorem handleCreateMarket_params_no_u64_wraparound
   let tradeFeeBps := s.readU64 (ix.ptr + 60)
   let maxMoveBps  := s.readU64 (ix.ptr + 68)
   let rewardBpsU  := if ix.len ≥ 140 then s.readU64 (ix.ptr + 100) else 0
-  let rewardBpsN  := if ix.len ≥ 140 then (s.readU64 (ix.ptr + 100)).toNat else 0
-  have hRewToNat : rewardBpsU.toNat = rewardBpsN := by
-    dsimp only [rewardBpsU, rewardBpsN]; split <;> rfl
-  let irrecovN    := (tradeFeeBps.toNat * (10_000 - rewardBpsN)) / 10_000
   have hFinish : ∀ (sumK5 sumIm : UInt64) (sAfter : SvmState),
       (decide (mmBps > 0) && decide (mmBps < imBps) && decide (imBps ≤ BPS_DEN)) = true →
       (decide (liqFeeBps ≤ mmBps) && decide (maxMoveBps ≤ 1500)) = true →
@@ -1226,20 +1220,19 @@ theorem handleCreateMarket_params_no_u64_wraparound
       sumIm.toNat = mmBps.toNat + maxMoveBps.toNat →
       (decide (sumK5 ≤ mmBps) && decide (sumIm ≤ imBps)) = true →
       (decide (tradeFeeBps ≤ 1000) && decide (s.readU64 (ix.ptr + 84) > 0) && decide (s.readU64 (ix.ptr + 84) ≤ MAX_OI)) = true →
-      checkFundingCfg fundingCfg tradeFeeBps maxMoveBps rewardBpsU s = .ok () sAfter →
+      checkFundingCfg fundingCfg tradeFeeBps maxMoveBps s = .ok () sAfter →
       0 < mmBps.toNat ∧ mmBps.toNat < imBps.toNat ∧ imBps.toNat ≤ 10_000 ∧
       liqFeeBps.toNat ≤ mmBps.toNat ∧ maxMoveBps.toNat ≤ 1_500 ∧
       (5 * maxMoveBps.toNat + (maxMoveBps.toNat * maxMoveBps.toNat * 12 + 9999) / 10000) +
         (liqFeeBps.toNat + (liqFeeBps.toNat * (5 * maxMoveBps.toNat + (maxMoveBps.toNat * maxMoveBps.toNat * 12 + 9999) / 10000) + 9999) / 10000) ≤ mmBps.toNat ∧
       mmBps.toNat + maxMoveBps.toNat ≤ imBps.toNat ∧
       (fundingCfg ≠ 0 →
-        rewardBpsN < 10_000 ∧
-        0 < irrecovN ∧
+        0 < tradeFeeBps.toNat ∧
         1 ≤ ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat ∧
         ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat ≤ 1_000 ∧
         1 ≤ ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ∧
-        ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ irrecovN * 72_000 ∧
-        maxMoveBps.toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ irrecovN * 72_000) := by
+        ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ tradeFeeBps.toNat * 72_000 ∧
+        maxMoveBps.toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ tradeFeeBps.toNat * 72_000) := by
     intro sumK5 sumIm sAfter hMmB hLmB hSumK5Nat hSumImNat hEnvB hTfB hCfgOk
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hMmB hLmB hEnvB hTfB
     obtain ⟨⟨hMmPos, hMmLtIm⟩, hImLe⟩ := hMmB
@@ -1292,33 +1285,15 @@ theorem handleCreateMarket_params_no_u64_wraparound
     unfold checkFundingCfg at hCfgOk
     have hBne : (fundingCfg != 0) = true := by simp [bne, beq_false_of_ne hCfgNe0]
     rw [ite_eq_left_of_eq_true _ _ (eq_true hBne)] at hCfgOk
-    obtain ⟨_, sRewOk, hRewLtReq, hCfgOk2⟩ := bind_ok_elim hCfgOk
-    have ⟨hRewLtB, hsRewOk⟩ := require_ok_elim hRewLtReq; subst sRewOk
-    have hRewLtU : rewardBpsU.toNat < 10_000 := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hRewLtB)
-    have hRewLtN : rewardBpsN < 10_000 := by rw [← hRewToNat]; exact hRewLtU
-    have ⟨hCB, _⟩ := require_ok_elim hCfgOk2
+    have ⟨hCB, _⟩ := require_ok_elim hCfgOk
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hCB
-    obtain ⟨⟨⟨⟨⟨⟨⟨hIrrPos, hMfGe1⟩, hMfLe⟩, hDcGe1⟩, _⟩, _⟩, hFgB⟩, hMgB⟩ := hCB
-    have hBps10k : BPS_DEN.toNat = 10_000 := rfl
-    have hSubEq : (BPS_DEN - rewardBpsU).toNat = 10_000 - rewardBpsN := by
-      rw [u64_sub_toNat_le BPS_DEN rewardBpsU (by rw [hBps10k]; omega), hBps10k, hRewToNat]
-    have hProdEq : (tradeFeeBps * (BPS_DEN - rewardBpsU)).toNat = tradeFeeBps.toNat * (10_000 - rewardBpsN) := by
-      have hbd : tradeFeeBps.toNat * (10_000 - rewardBpsN) ≤ 1_000 * 10_000 :=
-        Nat.mul_le_mul hTfLeN (by omega)
-      rw [UInt64.toNat_mul, hSubEq, Nat.mod_eq_of_lt (by omega)]
-    have hIrrEq : ((tradeFeeBps * (BPS_DEN - rewardBpsU)) / BPS_DEN).toNat = irrecovN := by
-      rw [UInt64.toNat_div, hProdEq, hBps10k]
-    have hIrrLe : irrecovN ≤ 1_000 := by
-      dsimp only [irrecovN]
-      have h1 : tradeFeeBps.toNat * (10_000 - rewardBpsN) ≤ 1_000 * 10_000 := Nat.mul_le_mul hTfLeN (by omega)
-      have h2 := Nat.div_le_div_right (c := 10_000) h1
-      simpa using h2
+    obtain ⟨⟨⟨⟨⟨⟨⟨hTfPos, hMfGe1⟩, hMfLe⟩, hDcGe1⟩, _⟩, _⟩, hFgB⟩, hMgB⟩ := hCB
     have hMfLeN : ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat ≤ 1_000 := UInt64.le_iff_toNat_le.mp hMfLe
     have hDcLeU : ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)) ≤ (65_535 : UInt64) := by bv_decide
     have hDcLeN : ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ 65_535 := UInt64.le_iff_toNat_le.mp hDcLeU
     have hSl72 : SLOTS_PER_8H.toNat = 72_000 := rfl
-    have hFeeBudEq : (((tradeFeeBps * (BPS_DEN - rewardBpsU)) / BPS_DEN) * SLOTS_PER_8H).toNat = irrecovN * 72_000 := by
-      rw [UInt64.toNat_mul, hIrrEq, hSl72, Nat.mod_eq_of_lt (by omega)]
+    have hFeeBudEq : (tradeFeeBps * SLOTS_PER_8H).toNat = tradeFeeBps.toNat * 72_000 := by
+      rw [UInt64.toNat_mul, hSl72, Nat.mod_eq_of_lt (by omega)]
     have hMfProd : (((fundingCfg >>> 32) &&& (0xFFFF : UInt64)) * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64))).toNat =
         ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat := by
       have hbd : ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ 1000 * 65535 :=
@@ -1333,8 +1308,7 @@ theorem handleCreateMarket_params_no_u64_wraparound
     have hMgN := UInt64.le_iff_toNat_le.mp hMgB
     rw [hMfProd, hFeeBudEq] at hFgN
     rw [hMmProd, hFeeBudEq] at hMgN
-    have hIrrPosN : 0 < irrecovN := by rw [← hIrrEq]; exact UInt64.lt_iff_toNat_lt.mp hIrrPos
-    exact ⟨hRewLtN, hIrrPosN, UInt64.le_iff_toNat_le.mp hMfGe1, hMfLeN,
+    exact ⟨UInt64.lt_iff_toNat_lt.mp hTfPos, UInt64.le_iff_toNat_le.mp hMfGe1, hMfLeN,
       UInt64.le_iff_toNat_le.mp hDcGe1, hFgN, hMgN⟩
   have hRes :
       0 < mmBps.toNat ∧ mmBps.toNat < imBps.toNat ∧ imBps.toNat ≤ 10_000 ∧
@@ -1343,13 +1317,12 @@ theorem handleCreateMarket_params_no_u64_wraparound
         (liqFeeBps.toNat + (liqFeeBps.toNat * (5 * maxMoveBps.toNat + (maxMoveBps.toNat * maxMoveBps.toNat * 12 + 9999) / 10000) + 9999) / 10000) ≤ mmBps.toNat ∧
       mmBps.toNat + maxMoveBps.toNat ≤ imBps.toNat ∧
       (fundingCfg ≠ 0 →
-        rewardBpsN < 10_000 ∧
-        0 < irrecovN ∧
+        0 < tradeFeeBps.toNat ∧
         1 ≤ ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat ∧
         ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat ≤ 1_000 ∧
         1 ≤ ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ∧
-        ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ irrecovN * 72_000 ∧
-        maxMoveBps.toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ irrecovN * 72_000) := by
+        ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ tradeFeeBps.toNat * 72_000 ∧
+        maxMoveBps.toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ tradeFeeBps.toNat * 72_000) := by
     by_cases hrf : rewardBpsU > 0
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hrf)] at h32
       obtain ⟨_, c1, hc1, h32⟩ := bind_ok_elim h32; have ⟨_, h⟩ := require_ok_elim hc1; subst c1
@@ -2943,7 +2916,40 @@ theorem realizeWinnerPnl_deficitMode_escrows_until_flat
     obtain ⟨tP, s₂, htP, h2⟩ := bind_ok_elim h1; unfold loadU64 rawLoadU64 at htP; cases htP
     obtain ⟨dm, s₃, hdm, h3⟩ := bind_ok_elim h2; unfold loadU8 rawLoadU8 at hdm; cases hdm
     have hDefB : (s.readU8 (mData + MktOff.deficitMode) != 0) = true := bne_iff_ne.mpr hDef
-    simp only [hDefB, ↓reduceIte] at h3
+    simp only [hDefB, Bool.true_or, ↓reduceIte] at h3
+    obtain ⟨rL, s₄, hrL, h4⟩ := bind_ok_elim h3; unfold loadU64 rawLoadU64 at hrL; cases hrL
+    by_cases hRL : s.readU64 (mData + MktOff.rawBasisLong) > 0
+    · simp only [hRL, Pure.pure] at h4
+      cases h4; exact ⟨rfl, rfl⟩
+    · have hRS : s.readU64 (mData + MktOff.rawBasisShort) > 0 := hOpen.resolve_left hRL
+      simp only [hRL] at h4
+      obtain ⟨rS, s₅, hrS, h5⟩ := bind_ok_elim h4; unfold loadU64 rawLoadU64 at hrS; cases hrS
+      simp only [hRS, Pure.pure] at h5
+      cases h5; exact ⟨rfl, rfl⟩
+
+/-- **Whole-Handler Theorem #11b (`realizeWinnerPnl_issue122_unlatched_forceHaircut_escrows_until_flat`)**:
+    Directly on compiled `Program.realizeWinnerPnl` (`SvmState.mem`, Issue `#122` regression proof!):
+    EVEN WHEN `deficitMode = 0` (e.g., an unlatched legacy `R < P` market!), whenever
+    `realizedPool < totalPosPnl` AND ANY leg still holds `rawBasis > 0`, `forceHaircut = true`
+    MUST escrow `realizedPool` — returning `res = posPnl ∧ s' = s` bit-for-bit unchanged!
+    Completely blocks self-handoff (`Trade(mode=3)`) + `RefreshLeg(optFlag=1)` raids on scarce `R_m`! -/
+theorem realizeWinnerPnl_issue122_unlatched_forceHaircut_escrows_until_flat
+    (dData mData fData : Ptr) (posPnl curSlot res : UInt64) (s s' : SvmState)
+    (hLt : s.readU64 (mData + MktOff.realizedPool) < s.readU64 (mData + MktOff.totalPosPnl))
+    (hOpen : s.readU64 (mData + MktOff.rawBasisLong) > 0 ∨ s.readU64 (mData + MktOff.rawBasisShort) > 0)
+    (h : Program.realizeWinnerPnl dData mData fData posPnl curSlot true s = .ok res s') :
+    res = posPnl ∧ s' = s := by
+  unfold Program.realizeWinnerPnl at h
+  by_cases h0 : posPnl = 0
+  · subst h0; simp only [beq_self_eq_true, ↓reduceIte, Pure.pure, SolanaM.pure] at h; cases h; exact ⟨rfl, rfl⟩
+  · have h0b : (posPnl == 0) = false := beq_false_of_ne h0
+    simp only [h0b, Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨rP, s₁, hrP, h1⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hrP; cases hrP
+    obtain ⟨tP, s₂, htP, h2⟩ := bind_ok_elim h1; unfold loadU64 rawLoadU64 at htP; cases htP
+    obtain ⟨dm, s₃, hdm, h3⟩ := bind_ok_elim h2; unfold loadU8 rawLoadU8 at hdm; cases hdm
+    have hLtB : decide (s.readU64 (mData + MktOff.realizedPool) < s.readU64 (mData + MktOff.totalPosPnl)) = true :=
+      decide_eq_true hLt
+    simp only [hLtB, Bool.true_and, Bool.or_true, ↓reduceIte] at h3
     obtain ⟨rL, s₄, hrL, h4⟩ := bind_ok_elim h3; unfold loadU64 rawLoadU64 at hrL; cases hrL
     by_cases hRL : s.readU64 (mData + MktOff.rawBasisLong) > 0
     · simp only [hRL, Pure.pure] at h4

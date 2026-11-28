@@ -25,7 +25,7 @@ const DEX_SIZE: usize = 208;
 const MKT_SIZE: usize = 416;
 const PFL_SIZE: usize = 976;
 const INS_SIZE: usize = 88;
-const ORACLE_AMM_SIZE: usize = 1392;
+const ORACLE_AMM_SIZE: usize = 1584;
 
 fn open_leg_markets_for_pfl(svm: &LiteSVM, pfl: &Address, exclude: &[Address]) -> Vec<Address> {
     let mut out = Vec::new();
@@ -57,6 +57,7 @@ fn with_trailing_markets(mut ix: Instruction, mkts: &[Address]) -> Instruction {
 struct OracleAmmMarketSpec {
     feed: Address,
     feed_type: u8,
+    corr_group: u8,
     market_id: u64,
     max_inv_qty: u64,
     max_fill_qty: u64,
@@ -65,13 +66,23 @@ struct OracleAmmMarketSpec {
     feed_id: Option<[u8; 32]>,
 }
 
-fn ix_init_oracle_amm_multi(
+#[derive(Default, Clone, Copy)]
+struct OracleAmmEvCfg {
+    cross_beta_bps: u16,
+    toxic_flow_max_bps: u16,
+    basis_surcharge_bps: u16,
+    quad_impact_bps: u16,
+    vol_mult_bps: u16,
+    ewma_decay_slots: u16,
+}
+
+fn ix_init_oracle_amm_ev(
     amm_prog: Address, ctx: Address, owner: Address, paused: u8,
     base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
-    conf_mult_bps: u64, max_util_bps: u64,
+    conf_mult_bps: u64, max_util_bps: u64, ev: OracleAmmEvCfg,
     markets: &[OracleAmmMarketSpec],
 ) -> Instruction {
-    let mut data = vec![0u8; 52 + markets.len() * 80];
+    let mut data = vec![0u8; 64 + markets.len() * 80];
     data[0] = 0;
     data[1] = paused;
     data[2] = markets.len() as u8;
@@ -81,14 +92,21 @@ fn ix_init_oracle_amm_multi(
     data[28..36].copy_from_slice(&impact_bps.to_le_bytes());
     data[36..44].copy_from_slice(&conf_mult_bps.to_le_bytes());
     data[44..52].copy_from_slice(&max_util_bps.to_le_bytes());
+    data[52..54].copy_from_slice(&ev.cross_beta_bps.to_le_bytes());
+    data[54..56].copy_from_slice(&ev.toxic_flow_max_bps.to_le_bytes());
+    data[56..58].copy_from_slice(&ev.basis_surcharge_bps.to_le_bytes());
+    data[58..60].copy_from_slice(&ev.quad_impact_bps.to_le_bytes());
+    data[60..62].copy_from_slice(&ev.vol_mult_bps.to_le_bytes());
+    data[62..64].copy_from_slice(&ev.ewma_decay_slots.to_le_bytes());
     let mut accounts = vec![
         AccountMeta::new(ctx, false),
         AccountMeta::new_readonly(owner, true),
     ];
     for (i, m) in markets.iter().enumerate() {
-        let off = 52 + i * 80;
+        let off = 64 + i * 80;
         data[off] = m.feed_type;
         data[off + 1] = if m.feed_id.is_some() { 1 } else { 0 };
+        data[off + 2] = m.corr_group;
         data[off + 8..off + 16].copy_from_slice(&m.market_id.to_le_bytes());
         data[off + 16..off + 24].copy_from_slice(&m.max_inv_qty.to_le_bytes());
         data[off + 24..off + 32].copy_from_slice(&m.max_fill_qty.to_le_bytes());
@@ -100,6 +118,19 @@ fn ix_init_oracle_amm_multi(
         accounts.push(AccountMeta::new_readonly(m.feed, false));
     }
     Instruction { program_id: amm_prog, accounts, data }
+}
+
+fn ix_init_oracle_amm_multi(
+    amm_prog: Address, ctx: Address, owner: Address, paused: u8,
+    base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
+    conf_mult_bps: u64, max_util_bps: u64,
+    markets: &[OracleAmmMarketSpec],
+) -> Instruction {
+    ix_init_oracle_amm_ev(
+        amm_prog, ctx, owner, paused,
+        base_spread_bps, reduce_spread_bps, max_skew_bps, impact_bps,
+        conf_mult_bps, max_util_bps, OracleAmmEvCfg::default(), markets,
+    )
 }
 
 fn ix_init_oracle_amm(
@@ -114,7 +145,7 @@ fn ix_init_oracle_amm(
         base_spread_bps, reduce_spread_bps, max_skew_bps, impact_bps,
         conf_mult_bps, max_util_bps,
         &[OracleAmmMarketSpec {
-            feed, feed_type, market_id, max_inv_qty, max_fill_qty, max_feed_age, max_conf_bps, feed_id,
+            feed, feed_type, corr_group: 0, market_id, max_inv_qty, max_fill_qty, max_feed_age, max_conf_bps, feed_id,
         }],
     )
 }
@@ -124,7 +155,7 @@ fn ix_update_oracle_amm(
     base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
     conf_mult_bps: u64, max_inv_qty: u64, max_fill_qty: u64, max_util_bps: u64,
 ) -> Instruction {
-    let mut data = vec![0u8; 68];
+    let mut data = vec![0u8; 80];
     data[0] = 1;
     data[1] = paused;
     data[2] = 0; // slotIdx = 0
@@ -135,8 +166,9 @@ fn ix_update_oracle_amm(
     data[28..36].copy_from_slice(&impact_bps.to_le_bytes());
     data[36..44].copy_from_slice(&conf_mult_bps.to_le_bytes());
     data[44..52].copy_from_slice(&max_util_bps.to_le_bytes());
-    data[52..60].copy_from_slice(&max_inv_qty.to_le_bytes());
-    data[60..68].copy_from_slice(&max_fill_qty.to_le_bytes());
+    // bytes 52..64 = EV+ u16 params = 0
+    data[64..72].copy_from_slice(&max_inv_qty.to_le_bytes());
+    data[72..80].copy_from_slice(&max_fill_qty.to_le_bytes());
     Instruction {
         program_id: amm_prog,
         accounts: vec![
@@ -196,6 +228,11 @@ fn token_amount(svm: &LiteSVM, acc: &Address) -> u64 {
 fn read_u64(svm: &LiteSVM, acc: &Address, off: usize) -> u64 {
     let a = svm.get_account(acc).expect("acc missing");
     u64::from_le_bytes(a.data[off..off + 8].try_into().unwrap())
+}
+
+fn read_u32(svm: &LiteSVM, acc: &Address, off: usize) -> u32 {
+    let a = svm.get_account(acc).expect("acc missing");
+    u32::from_le_bytes(a.data[off..off + 4].try_into().unwrap())
 }
 
 fn read_u8(svm: &LiteSVM, acc: &Address, off: usize) -> u8 {
