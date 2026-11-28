@@ -958,8 +958,8 @@ theorem oracleAmm_burnOwner_zeros_owner_permanently
   cases h15
   refine ⟨ctx, owner, ix, pid, hp, fun hd => ?_⟩
   have h144 : OracleAmmMatcher.AmmOff.owner.toNat = 144 := rfl
-  have h368 : OracleAmmMatcher.AmmOff.size.toNat = 368 := rfl
-  have hdN : (AccountView.dataPtr ctx).toNat + 368 < 2 ^ 64 := by simpa [h368] using hd
+  have h1392 : OracleAmmMatcher.AmmOff.size.toNat = 1392 := rfl
+  have hdN : (AccountView.dataPtr ctx).toNat + 1392 < 2 ^ 64 := by simpa [h1392] using hd
   have p0 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 0) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner := by bv_decide
   have p1 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 8) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 8 := by bv_decide
   have p2 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 16) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 16 := by bv_decide
@@ -989,13 +989,155 @@ theorem oracleAmm_burnOwner_zeros_owner_permanently
         SvmState.readU64_writeU64_same]
   · exact SvmState.readU64_writeU64_same _ _ _
 
-/-- **OracleAmmMatcher Immutable Feed, Market & Non-Negative Round-Trip Skew Proof
+/-- **OracleAmmMatcher Multi-Market Allowlist Lookup Soundness (`oracleAmm_findMarketSlot_sound`)**:
+    Directly on `SvmState.mem`, `OracleAmmMatcher.findAmmMarketSlotLoop d mid idx count`
+    (for `count ≤ MAX_LEGS`) preserves state (`s' = s`) and whenever it returns `slot < count`,
+    we have `idx ≤ slot` AND `s.readU64 (d + (AmmOff.allowedMarkets + slot * 8)) = mid`! -/
+theorem oracleAmm_findMarketSlot_sound
+    (d mid idx count slot : UInt64) (s s' : SvmState)
+    (hCnt : count ≤ MAX_LEGS)
+    (h : OracleAmmMatcher.findAmmMarketSlotLoop d mid idx count s = .ok slot s') :
+    s' = s ∧
+    (slot.toNat < count.toNat →
+      idx.toNat ≤ slot.toNat ∧
+      s.readU64 (d + (OracleAmmMatcher.AmmOff.allowedMarkets + slot * 8)) = mid) := by
+  have hCntNat : count.toNat ≤ 8 := UInt64.le_iff_toNat_le.mp hCnt
+  induction hn : count.toNat - idx.toNat generalizing idx with
+  | zero =>
+    have hge : ¬ (idx < count) := by
+      intro hlt; have := UInt64.lt_iff_toNat_lt.mp hlt; omega
+    unfold OracleAmmMatcher.findAmmMarketSlotLoop at h
+    simp only [hge, ↓reduceDIte, Pure.pure, SolanaM.pure] at h
+    cases h
+    refine ⟨rfl, fun hlt => ?_⟩
+    have h8 : MAX_LEGS.toNat = 8 := rfl
+    omega
+  | succ k ih =>
+    have hlt : idx < count := UInt64.lt_iff_toNat_lt.mpr (by omega)
+    unfold OracleAmmMatcher.findAmmMarketSlotLoop at h
+    simp only [hlt, ↓reduceDIte] at h
+    obtain ⟨w, s1, hw, h1⟩ := bind_ok_elim h
+    unfold loadU64 rawLoadU64 at hw
+    injection hw with hwE hs1; subst hs1
+    by_cases heq : (w == mid) = true
+    · simp only [heq, ↓reduceIte, Pure.pure, SolanaM.pure] at h1
+      cases h1
+      refine ⟨rfl, fun _ => ⟨Nat.le_refl _, ?_⟩⟩
+      rw [hwE]; exact beq_iff_eq.mp heq
+    · simp only [heq, Bool.false_eq_true, ↓reduceIte] at h1
+      have h1v : (1 : UInt64).toNat = 1 := rfl
+      have hIdxLt : idx.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp hlt
+      have hAdd : (idx + 1).toNat = idx.toNat + 1 :=
+        u64_add_toNat_lt idx 1 (by rw [h1v]; omega)
+      have ⟨hs', hSlot⟩ := ih (idx + 1) h1 (by rw [hAdd]; omega)
+      exact ⟨hs', fun hsl => let ⟨hge', hm⟩ := hSlot hsl; ⟨by rw [hAdd] at hge'; omega, hm⟩⟩
+
+/-- **OracleAmmMatcher Multi-Market Quote Pinning Proof (`oracleAmm_quote_pins_allowed_market_and_bound_pfl`)**:
+    Directly on compiled `OracleAmmMatcher.handleOracleAmmQuote` (`SvmState.mem`), every successful
+    quoting CPI proves:
+    1. `mid` belongs to the immutable `allowedMarkets[0..allowedCount-1]` allowlist (`mSlot < nAllowed ≤ 8`),
+       blocking any unlisted/scam market at the bytecode level!
+    2. `lpPfl` is a genuine `PflOff.size` `MAGIC_PORTFOLIO` whose `PflOff.matcherCtx` equals `ctx`
+       (blocking spoofed unbound `lpPfl` inventory/equity!). -/
+theorem oracleAmm_quote_pins_allowed_market_and_bound_pfl
+    (input : Ptr) (s s' : SvmState)
+    (h : OracleAmmMatcher.handleOracleAmmQuote input s = .ok () s') :
+    ∃ ctx feedAcc lpPfl ix pid mSlot,
+      parseStrict3 input PErr.aliasedAccounts s = .ok (ctx, feedAcc, lpPfl, ix, pid) s ∧
+      let d := AccountView.dataPtr ctx
+      let nAllowed := (s.readU8 (d + OracleAmmMatcher.AmmOff.allowedCount)).toUInt64
+      let mid := s.readU64 (ix.ptr + 32 + 8)
+      1 ≤ nAllowed.toNat ∧ nAllowed.toNat ≤ 8 ∧
+      mSlot.toNat < nAllowed.toNat ∧
+      s.readU64 (d + (OracleAmmMatcher.AmmOff.allowedMarkets + mSlot * 8)) = mid ∧
+      s.readU64 (lpPfl + ABI.accDataLenOffset) = PflOff.size ∧
+      s.readU32 (AccountView.dataPtr lpPfl + PflOff.magic) = MAGIC_PORTFOLIO ∧
+      (let a := AccountView.dataPtr lpPfl + PflOff.matcherCtx
+       let b := AccountView.keyPtr ctx
+       s.readU64 a = s.readU64 b ∧ s.readU64 (a + 8) = s.readU64 (b + 8) ∧
+       s.readU64 (a + 16) = s.readU64 (b + 16) ∧ s.readU64 (a + 24) = s.readU64 (b + 24)) := by
+  unfold OracleAmmMatcher.handleOracleAmmQuote at h
+  obtain ⟨⟨ctx, feedAcc, lpPfl, ix, pid⟩, s1, hp, h1⟩ := bind_ok_elim h
+  have ⟨hs1, _, _, _⟩ := parseStrict3_sound input PErr.aliasedAccounts s s1 ctx feedAcc lpPfl ix pid hp
+  subst s1; dsimp only at h1
+  obtain ⟨_, s2, r0, h2⟩ := bind_ok_elim h1; have ⟨_, hs2⟩ := require_ok_elim r0; subst s2
+  obtain ⟨_, s3, hw, h3⟩ := bind_ok_elim h2; unfold AccountView.isWritable rawLoadU8 at hw; injection hw with _ hs3; subst s3
+  obtain ⟨_, s4, r1, h4⟩ := bind_ok_elim h3; have ⟨_, hs4⟩ := require_ok_elim r1; subst s4
+  obtain ⟨_, s5, ho, h5⟩ := bind_ok_elim h4; have hs5 := pubkeyEq_preserves_ext _ _ _ _ _ ho; subst s5
+  obtain ⟨_, s6, r2, h6⟩ := bind_ok_elim h5; have ⟨_, hs6⟩ := require_ok_elim r2; subst s6
+  obtain ⟨_, s7, hdl, h7⟩ := bind_ok_elim h6; unfold AccountView.dataLen rawLoadU64 at hdl; injection hdl with _ hs7; subst s7
+  obtain ⟨_, s8, r3, h8⟩ := bind_ok_elim h7; have ⟨_, hs8⟩ := require_ok_elim r3; subst s8
+  obtain ⟨_, s9, hmg, h9⟩ := bind_ok_elim h8; unfold loadU32 rawLoadU32 at hmg; injection hmg with _ hs9; subst s9
+  obtain ⟨_, s10, r4, h10⟩ := bind_ok_elim h9; have ⟨_, hs10⟩ := require_ok_elim r4; subst s10
+  obtain ⟨_, s11, hk, h11⟩ := bind_ok_elim h10; unfold loadU8 rawLoadU8 at hk; injection hk with _ hs11; subst s11
+  obtain ⟨_, s12, r5, h12⟩ := bind_ok_elim h11; have ⟨_, hs12⟩ := require_ok_elim r5; subst s12
+  obtain ⟨_, s13, hsq, h13⟩ := bind_ok_elim h12; unfold loadU64 rawLoadU64 at hsq; injection hsq with _ hs13; subst s13
+  obtain ⟨_, s14, hm, h14⟩ := bind_ok_elim h13; unfold loadU8 rawLoadU8 at hm; injection hm with _ hs14; subst s14
+  obtain ⟨_, s15, ht, h15⟩ := bind_ok_elim h14; unfold loadU8 rawLoadU8 at ht; injection ht with _ hs15; subst s15
+  obtain ⟨_, s16, hr, h16⟩ := bind_ok_elim h15; unfold loadU8 rawLoadU8 at hr; injection hr with _ hs16; subst s16
+  obtain ⟨mid, s17, hmid, h17⟩ := bind_ok_elim h16; unfold loadU64 rawLoadU64 at hmid; injection hmid with hmidE hs17; subst s17
+  obtain ⟨_, s18, hmq, h18⟩ := bind_ok_elim h17; unfold loadU64 rawLoadU64 at hmq; injection hmq with _ hs18; subst s18
+  obtain ⟨_, s19, hmp, h19⟩ := bind_ok_elim h18; unfold loadU64 rawLoadU64 at hmp; injection hmp with _ hs19; subst s19
+  obtain ⟨_, s20, hmm, h20⟩ := bind_ok_elim h19; unfold loadU64 rawLoadU64 at hmm; injection hmm with _ hs20; subst s20
+  obtain ⟨_, s21, r6, h21⟩ := bind_ok_elim h20; have ⟨_, hs21⟩ := require_ok_elim r6; subst s21
+  obtain ⟨nAl8, s22, hnAl, h22⟩ := bind_ok_elim h21; unfold loadU8 rawLoadU8 at hnAl; injection hnAl with hnAlE hs22; subst s22
+  obtain ⟨_, s23, r7, h23⟩ := bind_ok_elim h22; have ⟨hAlB, hs23⟩ := require_ok_elim r7; subst s23
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hAlB
+  obtain ⟨mSlot, s24, hFind, h24⟩ := bind_ok_elim h23
+  have ⟨hs24, hFindSpec⟩ := oracleAmm_findMarketSlot_sound _ _ _ _ _ _ _ hAlB.2 hFind
+  subst s24
+  obtain ⟨_, s25, r8, h25⟩ := bind_ok_elim h24; have ⟨hSlotLtB, hs25⟩ := require_ok_elim r8; subst s25
+  have hSlotLt : mSlot.toNat < nAl8.toUInt64.toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hSlotLtB)
+  have hMidMatch := (hFindSpec hSlotLt).2
+  obtain ⟨pflLen, s26, hpLen, h26⟩ := bind_ok_elim h25; unfold AccountView.dataLen rawLoadU64 at hpLen; injection hpLen with hpLenE hs26; subst s26
+  obtain ⟨_, s27, r9, h27⟩ := bind_ok_elim h26; have ⟨hpLenB, hs27⟩ := require_ok_elim r9; subst s27
+  obtain ⟨pflMag, s28, hpMag, h28⟩ := bind_ok_elim h27; unfold loadU32 rawLoadU32 at hpMag; injection hpMag with hpMagE hs28; subst s28
+  obtain ⟨_, s29, r10, h29⟩ := bind_ok_elim h28; have ⟨hpMagB, hs29⟩ := require_ok_elim r10; subst s29
+  obtain ⟨mcEq, s30, hMcEq, h30⟩ := bind_ok_elim h29
+  have hs30 := pubkeyEq_preserves_ext _ _ _ _ _ hMcEq; subst s30
+  obtain ⟨_, s31, r11, _⟩ := bind_ok_elim h30; have ⟨hMcEqB, _⟩ := require_ok_elim r11
+  have hMcWords :
+      let a := AccountView.dataPtr lpPfl + PflOff.matcherCtx
+      let b := AccountView.keyPtr ctx
+      s.readU64 a = s.readU64 b ∧ s.readU64 (a + 8) = s.readU64 (b + 8) ∧
+      s.readU64 (a + 16) = s.readU64 (b + 16) ∧ s.readU64 (a + 24) = s.readU64 (b + 24) := by
+    rw [hMcEqB] at hMcEq
+    unfold pubkeyEq rawLoadU64 at hMcEq
+    simp only [Bind.bind, SolanaM.bind, Pure.pure] at hMcEq
+    split at hMcEq
+    · dsimp only [SolanaM.pure] at hMcEq; cases hMcEq
+    · rename_i h0
+      simp only [SolanaM.bind] at hMcEq
+      split at hMcEq
+      · dsimp only [SolanaM.pure] at hMcEq; cases hMcEq
+      · rename_i h1w
+        simp only [SolanaM.bind] at hMcEq
+        split at hMcEq
+        · dsimp only [SolanaM.pure] at hMcEq; cases hMcEq
+        · rename_i h2w
+          simp only [SolanaM.bind, SolanaM.pure] at hMcEq
+          injection hMcEq with h3w _
+          exact ⟨by simpa [bne_iff_ne] using h0, by simpa [bne_iff_ne] using h1w,
+                 by simpa [bne_iff_ne] using h2w, beq_iff_eq.mp h3w⟩
+  have h1le : 1 ≤ nAl8.toUInt64.toNat := UInt64.le_iff_toNat_le.mp hAlB.1
+  have hle8 : nAl8.toUInt64.toNat ≤ 8 := UInt64.le_iff_toNat_le.mp hAlB.2
+  refine ⟨ctx, feedAcc, lpPfl, ix, pid, mSlot, hp, ?_, ?_, ?_, ?_, ?_, ?_, hMcWords⟩
+  · rw [hnAlE]; exact h1le
+  · rw [hnAlE]; exact hle8
+  · rw [hnAlE]; exact hSlotLt
+  · rw [hmidE]; exact hMidMatch
+  · rw [hpLenE]; exact beq_iff_eq.mp hpLenB
+  · rw [hpMagE]; exact beq_iff_eq.mp hpMagB
+
+/-- **OracleAmmMatcher Multi-Market Immutable Feed, Allowlist & Non-Negative Round-Trip Skew Proof
     (`oracleAmm_update_preserves_immutable_feed_and_market`)**:
-    Directly on compiled `OracleAmmMatcher.handleUpdateOracleAmm` (`SvmState.mem`):
-    1. The owner can NEVER alter `marketId` (offset 208), `feedAccount` (264..295),
-       `feedOwner` (296..327), or `feedId` (328..359).
+    Directly on compiled multi-market `OracleAmmMatcher.handleUpdateOracleAmm` (`SvmState.mem`,
+    `1,392 B`, covering BOTH global-only AND per-slot `maxInvQty`/`maxFillQty` updates):
+    1. The owner can NEVER alter `allowedCount` (201), ANY of `allowedMarkets[0..7]` (208..271),
+       OR ANY slot's immutable feed metadata `(feedType, flags, maxFeedAge, maxConfBps,
+       feedAccount, feedOwner, feedId)` across all 8 market slots (`304 + j*136 + k` for `k < 8 ∨ 24 ≤ k < 136`)!
     2. The updated quoting parameters ALWAYS satisfy `maxSkewBps ≤ baseSpreadBps + reduceSpreadBps`
-       (ruling out flat-price round-trip vault drain!). -/
+       (ruling out flat-price round-trip vault drain across ALL `1..8` markets!). -/
 theorem oracleAmm_update_preserves_immutable_feed_and_market
     (input : Ptr) (s s' : SvmState)
     (h : OracleAmmMatcher.handleUpdateOracleAmm input s = .ok () s') :
@@ -1003,8 +1145,10 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
       parseStrict2 input PErr.aliasedAccounts s = .ok (ctx, owner, ix, pid) s ∧
       let d := AccountView.dataPtr ctx
       (d.toNat + OracleAmmMatcher.AmmOff.size.toNat < 2 ^ 64 →
-        s'.readU64 (d + OracleAmmMatcher.AmmOff.marketId) = s.readU64 (d + OracleAmmMatcher.AmmOff.marketId) ∧
-        (∀ off : UInt64, 264 ≤ off.toNat → off.toNat < 360 → s'.mem (d + off) = s.mem (d + off)) ∧
+        s'.mem (d + OracleAmmMatcher.AmmOff.allowedCount) = s.mem (d + OracleAmmMatcher.AmmOff.allowedCount) ∧
+        (∀ off : UInt64, 208 ≤ off.toNat → off.toNat < 272 → s'.mem (d + off) = s.mem (d + off)) ∧
+        (∀ (j : Nat) (k : UInt64), j < 8 → (k.toNat < 8 ∨ (24 ≤ k.toNat ∧ k.toNat < 136)) →
+          s'.mem (d + (304 + (j * 136).toUInt64 + k)) = s.mem (d + (304 + (j * 136).toUInt64 + k))) ∧
         s'.readU64 (d + OracleAmmMatcher.AmmOff.maxSkewBps) ≤
           s'.readU64 (d + OracleAmmMatcher.AmmOff.baseSpreadBps) +
           s'.readU64 (d + OracleAmmMatcher.AmmOff.reduceSpreadBps)) := by
@@ -1032,25 +1176,118 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
   obtain ⟨eqA, s₁₅, heqA, h15⟩ := bind_ok_elim h14; have hs₁₅ := pubkeyEq_preserves_ext _ _ _ _ _ heqA; subst s₁₅
   obtain ⟨_, s₁₆, r7, h16⟩ := bind_ok_elim h15; have ⟨_, hs₁₆⟩ := require_ok_elim r7; subst s₁₆
   obtain ⟨p, s₁₇, hp1, h17⟩ := bind_ok_elim h16; unfold loadU8 rawLoadU8 at hp1; injection hp1 with _ hs₁₇; subst s₁₇
-  obtain ⟨v1, s₁₈, hv1, h18⟩ := bind_ok_elim h17; unfold loadU64 rawLoadU64 at hv1; injection hv1 with _ hs₁₈; subst s₁₈
-  obtain ⟨v2, s₁₉, hv2, h19⟩ := bind_ok_elim h18; unfold loadU64 rawLoadU64 at hv2; injection hv2 with _ hs₁₉; subst s₁₉
-  obtain ⟨v3, s₂₀, hv3, h20⟩ := bind_ok_elim h19; unfold loadU64 rawLoadU64 at hv3; injection hv3 with _ hs₂₀; subst s₂₀
-  obtain ⟨v4, s₂₁, hv4, h21⟩ := bind_ok_elim h20; unfold loadU64 rawLoadU64 at hv4; injection hv4 with _ hs₂₁; subst s₂₁
-  obtain ⟨v5, s₂₂, hv5, h22⟩ := bind_ok_elim h21; unfold loadU64 rawLoadU64 at hv5; injection hv5 with _ hs₂₂; subst s₂₂
-  obtain ⟨v6, s₂₃, hv6, h23⟩ := bind_ok_elim h22; unfold loadU64 rawLoadU64 at hv6; injection hv6 with _ hs₂₃; subst s₂₃
-  obtain ⟨v7, s₂₄, hv7, h24⟩ := bind_ok_elim h23; unfold loadU64 rawLoadU64 at hv7; injection hv7 with _ hs₂₄; subst s₂₄
-  obtain ⟨v8, s₂₅, hv8, h25⟩ := bind_ok_elim h24; unfold loadU64 rawLoadU64 at hv8; injection hv8 with _ hs₂₅; subst s₂₅
-  obtain ⟨_, s₂₆, rp1, h26⟩ := bind_ok_elim h25; have ⟨_, hs₂₆⟩ := require_ok_elim rp1; subst s₂₆
-  obtain ⟨_, s₂₇, rp2, h27⟩ := bind_ok_elim h26; have ⟨hSkewGuard, hs₂₇⟩ := require_ok_elim rp2; subst s₂₇
+  obtain ⟨slotIdx8, s₁₈, hsIdx, h18⟩ := bind_ok_elim h17; unfold loadU8 rawLoadU8 at hsIdx; injection hsIdx with _ hs₁₈; subst hs₁₈
+  obtain ⟨updFlag, s₁₉, huf, h19⟩ := bind_ok_elim h18; unfold loadU8 rawLoadU8 at huf; injection huf with _ hs₁₉; subst hs₁₉
+  obtain ⟨v1, s₂₀, hv1, h20⟩ := bind_ok_elim h19; unfold loadU64 rawLoadU64 at hv1; injection hv1 with _ hs₂₀; subst s₂₀
+  obtain ⟨v2, s₂₁, hv2, h21⟩ := bind_ok_elim h20; unfold loadU64 rawLoadU64 at hv2; injection hv2 with _ hs₂₁; subst s₂₁
+  obtain ⟨v3, s₂₂, hv3, h22⟩ := bind_ok_elim h21; unfold loadU64 rawLoadU64 at hv3; injection hv3 with _ hs₂₂; subst s₂₂
+  obtain ⟨v4, s₂₃, hv4, h23⟩ := bind_ok_elim h22; unfold loadU64 rawLoadU64 at hv4; injection hv4 with _ hs₂₃; subst s₂₃
+  obtain ⟨v5, s₂₄, hv5, h24⟩ := bind_ok_elim h23; unfold loadU64 rawLoadU64 at hv5; injection hv5 with _ hs₂₄; subst s₂₄
+  obtain ⟨v6, s₂₅, hv6, h25⟩ := bind_ok_elim h24; unfold loadU64 rawLoadU64 at hv6; injection hv6 with _ hs₂₅; subst s₂₅
+  obtain ⟨_, s₂₆, rp2, h26⟩ := bind_ok_elim h25; have ⟨hSkewGuard, hs₂₆⟩ := require_ok_elim rp2; subst s₂₆
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hSkewGuard
-  unfold storeU8 rawStoreU8 storeU64 rawStoreU64 at h27
-  dsimp only [Bind.bind, SolanaM.bind] at h27
-  cases h27
+  have hMidEx : ∃ sMid : SvmState,
+      (∀ o : UInt64, (AccountView.dataPtr ctx).toNat + 1392 < 2 ^ 64 → o.toNat < 1392 →
+        (o.toNat < 304 ∨ ∃ j k : Nat, j < 8 ∧ (k < 8 ∨ (24 ≤ k ∧ k < 136)) ∧ o.toNat = 304 + j * 136 + k) →
+        sMid.mem (AccountView.dataPtr ctx + o) = s.mem (AccountView.dataPtr ctx + o)) ∧
+      s' = (((((((sMid.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v6) := by
+    by_cases hufB : (updFlag != 0) = true
+    · simp only [hufB, ↓reduceIte] at h26
+      obtain ⟨_, t1, rt1, hb1⟩ := bind_ok_elim h26; have ⟨_, ht1⟩ := require_ok_elim rt1; subst t1
+      obtain ⟨cnt8, t2, hcnt, hb2⟩ := bind_ok_elim hb1; unfold loadU8 rawLoadU8 at hcnt; injection hcnt with _ ht2; subst t2
+      obtain ⟨_, t3, rt3, hb3⟩ := bind_ok_elim hb2; have ⟨hSlotB, ht3⟩ := require_ok_elim rt3; subst t3
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hSlotB
+      obtain ⟨ni, t4, hni, hb4⟩ := bind_ok_elim hb3; unfold loadU64 rawLoadU64 at hni; injection hni with _ ht4; subst t4
+      obtain ⟨nf, t5, hnf, hb5⟩ := bind_ok_elim hb4; unfold loadU64 rawLoadU64 at hnf; injection hnf with _ ht5; subst t5
+      obtain ⟨_, t6, rt6, hb6⟩ := bind_ok_elim hb5; have ⟨_, ht6⟩ := require_ok_elim rt6; subst t6
+      obtain ⟨_, t7, hs7, hb7⟩ := bind_ok_elim hb6; unfold storeU64 rawStoreU64 at hs7; injection hs7 with _ ht7; subst t7
+      obtain ⟨_, t8, hs8, hb8⟩ := bind_ok_elim hb7; unfold storeU64 rawStoreU64 at hs8; injection hs8 with _ ht8; subst t8
+      unfold storeU8 rawStoreU8 storeU64 rawStoreU64 at hb8; dsimp only [Bind.bind, SolanaM.bind] at hb8; cases hb8
+      refine ⟨_, fun o hdN ho hImm => ?_, rfl⟩
+      have hSiLt : slotIdx8.toUInt64.toNat < 8 := by
+        have h1 := UInt64.lt_iff_toNat_lt.mp hSlotB.1
+        have h2 := UInt64.le_iff_toNat_le.mp hSlotB.2
+        have h8 : MAX_LEGS.toNat = 8 := rfl; omega
+      let baseOff : UInt64 := OracleAmmMatcher.AmmOff.slotsBase + slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride
+      have hBaseN : baseOff.toNat = 304 + slotIdx8.toUInt64.toNat * 136 := by
+        have h304 : OracleAmmMatcher.AmmOff.slotsBase.toNat = 304 := rfl
+        have h136 : OracleAmmMatcher.AmmOff.slotStride.toNat = 136 := rfl
+        have hm : (slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride).toNat = slotIdx8.toUInt64.toNat * 136 := by
+          rw [UInt64.toNat_mul, h136, Nat.mod_eq_of_lt (by omega)]
+        change (OracleAmmMatcher.AmmOff.slotsBase + slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride).toNat = _
+        rw [UInt64.toNat_add, h304, hm, Nat.mod_eq_of_lt (by omega)]
+      have hAssoc1 : AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.slotsBase +
+          slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride + OracleAmmMatcher.AmmSlotOff.maxInvQty =
+          AccountView.dataPtr ctx + (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty) := by
+        dsimp [baseOff]; bv_decide
+      have hAssoc2 : AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.slotsBase +
+          slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride + OracleAmmMatcher.AmmSlotOff.maxFillQty =
+          AccountView.dataPtr ctx + (baseOff + OracleAmmMatcher.AmmSlotOff.maxFillQty) := by
+        dsimp [baseOff]; bv_decide
+      have hO1N : (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty).toNat = baseOff.toNat + 8 := by
+        have h8 : OracleAmmMatcher.AmmSlotOff.maxInvQty.toNat = 8 := rfl
+        rw [UInt64.toNat_add, h8, Nat.mod_eq_of_lt (by omega)]
+      have hO2N : (baseOff + OracleAmmMatcher.AmmSlotOff.maxFillQty).toNat = baseOff.toNat + 16 := by
+        have h16 : OracleAmmMatcher.AmmSlotOff.maxFillQty.toNat = 16 := rfl
+        rw [UInt64.toNat_add, h16, Nat.mod_eq_of_lt (by omega)]
+      have hW8Loc : ∀ (st : SvmState) (o1 : UInt64) (v : UInt64),
+          o1.toNat + 8 ≤ 1392 → (o.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o.toNat) →
+          (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o) = st.mem (AccountView.dataPtr ctx + o) := by
+        intro st o1 v ho1 hdisj
+        have ha1 : (AccountView.dataPtr ctx + o1).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat := by
+          rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+        have ha2 : (AccountView.dataPtr ctx + o).toNat = (AccountView.dataPtr ctx).toNat + o.toNat := by
+          rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+        have ha18 : (AccountView.dataPtr ctx + o1 + 8).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat + 8 := by
+          have h8 : (8 : UInt64).toNat = 8 := rfl
+          rw [UInt64.toNat_add, ha1, h8, Nat.mod_eq_of_lt (by omega)]
+        have hout : AccountView.dataPtr ctx + o < AccountView.dataPtr ctx + o1 ∨
+            AccountView.dataPtr ctx + o1 + 8 ≤ AccountView.dataPtr ctx + o :=
+          hdisj.elim
+            (fun h1 => Or.inl (UInt64.lt_iff_toNat_lt.mpr (by rw [ha1, ha2]; omega)))
+            (fun h2 => Or.inr (UInt64.le_iff_toNat_le.mpr (by rw [ha18, ha2]; omega)))
+        have ha1Le : AccountView.dataPtr ctx + o1 ≤ 0xFFFFFFFFFFFFFFF7 :=
+          UInt64.le_iff_toNat_le.mpr (by change (AccountView.dataPtr ctx + o1).toNat ≤ 18446744073709551607; rw [ha1]; omega)
+        exact SvmState.mem_writeU64_outside st (AccountView.dataPtr ctx + o1) (AccountView.dataPtr ctx + o) v ha1Le hout
+      have hDisj1 : o.toNat < (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty).toNat ∨
+                    (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty).toNat + 8 ≤ o.toNat := by
+        rcases hImm with hlt | ⟨j, k, hj, hk, hoeq⟩
+        · left; omega
+        · by_cases hjeq : j = slotIdx8.toUInt64.toNat
+          · subst hjeq; omega
+          · rcases Nat.lt_or_gt_of_ne hjeq with hlt | hgt
+            · left; omega
+            · right; omega
+      have hDisj2 : o.toNat < (baseOff + OracleAmmMatcher.AmmSlotOff.maxFillQty).toNat ∨
+                    (baseOff + OracleAmmMatcher.AmmSlotOff.maxFillQty).toNat + 8 ≤ o.toNat := by
+        rcases hImm with hlt | ⟨j, k, hj, hk, hoeq⟩
+        · left; omega
+        · by_cases hjeq : j = slotIdx8.toUInt64.toNat
+          · subst hjeq; omega
+          · rcases Nat.lt_or_gt_of_ne hjeq with hlt | hgt
+            · left; omega
+            · right; omega
+      rw [hAssoc1, hAssoc2, hW8Loc _ _ nf (by omega) hDisj2, hW8Loc _ _ ni (by omega) hDisj1]
+    · simp only [hufB, Bool.false_eq_true, ↓reduceIte] at h26
+      unfold storeU8 rawStoreU8 storeU64 rawStoreU64 at h26; dsimp only [Bind.bind, SolanaM.bind] at h26; cases h26
+      exact ⟨s, fun _ _ _ _ => rfl, rfl⟩
+  obtain ⟨sMid, hMidPresRaw, hs'Eq⟩ := hMidEx
+  subst hs'Eq
   refine ⟨ctx, owner, ix, pid, hp, fun hd => ?_⟩
-  have h368 : OracleAmmMatcher.AmmOff.size.toNat = 368 := rfl
-  have hdN : (AccountView.dataPtr ctx).toNat + 368 < 2 ^ 64 := by simpa [h368] using hd
+  have h1392 : OracleAmmMatcher.AmmOff.size.toNat = 1392 := rfl
+  have hdN : (AccountView.dataPtr ctx).toNat + 1392 < 2 ^ 64 := by simpa [h1392] using hd
+  have hMidPres : ∀ o : UInt64, o.toNat < 1392 →
+      (o.toNat < 304 ∨ ∃ j k : Nat, j < 8 ∧ (k < 8 ∨ (24 ≤ k ∧ k < 136)) ∧ o.toNat = 304 + j * 136 + k) →
+      sMid.mem (AccountView.dataPtr ctx + o) = s.mem (AccountView.dataPtr ctx + o) :=
+    fun o ho hImm => hMidPresRaw o hdN ho hImm
   have hW8 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
-      o1.toNat + 8 ≤ 368 → o2.toNat < 368 → (o2.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
+      o1.toNat + 8 ≤ 1392 → o2.toNat < 1392 → (o2.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
       (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) = st.mem (AccountView.dataPtr ctx + o2) := by
     intro st o1 o2 v ho1 ho2 hdisj
     have ha1 : (AccountView.dataPtr ctx + o1).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat := by
@@ -1067,80 +1304,62 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
         (fun h2 => Or.inr (UInt64.le_iff_toNat_le.mpr (by rw [ha18, ha2]; omega)))
     have ha1Le : AccountView.dataPtr ctx + o1 ≤ 0xFFFFFFFFFFFFFFF7 :=
       UInt64.le_iff_toNat_le.mpr (by change (AccountView.dataPtr ctx + o1).toNat ≤ 18446744073709551607; rw [ha1]; omega)
-    exact SvmState.mem_writeU64_outside st (AccountView.dataPtr ctx + o1) (AccountView.dataPtr ctx + o2) v
-      ha1Le hout
+    exact SvmState.mem_writeU64_outside st (AccountView.dataPtr ctx + o1) (AccountView.dataPtr ctx + o2) v ha1Le hout
   have hB8 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt8),
-      o1.toNat < 368 → o2.toNat < 368 → o1.toNat ≠ o2.toNat →
+      o1.toNat < 1392 → o2.toNat < 1392 → o1.toNat ≠ o2.toNat →
       (st.writeU8 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) = st.mem (AccountView.dataPtr ctx + o2) := by
     intro st o1 o2 v ho1 ho2 hne
     have hneq : AccountView.dataPtr ctx + o2 ≠ AccountView.dataPtr ctx + o1 := fun heq => by
       have h := congrArg UInt64.toNat heq
       rw [UInt64.toNat_add, UInt64.toNat_add, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at h; omega
     unfold SvmState.writeU8; simp [beq_eq_false_iff_ne.mpr hneq]
-  have hMem : ∀ o : UInt64,
-      (208 ≤ o.toNat ∧ o.toNat < 216) ∨ (264 ≤ o.toNat ∧ o.toNat < 360) →
-      (((((((((s.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
+  have hTailMem : ∀ o : UInt64,
+      o.toNat < 1392 → (o.toNat = 201 ∨ (208 ≤ o.toNat ∧ o.toNat < 272) ∨ 304 ≤ o.toNat) →
+      (((((((sMid.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxInvQty) v6).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxFillQty) v7).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v8).mem (AccountView.dataPtr ctx + o) = s.mem (AccountView.dataPtr ctx + o) := by
-    intro o ho
-    have h1 : o.toNat < 368 := by omega
-    rw [hW8 _ _ o v8 (by decide) h1 (by change o.toNat < 360 ∨ 360 + 8 ≤ o.toNat; omega),
-        hW8 _ _ o v7 (by decide) h1 (by change o.toNat < 192 ∨ 192 + 8 ≤ o.toNat; omega),
-        hW8 _ _ o v6 (by decide) h1 (by change o.toNat < 216 ∨ 216 + 8 ≤ o.toNat; omega),
-        hW8 _ _ o v5 (by decide) h1 (by change o.toNat < 240 ∨ 240 + 8 ≤ o.toNat; omega),
-        hW8 _ _ o v4 (by decide) h1 (by change o.toNat < 232 ∨ 232 + 8 ≤ o.toNat; omega),
-        hW8 _ _ o v3 (by decide) h1 (by change o.toNat < 224 ∨ 224 + 8 ≤ o.toNat; omega),
-        hW8 _ _ o v2 (by decide) h1 (by change o.toNat < 184 ∨ 184 + 8 ≤ o.toNat; omega),
-        hW8 _ _ o v1 (by decide) h1 (by change o.toNat < 176 ∨ 176 + 8 ≤ o.toNat; omega),
-        hB8 _ _ o p  (by decide) h1 (by change 200 ≠ o.toNat; omega)]
-  refine ⟨?_, fun off hlo hhi => hMem off (Or.inr ⟨hlo, hhi⟩), ?_⟩
-  · have hReadCongr : ∀ (stA stB : SvmState) (base : UInt64),
-        (∀ k : UInt64, k.toNat < 8 → stA.mem (base + k) = stB.mem (base + k)) →
-        stA.readU64 base = stB.readU64 base := by
-      intro stA stB base hEq
-      have hEq0 : stA.mem base = stB.mem base := by
-        simpa [show base + 0 = base by bv_decide] using hEq 0 (by decide)
-      have h4 : ∀ k : UInt64, k.toNat < 4 → base + 4 + k = base + (4 + k) := fun k _ => by bv_decide
-      unfold SvmState.readU64 SvmState.readU32
-      rw [h4 1 (by decide), h4 2 (by decide), h4 3 (by decide)]
-      rw [show (4 : UInt64) + 1 = 5 by decide, show (4 : UInt64) + 2 = 6 by decide, show (4 : UInt64) + 3 = 7 by decide]
-      rw [hEq0, hEq 1 (by decide), hEq 2 (by decide), hEq 3 (by decide),
-          hEq 4 (by decide), hEq 5 (by decide), hEq 6 (by decide), hEq 7 (by decide)]
-    apply hReadCongr
-    intro k hk
-    have hAssoc : AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.marketId + k = AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.marketId + k) := by bv_decide
-    rw [hAssoc]
-    apply hMem
-    left
-    have hMid : OracleAmmMatcher.AmmOff.marketId.toNat = 208 := rfl
-    have hkA : (OracleAmmMatcher.AmmOff.marketId + k).toNat = 208 + k.toNat := by
-      rw [UInt64.toNat_add, hMid, Nat.mod_eq_of_lt (by omega)]
-    omega
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v6).mem (AccountView.dataPtr ctx + o) =
+      sMid.mem (AccountView.dataPtr ctx + o) := by
+    intro o ho hR
+    rw [hW8 _ _ o v6 (by decide) ho (by change o.toNat < 288 ∨ 288 + 8 ≤ o.toNat; omega),
+        hW8 _ _ o v5 (by decide) ho (by change o.toNat < 280 ∨ 280 + 8 ≤ o.toNat; omega),
+        hW8 _ _ o v4 (by decide) ho (by change o.toNat < 272 ∨ 272 + 8 ≤ o.toNat; omega),
+        hW8 _ _ o v3 (by decide) ho (by change o.toNat < 192 ∨ 192 + 8 ≤ o.toNat; omega),
+        hW8 _ _ o v2 (by decide) ho (by change o.toNat < 184 ∨ 184 + 8 ≤ o.toNat; omega),
+        hW8 _ _ o v1 (by decide) ho (by change o.toNat < 176 ∨ 176 + 8 ≤ o.toNat; omega),
+        hB8 _ _ o p  (by decide) ho (by change 200 ≠ o.toNat; omega)]
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [hTailMem OracleAmmMatcher.AmmOff.allowedCount (by decide) (Or.inl rfl),
+        hMidPres OracleAmmMatcher.AmmOff.allowedCount (by decide) (Or.inl (by decide))]
+  · intro off hlo hhi
+    rw [hTailMem off (by omega) (Or.inr (Or.inl ⟨hlo, hhi⟩)),
+        hMidPres off (by omega) (Or.inl (by omega))]
+  · intro j k hj hk
+    have hOffN : (304 + (j * 136).toUInt64 + k).toNat = 304 + j * 136 + k.toNat := by
+      have hjN : (j * 136).toUInt64.toNat = j * 136 := by
+        change (j * 136) % 2 ^ 64 = j * 136; exact Nat.mod_eq_of_lt (by omega)
+      have h304 : (304 : UInt64).toNat = 304 := rfl
+      have h1 : (304 + (j * 136).toUInt64).toNat = 304 + j * 136 := by
+        rw [UInt64.toNat_add, h304, hjN, Nat.mod_eq_of_lt (by omega)]
+      rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
+    rw [hTailMem _ (by omega) (Or.inr (Or.inr (by omega))),
+        hMidPres _ (by omega) (Or.inr ⟨j, k.toNat, hj, hk, hOffN⟩)]
   · have hReadDisj : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
-        o1.toNat + 8 ≤ 368 → o2.toNat + 8 ≤ 368 →
+        o1.toNat + 8 ≤ 1392 → o2.toNat + 8 ≤ 1392 →
         (o2.toNat + 8 ≤ o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
         (st.writeU64 (AccountView.dataPtr ctx + o1) v).readU64 (AccountView.dataPtr ctx + o2) =
           st.readU64 (AccountView.dataPtr ctx + o2) := by
       intro st o1 o2 v ho1 ho2 hdisj
-      have ha1 : (AccountView.dataPtr ctx + o1).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat := by
-        rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-      have ha2 : (AccountView.dataPtr ctx + o2).toNat = (AccountView.dataPtr ctx).toNat + o2.toNat := by
-        rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
       have hReadC : ∀ (k : UInt64), k.toNat < 8 →
           (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2 + k) =
             st.mem (AccountView.dataPtr ctx + o2 + k) := by
         intro k hk
         have hAs : AccountView.dataPtr ctx + o2 + k = AccountView.dataPtr ctx + (o2 + k) := by bv_decide
-        have hkN : (o2 + k).toNat = o2.toNat + k.toNat := by
-          rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-        rw [hAs]
-        exact hW8 st o1 (o2 + k) v ho1 (by omega) (by omega)
+        have hkN : (o2 + k).toNat = o2.toNat + k.toNat := by rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+        rw [hAs]; exact hW8 st o1 (o2 + k) v ho1 (by omega) (by omega)
       have hEq0 : (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) =
           st.mem (AccountView.dataPtr ctx + o2) := by
         simpa [show AccountView.dataPtr ctx + o2 + 0 = AccountView.dataPtr ctx + o2 by bv_decide] using hReadC 0 (by decide)
@@ -1151,52 +1370,40 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
       rw [show (4 : UInt64) + 1 = 5 by decide, show (4 : UInt64) + 2 = 6 by decide, show (4 : UInt64) + 3 = 7 by decide]
       rw [hEq0, hReadC 1 (by decide), hReadC 2 (by decide), hReadC 3 (by decide),
           hReadC 4 (by decide), hReadC 5 (by decide), hReadC 6 (by decide), hReadC 7 (by decide)]
-    have hV3 : (((((((((s.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
+    have hV3 : (((((((sMid.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxInvQty) v6).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxFillQty) v7).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v8).readU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v6).readU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) = v3 := by
-      rw [hReadDisj _ _ _ v8 (by decide) (by decide) (Or.inl (by decide)),
-          hReadDisj _ _ _ v7 (by decide) (by decide) (Or.inr (by decide)),
-          hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inr (by decide)),
+      rw [hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
           hReadDisj _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
           hReadDisj _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
           SvmState.readU64_writeU64_same]
-    have hV2 : (((((((((s.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
+    have hV2 : (((((((sMid.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxInvQty) v6).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxFillQty) v7).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v8).readU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v6).readU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) = v2 := by
-      rw [hReadDisj _ _ _ v8 (by decide) (by decide) (Or.inl (by decide)),
-          hReadDisj _ _ _ v7 (by decide) (by decide) (Or.inl (by decide)),
-          hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
+      rw [hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
           hReadDisj _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
           hReadDisj _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
           hReadDisj _ _ _ v3 (by decide) (by decide) (Or.inl (by decide)),
           SvmState.readU64_writeU64_same]
-    have hV1 : (((((((((s.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
+    have hV1 : (((((((sMid.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxInvQty) v6).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxFillQty) v7).writeU64
-        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v8).readU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v6).readU64
         (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) = v1 := by
-      rw [hReadDisj _ _ _ v8 (by decide) (by decide) (Or.inl (by decide)),
-          hReadDisj _ _ _ v7 (by decide) (by decide) (Or.inl (by decide)),
-          hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
+      rw [hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
           hReadDisj _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
           hReadDisj _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
           hReadDisj _ _ _ v3 (by decide) (by decide) (Or.inl (by decide)),

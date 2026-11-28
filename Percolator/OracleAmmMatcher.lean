@@ -1,12 +1,15 @@
 /-
   Percolator.OracleAmmMatcher
-  Stateless, always-on, formally verified Avellaneda-Stoikov Oracle AMM Matcher for
-  `percolator-lean::TradeWithMatcher` + dedicated passive AMM `PercolatorVault` instances
-  (100% separate risk & funds from any Liquidation Vault!).
+  Stateless, always-on, multi-market (1..8 markets) formally verified Avellaneda-Stoikov
+  Oracle AMM Matcher for `percolator-lean::TradeWithMatcher` + shared cross-margin
+  `PercolatorVault` instances (e.g. ONE vault quoting BTC/USD + ETH/USD + up to 8 markets!).
 
   Statistically Positive-EV Always-On Design (zero core ABI changes, zero heap, sBPF v3):
-  1. **Live Oracle Feed Consumption (`extraAcc`)**: Reuses `OracleAdapter.parseOracleFeed` directly,
-     consuming the exact same pinned Pyth V2 / Chainlink OCR2 / Switchboard / Custom feed account!
+  1. **Multi-Market Immutable Feed Table (`1..8` Markets, `1,392 B` `OracleAmmCtx`)**:
+     Pins `allowedCount` (`@ 201`), `allowedMarkets[0..7]` (`@ 208..272`, matching `PropOff`
+     byte-for-byte so `PercolatorVault.checkSubsetMarketsLoop` works unchanged!), and per-market
+     immutable `(feedType, flags, maxFeedAge, maxConfBps, feedAccount, feedOwner, feedId)` +
+     per-market `(maxInvQty, maxFillQty)`.
   2. **Worst-of-Two + Confidence Shield**:
      - Taker buys quote from `refBuy = max(markPrice, feedPrice) + confMult * feedConf`,
      - Taker sells quote from `refSell = min(markPrice, feedPrice) - confMult * feedConf`.
@@ -14,10 +17,12 @@
   3. **Stateless Live Inventory Reading (`lpPfl` read-only at `accounts[2]`)**:
      Reads exact `(side, rawBasis, capital, totalLockedMm)` directly from the vault's `Portfolio`
      — ZERO mutable inventory state to spoof or drift out of sync!
-  4. **Avellaneda-Stoikov Skew + Convex Impact + Hard Leverage Cap**:
+  4. **Avellaneda-Stoikov Skew + Convex Impact + Portfolio-Wide Leverage Cap**:
      - Inventory-increasing fills pay `baseSpreadBps + skewBps + impactBps * postInv / maxInvQty`,
-       enforce `postInv <= maxInvQty` and `postNotional <= equity * maxUtilBps / 10_000`, and
-       auto-pause during saturated catch-up ramps (`isRamping != 0`) or `paused != 0`.
+       enforce per-market `postInv <= slot.maxInvQty` AND portfolio-wide split utilization
+       `postNot <= (lpEquity * maxUtilBps / 10_000) / allowedCount` (so the SUM across all
+       `allowedCount` markets NEVER exceeds `lpEquity * maxUtilBps / 10_000`!), and auto-pause
+       during saturated catch-up ramps (`isRamping != 0`) or `paused != 0`.
      - Inventory-reducing fills stay ALWAYS-ON (even during ramps/pause!) with tight
        `reduceSpreadBps` and rebalancing skew, turning arbitrageurs into free inventory flatteners!
   5. **Optional Autonomous Lock (`Op 3 BurnAmmOwner`)**: Permanently zeroes `AmmOff.owner` so
@@ -47,41 +52,53 @@ namespace AErr
   def badPortfolio    : UInt64 := 605
 end AErr
 
-/-! Exact 368-byte zero-copy `OracleAmmCtx` layout (8-byte aligned).
-    Matches `PercolatorVault`'s `MAGIC_MRET @ 0`, `allowedCount @ 201`, and `allowedMarkets[0] @ 208`
-    so a dedicated passive AMM `PercolatorVault` plugs in with ZERO changes to `PercolatorVault` anti-rug checks! -/
+/-! Exact 1,392-byte zero-copy multi-market `OracleAmmCtx` layout (8-byte aligned).
+    Matches `PercolatorVault`'s `MAGIC_MRET @ 0`, `allowedCount @ 201`, and
+    `allowedMarkets[0..7] @ 208..272` so a shared multi-market `PercolatorVault`
+    (e.g. BTC + ETH) plugs in with ZERO changes to `PercolatorVault` anti-rug checks! -/
 namespace AmmOff
-  def size            : UInt64 := 368
-  def magic           : UInt64 := 0   -- u32 ("MRET")
-  def status          : UInt64 := 4   -- u32 (0 = ok)
-  def seq             : UInt64 := 8   -- u64
-  def quotesBase      : UInt64 := 16  -- 8 × 16B `(execPrice:u64, fillQty:u64)`
-  def owner           : UInt64 := 144 -- Pubkey (32B; 0 = permanently burned/autonomous!)
-  def baseSpreadBps   : UInt64 := 176 -- u64 (half-spread when increasing AMM inventory)
-  def reduceSpreadBps : UInt64 := 184 -- u64 (tighter spread when reducing AMM inventory)
-  def maxFillQty      : UInt64 := 192 -- u64 (max fill per tx)
-  def paused          : UInt64 := 200 -- u8  (0 = live, 1 = inventory-increasing fills paused)
-  def allowedCount    : UInt64 := 201 -- u8  (always 1 — pinned single market for this feed!)
-  def feedType        : UInt64 := 202 -- u8  (0=Custom, 1=PythV2, 2=Chainlink, 3=Switchboard)
-  def flags           : UInt64 := 203 -- u8  (bit 0 = pinFeedId)
-  def marketId        : UInt64 := 208 -- u64 (matches `PropOff.allowedMarkets[0]`!)
-  def maxInvQty       : UInt64 := 216 -- u64 (hard cap on |netInv|; AMM refuses to exceed!)
-  def maxSkewBps      : UInt64 := 224 -- u64 (max Avellaneda-Stoikov skew at |inv| == maxInvQty)
-  def impactBps       : UInt64 := 232 -- u64 (convex impact at |postInv| == maxInvQty)
-  def confMultBps     : UInt64 := 240 -- u64 (oracle confidence multiplier in bps, e.g. 20000 = 2.0x)
-  def maxFeedAge      : UInt64 := 248 -- u64 (slots for Custom/CL/SB; seconds for PythV2)
-  def maxConfBps      : UInt64 := 256 -- u64 (max oracle conf/price bps)
-  def feedAccount     : UInt64 := 264 -- Pubkey (32B IMMUTABLE pinned oracle feed account)
-  def feedOwner       : UInt64 := 296 -- Pubkey (32B IMMUTABLE pinned oracle feed owner)
-  def feedId          : UInt64 := 328 -- [u8; 32] optional IMMUTABLE pinned Pyth feed_id
-  def maxUtilBps      : UInt64 := 360 -- u64 (hard notional/equity utilization cap in bps; 0 = off)
+  def size            : UInt64 := 1392 -- 304 + 8 * 136
+  def magic           : UInt64 := 0    -- u32 ("MRET")
+  def status          : UInt64 := 4    -- u32 (0 = ok)
+  def seq             : UInt64 := 8    -- u64
+  def quotesBase      : UInt64 := 16   -- 8 × 16B `(execPrice:u64, fillQty:u64)`
+  def owner           : UInt64 := 144  -- Pubkey (32B; 0 = permanently burned/autonomous!)
+  def baseSpreadBps   : UInt64 := 176  -- u64 (half-spread when increasing AMM inventory)
+  def reduceSpreadBps : UInt64 := 184  -- u64 (tighter spread when reducing AMM inventory)
+  def maxSkewBps      : UInt64 := 192  -- u64 (max Avellaneda-Stoikov skew; ≤ baseSpread + reduceSpread)
+  def paused          : UInt64 := 200  -- u8  (0 = live, 1 = inventory-increasing fills paused)
+  def allowedCount    : UInt64 := 201  -- u8  (1..8, IMMUTABLE pinned market count!)
+  -- bytes 202..207: reserved zero padding
+  def allowedMarkets  : UInt64 := 208  -- 8 × u64 (IMMUTABLE pinned marketIds; matches PropOff.allowedMarkets!)
+  def impactBps       : UInt64 := 272  -- u64 (convex impact at |postInv| == maxInvQty)
+  def confMultBps     : UInt64 := 280  -- u64 (oracle confidence multiplier in bps, e.g. 20000 = 2.0x)
+  def maxUtilBps      : UInt64 := 288  -- u64 (total portfolio notional/equity cap in bps; 0 = off)
+  -- bytes 296..303: reserved zero padding
+  def slotsBase       : UInt64 := 304  -- 8 × 136B per-market `AmmSlotOff` table
+  def slotStride      : UInt64 := 136
 end AmmOff
+
+namespace AmmSlotOff
+  def feedType    : UInt64 := 0   -- u8  (0=Custom, 1=PythV2, 2=Chainlink, 3=Switchboard; IMMUTABLE)
+  def flags       : UInt64 := 1   -- u8  (bit 0 = pinFeedId; IMMUTABLE)
+  -- bytes 2..7: pad
+  def maxInvQty   : UInt64 := 8   -- u64 (per-market hard cap on |netInv|)
+  def maxFillQty  : UInt64 := 16  -- u64 (per-market max fill per tx)
+  def maxFeedAge  : UInt64 := 24  -- u64 (slots for Custom/CL/SB; seconds for PythV2; IMMUTABLE)
+  def maxConfBps  : UInt64 := 32  -- u64 (max oracle conf/price bps; IMMUTABLE)
+  def feedAccount : UInt64 := 40  -- Pubkey (32B IMMUTABLE pinned oracle feed account)
+  def feedOwner   : UInt64 := 72  -- Pubkey (32B IMMUTABLE pinned oracle feed owner)
+  def feedId      : UInt64 := 104 -- [u8; 32] optional IMMUTABLE pinned Pyth feed_id
+end AmmSlotOff
 
 theorem oracleAmm_layout_sizes_valid :
     AmmOff.quotesBase + MAX_LEGS * 16 ≤ AmmOff.owner ∧
     AmmOff.allowedCount == 201 ∧
-    AmmOff.marketId == 208 ∧
-    AmmOff.maxUtilBps + 8 == AmmOff.size ∧
+    AmmOff.allowedMarkets == 208 ∧
+    AmmOff.allowedMarkets + MAX_LEGS * 8 ≤ AmmOff.impactBps ∧
+    AmmOff.slotsBase + MAX_LEGS * AmmOff.slotStride == AmmOff.size ∧
+    AmmSlotOff.feedId + 32 == AmmOff.slotStride ∧
+    AmmOff.slotStride % 8 == 0 ∧
     AmmOff.size % 8 == 0 := by
   decide
 
@@ -207,6 +224,40 @@ theorem ammInvAndUtilCap_prevents_overleverage
     exact Nat.div_mul_le_self equity 5
   omega
 
+/-- **THEOREM 5B (`amm_multi_market_total_util_bounded` — Multi-Market BTC + ETH Portfolio Leverage & Liquidity Guarantee)**:
+    When a shared cross-margin `PercolatorVault` quotes across `k ≥ 1` markets (e.g. BTC + ETH, `k = 2`)
+    and each market enforces `notional_i ≤ ((equity * maxUtilBps) / 10_000) / k`:
+    1. The **SUM of all `k` markets' notionals** NEVER exceeds `(equity * maxUtilBps) / 10_000`
+       (at `maxUtilBps ≤ 20_000`: combined BTC + ETH notional `≤ 2 * equity`),
+    2. At `mmBps ≤ 1_000` (`≤ 10%` MM), vault equity covers at least **`5×` combined MM across ALL `k` markets**, AND
+    3. At `imBps ≤ 1_000` (`≤ 10%` IM), combined IM across ALL `k` markets is **`≤ 20%` of equity**, leaving
+       at least **`80%` of vault equity free and immediately withdrawable** even at MAX BTC + ETH utilization! -/
+theorem amm_multi_market_total_util_bounded
+    (notionals : List Nat) (equity maxUtilBps mmBps imBps : Nat)
+    (_hLenPos : 0 < notionals.length)
+    (hEach : ∀ x ∈ notionals, x ≤ ((equity * maxUtilBps) / 10_000) / notionals.length)
+    (hLev : maxUtilBps ≤ 20_000) (hMm : mmBps ≤ 1_000) (hIm : imBps ≤ 1_000) :
+    let totNot := notionals.sum
+    totNot ≤ (equity * maxUtilBps) / 10_000 ∧
+    (totNot * mmBps) / 10_000 * 5 ≤ equity ∧
+    (totNot * imBps) / 10_000 * 5 ≤ equity := by
+  have hSumLe : ∀ (xs : List Nat) (b : Nat), (∀ x ∈ xs, x ≤ b) → xs.sum ≤ xs.length * b := by
+    intro xs b hx
+    induction xs with
+    | nil => simp
+    | cons a t ih =>
+      simp only [List.sum_cons, List.length_cons, Nat.add_mul, Nat.one_mul]
+      have ha : a ≤ b := hx a (by simp)
+      have ht : t.sum ≤ t.length * b := ih (fun y hy => hx y (by simp [hy]))
+      omega
+  have hTotLeMul : notionals.sum ≤ notionals.length * (((equity * maxUtilBps) / 10_000) / notionals.length) :=
+    hSumLe notionals _ hEach
+  have hTotLe : notionals.sum ≤ (equity * maxUtilBps) / 10_000 :=
+    Nat.le_trans hTotLeMul (Nat.mul_div_le _ _)
+  exact ⟨hTotLe,
+    ammInvAndUtilCap_prevents_overleverage notionals.sum equity maxUtilBps mmBps hTotLe hLev hMm,
+    ammInvAndUtilCap_prevents_overleverage notionals.sum equity maxUtilBps imBps hTotLe hLev hIm⟩
+
 /-- **THEOREM 6 (`amm_and_liq_vault_disjoint_risk`)**:
     Separate `PercolatorVault` instances (`Portfolio A` for liquidations, `Portfolio B` for passive AMM)
     share zero state: any loss `ΔB` on `Portfolio B` leaves `Portfolio A`'s capital & lockedMm
@@ -281,16 +332,89 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
   omega
 
-/-- Op 0 (`InitOracleAmm`): Initialize a 368-byte stateless Avellaneda-Stoikov Oracle AMM context.
-    Accounts (3): `0. ctx (W)`, `1. owner (S)`, `2. feedAcc (R, pinned live oracle feed!)`.
-    Ix data (`100` B, or `132` B with pinned 32 B Pyth `feedId`):
-      `[0:u8, paused:u8, feedType:u8, pad:u8,
-        marketId:u64, baseSpreadBps:u64, reduceSpreadBps:u64, maxSkewBps:u64,
-        impactBps:u64, confMultBps:u64, maxInvQty:u64, maxFillQty:u64,
-        maxUtilBps:u64, maxFeedAge:u64, maxConfBps:u64, (optional feedId:32B)]`. -/
+/-- Scan `OracleAmmCtx.allowedMarkets[0..count-1]` for `mid` (`MAX_LEGS` if absent). -/
+def findAmmMarketSlotLoop (d mid idx count : UInt64) : SolanaM UInt64 := do
+  if h : idx < count then
+    if (← loadU64 d (AmmOff.allowedMarkets + idx * 8)) == mid then
+      return idx
+    findAmmMarketSlotLoop d mid (idx + 1) count
+  else
+    return MAX_LEGS
+termination_by (count.toNat - idx.toNat)
+decreasing_by
+  have hlt : idx.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hadd : (idx + 1).toNat = idx.toNat + 1 := by
+    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
+  omega
+
+/-- Reject duplicate `marketId` entries across slots `0..idx-1` during `InitOracleAmm`. -/
+def checkNoDupMarketLoop (d mid j idx : UInt64) : SolanaM Unit := do
+  if h : j < idx then
+    SolanaM.require ((← loadU64 d (AmmOff.allowedMarkets + j * 8)) != mid) PErr.invalidParams
+    checkNoDupMarketLoop d mid (j + 1) idx
+termination_by (idx.toNat - j.toNat)
+decreasing_by
+  have hlt : j.toNat < idx.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hadd : (j + 1).toNat = j.toNat + 1 := by
+    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := idx.toNat_lt; omega)]
+  omega
+
+/-- Initialize `nMkts` (`1..8`) immutable per-market feed & cap slots in `InitOracleAmm`. -/
+def initAmmMarketsLoop (d ixPtr : Ptr) (curAcc : AccountView) (idx nMkts : UInt64) : SolanaM Unit := do
+  if h : idx < nMkts then
+    SolanaM.require ((← rawLoadU8 curAcc) == ABI.nonDupMarker) PErr.aliasedAccounts
+    let descPtr    := ixPtr + 52 + idx * 80
+    let feedType   ← loadU8  descPtr 0
+    let flags      ← loadU8  descPtr 1
+    let marketId   ← loadU64 descPtr 8
+    let maxInvQty  ← loadU64 descPtr 16
+    let maxFillQty ← loadU64 descPtr 24
+    let maxFeedAge ← loadU64 descPtr 32
+    let maxConfBps ← loadU64 descPtr 40
+    SolanaM.require (feedType <= FEED_SWITCHBOARD) OErr.badFeedFormat
+    SolanaM.require (marketId > 0 && maxInvQty > 0 && maxFillQty > 0 &&
+                     maxFeedAge >= 1 && maxConfBps <= BPS_DEN) PErr.invalidParams
+    checkNoDupMarketLoop d marketId 0 idx
+    storeU64 d (AmmOff.allowedMarkets + idx * 8) marketId
+    let sPtr := d + AmmOff.slotsBase + idx * AmmOff.slotStride
+    storeU8  sPtr AmmSlotOff.feedType   feedType
+    storeU8  sPtr AmmSlotOff.flags      (flags &&& 1)
+    storeU64 sPtr AmmSlotOff.maxInvQty  maxInvQty
+    storeU64 sPtr AmmSlotOff.maxFillQty maxFillQty
+    storeU64 sPtr AmmSlotOff.maxFeedAge maxFeedAge
+    storeU64 sPtr AmmSlotOff.maxConfBps maxConfBps
+    pubkeyCopy (sPtr + AmmSlotOff.feedAccount) (AccountView.keyPtr curAcc)
+    pubkeyCopy (sPtr + AmmSlotOff.feedOwner)   (AccountView.ownerPtr curAcc)
+    if (flags &&& 1) != 0 then
+      pubkeyCopy (sPtr + AmmSlotOff.feedId) (descPtr + 48)
+    let nextAcc ← if idx + 1 < nMkts then AccountView.nextCursor curAcc else pure 0
+    initAmmMarketsLoop d ixPtr nextAcc (idx + 1) nMkts
+termination_by (nMkts.toNat - idx.toNat)
+decreasing_by
+  have hlt : idx.toNat < nMkts.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hadd : (idx + 1).toNat = idx.toNat + 1 := by
+    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := nMkts.toNat_lt; omega)]
+  omega
+
+/-- Op 0 (`InitOracleAmm`): Initialize a `1,392`-byte multi-market (`1..8` markets) stateless
+    Avellaneda-Stoikov Oracle AMM context (e.g. BTC/USD + ETH/USD on ONE shared `PercolatorVault`!).
+    Accounts (`2 + nMkts`): `0. ctx (W)`, `1. owner (S)`, `2..2+nMkts-1`: `feedAcc_i (R)`.
+    Ix data (`52 + 80 * nMkts` B):
+      Header (`52` B):
+        `[0:u8, paused:u8, nMkts:u8, pad:u8, baseSpreadBps:u64, reduceSpreadBps:u64,
+          maxSkewBps:u64, impactBps:u64, confMultBps:u64, maxUtilBps:u64]`
+      Per-market descriptor `i` (`80` B at `52 + i * 80`):
+        `[feedType:u8, flags:u8, pad:6B, marketId:u64, maxInvQty:u64, maxFillQty:u64,
+          maxFeedAge:u64, maxConfBps:u64, feedId:32B]`. -/
 def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
-  let (ctx, owner, feedAcc, ix, progId) ← parseStrict3 input PErr.aliasedAccounts
-  SolanaM.require (ix.len >= 92) Err.invalidInstructionData
+  let (n, ctx, ix, progId) ← parseIxOnly input
+  SolanaM.require (n >= 3 && ix.len >= 52) Err.invalidInstructionData
+  let owner ← AccountView.nextCursor ctx
+  let feed0 ← AccountView.nextCursor owner
+  SolanaM.require ((← rawLoadU8 ctx) == ABI.nonDupMarker && (← rawLoadU8 owner) == ABI.nonDupMarker) PErr.aliasedAccounts
   SolanaM.require (← AccountView.isSigner owner) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable ctx) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr ctx) progId) Err.illegalOwner
@@ -298,25 +422,21 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← loadU32 (AccountView.dataPtr ctx) 0) == 0) Err.accountAlreadyInitialized
 
   let paused          ← loadU8  ix.ptr 1
-  let feedType        ← loadU8  ix.ptr 2
-  let marketId        ← loadU64 ix.ptr 4
-  let baseSpreadBps   ← loadU64 ix.ptr 12
-  let reduceSpreadBps ← loadU64 ix.ptr 20
-  let maxSkewBps      ← loadU64 ix.ptr 28
-  let impactBps       ← loadU64 ix.ptr 36
-  let confMultBps     ← loadU64 ix.ptr 44
-  let maxInvQty       ← loadU64 ix.ptr 52
-  let maxFillQty      ← loadU64 ix.ptr 60
-  let maxUtilBps      ← loadU64 ix.ptr 68
-  let maxFeedAge      ← loadU64 ix.ptr 76
-  let maxConfBps      ← loadU64 ix.ptr 84
+  let nMkts8          ← loadU8  ix.ptr 2
+  let nMkts           := nMkts8.toUInt64
+  SolanaM.require (nMkts >= 1 && nMkts <= MAX_LEGS) PErr.invalidParams
+  SolanaM.require (n >= 2 + nMkts && ix.len >= 52 + nMkts * 80) Err.invalidInstructionData
 
-  SolanaM.require (feedType <= FEED_SWITCHBOARD) OErr.badFeedFormat
-  SolanaM.require (marketId > 0 && maxInvQty > 0 && maxFillQty > 0 && maxFeedAge >= 1) PErr.invalidParams
+  let baseSpreadBps   ← loadU64 ix.ptr 4
+  let reduceSpreadBps ← loadU64 ix.ptr 12
+  let maxSkewBps      ← loadU64 ix.ptr 20
+  let impactBps       ← loadU64 ix.ptr 28
+  let confMultBps     ← loadU64 ix.ptr 36
+  let maxUtilBps      ← loadU64 ix.ptr 44
   SolanaM.require (reduceSpreadBps <= baseSpreadBps && baseSpreadBps <= BPS_DEN &&
                    maxSkewBps <= baseSpreadBps + reduceSpreadBps &&
                    maxSkewBps <= BPS_DEN && impactBps <= BPS_DEN &&
-                   confMultBps <= 50_000 && maxConfBps <= BPS_DEN && maxUtilBps <= 50_000) PErr.invalidParams
+                   confMultBps <= 50_000 && maxUtilBps <= 50_000) PErr.invalidParams
 
   let d := AccountView.dataPtr ctx
   zeroWords d 0 (AmmOff.size >>> 3)
@@ -325,34 +445,25 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
   pubkeyCopy (d + AmmOff.owner) (AccountView.keyPtr owner)
   storeU64 d AmmOff.baseSpreadBps   baseSpreadBps
   storeU64 d AmmOff.reduceSpreadBps reduceSpreadBps
-  storeU64 d AmmOff.maxFillQty      maxFillQty
-  storeU8  d AmmOff.paused          paused
-  storeU8  d AmmOff.allowedCount    1
-  storeU8  d AmmOff.feedType        feedType
-  let mut flags : UInt8 := 0
-  if ix.len >= 124 then
-    pubkeyCopy (d + AmmOff.feedId) (ix.ptr + 92)
-    flags := 1
-  storeU8  d AmmOff.flags           flags
-  storeU64 d AmmOff.marketId        marketId
-  storeU64 d AmmOff.maxInvQty       maxInvQty
   storeU64 d AmmOff.maxSkewBps      maxSkewBps
+  storeU8  d AmmOff.paused          paused
+  storeU8  d AmmOff.allowedCount    nMkts8
   storeU64 d AmmOff.impactBps       impactBps
   storeU64 d AmmOff.confMultBps     confMultBps
-  storeU64 d AmmOff.maxFeedAge      maxFeedAge
-  storeU64 d AmmOff.maxConfBps      maxConfBps
-  pubkeyCopy (d + AmmOff.feedAccount) (AccountView.keyPtr feedAcc)
-  pubkeyCopy (d + AmmOff.feedOwner)   (AccountView.ownerPtr feedAcc)
   storeU64 d AmmOff.maxUtilBps      maxUtilBps
+  initAmmMarketsLoop d ix.ptr feed0 0 nMkts
 
 /-- Op 1 (`UpdateOracleAmm`): Owner (if not burned) updates mutable quoting parameters.
-    `marketId`, `feedAccount`, `feedOwner`, and `feedId` are IMMUTABLE!
+    `allowedCount`, `allowedMarkets[0..7]`, AND every slot's `(feedType, flags, maxFeedAge,
+    maxConfBps, feedAccount, feedOwner, feedId)` are 100% IMMUTABLE!
     Accounts (2): `0. ctx (W)`, `1. owner (S)`.
-    Ix data (68 B): `[1:u8, paused:u8, pad:u16, baseSpreadBps:u64, reduceSpreadBps:u64,
-      maxSkewBps:u64, impactBps:u64, confMultBps:u64, maxInvQty:u64, maxFillQty:u64, maxUtilBps:u64]`. -/
+    Ix data (`52` B global, or `68` B when `updateSlotFlag != 0` to also update `slots[slotIdx]`'s
+    `maxInvQty` & `maxFillQty`):
+      `[1:u8, paused:u8, slotIdx:u8, updateSlotFlag:u8, baseSpreadBps:u64, reduceSpreadBps:u64,
+        maxSkewBps:u64, impactBps:u64, confMultBps:u64, maxUtilBps:u64, (opt maxInvQty:u64, maxFillQty:u64)]`. -/
 def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
   let (ctx, owner, ix, progId) ← parseStrict2 input PErr.aliasedAccounts
-  SolanaM.require (ix.len >= 68) Err.invalidInstructionData
+  SolanaM.require (ix.len >= 52) Err.invalidInstructionData
   SolanaM.require (← AccountView.isSigner owner) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable ctx) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr ctx) progId) Err.illegalOwner
@@ -363,19 +474,29 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.keyPtr owner) (d + AmmOff.owner)) PErr.ownerMismatch
 
   let paused          ← loadU8  ix.ptr 1
+  let slotIdx         := (← loadU8 ix.ptr 2).toUInt64
+  let updateSlotFlag  ← loadU8  ix.ptr 3
   let baseSpreadBps   ← loadU64 ix.ptr 4
   let reduceSpreadBps ← loadU64 ix.ptr 12
   let maxSkewBps      ← loadU64 ix.ptr 20
   let impactBps       ← loadU64 ix.ptr 28
   let confMultBps     ← loadU64 ix.ptr 36
-  let maxInvQty       ← loadU64 ix.ptr 44
-  let maxFillQty      ← loadU64 ix.ptr 52
-  let maxUtilBps      ← loadU64 ix.ptr 60
-  SolanaM.require (maxInvQty > 0 && maxFillQty > 0) PErr.invalidParams
+  let maxUtilBps      ← loadU64 ix.ptr 44
   SolanaM.require (reduceSpreadBps <= baseSpreadBps && baseSpreadBps <= BPS_DEN &&
                    maxSkewBps <= baseSpreadBps + reduceSpreadBps &&
                    maxSkewBps <= BPS_DEN && impactBps <= BPS_DEN &&
                    confMultBps <= 50_000 && maxUtilBps <= 50_000) PErr.invalidParams
+
+  if updateSlotFlag != 0 then
+    SolanaM.require (ix.len >= 68) Err.invalidInstructionData
+    let cnt := (← loadU8 d AmmOff.allowedCount).toUInt64
+    SolanaM.require (slotIdx < cnt && cnt <= MAX_LEGS) PErr.invalidParams
+    let newMaxInv  ← loadU64 ix.ptr 52
+    let newMaxFill ← loadU64 ix.ptr 60
+    SolanaM.require (newMaxInv > 0 && newMaxFill > 0) PErr.invalidParams
+    let sPtr := d + AmmOff.slotsBase + slotIdx * AmmOff.slotStride
+    storeU64 sPtr AmmSlotOff.maxInvQty  newMaxInv
+    storeU64 sPtr AmmSlotOff.maxFillQty newMaxFill
 
   storeU8  d AmmOff.paused          paused
   storeU64 d AmmOff.baseSpreadBps   baseSpreadBps
@@ -383,12 +504,10 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
   storeU64 d AmmOff.maxSkewBps      maxSkewBps
   storeU64 d AmmOff.impactBps       impactBps
   storeU64 d AmmOff.confMultBps     confMultBps
-  storeU64 d AmmOff.maxInvQty       maxInvQty
-  storeU64 d AmmOff.maxFillQty      maxFillQty
   storeU64 d AmmOff.maxUtilBps      maxUtilBps
 
-/-- Op 2 (`OracleAmmQuote`): Stateless always-on Avellaneda-Stoikov + live-oracle quoting CPI invoked
-    by `percolator::TradeWithMatcher` with `[ctx (W), feedAcc (R), lpPfl (R)]` (`k == 1`). -/
+/-- Op 2 (`OracleAmmQuote`): Stateless always-on multi-market Avellaneda-Stoikov + live-oracle
+    quoting CPI invoked by `percolator::TradeWithMatcher` with `[ctx (W), feedAcc (R), lpPfl (R)]` (`k == 1`). -/
 def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
   let (ctx, feedAcc, lpPfl, ix, progId) ← parseStrict3 input PErr.aliasedAccounts
   SolanaM.require (ix.len >= 80) Err.invalidInstructionData
@@ -411,7 +530,13 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
   let markP       ← loadU64 oPtr 32
   let maxMove     ← loadU64 oPtr 40
   SolanaM.require ((mode == 0 || mode == 1 || mode == 4) && maxQty > 0 && markP > 0) PErr.invalidParams
-  SolanaM.require (mid == (← loadU64 d AmmOff.marketId)) AErr.marketMismatch
+
+  -- Look up `mid` in the immutable `allowedMarkets[0..allowedCount-1]` allowlist!
+  let nAllowed := (← loadU8 d AmmOff.allowedCount).toUInt64
+  SolanaM.require (nAllowed >= 1 && nAllowed <= MAX_LEGS) AErr.marketMismatch
+  let mSlot ← findAmmMarketSlotLoop d mid 0 nAllowed
+  SolanaM.require (mSlot < nAllowed) AErr.marketMismatch
+  let sPtr := d + AmmOff.slotsBase + mSlot * AmmOff.slotStride
 
   -- Validate live `lpPfl` (read-only Portfolio) bound to THIS `ctx` and read exact vault inventory & equity!
   SolanaM.require ((← AccountView.dataLen lpPfl) == PflOff.size) AErr.badPortfolio
@@ -429,14 +554,14 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
     else pure 0
   let lpEquity ← checkedAdd64 (← loadU64 fData PflOff.capital) (← loadU64 fData PflOff.totalLockedMm)
 
-  -- Parse & validate the EXACT same live Pyth V2 / Chainlink / Switchboard / Custom oracle feed!
+  -- Parse & validate the EXACT pinned live Pyth V2 / Chainlink / Switchboard / Custom oracle feed for `mSlot`!
   let (curSlot, curTs) ← getClockSlotAndTs
-  let feedType   ← loadU8  d AmmOff.feedType
-  let flags      ← loadU8  d AmmOff.flags
-  let maxFeedAge ← loadU64 d AmmOff.maxFeedAge
-  let maxConfBps ← loadU64 d AmmOff.maxConfBps
+  let feedType   ← loadU8  sPtr AmmSlotOff.feedType
+  let flags      ← loadU8  sPtr AmmSlotOff.flags
+  let maxFeedAge ← loadU64 sPtr AmmSlotOff.maxFeedAge
+  let maxConfBps ← loadU64 sPtr AmmSlotOff.maxConfBps
   let (feedP, feedC) ← parseOracleFeed feedAcc
-    (d + AmmOff.feedAccount) (d + AmmOff.feedOwner) (d + AmmOff.feedId)
+    (sPtr + AmmSlotOff.feedAccount) (sPtr + AmmSlotOff.feedOwner) (sPtr + AmmSlotOff.feedId)
     feedType ((flags &&& 1) != 0) false maxFeedAge curSlot curTs
   let maxC ← mulDiv64 feedP maxConfBps BPS_DEN
   SolanaM.require (feedC <= maxC) OErr.feedWideConf
@@ -447,8 +572,8 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
     (isBuying && ammSide == SIDE_LONG && ammInv > 0) ||
     (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)
 
-  let maxFill  ← loadU64 d AmmOff.maxFillQty
-  let maxInv   ← loadU64 d AmmOff.maxInvQty
+  let maxFill  ← loadU64 sPtr AmmSlotOff.maxFillQty
+  let maxInv   ← loadU64 sPtr AmmSlotOff.maxInvQty
   let maxSkew  ← loadU64 d AmmOff.maxSkewBps
   let confMult ← loadU64 d AmmOff.confMultBps
   let confPad  ← if feedC > 0 && confMult > 0 then mulDiv64Ceil feedC confMult BPS_DEN else pure 0
@@ -500,7 +625,8 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
       let clamped := if rawExec > markHi then markHi else rawExec
       execPrice := clamped
   else
-    -- Inventory-increasing fill: strictly gated on !paused, !isRamping, maxInvQty, and maxUtilBps!
+    -- Inventory-increasing fill: strictly gated on !paused, !isRamping, per-market maxInvQty,
+    -- AND portfolio-wide split utilization `postNot <= (lpEquity * maxUtilBps / 10_000) / nAllowed`!
     SolanaM.require ((← loadU8 d AmmOff.paused) == 0 && isRamping == 0) AErr.paused
     let postInv ← checkedAdd64 ammInv fillQty
     SolanaM.require (postInv <= maxInv) AErr.invCapExceeded
@@ -508,8 +634,9 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
     if maxUtil > 0 then
       let refNotP := if markP > feedP then markP else feedP
       let postNot ← mulDiv64Ceil postInv refNotP POS_SCALE
-      let maxNot  ← mulDiv64 lpEquity maxUtil BPS_DEN
-      SolanaM.require (postNot <= maxNot) AErr.utilCapExceeded
+      let maxNotTotal ← mulDiv64 lpEquity maxUtil BPS_DEN
+      let maxNotSlot  := maxNotTotal / nAllowed
+      SolanaM.require (postNot <= maxNotSlot) AErr.utilCapExceeded
     let rawSkew ← mulDiv64 ammInv maxSkew maxInv
     let skewBps := if rawSkew < maxSkew then rawSkew else maxSkew
     let baseSp  ← loadU64 d AmmOff.baseSpreadBps

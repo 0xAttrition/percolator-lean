@@ -25,7 +25,7 @@ const DEX_SIZE: usize = 208;
 const MKT_SIZE: usize = 416;
 const PFL_SIZE: usize = 976;
 const INS_SIZE: usize = 88;
-const ORACLE_AMM_SIZE: usize = 368;
+const ORACLE_AMM_SIZE: usize = 1392;
 
 fn open_leg_markets_for_pfl(svm: &LiteSVM, pfl: &Address, exclude: &[Address]) -> Vec<Address> {
     let mut out = Vec::new();
@@ -54,6 +54,54 @@ fn with_trailing_markets(mut ix: Instruction, mkts: &[Address]) -> Instruction {
     ix
 }
 
+struct OracleAmmMarketSpec {
+    feed: Address,
+    feed_type: u8,
+    market_id: u64,
+    max_inv_qty: u64,
+    max_fill_qty: u64,
+    max_feed_age: u64,
+    max_conf_bps: u64,
+    feed_id: Option<[u8; 32]>,
+}
+
+fn ix_init_oracle_amm_multi(
+    amm_prog: Address, ctx: Address, owner: Address, paused: u8,
+    base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
+    conf_mult_bps: u64, max_util_bps: u64,
+    markets: &[OracleAmmMarketSpec],
+) -> Instruction {
+    let mut data = vec![0u8; 52 + markets.len() * 80];
+    data[0] = 0;
+    data[1] = paused;
+    data[2] = markets.len() as u8;
+    data[4..12].copy_from_slice(&base_spread_bps.to_le_bytes());
+    data[12..20].copy_from_slice(&reduce_spread_bps.to_le_bytes());
+    data[20..28].copy_from_slice(&max_skew_bps.to_le_bytes());
+    data[28..36].copy_from_slice(&impact_bps.to_le_bytes());
+    data[36..44].copy_from_slice(&conf_mult_bps.to_le_bytes());
+    data[44..52].copy_from_slice(&max_util_bps.to_le_bytes());
+    let mut accounts = vec![
+        AccountMeta::new(ctx, false),
+        AccountMeta::new_readonly(owner, true),
+    ];
+    for (i, m) in markets.iter().enumerate() {
+        let off = 52 + i * 80;
+        data[off] = m.feed_type;
+        data[off + 1] = if m.feed_id.is_some() { 1 } else { 0 };
+        data[off + 8..off + 16].copy_from_slice(&m.market_id.to_le_bytes());
+        data[off + 16..off + 24].copy_from_slice(&m.max_inv_qty.to_le_bytes());
+        data[off + 24..off + 32].copy_from_slice(&m.max_fill_qty.to_le_bytes());
+        data[off + 32..off + 40].copy_from_slice(&m.max_feed_age.to_le_bytes());
+        data[off + 40..off + 48].copy_from_slice(&m.max_conf_bps.to_le_bytes());
+        if let Some(fid) = m.feed_id {
+            data[off + 48..off + 80].copy_from_slice(&fid);
+        }
+        accounts.push(AccountMeta::new_readonly(m.feed, false));
+    }
+    Instruction { program_id: amm_prog, accounts, data }
+}
+
 fn ix_init_oracle_amm(
     amm_prog: Address, ctx: Address, owner: Address, feed: Address,
     paused: u8, feed_type: u8, market_id: u64,
@@ -61,33 +109,14 @@ fn ix_init_oracle_amm(
     conf_mult_bps: u64, max_inv_qty: u64, max_fill_qty: u64, max_util_bps: u64,
     max_feed_age: u64, max_conf_bps: u64, feed_id: Option<[u8; 32]>,
 ) -> Instruction {
-    let mut data = vec![0u8; if feed_id.is_some() { 124 } else { 92 }];
-    data[0] = 0;
-    data[1] = paused;
-    data[2] = feed_type;
-    data[4..12].copy_from_slice(&market_id.to_le_bytes());
-    data[12..20].copy_from_slice(&base_spread_bps.to_le_bytes());
-    data[20..28].copy_from_slice(&reduce_spread_bps.to_le_bytes());
-    data[28..36].copy_from_slice(&max_skew_bps.to_le_bytes());
-    data[36..44].copy_from_slice(&impact_bps.to_le_bytes());
-    data[44..52].copy_from_slice(&conf_mult_bps.to_le_bytes());
-    data[52..60].copy_from_slice(&max_inv_qty.to_le_bytes());
-    data[60..68].copy_from_slice(&max_fill_qty.to_le_bytes());
-    data[68..76].copy_from_slice(&max_util_bps.to_le_bytes());
-    data[76..84].copy_from_slice(&max_feed_age.to_le_bytes());
-    data[84..92].copy_from_slice(&max_conf_bps.to_le_bytes());
-    if let Some(fid) = feed_id {
-        data[92..124].copy_from_slice(&fid);
-    }
-    Instruction {
-        program_id: amm_prog,
-        accounts: vec![
-            AccountMeta::new(ctx, false),
-            AccountMeta::new_readonly(owner, true),
-            AccountMeta::new_readonly(feed, false),
-        ],
-        data,
-    }
+    ix_init_oracle_amm_multi(
+        amm_prog, ctx, owner, paused,
+        base_spread_bps, reduce_spread_bps, max_skew_bps, impact_bps,
+        conf_mult_bps, max_util_bps,
+        &[OracleAmmMarketSpec {
+            feed, feed_type, market_id, max_inv_qty, max_fill_qty, max_feed_age, max_conf_bps, feed_id,
+        }],
+    )
 }
 
 fn ix_update_oracle_amm(
@@ -98,14 +127,16 @@ fn ix_update_oracle_amm(
     let mut data = vec![0u8; 68];
     data[0] = 1;
     data[1] = paused;
+    data[2] = 0; // slotIdx = 0
+    data[3] = 1; // updateSlotFlag = 1
     data[4..12].copy_from_slice(&base_spread_bps.to_le_bytes());
     data[12..20].copy_from_slice(&reduce_spread_bps.to_le_bytes());
     data[20..28].copy_from_slice(&max_skew_bps.to_le_bytes());
     data[28..36].copy_from_slice(&impact_bps.to_le_bytes());
     data[36..44].copy_from_slice(&conf_mult_bps.to_le_bytes());
-    data[44..52].copy_from_slice(&max_inv_qty.to_le_bytes());
-    data[52..60].copy_from_slice(&max_fill_qty.to_le_bytes());
-    data[60..68].copy_from_slice(&max_util_bps.to_le_bytes());
+    data[44..52].copy_from_slice(&max_util_bps.to_le_bytes());
+    data[52..60].copy_from_slice(&max_inv_qty.to_le_bytes());
+    data[60..68].copy_from_slice(&max_fill_qty.to_le_bytes());
     Instruction {
         program_id: amm_prog,
         accounts: vec![

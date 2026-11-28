@@ -5462,6 +5462,238 @@ pub fn test_33_issue121_pv_symmetric_nav_no_newcomer_loss(
     println!("       [t33] Issue #121 PercolatorVault Symmetric NAV PASSED: deposit rejected while posPnl>0 (119), withdraw stayed live, post-refresh roundtrip lost {} atoms (0% newcomer overcharge)!", lp2_start - lp2_end);
 }
 
+// =========================================================================
+// TEST 34: MULTI-MARKET BTC + ETH SHARED ORACLE AMM VAULT & BOUNTY INVARIANTS
+// =========================================================================
+pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
+    elf: &[u8],
+    pv_elf: &[u8],
+    oracle_amm_elf: &[u8],
+) {
+    let mut e = BoringEnv::new(elf);
+    let pv_prog = Address::new_unique();
+    let amm_prog = Address::new_unique();
+    e.svm.add_program(pv_prog, pv_elf).unwrap();
+    e.svm.add_program(amm_prog, oracle_amm_elf).unwrap();
+
+    // 1. Create BTC/USD ($100), ETH/USD ($50), and a 3rd permissionless SCAM/USD ($100) market
+    let m_btc  = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 75);
+    let m_eth  = e.create_market(50 * POS_SCALE,  10, 1000, 500, 50, 0, 75);
+    let m_scam = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 75);
+    let btc_id = read_u64(&e.svm, &m_btc, 8);
+    let eth_id = read_u64(&e.svm, &m_eth, 8);
+
+    // Seed BTC & ETH insurance funds and burn marketAdmin -> 0 on both!
+    let ins_lp = Keypair::new();
+    e.svm.airdrop(&ins_lp.pubkey(), 1_000_000_000).unwrap();
+    let ins_tok = create_tok_acc(&mut e.svm, &e.mint, &ins_lp.pubkey(), 500 * POS_SCALE);
+    let r_btc = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    let r_eth = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m_btc, r_btc, ins_lp.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &ins_lp]);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m_eth, r_eth, ins_lp.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &ins_lp]);
+    send_ok(&mut e.svm, ix_update_market_auth(e.prog_id, m_btc, e.admin.pubkey(), 0, Address::default()), &e.payer, &[&e.payer, &e.admin]);
+    send_ok(&mut e.svm, ix_update_market_auth(e.prog_id, m_eth, e.admin.pubkey(), 0, Address::default()), &e.payer, &[&e.payer, &e.admin]);
+
+    // 2. Create live custom oracle feeds for BTC and ETH
+    let feed_owner = Keypair::new().pubkey();
+    let btc_feed = create_prog_acc(&mut e.svm, &feed_owner, 32);
+    let eth_feed = create_prog_acc(&mut e.svm, &feed_owner, 32);
+    let write_feed = |svm: &mut LiteSVM, acc_key: Address, price: u64, conf: u64, pub_slot: u64| {
+        let mut acc = svm.get_account(&acc_key).unwrap();
+        acc.data[0..4].copy_from_slice(&0x44454546u32.to_le_bytes()); // "FEED"
+        acc.data[8..16].copy_from_slice(&price.to_le_bytes());
+        acc.data[16..24].copy_from_slice(&conf.to_le_bytes());
+        acc.data[24..32].copy_from_slice(&pub_slot.to_le_bytes());
+        svm.set_account(acc_key, acc).unwrap();
+    };
+    write_feed(&mut e.svm, btc_feed, 100 * POS_SCALE, 50_000, e.slot);
+    write_feed(&mut e.svm, eth_feed,  50 * POS_SCALE, 25_000, e.slot);
+
+    // 3. Initialize ONE shared cross-margin PercolatorVault (`allowedMarkets = [BTC, ETH]`) +
+    //    ONE multi-market OracleAmmMatcher (`1,392 B`, `[BTC, ETH]`, maxUtilBps = 20_000 = 2.0x total!)
+    let strat = Keypair::new();
+    let v_lp1 = Keypair::new();
+    for kp in [&strat, &v_lp1] {
+        e.svm.airdrop(&kp.pubkey(), 1_000_000_000).unwrap();
+    }
+    let vault = create_prog_acc(&mut e.svm, &pv_prog, PV_SIZE);
+    let (v_pda, v_bump) = Address::find_program_address(&[b"pvlt", vault.as_ref()], &pv_prog);
+    let v_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
+    e.portfolios.push(v_pfl);
+    let v_fee_tok = create_tok_acc(&mut e.svm, &e.mint, &v_pda, 0);
+    let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &v_lp1.pubkey(), 20_000 * POS_SCALE);
+    let lp1_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_init_pv_vault(pv_prog, vault, strat.pubkey(), e.dex, v_pfl, v_pda, v_fee_tok, e.prog_id, amm_prog, v_bump, 0, 100_000 * POS_SCALE, POS_SCALE, &[btc_id, eth_id]),
+        &e.payer, &[&e.payer, &strat],
+    );
+    send_ok(
+        &mut e.svm,
+        ix_deposit_pv(pv_prog, vault, lp1_rec, v_lp1.pubkey(), lp1_tok, e.dex, v_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE),
+        &e.payer, &[&e.payer, &v_lp1],
+    );
+
+    let amm_ctx = create_prog_acc(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    // Reject duplicate marketId in InitOracleAmm!
+    send_err_custom(
+        &mut e.svm,
+        ix_init_oracle_amm_multi(
+            amm_prog, amm_ctx, strat.pubkey(), 0, 15, 3, 18, 10, 20_000, 20_000,
+            &[
+                OracleAmmMarketSpec { feed: btc_feed, feed_type: 0, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+                OracleAmmMarketSpec { feed: eth_feed, feed_type: 0, market_id: btc_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+            ],
+        ),
+        &e.payer, &[&e.payer, &strat], 103, "InitOracleAmm MUST reject duplicate marketId (103)",
+    );
+    // Valid multi-market init: BTC + ETH on ONE OracleAmmCtx, bind to Vault, burn owner!
+    send_ok(
+        &mut e.svm,
+        ix_init_oracle_amm_multi(
+            amm_prog, amm_ctx, strat.pubkey(), 0, 15, 3, 18, 10, 20_000, 20_000,
+            &[
+                OracleAmmMarketSpec { feed: btc_feed, feed_type: 0, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+                OracleAmmMarketSpec { feed: eth_feed, feed_type: 0, market_id: eth_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+            ],
+        ),
+        &e.payer, &[&e.payer, &strat],
+    );
+    send_ok(&mut e.svm, ix_set_pv_matcher(pv_prog, vault, strat.pubkey(), v_pfl, v_pda, e.prog_id, Some(amm_ctx), None), &e.payer, &[&e.payer, &strat]);
+    send_ok(&mut e.svm, ix_burn_amm_owner(amm_prog, amm_ctx, strat.pubkey()), &e.payer, &[&e.payer, &strat]);
+
+    // 4. Honest User opens BOTH BTC (Long 10 BTC) AND ETH (Short 20 ETH) directly against the SAME shared AMM vault!
+    let user = e.create_trader(20_000 * POS_SCALE, 5_000 * POS_SCALE);
+    let atk  = e.create_trader(50_000 * POS_SCALE, 20_000 * POS_SCALE);
+    let v_eq_start = read_u64(&e.svm, &v_pfl, 88) + read_u64(&e.svm, &v_pfl, 16);
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, m_btc, user.pfl, user.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(btc_feed), 0, true, 10 * POS_SCALE, 101 * POS_SCALE),
+        &e.payer, &[&e.payer, &user.kp],
+    );
+    send_ok(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_with_matcher(e.prog_id, e.dex, m_eth, user.pfl, user.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(eth_feed), 0, false, 20 * POS_SCALE, 49 * POS_SCALE),
+            &[m_btc],
+        ),
+        &e.payer, &[&e.payer, &user.kp],
+    );
+    assert_eq!(find_leg(&e, v_pfl, m_btc), (2, 10 * POS_SCALE), "Shared AMM vault holds Short 10 BTC");
+    assert_eq!(find_leg(&e, v_pfl, m_eth), (1, 20 * POS_SCALE), "Shared AMM vault holds Long 20 ETH");
+    assert_eq!(find_leg(&e, user.pfl, m_btc), (1, 10 * POS_SCALE), "User holds Long 10 BTC");
+    assert_eq!(find_leg(&e, user.pfl, m_eth), (2, 20 * POS_SCALE), "User holds Short 20 ETH");
+
+    // 5. Security Checks on Shared BTC + ETH AMM Vault:
+    // 5a. Unlisted 3rd market (SCAM/USD) MUST reject AErr.marketMismatch (601)!
+    send_err_custom(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_with_matcher(e.prog_id, e.dex, m_scam, atk.pfl, atk.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(btc_feed), 0, true, POS_SCALE, 101 * POS_SCALE),
+            &[m_btc, m_eth],
+        ),
+        &e.payer, &[&e.payer, &atk.kp], 601, "Unlisted SCAM market MUST reject AErr.marketMismatch (601)",
+    );
+    // 5b. Wrong oracle feed (passing btc_feed for ETH trade) MUST reject OErr.feedMismatch (302)!
+    send_err_custom(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_with_matcher(e.prog_id, e.dex, m_eth, atk.pfl, atk.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(btc_feed), 0, true, POS_SCALE, 101 * POS_SCALE),
+            &[m_btc],
+        ),
+        &e.payer, &[&e.payer, &atk.kp], 302, "Cross-market feed spoof (btc_feed on ETH) MUST reject (302)",
+    );
+    // 5c. Portfolio-wide split utilization cap: maxUtilBps = 20_000 (2x) across 2 markets ->
+    //     each market capped at $10,000 (100 BTC)! Vault already holds 10 BTC -> buying 95 more (105 BTC = $10,500) MUST reject 603!
+    send_err_custom(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_with_matcher(e.prog_id, e.dex, m_btc, atk.pfl, atk.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(btc_feed), 0, true, 95 * POS_SCALE, 101 * POS_SCALE),
+            &[m_eth],
+        ),
+        &e.payer, &[&e.payer, &atk.kp], 603, "Portfolio-wide split utilization cap MUST reject >1x single-market notional (603)",
+    );
+
+    // 6. Flat-Price Round-Trip on BOTH BTC & ETH Earns Strictly Positive EV for the Shared AMM Vault!
+    send_ok(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_with_matcher(e.prog_id, e.dex, m_btc, atk.pfl, atk.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(btc_feed), 0, true, 5 * POS_SCALE, 101 * POS_SCALE),
+            &[m_eth],
+        ),
+        &e.payer, &[&e.payer, &atk.kp],
+    );
+    send_ok(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_with_matcher(e.prog_id, e.dex, m_btc, atk.pfl, atk.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(btc_feed), 1, true, 5 * POS_SCALE, 99 * POS_SCALE),
+            &[m_eth],
+        ),
+        &e.payer, &[&e.payer, &atk.kp],
+    );
+    send_ok(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_with_matcher(e.prog_id, e.dex, m_eth, atk.pfl, atk.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(eth_feed), 0, false, 10 * POS_SCALE, 49 * POS_SCALE),
+            &[m_btc],
+        ),
+        &e.payer, &[&e.payer, &atk.kp],
+    );
+    send_ok(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_with_matcher(e.prog_id, e.dex, m_eth, atk.pfl, atk.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(eth_feed), 1, false, 10 * POS_SCALE, 51 * POS_SCALE),
+            &[m_btc],
+        ),
+        &e.payer, &[&e.payer, &atk.kp],
+    );
+    let v_eq_after = read_u64(&e.svm, &v_pfl, 88) + read_u64(&e.svm, &v_pfl, 16);
+    assert!(v_eq_after > v_eq_start, "Shared BTC+ETH AMM vault MUST profit on calm round-trips! start={} after={}", v_eq_start, v_eq_after);
+
+    // 7. User & Vault LP & Insurance LP Liveness (Zero DoS!):
+    // 7a. Unauthorized attacker CANNOT withdraw user's collateral (PErr.ownerMismatch = 111)
+    send_err_custom(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_withdraw_collateral(e.prog_id, e.dex, user.pfl, atk.kp.pubkey(), atk.tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, POS_SCALE),
+            &[m_btc, m_eth],
+        ),
+        &e.payer, &[&e.payer, &atk.kp], 111, "Attacker cannot withdraw honest BTC+ETH user collateral (111)",
+    );
+    // 7b. Honest BTC+ETH user refreshes both legs and withdraws $1,000 excess collateral cleanly!
+    let user_tok_pre = token_amount(&e.svm, &user.tok);
+    send_ok(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_withdraw_collateral(e.prog_id, e.dex, user.pfl, user.kp.pubkey(), user.tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1_000 * POS_SCALE),
+            &[m_btc, m_eth],
+        ),
+        &e.payer, &[&e.payer, &user.kp],
+    );
+    assert_eq!(token_amount(&e.svm, &user.tok) - user_tok_pre, 1_000 * POS_SCALE, "Honest BTC+ETH user withdrew $1,000 excess margin cleanly!");
+    // 7c. Shared BTC+ETH Vault LP1 withdraws $2,000 cleanly while BOTH BTC and ETH positions remain open!
+    let lp1_pre = token_amount(&e.svm, &lp1_tok);
+    send_ok(
+        &mut e.svm,
+        ix_withdraw_pv_mkts(pv_prog, vault, lp1_rec, v_lp1.pubkey(), lp1_tok, e.dex, v_pfl, v_pda, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 2_000 * POS_SCALE, &[m_btc, m_eth]),
+        &e.payer, &[&e.payer, &v_lp1],
+    );
+    assert!(token_amount(&e.svm, &lp1_tok) > lp1_pre + 2_000 * POS_SCALE, "Vault LP1 withdrew shares + AMM spread profit while BTC & ETH legs stay open!");
+    // 7d. Burned-admin BTC & ETH Insurance LPs exit in 1 tx after 160-slot cooldown even while BTC & ETH OI stays active (#117)!
+    e.advance_slot(176);
+    e.touch_oracle(m_btc);
+    e.touch_oracle(m_eth);
+    let ins_pre = token_amount(&e.svm, &ins_tok);
+    let btc_sh = read_u64(&e.svm, &r_btc, 80);
+    let eth_sh = read_u64(&e.svm, &r_eth, 80);
+    send_ok(&mut e.svm, ix_withdraw_insurance(e.prog_id, e.dex, m_btc, r_btc, ins_lp.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, btc_sh), &e.payer, &[&e.payer, &ins_lp]);
+    send_ok(&mut e.svm, ix_withdraw_insurance(e.prog_id, e.dex, m_eth, r_eth, ins_lp.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, eth_sh), &e.payer, &[&e.payer, &ins_lp]);
+    assert!(token_amount(&e.svm, &ins_tok) >= ins_pre + 200 * POS_SCALE, "BTC & ETH Insurance LPs exited burned-admin active-OI markets with >= 100% principal + fees!");
+
+    e.check("t34-btc-eth-multi-market-amm-vault-bounty");
+    println!("       [t34] BTC + ETH Multi-Market Shared OracleAmm Vault PASSED: 1 vault quoted BTC+ETH (+${:.4} spread), SCAM(601)/feedSpoof(302)/splitUtil(603) killed, user/vault/ins LPs all withdrew cleanly!", (v_eq_after - v_eq_start) as f64 / 1e6);
+}
+
 pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8]) {
     test_boring_deposit_withdraw_roundtrip(elf);
     test_boring_simple_long_short_profit_and_loss(elf);
@@ -5496,7 +5728,8 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(elf, oracle_amm_elf);
     test_32_issue117_active_oi_insurance_withdraw_liveness(elf);
     test_33_issue121_pv_symmetric_nav_no_newcomer_loss(elf, matcher_elf, pv_elf);
-    println!("[PASS] Suite 12: 33 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
+    test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(elf, pv_elf, oracle_amm_elf);
+    println!("[PASS] Suite 12: 34 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, Multi-Market Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
 }
 
 #[cfg(test)]
@@ -5555,4 +5788,5 @@ mod tests {
     #[test] fn boring_31_oracle_amm_lof_hardening() { let (e, _, _, _, _, _, oamm) = load_elfs(); test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(&e, &oamm); }
     #[test] fn boring_32_issue117_active_oi_insurance_withdraw_liveness() { let (e, _, _, _, _, _, _) = load_elfs(); test_32_issue117_active_oi_insurance_withdraw_liveness(&e); }
     #[test] fn boring_33_issue121_pv_symmetric_nav_no_newcomer_loss() { let (e, m, _, _, pv, _, _) = load_elfs(); test_33_issue121_pv_symmetric_nav_no_newcomer_loss(&e, &m, &pv); }
+    #[test] fn boring_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants() { let (e, _, _, _, pv, _, oamm) = load_elfs(); test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(&e, &pv, &oamm); }
 }
