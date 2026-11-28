@@ -5,10 +5,11 @@ import Percolator.TraceProofs
 import Percolator.ThreatModel
 import Percolator.Program
 import Percolator.Matcher
+import Percolator.OracleAmmMatcher
 import Percolator.LimitMatcher
 import Percolator.OracleAdapter
 import Percolator.RewardModule
-import Percolator.HlpVault
+import Percolator.PercolatorVault
 import Percolator.Refinement
 import Percolator.AbiProofs
 import Percolator.HandlerProofs

@@ -204,7 +204,7 @@ theorem oracle_clamp_zero_bad_debt
     exact Nat.le_trans hmm (Nat.mul_le_mul_right bpsDenNat hhealthy)
   exact Nat.le_of_mul_le_mul_right (Nat.le_trans hcomb heqBound) hbpsPos
 
-/-- THE CROSS-MARGIN ISOLATION ENVELOPE THEOREM (Hyperliquid Efficiency + Zero Reverse Contagion + Zero Shielding!):
+/-- THE CROSS-MARGIN ISOLATION ENVELOPE THEOREM (Cross-Margin Efficiency + Zero Reverse Contagion + Zero Shielding!):
     1. **Anti-Reverse-Contagion**: Even if a toxic leg (`SCAM`) suffers an arbitrarily huge `loss`
        (e.g. `10^18`), `applyContainedLoss` ALWAYS leaves `capital' ≥ otherMm = totalMm - leg.cachedMm`
        whenever `capital ≥ otherMm` — so unrelated healthy legs (`BTC`) NEVER lose their maintenance margin!
@@ -851,7 +851,7 @@ theorem tradeReduceWithSpread_preserves_isolation
                   exact hred.2.2.2
         · cases h
 
-/-- Fair Liquidation Takeover (HLP / Counterparty Tier Before ADL) Soundness Theorem:
+/-- Fair Liquidation Takeover (Percolator Vault / Counterparty Tier Before ADL) Soundness Theorem:
     Preserves `stockExact`, `m'.wf` with ZERO ADL (`adlLong' = ADL_ONE ∧ adlShort' = ADL_ONE`),
     victim anti-reverse-contagion (`capital' ≥ totalMm - leg.cachedMm`), and cross-market isolation! -/
 theorem liquidateTakeover_sound

@@ -1,10 +1,10 @@
 # `percolator-lean` Roadmap
 
-Prioritized list of planned improvements across core trading & Hyperliquid-parity UX, external composable programs (Prop AMM, multi-collateral router, HLP, CLOB), oracles, formal verification, and Solana production readiness.
+Prioritized list of planned improvements across core trading & Percolator UX, external composable programs (Prop AMM, multi-collateral router, PercolatorVault, CLOB), oracles, formal verification, and Solana production readiness.
 
 ---
 
-## 1. Core Trading UX & Hyperliquid Parity (`Percolator/Program.lean`)
+## 1. Core Trading UX (`Percolator/Program.lean`)
 
 1. **Delegated trading keys / Agent wallets (`Portfolio.tradeDelegate` + `SetDelegate`)**
    - Separate trade signing (`owner` OR `tradeDelegate`) from custody (`WithdrawCollateral`, `CloseAccount`, `SetDelegate` remain `owner`-only) to unlock 1-click browser session keys, bots, and external CLOB / TP-SL trigger programs without giving up custody.
@@ -42,12 +42,12 @@ Prioritized list of planned improvements across core trading & Hyperliquid-parit
 9. **Multi-Collateral UX via Atomic Swap + `1×` Covered Perp Router (Zero Core Changes!)**
    - Allow users to deposit non-quote assets (**SOL**, **jitoSOL**, **wBTC**, etc.) as cross-margin collateral in **one atomic Solana transaction** without changing core `percolator.so` or breaking `C + I + R + S = V`:
      1. Outer router / Prop AMM swaps deposited `SOL` (or LST/wBTC) for real `USDC` and deposits it into `user.Portfolio.capital` (`DepositCollateral`).
-     2. Atomically opens a matching **`1×` Long `SOL/USD` perp** (`Trade(mode=0)`) against a **delta-neutral Prop AMM / HLP** holding the spot `SOL` + Short `1×` perp.
+     2. Atomically opens a matching **`1×` Long `SOL/USD` perp** (`Trade(mode=0)`) against a **delta-neutral Prop AMM / PercolatorVault** holding the spot `SOL` + Short `1×` perp.
      3. Result: exact 1:1 spot-SOL price exposure, ~90% free cross-margin buying power (at 10% IM — higher than an 85% spot haircut), instant USDC PnL realization on SOL moves, zero collateral-liquidation keepers in core, and symmetric atomic close+swap back to SOL on withdrawal.
    - *(Optional later core extension if 0-funding raw spot custody is needed: native multi-vault `CollateralConfig` + permissionless keeper `ConvertCollateral`.)*
 
-10. **External CLOB / TP-SL Trigger Orders & Multi-Depositor HLP / Copy-Trading Vaults**
-    - Build standalone composable programs on top of `Portfolio.tradeDelegate` and PDA-owned `Portfolio`s for resting limit/post-only/IOC/reduce-only/TP-SL/TWAP orders and pooled multi-depositor HLP / copy-trading vaults executing `Liquidate(mode=1)` takeovers.
+10. **External CLOB / TP-SL Trigger Orders & Multi-Depositor PercolatorVault / Copy-Trading Vaults**
+    - Build standalone composable programs on top of `Portfolio.tradeDelegate` and PDA-owned `Portfolio`s for resting limit/post-only/IOC/reduce-only/TP-SL/TWAP orders and pooled multi-depositor PercolatorVault / copy-trading vaults executing `Liquidate(mode=1)` takeovers.
 
 11. **Dedicated bankrupt-liquidation insurance backstop test**
     - Add a standalone functional test in `svm-runner/src/boring_tests.rs` verifying bankrupt liquidation (`shortfall > 0`) → exact draw from `m.insurance` into `m.realizedPool` → winning counterparty paid 100% → insurance LP absorbs exact shortfall.

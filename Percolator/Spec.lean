@@ -1,7 +1,7 @@
 /-
   Percolator.Spec
   Pure mathematical state-transition model for `percolator-lean` v2:
-  Realizable Shared Cross-Margin (Hyperliquid capital efficiency on healthy markets)
+  Realizable Shared Cross-Margin (full cross-margin capital efficiency on healthy markets)
   + Exact Global Stock Equality (`C_tot + I_tot + R_tot + S_tot = V`)
   + Per-Market Isolated Risk & Insurance Domains (`R_m`, `I_m`, `S_m`, `A_m`)
   + Per-Leg Loss Containment (`capAvailableForLeg = capital - otherMm`, zero reverse contagion!)
@@ -671,7 +671,7 @@ def DexState.coherent (st : DexState) (mids pids : List Nat) : Prop :=
   st.totalResidual = sumRes st mids ∧
   st.totalRewards = sumRew st mids
 
-/-- HLP / Counterparty Liquidation Takeover (ZERO ADL!): transfers `rawClose` from victim `pid`
+/-- Percolator Vault / Counterparty Liquidation Takeover (ZERO ADL!): transfers `rawClose` from victim `pid`
     to well-collateralized liquidator `liqPid ≠ pid`, preserving `oiLong == oiShort` and `stockExact`! -/
 def stepLiquidateTakeover (st : DexState) (mid pid liqPid rawClose liqFeeCap loss : Nat) : Option DexState := do
   if pid = liqPid then none

@@ -1,10 +1,10 @@
 /-
   Percolator.LimitMatcher
-  Full Hyperliquid-Parity Zero-ABI-Change Personal Orderbook Matcher for `percolator-lean::TradeWithMatcher`.
+  Full Percolator Zero-ABI-Change Personal Orderbook Matcher for `percolator-lean::TradeWithMatcher`.
 
   Zero custody, zero core ABI changes, zero heap allocations, 100% EOA portfolio ownership:
-  Each user binds ONE `LimitBookCtx` (864 bytes, 8 independent order slots across any markets)
-  via `SetPortfolioMatcher`, emulating every Hyperliquid order type & execution mode:
+  Each user binds ONE `LimitBookCtx` (896 bytes, 8 independent order slots across any markets)
+  via `SetPortfolioMatcher`, supporting full Percolator order types & execution modes:
     1. Multi-order personal book (`MAX_ORDERS = 8` slots across all 8 markets, ladder / grid orders)
     2. GTC Limit Buy / Sell (`orderType = 0`, `expirySlot = 0`)
     3. GTD Slot-Expiry Limit (`expirySlot > 0`: rejects past `expirySlot`)
@@ -168,6 +168,143 @@ theorem oco_sync_cancels_partner (fillQty remOco : Nat) :
     dec ≤ remOco ∧ (fillQty ≥ remOco → remOco - dec = 0) := by
   dsimp only; omega
 
+/-- Pure 8-slot orderbook model capturing reciprocal OCO pairing across `InitBook`, `PlaceOrder`,
+    `FillOrders`, `CancelOrder`, and `CancelAll`. -/
+structure OcoSlotModel where
+  active : Bool
+  mid    : Nat
+  rem    : Nat
+  oco    : Option Nat
+
+def OcoBookReciprocal (book : Nat → OcoSlotModel) : Prop :=
+  ∀ i j : Nat, i < 8 → j < 8 →
+    (book i).active = true ∧ (book i).oco = some j →
+      i ≠ j ∧ (book j).active = true ∧ (book j).oco = some i ∧ (book i).mid = (book j).mid
+
+def ocoClearSlot (book : Nat → OcoSlotModel) (s : Nat) : Nat → OcoSlotModel :=
+  let old := book s
+  fun k =>
+    if k = s then { active := false, mid := 0, rem := 0, oco := none }
+    else if old.active = true ∧ old.oco = some k ∧ (book k).active = true ∧ (book k).oco = some s then
+      { book k with oco := none }
+    else book k
+
+def ocoPlaceSlot (book : Nat → OcoSlotModel) (s mid rem : Nat) (link? : Option Nat) : Nat → OcoSlotModel :=
+  match link? with
+  | none =>
+    let b1 := ocoClearSlot book s
+    fun k => if k = s then { active := true, mid := mid, rem := rem, oco := none } else b1 k
+  | some p =>
+    if p < 8 ∧ p ≠ s ∧ (book p).active = true ∧ (book p).mid = mid ∧
+       ((book p).oco = none ∨ (book p).oco = some s) then
+      let b1 := ocoClearSlot book s
+      fun k =>
+        if k = s then { active := true, mid := mid, rem := rem, oco := some p }
+        else if k = p then { b1 p with oco := some s }
+        else b1 k
+    else book
+
+/-- **THEOREM (`oco_reciprocal_invariant_preserved`)**:
+    1. Empty initialized book satisfies `OcoBookReciprocal`.
+    2. `ocoClearSlot` (CancelOrder) preserves `OcoBookReciprocal` (unlinks partner back-link!).
+    3. `ocoPlaceSlot` (PlaceOrder with reciprocal partner check & atomic back-link) preserves
+       `OcoBookReciprocal` — eliminating one-way dangling OCO links across ALL orderbook histories! -/
+theorem oco_reciprocal_invariant_preserved
+    (book : Nat → OcoSlotModel) (hInv : OcoBookReciprocal book)
+    (s mid rem : Nat) (hs : s < 8) (link? : Option Nat) :
+    OcoBookReciprocal (fun _ => { active := false, mid := 0, rem := 0, oco := none }) ∧
+    OcoBookReciprocal (ocoClearSlot book s) ∧
+    OcoBookReciprocal (ocoPlaceSlot book s mid rem link?) := by
+  have hClear : OcoBookReciprocal (ocoClearSlot book s) := by
+    intro i j hi hj ⟨hactI, hocoI⟩
+    unfold ocoClearSlot at hactI hocoI ⊢
+    by_cases his : i = s
+    · simp [his] at hactI
+    · by_cases hjs : j = s
+      · subst j
+        simp only [his, ↓reduceIte] at hactI hocoI
+        by_cases hcond : (book s).active = true ∧ (book s).oco = some i ∧ (book i).active = true ∧ (book i).oco = some s
+        · simp [hcond] at hocoI
+        · simp only [hcond, ↓reduceIte] at hactI hocoI
+          have hpair := hInv i s hi hs ⟨hactI, hocoI⟩
+          exact absurd ⟨hpair.2.1, hpair.2.2.1, hactI, hocoI⟩ hcond
+      · simp only [his, hjs, ↓reduceIte] at hactI hocoI ⊢
+        by_cases hcI : (book s).active = true ∧ (book s).oco = some i ∧ (book i).active = true ∧ (book i).oco = some s
+        · simp [hcI] at hocoI
+        · simp only [hcI, ↓reduceIte] at hactI hocoI
+          have hpair := hInv i j hi hj ⟨hactI, hocoI⟩
+          by_cases hcJ : (book s).active = true ∧ (book s).oco = some j ∧ (book j).active = true ∧ (book j).oco = some s
+          · have hpi := hpair.2.2.1
+            rw [hcJ.2.2.2] at hpi
+            exact absurd (Option.some.inj hpi).symm his
+          · simp only [hcI, hcJ, ↓reduceIte]
+            exact hpair
+  refine ⟨fun _ _ _ _ h => Bool.noConfusion h.1, hClear, ?_⟩
+  cases link? with
+  | none =>
+    intro i j hi hj ⟨hactI, hocoI⟩
+    unfold ocoPlaceSlot at hactI hocoI ⊢
+    by_cases his : i = s
+    · simp [his] at hocoI
+    · simp only [his, ↓reduceIte] at hactI hocoI
+      have hpair := hClear i j hi hj ⟨hactI, hocoI⟩
+      have hjs : j ≠ s := by
+        intro hEq; subst hEq
+        unfold ocoClearSlot at hpair
+        simp at hpair
+      simp only [his, hjs, ↓reduceIte]
+      exact hpair
+  | some p =>
+    unfold ocoPlaceSlot; dsimp only
+    by_cases hcond : p < 8 ∧ p ≠ s ∧ (book p).active = true ∧ (book p).mid = mid ∧
+        ((book p).oco = none ∨ (book p).oco = some s)
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hcond)]
+      obtain ⟨hp8, hpNeS, hpAct, hpMid, hpOco⟩ := hcond
+      have hbpAct : (ocoClearSlot book s p).active = true := by
+        unfold ocoClearSlot
+        simp only [hpNeS, ↓reduceIte]
+        split <;> exact hpAct
+      have hbpMid : (ocoClearSlot book s p).mid = mid := by
+        unfold ocoClearSlot
+        simp only [hpNeS, ↓reduceIte]
+        split <;> exact hpMid
+      have hbpOcoNone : (ocoClearSlot book s p).oco = none := by
+        unfold ocoClearSlot
+        simp only [hpNeS, ↓reduceIte]
+        rcases hpOco with hN | hS
+        · split
+          · rfl
+          · exact hN
+        · have hpair := hInv p s hp8 hs ⟨hpAct, hS⟩
+          have hc : (book s).active = true ∧ (book s).oco = some p ∧ (book p).active = true ∧ (book p).oco = some s :=
+            ⟨hpair.2.1, hpair.2.2.1, hpAct, hS⟩
+          simp [hc]
+      intro i j hi hj ⟨hactI, hocoI⟩
+      by_cases his : i = s
+      · subst his
+        simp at hactI hocoI
+        subst hocoI
+        simp [hpNeS]
+        exact ⟨hpNeS.symm, hbpAct, hbpMid.symm⟩
+      · by_cases hip : i = p
+        · subst hip
+          simp [hpNeS] at hactI hocoI
+          subst hocoI
+          simp [hpNeS]
+          exact hbpMid
+        · simp [his, hip] at hactI hocoI
+          have hpair := hClear i j hi hj ⟨hactI, hocoI⟩
+          have hjs : j ≠ s := by
+            intro hEq; subst hEq; unfold ocoClearSlot at hpair; simp at hpair
+          have hjp : j ≠ p := by
+            intro hEq; subst hEq
+            have hpo := hpair.2.2.1
+            rw [hbpOcoNone] at hpo; cases hpo
+          simp [his, hip, hjs, hjp]
+          exact hpair
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hcond)]
+      exact hInv
+
 /-- TWAP rate-limit invariant: a TWAP slot with `sliceQty` and `intervalSlots` fills at most `sliceQty`
     per invocation and strictly requires `curSlot ≥ lastFillSlot + intervalSlots` after the first fill. -/
 theorem twap_slice_bounded (maxQty sliceQty rem : Nat) :
@@ -237,9 +374,18 @@ theorem trailing_watermark_monotone (makerIsBuy : Bool) (oldWm markP : Nat) :
   let topOp ← loadU8 p (36 + accBytes)
   SolanaM.require (topOp == IxOp.tradeWithMatcher) LErr.wrongCaller
 
-/-- Clear all 80 bytes (10 words) of order slot `slotIdx`. -/
-def clearOrderSlot (d slotIdx : Ptr) : SolanaM Unit :=
-  zeroWords (orderPtrAt d slotIdx) 0 (BookOff.orderStride >>> 3)
+/-- Clear all 80 bytes (10 words) of order slot `slotIdx`, atomically unlinking any reciprocal
+    OCO partner back-link so no dangling one-way OCO link can ever survive cancellation or replacement! -/
+def clearOrderSlot (d slotIdx : Ptr) : SolanaM Unit := do
+  let op := orderPtrAt d slotIdx
+  if (← loadU8 op OrdOff.active) != 0 then
+    let oco8 ← loadU8 op OrdOff.ocoLink
+    let ocoSlot := oco8.toUInt64
+    if ocoSlot < MAX_ORDERS && ocoSlot != slotIdx then
+      let pPtr := orderPtrAt d ocoSlot
+      if (← loadU8 pPtr OrdOff.active) != 0 && (← loadU8 pPtr OrdOff.ocoLink).toUInt64 == slotIdx then
+        storeU8 pPtr OrdOff.ocoLink OCO_NONE
+  zeroWords op 0 (BookOff.orderStride >>> 3)
 
 /-- Cancel all 8 slots cleanly. -/
 def clearAllOrdersLoop (d : Ptr) (i : UInt64) : SolanaM Unit := do
@@ -404,6 +550,8 @@ decreasing_by
       storeU64 ocoPtr OrdOff.remainingQty ocoRem'
       if ocoRem' == 0 then
         storeU8 ocoPtr OrdOff.active 0
+      else if rem' == 0 then
+        storeU8 ocoPtr OrdOff.ocoLink OCO_NONE
 
   storeU64 d qOff       execP
   storeU64 d (qOff + 8) fillQty
@@ -513,7 +661,15 @@ def handlePlaceOrder (input : Ptr) : SolanaM Unit := do
   else if orderType == OrdType.twap then
     SolanaM.require (trigPrice > 0) PErr.invalidParams
   if ocoLink != OCO_NONE then
-    SolanaM.require (ocoLink.toUInt64 < MAX_ORDERS && ocoLink.toUInt64 != slotIdx) LErr.badSlot
+    let ocoU64 := ocoLink.toUInt64
+    SolanaM.require (ocoU64 < MAX_ORDERS && ocoU64 != slotIdx) LErr.badSlot
+    -- Reciprocal OCO pair validation: partner slot MUST already be active on the exact same
+    -- `marketId` and NOT linked to a third slot (`pOco == OCO_NONE || pOco == slotIdx`)!
+    let pPtr := orderPtrAt d ocoU64
+    SolanaM.require ((← loadU8 pPtr OrdOff.active) != 0 &&
+                     (← loadU64 pPtr OrdOff.marketId) == marketId) LErr.badSlot
+    let pOco ← loadU8 pPtr OrdOff.ocoLink
+    SolanaM.require (pOco == OCO_NONE || pOco.toUInt64 == slotIdx) LErr.badSlot
 
   clearOrderSlot d slotIdx
   let op := orderPtrAt d slotIdx
@@ -529,6 +685,8 @@ def handlePlaceOrder (input : Ptr) : SolanaM Unit := do
   storeU64 op OrdOff.expirySlot   expirySlot
   storeU64 op OrdOff.paramA       paramA
   storeU64 op OrdOff.lastFillSlot 0
+  if ocoLink != OCO_NONE then
+    storeU8 (orderPtrAt d ocoLink.toUInt64) OrdOff.ocoLink slotIdx.toUInt8
 
 /-- Op 2 (`FillOrders`): Invoked ONLY via `Percolator::TradeWithMatcher` (`extraAcc = SysvarInstructions`). -/
 def handleFillOrders (input : Ptr) : SolanaM Unit := do
