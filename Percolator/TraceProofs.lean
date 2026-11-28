@@ -220,7 +220,7 @@ theorem withdrawInsurance_preserves_coherent (st st' : DexState) (mids pids : Li
       · next hok =>
         cases h
         have hpayLe : (burnShares * m.insurance) / m.totalInsShares ≤ m.insurance :=
-          Nat.div_le_of_le_mul (Nat.mul_le_mul_right m.insurance hc.2.2.2.2.2.2.2)
+          Nat.div_le_of_le_mul (Nat.mul_le_mul_right m.insurance hc.2.2.2.2)
         rcases hcoh with ⟨hstock, hC, hI, hR, hF⟩
         refine ⟨by unfold DexState.stockExact at *; dsimp only; omega, hC, ?_, ?_, ?_⟩
         · unfold sumIns at *; dsimp only; rw [hI]
@@ -1318,7 +1318,7 @@ theorem withdrawInsurance_preserves_sharesCoherent (st st' : DexState) (mids lps
           unfold sumInsShares at hprev
           have hsub := sum_map_eq_sub lps (st.insShares mid')
             (updateFn (st.insShares mid') lp (st.insShares mid' lp - burnShares))
-            lp burnShares hndL hmemL (by simp [updateFn]) hc.2.2.2.2.2.2.1 (fun x hx => by simp [updateFn, hx])
+            lp burnShares hndL hmemL (by simp [updateFn]) hc.2.2.2.1 (fun x hx => by simp [updateFn, hx])
           dsimp only
           omega
         · simp only [updateFn, heq, ↓reduceIte] at hm' ⊢

@@ -353,8 +353,9 @@ def stepDepositInsurance (st : DexState) (mid lp amount : Nat) (donate : Bool :=
 def stepWithdrawInsurance (st : DexState) (mid lp burnShares : Nat) : Option DexState := do
   let m ← st.markets mid
   let curSh := st.insShares mid lp
-  if m.status ≠ .tombstoned ∧ m.oiLong = 0 ∧ m.oiShort = 0 ∧
-     m.rawBasisLong = 0 ∧ m.rawBasisShort = 0 ∧
+  if m.status ≠ .tombstoned ∧
+     ((m.oiLong = 0 ∧ m.oiShort = 0 ∧ m.rawBasisLong = 0 ∧ m.rawBasisShort = 0) ∨
+      (m.insFronted = 0 ∧ m.adlLong = adlOneNat ∧ m.adlShort = adlOneNat)) ∧
      burnShares > 0 ∧ curSh ≥ burnShares ∧ m.totalInsShares ≥ burnShares then
     let pay := (burnShares * m.insurance) / m.totalInsShares
     if st.totalInsurance < pay ∨ st.vault < pay then none

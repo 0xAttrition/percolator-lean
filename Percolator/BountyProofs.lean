@@ -814,10 +814,13 @@ theorem handleUpdateMarketAuth_requires_mkt_admin_signer (input : Ptr) (s s' : S
   obtain ⟨_, s13, hke, _⟩ := bind_ok_elim h12; have ⟨_, hEq⟩ := requireKeyEq_ok_spec _ _ _ _ _ hke
   exact ⟨n, mkt, admin, ix, pid, hp, by rw [AccountView.nextCursor_exact, hadm], hSgNe, hEq⟩
 
-/-- **Remaining Handler #4 (`handleWithdrawInsurance`, Op 9)**:
-    Requires `receipt.owner` signer (`lp`) AND `receipt.market == mkt.key` AND `oi = rawBasis = 0`,
-    AND proves on `SvmState.mem` that burning `burnShares` from any non-`funder` receipt strictly
-    preserves `funder`'s share-value bound `I₀ * T' ≤ S₀ * I'` AND `I' ≥ I₀`! -/
+/-- **Remaining Handler #4 (`handleWithdrawInsurance`, Op 9 — incl. Issue #117 active-OI safety)**:
+    Requires `receipt.owner` signer (`lp`), `receipt.market == mkt.key`, `burnShares ≤ curSh ≤ totSh`,
+    AND EITHER the market is completely flat (`oiLong = oiShort = rawBasisLong = rawBasisShort = 0`)
+    OR all active-OI safety gates hold (`insFronted = 0 ∧ adlLong = ADL_ONE ∧ adlShort = ADL_ONE` AND
+    the anti-JIT-fee-sniping cooldown `curBucket - lastDepositBucket ≥ INS_WITHDRAW_COOLDOWN_BUCKETS`
+    has elapsed on `receipt`). Combined with `ins_withdraw_other_preserves_funder_value`, any other
+    LP's withdrawal strictly preserves `funder`'s share-value bound `I₀ * T' ≤ S₀ * I'` AND `I' ≥ I₀`! -/
 theorem handleWithdrawInsurance_requires_owner_and_preserves_funder_value
     (input : Ptr) (s s' : SvmState)
     (h : handleWithdrawInsurance input s = .ok () s') :
@@ -827,11 +830,17 @@ theorem handleWithdrawInsurance_requires_owner_and_preserves_funder_value
       s.readU8 (lp + ABI.accIsSignerOffset) ≠ 0 ∧
       pubkeyBytesEq s (AccountView.keyPtr lp) (AccountView.dataPtr receipt + InsOff.owner) ∧
       pubkeyBytesEq s (AccountView.keyPtr mkt) (AccountView.dataPtr receipt + InsOff.market) ∧
-      s.readU64 (AccountView.dataPtr mkt + MktOff.oiLong) = 0 ∧
-      s.readU64 (AccountView.dataPtr mkt + MktOff.oiShort) = 0 ∧
-      (s.readU64 (ix.ptr + 1)).toNat ≤ (s.readU64 (AccountView.dataPtr receipt + InsOff.shares)).toNat ∧
-      (s.readU64 (AccountView.dataPtr receipt + InsOff.shares)).toNat ≤
-        (s.readU64 (AccountView.dataPtr mkt + MktOff.totalInsShares)).toNat := by
+      ((s.readU64 (AccountView.dataPtr mkt + MktOff.oiLong) = 0 ∧
+        s.readU64 (AccountView.dataPtr mkt + MktOff.oiShort) = 0 ∧
+        s.readU64 (AccountView.dataPtr mkt + MktOff.rawBasisLong) = 0 ∧
+        s.readU64 (AccountView.dataPtr mkt + MktOff.rawBasisShort) = 0) ∨
+       (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted) = 0 ∧
+        s.readU64 (AccountView.dataPtr mkt + MktOff.adlLong) = ADL_ONE ∧
+        s.readU64 (AccountView.dataPtr mkt + MktOff.adlShort) = ADL_ONE ∧
+        ∃ curSlot s1, getClockSlot s = .ok curSlot s1 ∧
+          let curB := (curSlot >>> 4) &&& 0xFFFFFFFF
+          let depB := (s1.readU32 (AccountView.dataPtr receipt + InsOff.lastDepositBucket)).toUInt64
+          curB ≥ depB ∧ curB - depB ≥ INS_WITHDRAW_COOLDOWN_BUCKETS)) := by
   unfold handleWithdrawInsurance at h
   obtain ⟨⟨dex, mkt, rcpt, lp, dt, mint, vp, tp, ix, pid⟩, s1, hp, h1⟩ := bind_ok_elim h
   have hs1 := (parseStrict8_sound input PErr.aliasedAccounts s s1 _ _ _ _ _ _ _ _ _ _ hp).1; subst s1
@@ -854,31 +863,70 @@ theorem handleWithdrawInsurance_requires_owner_and_preserves_funder_value
   obtain ⟨_, _, hins, h18⟩ := bind_ok_elim h17; unfold loadU64 rawLoadU64 at hins; cases hins
   obtain ⟨_, _, hst, h19⟩ := bind_ok_elim h18; unfold loadU8 rawLoadU8 at hst; cases hst
   obtain ⟨_, s16, hstR, h20⟩ := bind_ok_elim h19; have ⟨_, hs16⟩ := require_ok_elim hstR; subst s16
-  obtain ⟨oiL, s16a, hoiL, h21⟩ := bind_ok_elim h20; unfold loadU64 rawLoadU64 at hoiL; injection hoiL with hoiLE hs16a; subst hs16a
-  by_cases hoL0 : oiL == 0
-  · simp only [hoL0, Bool.true_and] at h21
-    obtain ⟨oiS, s16b, hoiS, h22⟩ := bind_ok_elim h21; unfold loadU64 rawLoadU64 at hoiS; injection hoiS with hoiSE hs16b; subst hs16b
-    by_cases hoS0 : oiS == 0
-    · simp only [hoS0, Bool.true_and] at h22
-      obtain ⟨rL, s16c, hrL, h23⟩ := bind_ok_elim h22; unfold loadU64 rawLoadU64 at hrL; injection hrL with hrLE hs16c; subst hs16c
-      by_cases hrL0 : rL == 0
-      · simp only [hrL0, Bool.true_and] at h23
-        obtain ⟨rS, s16d, hrS, h24⟩ := bind_ok_elim h23; unfold loadU64 rawLoadU64 at hrS; injection hrS with hrSE hs16d; subst hs16d
-        obtain ⟨_, s17, hoiR, h25⟩ := bind_ok_elim h24; have ⟨_, hs17⟩ := require_ok_elim hoiR; subst s17
-        obtain ⟨bs, s17a, hbs, h26⟩ := bind_ok_elim h25; unfold loadU64 rawLoadU64 at hbs; injection hbs with hbsE hs17a; subst hs17a
-        obtain ⟨_, s18, hbsR, h27⟩ := bind_ok_elim h26; have ⟨_, hs18⟩ := require_ok_elim hbsR; subst s18
-        obtain ⟨cSh, s18a, hcSh, h28⟩ := bind_ok_elim h27; unfold loadU64 rawLoadU64 at hcSh; injection hcSh with hcShE hs18a; subst hs18a
-        obtain ⟨tSh, s18b, htSh, h29⟩ := bind_ok_elim h28; unfold loadU64 rawLoadU64 at htSh; injection htSh with htShE hs18b; subst hs18b
-        obtain ⟨_, s19, hle1, h30⟩ := bind_ok_elim h29; have ⟨hle1B, hs19⟩ := require_ok_elim hle1; subst s19
-        obtain ⟨_, s20, hle2, _⟩ := bind_ok_elim h30; have ⟨hle2B, _⟩ := require_ok_elim hle2
-        exact ⟨dex, mkt, rcpt, lp, dt, mint, vp, tp, ix, pid, hp, hSgNe, hOwnEq, hMktEq,
-          by rw [hoiLE]; exact beq_iff_eq.mp hoL0,
-          by rw [hoiSE]; exact beq_iff_eq.mp hoS0,
-          by rw [hbsE, hcShE]; exact UInt64.le_iff_toNat_le.mp (of_decide_eq_true hle2B),
-          by rw [hcShE, htShE]; exact UInt64.le_iff_toNat_le.mp (of_decide_eq_true hle1B)⟩
-      · simp only [hrL0, Bool.false_and, SolanaM.require, Bool.false_eq_true, ↓reduceIte, Bind.bind, SolanaM.bind, SolanaM.fail] at h23; cases h23
-    · simp only [hoS0, Bool.false_and, SolanaM.require, Bool.false_eq_true, ↓reduceIte, Bind.bind, SolanaM.bind, SolanaM.fail] at h22; cases h22
-  · simp only [hoL0, Bool.false_and, SolanaM.require, Bool.false_eq_true, ↓reduceIte, Bind.bind, SolanaM.bind, SolanaM.fail] at h21; cases h21
+  obtain ⟨oiL, _, hoiL, h21⟩ := bind_ok_elim h20; unfold loadU64 rawLoadU64 at hoiL; injection hoiL with hoiLE hs16a; subst hs16a
+  obtain ⟨oiS, _, hoiS, h22⟩ := bind_ok_elim h21; unfold loadU64 rawLoadU64 at hoiS; injection hoiS with hoiSE hs16b; subst hs16b
+  obtain ⟨rL,  _, hrL,  h23⟩ := bind_ok_elim h22; unfold loadU64 rawLoadU64 at hrL;  injection hrL  with hrLE  hs16c; subst hs16c
+  obtain ⟨rS,  _, hrS,  h24⟩ := bind_ok_elim h23; unfold loadU64 rawLoadU64 at hrS;  injection hrS  with hrSE  hs16d; subst hs16d
+  have hSplit :
+      (s.readU64 (AccountView.dataPtr mkt + MktOff.oiLong) = 0 ∧
+       s.readU64 (AccountView.dataPtr mkt + MktOff.oiShort) = 0 ∧
+       s.readU64 (AccountView.dataPtr mkt + MktOff.rawBasisLong) = 0 ∧
+       s.readU64 (AccountView.dataPtr mkt + MktOff.rawBasisShort) = 0) ∨
+      (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted) = 0 ∧
+       s.readU64 (AccountView.dataPtr mkt + MktOff.adlLong) = ADL_ONE ∧
+       s.readU64 (AccountView.dataPtr mkt + MktOff.adlShort) = ADL_ONE ∧
+       ∃ curSlot s1, getClockSlot s = .ok curSlot s1 ∧
+         let curB := (curSlot >>> 4) &&& 0xFFFFFFFF
+         let depB := (s1.readU32 (AccountView.dataPtr rcpt + InsOff.lastDepositBucket)).toUInt64
+         curB ≥ depB ∧ curB - depB ≥ INS_WITHDRAW_COOLDOWN_BUCKETS) := by
+    by_cases hEmp : (((oiL == 0) && (oiS == 0) && (rL == 0) && (rS == 0)) = true)
+    · simp only [Bool.and_eq_true] at hEmp
+      exact Or.inl ⟨by rw [hoiLE]; exact beq_iff_eq.mp hEmp.1.1.1,
+        by rw [hoiSE]; exact beq_iff_eq.mp hEmp.1.1.2,
+        by rw [hrLE]; exact beq_iff_eq.mp hEmp.1.2,
+        by rw [hrSE]; exact beq_iff_eq.mp hEmp.2⟩
+    · have hf : (((oiL == 0) && (oiS == 0) && (rL == 0) && (rS == 0)) = false) := Bool.eq_false_iff.mpr hEmp
+      simp only [hf, Bool.not_false, ↓reduceIte] at h24
+      obtain ⟨f0, _, hf0, h25⟩ := bind_ok_elim h24; unfold loadU64 rawLoadU64 at hf0; injection hf0 with hf0E hsF; subst hsF
+      obtain ⟨_, sF, hFr, h26⟩ := bind_ok_elim h25; have ⟨hFrB, hsF2⟩ := require_ok_elim hFr; subst sF
+      obtain ⟨aL, _, haL, h27⟩ := bind_ok_elim h26; unfold loadU64 rawLoadU64 at haL; injection haL with haLE hsAL; subst hsAL
+      obtain ⟨aS, _, haS, h28⟩ := bind_ok_elim h27; unfold loadU64 rawLoadU64 at haS; injection haS with haSE hsAS; subst hsAS
+      obtain ⟨_, sA, hAr, h29⟩ := bind_ok_elim h28; have ⟨hArB, hsA⟩ := require_ok_elim hAr; subst sA
+      simp only [Bool.and_eq_true] at hArB
+      obtain ⟨curSlot, sClk, hClk, h30⟩ := bind_ok_elim h29
+      obtain ⟨depU32, _, hDep, h31⟩ := bind_ok_elim h30; unfold loadU32 rawLoadU32 at hDep; injection hDep with hDepE hsDep; subst hsDep
+      obtain ⟨_, _, hCd, _⟩ := bind_ok_elim h31; have ⟨hCdB, _⟩ := require_ok_elim hCd
+      simp only [Bool.and_eq_true] at hCdB
+      exact Or.inr ⟨by rw [hf0E]; exact beq_iff_eq.mp hFrB, by rw [haLE]; exact beq_iff_eq.mp hArB.1,
+        by rw [haSE]; exact beq_iff_eq.mp hArB.2, curSlot, sClk, hClk,
+        by rw [hDepE]; exact of_decide_eq_true hCdB.1, by rw [hDepE]; exact of_decide_eq_true hCdB.2⟩
+  exact ⟨dex, mkt, rcpt, lp, dt, mint, vp, tp, ix, pid, hp, hSgNe, hOwnEq, hMktEq, hSplit⟩
+
+/-- **Issue #117 Direct `SvmState.mem` Active-OI Insurance Withdrawal Safety & Anti-JIT Theorem**:
+    Whenever `oiLong > 0` on `mkt`, any succeeding `handleWithdrawInsurance` MUST satisfy:
+    (1) `insFronted = 0` (zero latent-loss shift),
+    (2) `adlLong = ADL_ONE ∧ adlShort = ADL_ONE` (no active ADL bankruptcy deficit), AND
+    (3) the 160-slot anti-JIT-fee-sniping cooldown (`curBucket - lastDepositBucket ≥ 10`)! -/
+theorem issue117_active_oi_insurance_withdraw_safe_and_anti_jit
+    (input : Ptr) (s s' : SvmState)
+    (dex mkt receipt lp destTok mint vaultPda tokProg : Ptr) (ix : LeanSVM.ByteSlice) (pid : Ptr)
+    (hp : parseStrict8 input PErr.aliasedAccounts s =
+      .ok (dex, mkt, receipt, lp, destTok, mint, vaultPda, tokProg, ix, pid) s)
+    (hoiPos : s.readU64 (AccountView.dataPtr mkt + MktOff.oiLong) ≠ 0)
+    (h : handleWithdrawInsurance input s = .ok () s') :
+    s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted) = 0 ∧
+    s.readU64 (AccountView.dataPtr mkt + MktOff.adlLong) = ADL_ONE ∧
+    s.readU64 (AccountView.dataPtr mkt + MktOff.adlShort) = ADL_ONE ∧
+    ∃ curSlot s1, getClockSlot s = .ok curSlot s1 ∧
+      let curB := (curSlot >>> 4) &&& 0xFFFFFFFF
+      let depB := (s1.readU32 (AccountView.dataPtr receipt + InsOff.lastDepositBucket)).toUInt64
+      curB ≥ depB ∧ curB - depB ≥ INS_WITHDRAW_COOLDOWN_BUCKETS := by
+  obtain ⟨dex', mkt', rcpt', lp', dt', mi', vp', tp', ix', pid', hp', _, _, _, hbr⟩ :=
+    handleWithdrawInsurance_requires_owner_and_preserves_funder_value input s s' h
+  rw [hp] at hp'; cases hp'
+  rcases hbr with ⟨hoi0, _, _, _⟩ | hAct
+  · exact absurd hoi0 hoiPos
+  · exact hAct
 
 /-- **Remaining Handler #5 (`handleClearDeadLeg`, Op 13)**:
     Requires an active leg (`slotIdx < 8`, hence REJECTS on any 0-leg portfolio `pflV`!),
@@ -1782,7 +1830,15 @@ theorem round4_all_24_ops_unauthorized_blocked_on_prizes
     (∀ dex mkt rcpt lp dt mi vp tp ix pid,
       handleWithdrawInsurance input s = .ok () s' →
       parseStrict8 input PErr.aliasedAccounts s = .ok (dex, mkt, rcpt, lp, dt, mi, vp, tp, ix, pid) s →
-      AccountView.dataPtr rcpt ≠ funderInsData ∧ AccountView.dataPtr mkt ≠ mktData) ∧
+      AccountView.dataPtr rcpt ≠ funderInsData ∧
+      (AccountView.dataPtr mkt = mktData →
+        s.readU64 (mktData + MktOff.insFronted) = 0 ∧
+        s.readU64 (mktData + MktOff.adlLong) = ADL_ONE ∧
+        s.readU64 (mktData + MktOff.adlShort) = ADL_ONE ∧
+        ∃ curSlot s1, getClockSlot s = .ok curSlot s1 ∧
+          let curB := (curSlot >>> 4) &&& 0xFFFFFFFF
+          let depB := (s1.readU32 (AccountView.dataPtr rcpt + InsOff.lastDepositBucket)).toUInt64
+          curB ≥ depB ∧ curB - depB ≥ INS_WITHDRAW_COOLDOWN_BUCKETS)) ∧
     (∀ acc auth destRaw ix pid,
       handleCloseAccount input s = .ok () s' →
       parse3 input s = .ok (acc, auth, destRaw, ix, pid) s →
@@ -1893,16 +1949,18 @@ theorem round4_all_24_ops_unauthorized_blocked_on_prizes
     rw [hp] at hp'; cases hp'
     intro heq; rw [heq, hP3.2.2.2.2.2.1] at hst; cases hst
   · intro dex mkt rcpt lp dt mi vp tp ix pid hwi hp
-    obtain ⟨dex', mkt', rcpt', lp', dt', mi', vp', tp', ix', pid', hp', hsg, hown, _, hoiL, _, _, _⟩ :=
+    obtain ⟨dex', mkt', rcpt', lp', dt', mi', vp', tp', ix', pid', hp', hsg, hown, _, hbr⟩ :=
       handleWithdrawInsurance_requires_owner_and_preserves_funder_value input s s' hwi
     rw [hp] at hp'; cases hp'
     constructor
     · intro heq; rw [heq] at hown
       exact absurd (hNoFunderSig lp (pubkeyBytesEq_trans hown hP1.2.2.2.2.1)) hsg
-    · intro heq; rw [heq] at hoiL
-      have hpos := hP3.2.2.2.2.2.2.1
-      have hz0 : (0 : UInt64).toNat = 0 := rfl
-      rw [hoiL, hz0] at hpos; omega
+    · intro heq; rw [heq] at hbr
+      rcases hbr with ⟨hoiL, _, _, _⟩ | hAct
+      · have hpos := hP3.2.2.2.2.2.2.1
+        have hz0 : (0 : UInt64).toNat = 0 := rfl
+        rw [hoiL, hz0] at hpos; omega
+      · exact hAct
   · intro acc auth destRaw ix pid hca hp
     obtain ⟨acc', auth', destRaw', ix', pid', hp', hsg, hbr⟩ :=
       handleCloseAccount_requires_authority_and_empty input s s' hca

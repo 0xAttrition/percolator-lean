@@ -26,6 +26,7 @@ def MAX_EXIT_WINDOW  : UInt64 := 216_000            -- maximum wind-down exit wi
 def MAX_STALENESS    : UInt64 := 9_000              -- maximum oracle staleness (~1h at 400ms/slot)
 def MAX_LEGS         : UInt64 := 8                  -- max cross-margin legs per Portfolio
 def MIN_FIRST_INS_DEPOSIT : UInt64 := 1_000_000     -- 1.0 quote unit min first LP deposit (anti-ERC4626 inflation)
+def INS_WITHDRAW_COOLDOWN_BUCKETS : UInt64 := 10    -- 10 × 16-slot buckets (160 slots ≈ 64s) anti-JIT-fee-sniping cooldown when withdrawing with OI > 0
 def RAMP_FRONT_COOLDOWN   : UInt64 := 150           -- pause new `I_m` fronting & PropAMM quoting for 150 slots (~1 min) after a ramp/bankruptcy
 def SLOTS_PER_8H          : UInt64 := 72_000        -- 8 hours at 400ms/slot (Percolator funding normalization window)
 def PREM_ZERO             : UInt64 := 0x4000000000000000 -- 2^62 biased zero for signed E6 perp premium (100 = 1 bps = 0.01%)
@@ -215,12 +216,13 @@ end LegOff
 /-! ### Exact Byte Offsets: `InsReceipt` (88 bytes — Per-Market Isolated Insurance LP Shares) -/
 
 namespace InsOff
-  def size      : UInt64 := 88
-  def magic     : UInt64 := 0   -- u32 ("INSR")
-  def marketId  : UInt64 := 8   -- u64
-  def owner     : UInt64 := 16  -- Pubkey (32)
-  def market    : UInt64 := 48  -- Pubkey (32)
-  def shares    : UInt64 := 80  -- u64
+  def size              : UInt64 := 88
+  def magic             : UInt64 := 0   -- u32 ("INSR")
+  def lastDepositBucket : UInt64 := 4   -- u32 ((curSlot >>> 4); bytes 4..7 previously zero padding, 0 ABI change!)
+  def marketId          : UInt64 := 8   -- u64
+  def owner             : UInt64 := 16  -- Pubkey (32)
+  def market            : UInt64 := 48  -- Pubkey (32)
+  def shares            : UInt64 := 80  -- u64
 end InsOff
 
 /-! ### Compile-Time Layout Bounds Proofs (prevents off-by-N truncation & readonly AccountDataTooSmall) -/

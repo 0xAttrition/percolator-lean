@@ -1253,6 +1253,11 @@ def handleDepositInsurance (input : Ptr) : SolanaM Unit := do
       addU64At mData MktOff.totalInsShares nav
     addU64At mData MktOff.totalInsShares minted
     addU64At rData InsOff.shares         minted
+    -- Stamp 16-slot deposit bucket (bytes 4..7, 0 ABI change) to prevent same-slot/MEV JIT
+    -- fee-sniping when withdrawing insurance while OI > 0 (Issue #117).
+    let curSlot ← getClockSlot
+    let curBucket := (curSlot >>> 4) &&& 0xFFFFFFFF
+    storeU32 rData InsOff.lastDepositBucket curBucket.toUInt32
 
 def handleWithdrawInsurance (input : Ptr) : SolanaM Unit := do
   let (dex, mkt, receipt, lp, destTok, mint, vaultPda, tokProg, ix, progId) ← parseStrict8 input PErr.aliasedAccounts
@@ -1275,9 +1280,24 @@ def handleWithdrawInsurance (input : Ptr) : SolanaM Unit := do
   -- Allow burning worthless shares (`ins == 0`) even on `STATUS_TOMBSTONED` so `InsReceipt` rent
   -- can NEVER be permanently trapped by a permissionless `TombstoneMarket` call!
   SolanaM.require ((← loadU8 mData MktOff.status) != STATUS_TOMBSTONED || ins == 0) PErr.invalidStatus
-  -- Insurance CANNOT be withdrawn while ANY OI or post-ADL rawBasis exists on this market!
-  SolanaM.require ((← loadU64 mData MktOff.oiLong) == 0 && (← loadU64 mData MktOff.oiShort) == 0 &&
-                   (← loadU64 mData MktOff.rawBasisLong) == 0 && (← loadU64 mData MktOff.rawBasisShort) == 0) PErr.nonzeroOi
+  -- Issue #117 fix (0 ABI change): when the market is empty (`oi = rawBasis = 0`), withdraw
+  -- immediately with zero cooldown. When `OI > 0`, allow unencumbered LP withdrawal (so an
+  -- attacker holding self-dealt over-collateralized OI can NEVER pin insurance even on burned-admin
+  -- `marketAdmin == 0` markets!) iff:
+  --   (1) `insFronted == 0` (zero unsettled fronting debt => zero latent-loss shift),
+  --   (2) `adlLong == ADL_ONE && adlShort == ADL_ONE` (healthy market, not in ADL deficit), and
+  --   (3) `curBucket - lastDepositBucket >= INS_WITHDRAW_COOLDOWN_BUCKETS` (160 slots anti-JIT-fee-sniping).
+  let isEmpty := (← loadU64 mData MktOff.oiLong) == 0 && (← loadU64 mData MktOff.oiShort) == 0 &&
+                 (← loadU64 mData MktOff.rawBasisLong) == 0 && (← loadU64 mData MktOff.rawBasisShort) == 0
+  if !isEmpty then
+    SolanaM.require ((← loadU64 mData MktOff.insFronted) == 0) PErr.nonzeroOi
+    SolanaM.require ((← loadU64 mData MktOff.adlLong) == ADL_ONE &&
+                     (← loadU64 mData MktOff.adlShort) == ADL_ONE) PErr.nonzeroOi
+    let curSlot ← getClockSlot
+    let curBucket := (curSlot >>> 4) &&& 0xFFFFFFFF
+    let depBucket := (← loadU32 rData InsOff.lastDepositBucket).toUInt64
+    SolanaM.require (curBucket >= depBucket &&
+                     curBucket - depBucket >= INS_WITHDRAW_COOLDOWN_BUCKETS) PErr.nonzeroOi
 
   let burnShares ← loadU64 ix.ptr 1
   SolanaM.require (burnShares > 0) PErr.invalidParams

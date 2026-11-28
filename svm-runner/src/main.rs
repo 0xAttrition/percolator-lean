@@ -1986,8 +1986,9 @@ fn main() {
     send_err_custom(&mut svm, ix_liquidate(prog_id, dex, btc_mkt, alice_pfl, keeper_tok, mint, dex_vault, fake_tok_prog), &payer, &[&payer], 120, "Liquidate with real executable noop.so tokenProg");
     // 5d. Aliased Trade rejected
     send_err(&mut svm, ix_trade(prog_id, dex, eth_mkt, bob_pfl, bob.pubkey(), bob_pfl, bob.pubkey(), 0, POS_SCALE), &payer, &[&payer, &bob], "Aliased Trade");
-    // 5e. WithdrawInsurance while OI > 0 rejected (BTC still has 5 OI!)
-    send_err(&mut svm, ix_withdraw_insurance(prog_id, dex, btc_mkt, btc_ins, lp.pubkey(), lp_tok, mint, dex_vault, TOKEN_PROGRAM_ID, 1000), &payer, &[&payer, &lp], "WithdrawInsurance with OI > 0");
+    // 5e. Fresh DepositInsurance -> immediate WithdrawInsurance while OI > 0 rejected during 160-slot anti-JIT cooldown (Issue #117)!
+    send_ok(&mut svm, ix_deposit_insurance(prog_id, dex, btc_mkt, btc_ins, lp.pubkey(), lp_tok, mint, dex_vault, TOKEN_PROGRAM_ID, 1_000_000), &payer, &[&payer, &lp]);
+    send_err_custom(&mut svm, ix_withdraw_insurance(prog_id, dex, btc_mkt, btc_ins, lp.pubkey(), lp_tok, mint, dex_vault, TOKEN_PROGRAM_ID, 1000), &payer, &[&payer, &lp], 118, "WithdrawInsurance with OI > 0 inside 160-slot anti-JIT cooldown");
     println!("[PASS] Suite 5: All 5 Runtime Security Regression Tests Rejected Cleanly!");
 
     // =========================================================================

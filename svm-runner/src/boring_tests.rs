@@ -5269,6 +5269,92 @@ pub fn test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(
     println!("       [t31] OracleAmmMatcher LoF Hardening PASSED: negative-EV skew rejected (103), reducing stale-clamp arb killed (604), spoof lpPfl rejected (605)!");
 }
 
+/// 32. Issue #117 Regression: Self-Dealt Over-Collateralized OI Cannot Pin Insurance LP (Even on
+///     Burned-Admin `marketAdmin == 0` Markets!), While Same-Slot/MEV JIT Fee-Sniping Is Blocked!
+pub fn test_32_issue117_active_oi_insurance_withdraw_liveness(elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    // Create BTC/USD market with 50 bps trade fee (yield into insurance) and BURN marketAdmin -> 0!
+    let btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 50, 400);
+    send_ok(
+        &mut e.svm,
+        ix_update_market_auth(e.prog_id, btc, e.admin.pubkey(), 0, Address::new_from_array([0u8; 32])),
+        &e.payer,
+        &[&e.payer, &e.admin],
+    );
+    assert_eq!(e.svm.get_account(&btc).unwrap().data[80..112], [0u8; 32], "marketAdmin permanently burned");
+
+    // 1. Honest LP deposits $23 insurance on the burned-admin market.
+    let lp = Keypair::new();
+    e.svm.airdrop(&lp.pubkey(), 10_000_000_000).unwrap();
+    let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp.pubkey(), 100 * POS_SCALE);
+    let r_lp = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_deposit_insurance(e.prog_id, e.dex, btc, r_lp, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 23 * POS_SCALE),
+        &e.payer,
+        &[&e.payer, &lp],
+    );
+
+    // 2. Attacker opens a balanced, heavily over-collateralized self-dealt pair (pinning OI > 0 forever!).
+    let atk_l = e.create_trader(5_000 * POS_SCALE, 5_000 * POS_SCALE);
+    let atk_s = e.create_trader(5_000 * POS_SCALE, 5_000 * POS_SCALE);
+    e.trade(btc, &atk_l, &atk_s, 0, 1 * POS_SCALE); // +$1.00 open fee into insurance ($23 -> $24)
+    assert!(e.oi_long(btc) > 0 && read_u64(&e.svm, &btc, 264) > 0);
+    assert_eq!(read_u64(&e.svm, &btc, 224), 24 * POS_SCALE);
+
+    // 3. Anti-JIT-fee-sniping check: within < 160 slots of DepositInsurance while OI > 0,
+    //    WithdrawInsurance MUST reject with PErr.nonzeroOi (118)!
+    send_err_custom(
+        &mut e.svm,
+        ix_withdraw_insurance(e.prog_id, e.dex, btc, r_lp, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 23 * POS_SCALE),
+        &e.payer,
+        &[&e.payer, &lp],
+        118,
+        "Issue #117 anti-JIT cooldown blocks immediate active-OI insurance withdrawal",
+    );
+
+    // 4. Separate JIT attacker deposits $100, trades, and tries same-window WithdrawInsurance -> REJECTED (118)!
+    let jit = Keypair::new();
+    e.svm.airdrop(&jit.pubkey(), 10_000_000_000).unwrap();
+    let jit_tok = create_tok_acc(&mut e.svm, &e.mint, &jit.pubkey(), 200 * POS_SCALE);
+    let r_jit = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_deposit_insurance(e.prog_id, e.dex, btc, r_jit, jit.pubkey(), jit_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE),
+        &e.payer,
+        &[&e.payer, &jit],
+    );
+    let jit_sh = read_u64(&e.svm, &r_jit, 80);
+    e.trade(btc, &atk_l, &atk_s, 0, 2 * POS_SCALE); // +$2.00 fee
+    send_err_custom(
+        &mut e.svm,
+        ix_withdraw_insurance(e.prog_id, e.dex, btc, r_jit, jit.pubkey(), jit_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, jit_sh),
+        &e.payer,
+        &[&e.payer, &jit],
+        118,
+        "JIT fee-sniping insurance withdrawal MUST be rejected during 160-slot cooldown",
+    );
+
+    // 5. Advance 176 slots (> 10 buckets of 16 slots) while oracle stays FRESH and attacker's
+    //    over-collateralized OI stays pinned on this burned-admin (marketAdmin == 0) market!
+    e.advance_slot(176);
+    e.touch_oracle(btc);
+    assert!(e.oi_long(btc) > 0, "attacker OI is still pinned!");
+    let lp_before = read_u64(&e.svm, &lp_tok, 64);
+    send_ok(
+        &mut e.svm,
+        ix_withdraw_insurance(e.prog_id, e.dex, btc, r_lp, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 23 * POS_SCALE),
+        &e.payer,
+        &[&e.payer, &lp],
+    );
+    let lp_after = read_u64(&e.svm, &lp_tok, 64);
+    let lp_payout = lp_after - lp_before;
+    assert!(lp_payout >= 24 * POS_SCALE, "honest LP exited in 1 tx on burned-admin active-OI market with full principal + fees, got {}", lp_payout);
+    assert_eq!(read_u64(&e.svm, &r_lp, 80), 0);
+    e.check("t32-issue117-active-oi-ins-withdraw");
+    println!("       [t32] Issue #117 Active-OI Insurance Withdraw Liveness PASSED: JIT sniper blocked (118), honest LP exited burned-admin pinned-OI market with ${:.6} in 1 tx!", lp_payout as f64 / 1e6);
+}
+
 pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8]) {
     test_boring_deposit_withdraw_roundtrip(elf);
     test_boring_simple_long_short_profit_and_loss(elf);
@@ -5301,7 +5387,8 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(elf, adapter_elf, pv_elf, oracle_amm_elf);
     test_30_user_pov_adversarial_counterexamples(elf, limit_matcher_elf);
     test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(elf, oracle_amm_elf);
-    println!("[PASS] Suite 12: 31 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
+    test_32_issue117_active_oi_insurance_withdraw_liveness(elf);
+    println!("[PASS] Suite 12: 32 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
 }
 
 #[cfg(test)]
@@ -5358,4 +5445,5 @@ mod tests {
     #[test] fn boring_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault() { let (e, _, _, adp, pv, _, oamm) = load_elfs(); test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(&e, &adp, &pv, &oamm); }
     #[test] fn boring_30_user_pov_adversarial_counterexamples() { let (e, _, lm, _, _, _, _) = load_elfs(); test_30_user_pov_adversarial_counterexamples(&e, &lm); }
     #[test] fn boring_31_oracle_amm_lof_hardening() { let (e, _, _, _, _, _, oamm) = load_elfs(); test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(&e, &oamm); }
+    #[test] fn boring_32_issue117_active_oi_insurance_withdraw_liveness() { let (e, _, _, _, _, _, _) = load_elfs(); test_32_issue117_active_oi_insurance_withdraw_liveness(&e); }
 }
