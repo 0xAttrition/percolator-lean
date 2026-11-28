@@ -18,14 +18,14 @@ The repository ships a minimal core clearinghouse ([`percolator.so`](Percolator/
 
 | Program | ELF `.so` Size (sBPF v3) | sBPF Insns | Stack | Heap | Formal Lean 4 Proofs (`0 sorry`, `0` custom axioms) |
 |---|---:|---:|---:|---:|---|
-| **[`Percolator.Program`](Percolator/Program.lean)** (Core DEX) | **91,088 B** | 11,344 | 864 B | 0 B | **290 public theorems** across `Spec`/`Proofs`/`TraceProofs`/`ThreatModel`/`ComponentUserProofs`/`Refinement`/`AbiProofs`/`HandlerProofs`/`LivenessProofs`/`ExternalProofs`/`Layout` |
+| **[`Percolator.Program`](Percolator/Program.lean)** (Core DEX) | **91,088 B** | 11,344 | 864 B | 0 B | **342 public theorems** across `Spec`/`Proofs`/`TraceProofs`/`ThreatModel`/`ComponentUserProofs`/`BountyProofs`/`Refinement`/`AbiProofs`/`HandlerProofs`/`LivenessProofs`/`ExternalProofs`/`Layout` |
 | **[`Percolator.Matcher`](Percolator/Matcher.lean)** (CPI-Out PropAMM) | **6,280 B** | 743 | 72 B | 0 B | **7 theorems** (layout, ask/bid bounds, `maxMove` clamp, LP-favorable spread, allowlist) |
 | **[`Percolator.LimitMatcher`](Percolator/LimitMatcher.lean)** (Orderbook) | **14,480 B** | 1,768 | 312 B | 0 B | **9 theorems** (layout, fill conservation, OCO partner sync + reciprocal check, TWAP cap & wrap-free interval, ALO passive, SL/TP triggers, monotone trailing watermark) |
 | **[`Percolator.OracleAmmMatcher`](Percolator/OracleAmmMatcher.lean)** (EV+ Oracle AMM) | **16,960 B** | 2,078 | 240 B | 0 B | **9 theorems** (layout, worst-of-two lag shield, strictly favorable ask/bid, skew rebalancing, non-negative round-trip EV, no stale reducing clamp, inv/util cap, disjoint vault risk) |
 | **[`Percolator.OracleAdapter`](Percolator/OracleAdapter.lean)** (Oracle Bridge) | **20,360 B** | 2,503 | 552 B | 0 B | **8 theorems** (clamp + funding bounds, OCR2 ring-buffer, E6 scaling, 2-leg ratio, EWMA bounds/fixed-point/refinement) |
 | **[`Percolator.PercolatorVault`](Percolator/PercolatorVault.lean)** (Percolator Vault) | **20,304 B** | 2,496 | 2,032 B | 0 B | **6 public theorems** (7 incl. private; layout, anti-inflation lock, NAV non-dilution, withdrawal solvency, allowlist subset anti-rug) |
 | **[`Percolator.RewardModule`](Percolator/RewardModule.lean)** (Buy & Burn) | **20,712 B** | 2,547 | 704 B | 0 B | **11 public theorems** (12 incl. private; layout, $xy=k$ invariant, batch solvency, quiet-epoch cap, spam monotonicity, anti-collapse healthy/dust/empty rate proofs, exact fee-split conservation) |
-| *Total* | *7 production ELFs* | — | — | **0 B** | **340 public theorems** (408 incl. private lemmas), `0 sorry`, `0` custom axioms |
+| *Total* | *7 production ELFs* | — | — | **0 B** | **392 public theorems** (464 incl. private lemmas), `0 sorry`, `0` custom axioms |
 
 ---
 
@@ -169,7 +169,7 @@ Other legs' `lockedMm` (`otherLocked = totalLockedMm - leg_j.lockedMm`) are **ne
 
 ## 6. Verification & Benchmarks (LiteSVM `0.18.2` / Agave `4.3.2`, sBPF v3)
 
-See [`INVARIANTS.md`](INVARIANTS.md) for the full catalog of **341 public Lean 4 theorems** (`409` incl. private lemmas, `0 sorry`, `0` custom axioms). All **17 end-to-end LiteSVM suites** in [`svm-runner/src/main.rs`](svm-runner/src/main.rs) + **31 standalone tests** in [`svm-runner/src/boring_tests.rs`](svm-runner/src/boring_tests.rs) pass 100% on strict sBPF v3 ELFs (`e_flags = 3`, 0 relocations, 0 heap):
+See [`INVARIANTS.md`](INVARIANTS.md) for the full catalog of **392 public Lean 4 theorems** (`464` incl. private lemmas, `0 sorry`, `0` custom axioms). All **17 end-to-end LiteSVM suites** in [`svm-runner/src/main.rs`](svm-runner/src/main.rs) + **31 standalone tests** in [`svm-runner/src/boring_tests.rs`](svm-runner/src/boring_tests.rs) pass 100% on strict sBPF v3 ELFs (`e_flags = 3`, 0 relocations, 0 heap):
 
 ### Worst-Case 8-Leg / 16-Leg CU & Legacy Wire-MTU Benchmarks (Suite 11)
 

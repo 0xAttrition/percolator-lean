@@ -16,3 +16,4 @@ import Percolator.HandlerProofs
 import Percolator.LivenessProofs
 import Percolator.ExternalProofs
 import Percolator.ComponentUserProofs
+import Percolator.BountyProofs
