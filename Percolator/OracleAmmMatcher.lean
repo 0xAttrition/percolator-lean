@@ -34,6 +34,7 @@ namespace Percolator.OracleAmmMatcher
 open LeanSVM
 open LeanSVM.Input
 open LeanSVM.Math
+open LeanSVM.CPI
 open Percolator
 open Percolator.OracleAdapter
 
@@ -216,23 +217,44 @@ theorem amm_and_liq_vault_disjoint_risk
     capA = capA ∧ lockA = lockA ∧ capB' + min lossB capB = capB ∧ lockB = lockB := by
   dsimp only; omega
 
-/-! ### Runtime Helpers & 4 Minimal Instructions -/
-
-def zeroAmmWords (base off nWords : UInt64) : SolanaM Unit := do
-  if h : nWords == 0 then return ()
-  else
-    storeU64 base off 0
-    zeroAmmWords base (off + 8) (nWords - 1)
-termination_by nWords.toNat
-decreasing_by
-  have hne : nWords.toNat ≠ 0 := by
-    intro hz
-    have h0 : nWords = 0 := UInt64.toNat_inj.mp (by rw [hz]; rfl)
-    exact h (by rw [h0]; rfl)
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  change (nWords - 1).toNat < nWords.toNat
-  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
+/-- **THEOREM 7 (`amm_round_trip_nonnegative_ev` — Zero Flat-Price Round-Trip Vault Drain!)**:
+    When `InitOracleAmm` / `UpdateOracleAmm` enforce `maxSkewBps ≤ baseSpreadBps + reduceSpreadBps`,
+    any flat-price round-trip (`inv: 0 → q → 0`) at `markP = feedP = P` earns strictly non-negative
+    net bps `(baseSpread + impact(q)) + (reduceSpread - skew(q)) ≥ impact(q) ≥ 0` AND
+    satisfies `entryAsk ≥ exitBid` for every `q ≤ maxInv`! -/
+theorem amm_round_trip_nonnegative_ev
+    (P baseSpread reduceSpread maxSkewBps impactBps q maxInv : Nat)
+    (hSkewCap : maxSkewBps ≤ baseSpread + reduceSpread) :
+    let skew := ammSkewBpsNat q maxInv maxSkewBps
+    let imp  := if maxInv = 0 then 0 else (q * impactBps) / maxInv
+    let entryBps := baseSpread + imp
+    let exitRebate := skew - reduceSpread
+    exitRebate ≤ entryBps ∧
+    P + (P * exitRebate) / 10_000 ≤ P + (P * entryBps) / 10_000 := by
+  dsimp only
+  have hSkewLe : ammSkewBpsNat q maxInv maxSkewBps ≤ maxSkewBps := by
+    unfold ammSkewBpsNat; split
+    · exact Nat.zero_le _
+    · exact Nat.min_le_left _ _
+  have hBps : ammSkewBpsNat q maxInv maxSkewBps - reduceSpread ≤
+      baseSpread + (if maxInv = 0 then 0 else (q * impactBps) / maxInv) := by omega
+  refine ⟨hBps, ?_⟩
+  have hMul := Nat.mul_le_mul_left P hBps
+  have hDiv := Nat.div_le_div_right (c := 10_000) hMul
   omega
+
+/-- **THEOREM 8 (`amm_reducing_no_stale_clamp_loss`)**:
+    When `handleOracleAmmQuote` enforces `rawExec ≤ markHi` on reducing asks and
+    `rawExec ≥ markLo` on reducing bids (`AErr.oracleDiverged`), a stale `markP`
+    can NEVER clamp an inventory-reducing fill below `rawExec` (on sells) or above
+    `rawExec` (on buys) — closing stale-mark latency arbitrage on reducing fills too! -/
+theorem amm_reducing_no_stale_clamp_loss
+    (rawExec markLo markHi : Nat)
+    (hAskNoClamp : rawExec ≤ markHi) (hBidNoClamp : markLo ≤ rawExec) :
+    min rawExec markHi = rawExec ∧ max rawExec markLo = rawExec := by
+  omega
+
+/-! ### Runtime Helpers & 4 Minimal Instructions -/
 
 def ammOwnerIsZero (d : Ptr) : SolanaM Bool := do
   let w0 ← loadU64 d (AmmOff.owner + 0)
@@ -292,11 +314,12 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
   SolanaM.require (feedType <= FEED_SWITCHBOARD) OErr.badFeedFormat
   SolanaM.require (marketId > 0 && maxInvQty > 0 && maxFillQty > 0 && maxFeedAge >= 1) PErr.invalidParams
   SolanaM.require (reduceSpreadBps <= baseSpreadBps && baseSpreadBps <= BPS_DEN &&
+                   maxSkewBps <= baseSpreadBps + reduceSpreadBps &&
                    maxSkewBps <= BPS_DEN && impactBps <= BPS_DEN &&
                    confMultBps <= 50_000 && maxConfBps <= BPS_DEN && maxUtilBps <= 50_000) PErr.invalidParams
 
   let d := AccountView.dataPtr ctx
-  zeroAmmWords d 0 (AmmOff.size >>> 3)
+  zeroWords d 0 (AmmOff.size >>> 3)
   storeU32 d AmmOff.magic MAGIC_MRET
   storeU32 d AmmOff.status 0
   pubkeyCopy (d + AmmOff.owner) (AccountView.keyPtr owner)
@@ -350,6 +373,7 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
   let maxUtilBps      ← loadU64 ix.ptr 60
   SolanaM.require (maxInvQty > 0 && maxFillQty > 0) PErr.invalidParams
   SolanaM.require (reduceSpreadBps <= baseSpreadBps && baseSpreadBps <= BPS_DEN &&
+                   maxSkewBps <= baseSpreadBps + reduceSpreadBps &&
                    maxSkewBps <= BPS_DEN && impactBps <= BPS_DEN &&
                    confMultBps <= 50_000 && maxUtilBps <= 50_000) PErr.invalidParams
 
@@ -389,10 +413,11 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((mode == 0 || mode == 1 || mode == 4) && maxQty > 0 && markP > 0) PErr.invalidParams
   SolanaM.require (mid == (← loadU64 d AmmOff.marketId)) AErr.marketMismatch
 
-  -- Validate live `lpPfl` (read-only Portfolio) and read exact current vault inventory & equity!
+  -- Validate live `lpPfl` (read-only Portfolio) bound to THIS `ctx` and read exact vault inventory & equity!
   SolanaM.require ((← AccountView.dataLen lpPfl) == PflOff.size) AErr.badPortfolio
   let fData := AccountView.dataPtr lpPfl
   SolanaM.require ((← loadU32 fData PflOff.magic) == MAGIC_PORTFOLIO) AErr.badPortfolio
+  SolanaM.require (← pubkeyEq (fData + PflOff.matcherCtx) (AccountView.keyPtr ctx)) AErr.badPortfolio
   let ammSlot ← findPflLegSlotLoop fData mid 0
   let ammSide ←
     if ammSlot < MAX_LEGS then
@@ -453,7 +478,9 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
           let net := redSp - skewBps
           let dlt ← mulDiv64 refP net BPS_DEN
           checkedAdd64 refP dlt
-      let clamped := if rawExec > markHi then markHi else if rawExec < markLo then markLo else rawExec
+      -- Never let a stale `markP` clamp a reducing Ask DOWN below live `rawExec`!
+      SolanaM.require (rawExec <= markHi) AErr.oracleDiverged
+      let clamped := if rawExec < markLo then markLo else rawExec
       execPrice := clamped
     else
       -- AMM is Short & buying to reduce: shift bid UP by skew (incentivizing taker to sell!)
@@ -468,7 +495,9 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
           let net := redSp - skewBps
           let dlt ← mulDiv64 refP net BPS_DEN
           pure (if refP > dlt then refP - dlt else 1)
-      let clamped := if rawExec > markHi then markHi else if rawExec < markLo then markLo else rawExec
+      -- Never let a stale `markP` clamp a reducing Bid UP above live `rawExec`!
+      SolanaM.require (rawExec >= markLo) AErr.oracleDiverged
+      let clamped := if rawExec > markHi then markHi else rawExec
       execPrice := clamped
   else
     -- Inventory-increasing fill: strictly gated on !paused, !isRamping, maxInvQty, and maxUtilBps!

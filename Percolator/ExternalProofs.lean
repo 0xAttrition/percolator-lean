@@ -827,7 +827,7 @@ theorem rewardModule_claimQuote_enforces_settled_and_auth
   obtain ⟨qm, s₉, hc7, h9⟩ := bind_ok_elim h8; rw [AccountView.nextCursor_exact] at hc7; injection hc7 with _ hs₉; subst s₉
   obtain ⟨qt, s₁₀, hc8, h10⟩ := bind_ok_elim h9; rw [AccountView.nextCursor_exact] at hc8; injection hc8 with _ hs₁₀; subst s₁₀
   have hndP : ∀ a st st', RewardModule.requireNonDup a st = .ok () st' → st' = st := by
-    intro a st st' hr; unfold RewardModule.requireNonDup rawLoadU8 SolanaM.require at hr
+    intro a st st' hr; unfold RewardModule.requireNonDup AccountView.requireNonDup rawLoadU8 SolanaM.require at hr
     dsimp only [Bind.bind, SolanaM.bind] at hr; split at hr
     · dsimp only [Pure.pure, SolanaM.pure] at hr; cases hr; rfl
     · dsimp only [SolanaM.fail] at hr; cases hr
@@ -993,10 +993,13 @@ theorem oracleAmm_burnOwner_zeros_owner_permanently
         SvmState.readU64_writeU64_same]
   · exact SvmState.readU64_writeU64_same _ _ _
 
-/-- **OracleAmmMatcher Immutable Feed & Market Proof (`oracleAmm_update_preserves_immutable_feed_and_market`)**:
+/-- **OracleAmmMatcher Immutable Feed, Market & Non-Negative Round-Trip Skew Proof
+    (`oracleAmm_update_preserves_immutable_feed_and_market`)**:
     Directly on compiled `OracleAmmMatcher.handleUpdateOracleAmm` (`SvmState.mem`):
-    the owner can NEVER alter `marketId` (offset 208), `allowedCount` (offset 201), `feedType` (202),
-    `feedAccount` (264..295), `feedOwner` (296..327), or `feedId` (328..359)! -/
+    1. The owner can NEVER alter `marketId` (offset 208), `feedAccount` (264..295),
+       `feedOwner` (296..327), or `feedId` (328..359).
+    2. The updated quoting parameters ALWAYS satisfy `maxSkewBps ≤ baseSpreadBps + reduceSpreadBps`
+       (ruling out flat-price round-trip vault drain!). -/
 theorem oracleAmm_update_preserves_immutable_feed_and_market
     (input : Ptr) (s s' : SvmState)
     (h : OracleAmmMatcher.handleUpdateOracleAmm input s = .ok () s') :
@@ -1005,7 +1008,10 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
       let d := AccountView.dataPtr ctx
       (d.toNat + OracleAmmMatcher.AmmOff.size.toNat < 2 ^ 64 →
         s'.readU64 (d + OracleAmmMatcher.AmmOff.marketId) = s.readU64 (d + OracleAmmMatcher.AmmOff.marketId) ∧
-        ∀ off : UInt64, 264 ≤ off.toNat → off.toNat < 360 → s'.mem (d + off) = s.mem (d + off)) := by
+        (∀ off : UInt64, 264 ≤ off.toNat → off.toNat < 360 → s'.mem (d + off) = s.mem (d + off)) ∧
+        s'.readU64 (d + OracleAmmMatcher.AmmOff.maxSkewBps) ≤
+          s'.readU64 (d + OracleAmmMatcher.AmmOff.baseSpreadBps) +
+          s'.readU64 (d + OracleAmmMatcher.AmmOff.reduceSpreadBps)) := by
   unfold OracleAmmMatcher.handleUpdateOracleAmm at h
   obtain ⟨⟨ctx, owner, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
   have ⟨hs₁, _, _⟩ := parseStrict2_sound input PErr.aliasedAccounts s s₁ ctx owner ix pid hp
@@ -1039,7 +1045,8 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
   obtain ⟨v7, s₂₄, hv7, h24⟩ := bind_ok_elim h23; unfold loadU64 rawLoadU64 at hv7; injection hv7 with _ hs₂₄; subst s₂₄
   obtain ⟨v8, s₂₅, hv8, h25⟩ := bind_ok_elim h24; unfold loadU64 rawLoadU64 at hv8; injection hv8 with _ hs₂₅; subst s₂₅
   obtain ⟨_, s₂₆, rp1, h26⟩ := bind_ok_elim h25; have ⟨_, hs₂₆⟩ := require_ok_elim rp1; subst s₂₆
-  obtain ⟨_, s₂₇, rp2, h27⟩ := bind_ok_elim h26; have ⟨_, hs₂₇⟩ := require_ok_elim rp2; subst s₂₇
+  obtain ⟨_, s₂₇, rp2, h27⟩ := bind_ok_elim h26; have ⟨hSkewGuard, hs₂₇⟩ := require_ok_elim rp2; subst s₂₇
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hSkewGuard
   unfold storeU8 rawStoreU8 storeU64 rawStoreU64 at h27
   dsimp only [Bind.bind, SolanaM.bind] at h27
   cases h27
@@ -1096,83 +1103,110 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
         hW8 _ _ o v2 (by decide) h1 (by change o.toNat < 184 ∨ 184 + 8 ≤ o.toNat; omega),
         hW8 _ _ o v1 (by decide) h1 (by change o.toNat < 176 ∨ 176 + 8 ≤ o.toNat; omega),
         hB8 _ _ o p  (by decide) h1 (by change 200 ≠ o.toNat; omega)]
-  refine ⟨?_, fun off hlo hhi => hMem off (Or.inr ⟨hlo, hhi⟩)⟩
-  have hReadCongr : ∀ (stA stB : SvmState) (base : UInt64),
-      (∀ k : UInt64, k.toNat < 8 → stA.mem (base + k) = stB.mem (base + k)) →
-      stA.readU64 base = stB.readU64 base := by
-    intro stA stB base hEq
-    have hEq0 : stA.mem base = stB.mem base := by
-      simpa [show base + 0 = base by bv_decide] using hEq 0 (by decide)
-    have h4 : ∀ k : UInt64, k.toNat < 4 → base + 4 + k = base + (4 + k) := fun k _ => by bv_decide
-    unfold SvmState.readU64 SvmState.readU32
-    rw [h4 1 (by decide), h4 2 (by decide), h4 3 (by decide)]
-    rw [show (4 : UInt64) + 1 = 5 by decide, show (4 : UInt64) + 2 = 6 by decide, show (4 : UInt64) + 3 = 7 by decide]
-    rw [hEq0, hEq 1 (by decide), hEq 2 (by decide), hEq 3 (by decide),
-        hEq 4 (by decide), hEq 5 (by decide), hEq 6 (by decide), hEq 7 (by decide)]
-  apply hReadCongr
-  intro k hk
-  have hAssoc : AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.marketId + k = AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.marketId + k) := by bv_decide
-  rw [hAssoc]
-  apply hMem
-  left
-  have hMid : OracleAmmMatcher.AmmOff.marketId.toNat = 208 := rfl
-  have hkA : (OracleAmmMatcher.AmmOff.marketId + k).toNat = 208 + k.toNat := by
-    rw [UInt64.toNat_add, hMid, Nat.mod_eq_of_lt (by omega)]
-  omega
-
-/-- **ALL-COMPONENTS MASTER USER-EXPECTED BEHAVIOR THEOREM (`all_components_user_expected_behavior_master_envelope`)**:
-    Single machine-checked master envelope proving user-expected behavior simultaneously across
-    EVERY component in `percolator-lean`:
-    1. **Core Positive-PnL Trader**: Principal (`freeCap + lockedMm ≥ C_0`) preserved across outage, ADL,
-       haircut, WindDown, Resolve & SweepSurplus (`ThreatModel.threat_positive_pnl_trader_principal_preserved_under_outage_adl_haircut_winddown`).
-    2. **Burned-Admin OracleAdapter**: Burned `marketAdmin = 0 ∧ adapterAdmin = 0` permanently locks pure feed pricing.
-    3. **Percolator Liquidity Vault LP**: Zero deposit→withdraw dilution arb (`pv_nav_no_dilution_arb`),
-       full withdrawal solvency (`pv_sum_withdrawals_solvent`), and zero strategist rug (`pv_strategist_subset_blocks_scam`).
-    4. **Always-On Passive Oracle AMM Vault LP (`OracleAmmMatcher`)**: Worst-of-two + conf shield kills
-       oracle-lag arb, Avellaneda-Stoikov skew incentivizes free rebalancing, `≤ 2×` utilization cap
-       guarantees `≥ 5×` MM cushion, AND 100% risk-disjoint from the Liquidation Vault.
-    5. **RewardModule Buy-and-Burn Bidder**: Unlimited-bidder `xy = k` clearing solvency (`batch_solvency_all_bidders_claimable`),
-       quiet-epoch price cap (`quiet_epoch_price_cap`), and anti-rate-collapse floor (`MIN_RATE_E6 = 1_000`). -/
-theorem all_components_user_expected_behavior_master_envelope
-    -- Core trader
-    (s0 : ThreatModel.WinningTraderState) (ops : List ThreatModel.WinningTraderOp)
-    -- Percolator Liquidity Vault
-    (pvAmt pvTotSh pvCap pvPosPnl : Nat) (pvShares : List Nat)
-    (hPvTot : 0 < pvTotSh) (hPvCap : 0 < pvCap) (hPvSum : pvShares.sum ≤ pvTotSh)
-    -- Oracle AMM Vault
-    (markP feedP feedConf confMult baseSp impBps inv maxInv maxSkew postInv postNot eqAmm maxUtil mmBps : Nat)
-    (hAmmPos : min markP feedP > OracleAmmMatcher.ammConfPadNat feedConf confMult)
-    (hUtil : postNot ≤ (eqAmm * maxUtil) / 10_000) (hLev : maxUtil ≤ 20_000) (hMm : mmBps ≤ 1_000)
-    -- RewardModule
-    (qPot bVirt : Nat) (bids : List Nat) (hVirt : bVirt > 0) :
-    -- 1. Core positive-PnL trader keeps ≥ principal forever
-    (ThreatModel.runWinningTraderTrace s0 ops).freeCap + (ThreatModel.runWinningTraderTrace s0 ops).lockedMm ≥
-      s0.freeCap + s0.lockedMm ∧
-    -- 2. Burned marketAdmin & adapterAdmin permanently lock pure feed pricing
-    (∀ signer : Nat, ThreatModel.canAdminAction 0 signer = false) ∧
-    -- 3. Percolator Liquidity Vault: zero dilution arb & 100% withdrawal solvency
-    (let (m, nt) := PercolatorVault.pvMintSharesNat pvAmt pvTotSh (pvCap + pvPosPnl)
-     PercolatorVault.pvWithdrawPayoutNat m nt (pvCap + pvAmt) ≤ pvAmt) ∧
-    (pvShares.map (fun b => PercolatorVault.pvWithdrawPayoutNat b pvTotSh pvCap)).sum ≤ pvCap ∧
-    -- 4. Always-On Oracle AMM Vault: worst-of-two lag shield, rebalancing skew & ≥5x MM cushion
-    (OracleAmmMatcher.ammIncAskNat markP feedP feedConf confMult baseSp (OracleAmmMatcher.ammSkewBpsNat inv maxInv maxSkew) impBps postInv maxInv ≥
-      max markP feedP + OracleAmmMatcher.ammConfPadNat feedConf confMult) ∧
-    (OracleAmmMatcher.ammIncBidNat markP feedP feedConf confMult baseSp (OracleAmmMatcher.ammSkewBpsNat inv maxInv maxSkew) impBps postInv maxInv +
-      OracleAmmMatcher.ammConfPadNat feedConf confMult ≤ min markP feedP) ∧
-    ((postNot * mmBps) / 10_000 * 5 ≤ eqAmm) ∧
-    -- 5. RewardModule: unlimited-bidder solvency & quiet-epoch price cap
-    (bids.map (fun b => RewardModule.batchPayoutNat qPot b bids.sum bVirt)).sum ≤
-      RewardModule.epochQuotePaidNat qPot bids.sum bVirt ∧
-    (∀ b : Nat, RewardModule.batchPayoutNat qPot b bids.sum bVirt * bVirt ≤ qPot * b) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · exact (ThreatModel.threat_positive_pnl_trader_principal_preserved_under_outage_adl_haircut_winddown s0 ops).1
-  · intro signer; exact (ThreatModel.threat_oracle_adapter_burned_admin_immutable 0 0 rfl rfl signer).1
-  · exact PercolatorVault.pv_nav_no_dilution_arb pvAmt pvTotSh pvCap pvPosPnl hPvTot hPvCap
-  · exact PercolatorVault.pv_sum_withdrawals_solvent pvTotSh pvCap pvShares hPvSum
-  · exact (OracleAmmMatcher.ammIncreasingAsk_strictly_favorable markP feedP feedConf confMult baseSp _ impBps postInv maxInv).2
-  · exact (OracleAmmMatcher.ammIncreasingBid_strictly_favorable markP feedP feedConf confMult baseSp _ impBps postInv maxInv hAmmPos).2
-  · exact OracleAmmMatcher.ammInvAndUtilCap_prevents_overleverage postNot eqAmm maxUtil mmBps hUtil hLev hMm
-  · exact (RewardModule.batch_solvency_all_bidders_claimable qPot bVirt bids).1
-  · intro b; exact RewardModule.quiet_epoch_price_cap qPot b bids.sum bVirt hVirt
+  refine ⟨?_, fun off hlo hhi => hMem off (Or.inr ⟨hlo, hhi⟩), ?_⟩
+  · have hReadCongr : ∀ (stA stB : SvmState) (base : UInt64),
+        (∀ k : UInt64, k.toNat < 8 → stA.mem (base + k) = stB.mem (base + k)) →
+        stA.readU64 base = stB.readU64 base := by
+      intro stA stB base hEq
+      have hEq0 : stA.mem base = stB.mem base := by
+        simpa [show base + 0 = base by bv_decide] using hEq 0 (by decide)
+      have h4 : ∀ k : UInt64, k.toNat < 4 → base + 4 + k = base + (4 + k) := fun k _ => by bv_decide
+      unfold SvmState.readU64 SvmState.readU32
+      rw [h4 1 (by decide), h4 2 (by decide), h4 3 (by decide)]
+      rw [show (4 : UInt64) + 1 = 5 by decide, show (4 : UInt64) + 2 = 6 by decide, show (4 : UInt64) + 3 = 7 by decide]
+      rw [hEq0, hEq 1 (by decide), hEq 2 (by decide), hEq 3 (by decide),
+          hEq 4 (by decide), hEq 5 (by decide), hEq 6 (by decide), hEq 7 (by decide)]
+    apply hReadCongr
+    intro k hk
+    have hAssoc : AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.marketId + k = AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.marketId + k) := by bv_decide
+    rw [hAssoc]
+    apply hMem
+    left
+    have hMid : OracleAmmMatcher.AmmOff.marketId.toNat = 208 := rfl
+    have hkA : (OracleAmmMatcher.AmmOff.marketId + k).toNat = 208 + k.toNat := by
+      rw [UInt64.toNat_add, hMid, Nat.mod_eq_of_lt (by omega)]
+    omega
+  · have hReadDisj : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
+        o1.toNat + 8 ≤ 368 → o2.toNat + 8 ≤ 368 →
+        (o2.toNat + 8 ≤ o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
+        (st.writeU64 (AccountView.dataPtr ctx + o1) v).readU64 (AccountView.dataPtr ctx + o2) =
+          st.readU64 (AccountView.dataPtr ctx + o2) := by
+      intro st o1 o2 v ho1 ho2 hdisj
+      have ha1 : (AccountView.dataPtr ctx + o1).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat := by
+        rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+      have ha2 : (AccountView.dataPtr ctx + o2).toNat = (AccountView.dataPtr ctx).toNat + o2.toNat := by
+        rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+      have hReadC : ∀ (k : UInt64), k.toNat < 8 →
+          (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2 + k) =
+            st.mem (AccountView.dataPtr ctx + o2 + k) := by
+        intro k hk
+        have hAs : AccountView.dataPtr ctx + o2 + k = AccountView.dataPtr ctx + (o2 + k) := by bv_decide
+        have hkN : (o2 + k).toNat = o2.toNat + k.toNat := by
+          rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+        rw [hAs]
+        exact hW8 st o1 (o2 + k) v ho1 (by omega) (by omega)
+      have hEq0 : (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) =
+          st.mem (AccountView.dataPtr ctx + o2) := by
+        simpa [show AccountView.dataPtr ctx + o2 + 0 = AccountView.dataPtr ctx + o2 by bv_decide] using hReadC 0 (by decide)
+      have h4 : ∀ k : UInt64, k.toNat < 4 → AccountView.dataPtr ctx + o2 + 4 + k = AccountView.dataPtr ctx + o2 + (4 + k) :=
+        fun k _ => by bv_decide
+      unfold SvmState.readU64 SvmState.readU32
+      rw [h4 1 (by decide), h4 2 (by decide), h4 3 (by decide)]
+      rw [show (4 : UInt64) + 1 = 5 by decide, show (4 : UInt64) + 2 = 6 by decide, show (4 : UInt64) + 3 = 7 by decide]
+      rw [hEq0, hReadC 1 (by decide), hReadC 2 (by decide), hReadC 3 (by decide),
+          hReadC 4 (by decide), hReadC 5 (by decide), hReadC 6 (by decide), hReadC 7 (by decide)]
+    have hV3 : (((((((((s.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxInvQty) v6).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxFillQty) v7).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v8).readU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) = v3 := by
+      rw [hReadDisj _ _ _ v8 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v7 (by decide) (by decide) (Or.inr (by decide)),
+          hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inr (by decide)),
+          hReadDisj _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
+          SvmState.readU64_writeU64_same]
+    have hV2 : (((((((((s.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxInvQty) v6).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxFillQty) v7).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v8).readU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) = v2 := by
+      rw [hReadDisj _ _ _ v8 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v7 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v3 (by decide) (by decide) (Or.inl (by decide)),
+          SvmState.readU64_writeU64_same]
+    have hV1 : (((((((((s.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxInvQty) v6).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxFillQty) v7).writeU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v8).readU64
+        (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) = v1 := by
+      rw [hReadDisj _ _ _ v8 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v7 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v3 (by decide) (by decide) (Or.inl (by decide)),
+          hReadDisj _ _ _ v2 (by decide) (by decide) (Or.inl (by decide)),
+          SvmState.readU64_writeU64_same]
+    rw [hV3, hV2, hV1]
+    exact hSkewGuard.1.1.1.1.2
 
 end Percolator.ExternalProofs

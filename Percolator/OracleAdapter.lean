@@ -505,23 +505,7 @@ def getClockSlotAndTs : SolanaM (UInt64 × UInt64) := do
   let ts ← loadU64 buf 32
   return (sl, ts)
 
-/-! ### 2 Minimal Instructions -/
-
-def zeroAdapterWords (base off nWords : UInt64) : SolanaM Unit := do
-  if h : nWords == 0 then return ()
-  else
-    storeU64 base off 0
-    zeroAdapterWords base (off + 8) (nWords - 1)
-termination_by nWords.toNat
-decreasing_by
-  have hne : nWords.toNat ≠ 0 := by
-    intro hz
-    have h0 : nWords = 0 := UInt64.toNat_inj.mp (by rw [hz]; rfl)
-    exact h (by rw [h0]; rfl)
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  change (nWords - 1).toNat < nWords.toNat
-  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
-  omega
+/-! ### 5 Minimal Instructions -/
 
 /-- Op 0: Initialize `OracleAdapter` binding `(percolatorProg, market, feedAccount[, quoteFeed])`.
     Supports all 4 feed formats (`0=Custom`, `1=PythV2`, `2=Chainlink`, `3=Switchboard`),
@@ -569,7 +553,7 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
   SolanaM.require (maxFeedAge >= 1 && maxConfBps <= BPS_DEN && fundBpsStep <= BPS_DEN) PErr.invalidParams
 
   let aData := AccountView.dataPtr adp
-  zeroAdapterWords aData 0 (AdpOff.size >>> 3)
+  zeroWords aData 0 (AdpOff.size >>> 3)
   let mut flags : UInt8 := 0
   if ix.len >= 60 then
     pubkeyCopy (aData + AdpOff.feedId) (ix.ptr + 28)

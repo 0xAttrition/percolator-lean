@@ -21,6 +21,7 @@ namespace Percolator.Matcher
 open LeanSVM
 open LeanSVM.Input
 open LeanSVM.Math
+open LeanSVM.CPI
 open Percolator
 
 namespace MErr
@@ -139,22 +140,6 @@ theorem matcher_allowlist_rejects_unlisted (allowed : List Nat) (scamMid : Nat)
 
 /-! ### Runtime Helpers & 3 Minimal CPI-Out Instructions -/
 
-def zeroMatcherWords (base off nWords : UInt64) : SolanaM Unit := do
-  if h : nWords == 0 then return ()
-  else
-    storeU64 base off 0
-    zeroMatcherWords base (off + 8) (nWords - 1)
-termination_by nWords.toNat
-decreasing_by
-  have hne : nWords.toNat ≠ 0 := by
-    intro hz
-    have h0 : nWords = 0 := UInt64.toNat_inj.mp (by rw [hz]; rfl)
-    exact h (by rw [h0]; rfl)
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  change (nWords - 1).toNat < nWords.toNat
-  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
-  omega
-
 def copyAllowedMarketsLoop (dst src : Ptr) (i count : UInt64) : SolanaM Unit := do
   if h : i < count then
     let mid ← loadU64 src (i * 8)
@@ -209,7 +194,7 @@ def handleInitPropAmm (input : Ptr) : SolanaM Unit := do
   SolanaM.require (nAllowed >= 1 && nAllowed <= MAX_LEGS && ix.len >= 28 + nAllowed * 8) PErr.invalidParams
   SolanaM.require (halfSpreadBps <= BPS_DEN && maxFillQty > 0) PErr.invalidParams
   let d := AccountView.dataPtr ctx
-  zeroMatcherWords d 0 (PropOff.size >>> 3)
+  zeroWords d 0 (PropOff.size >>> 3)
   storeU32 d PropOff.magic MAGIC_MRET
   storeU32 d PropOff.status 0
   pubkeyCopy (d + PropOff.owner) (AccountView.keyPtr owner)

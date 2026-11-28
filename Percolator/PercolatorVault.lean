@@ -25,7 +25,7 @@
     * Drained vault (`totalShares > 0 ∧ navDeposit == 0`) blocks new deposits while still allowing
       existing holders to burn worthless shares (`payout == 0`) and reclaim 100% of receipt rent!
   - **Zero Rent Leak**: Full `WithdrawVault` (`receipt.shares == 0`) auto-closes `VaultReceipt`
-    (`zeroPvWords` + `MAGIC_CLOSED` + full rent lamport refund to `owner`).
+    (`zeroWords` + `MAGIC_CLOSED` + full rent lamport refund to `owner`).
 -/
 import LeanSVM
 import Percolator.Layout
@@ -264,22 +264,6 @@ decreasing_by
   have h1 : (1 : UInt64).toNat = 1 := rfl
   have hadd : (i + 1).toNat = i.toNat + 1 := by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := mcCount.toNat_lt; omega)]
-  omega
-
-def zeroPvWords (base off nWords : UInt64) : SolanaM Unit := do
-  if h : nWords == 0 then return ()
-  else
-    storeU64 base off 0
-    zeroPvWords base (off + 8) (nWords - 1)
-termination_by nWords.toNat
-decreasing_by
-  have hne : nWords.toNat ≠ 0 := by
-    intro hz
-    have h0 : nWords = 0 := UInt64.toNat_inj.mp (by rw [hz]; rfl)
-    exact h (by rw [h0]; rfl)
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  change (nWords - 1).toNat < nWords.toNat
-  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
   omega
 
 def writePvPdaSeeds (sbuf : Ptr) (vaultKeyPtr : Ptr) (bump : UInt8) : SolanaM Ptr := do
@@ -591,7 +575,7 @@ def handleInitVault (input : Ptr) : SolanaM Unit := do
   SolanaM.require (lockupSlots <= MAX_PV_LOCKUP && minDeposit >= MIN_FIRST_PV_DEPOSIT) PErr.invalidParams
 
   let vData := AccountView.dataPtr vault
-  zeroPvWords vData 0 (PvOff.size >>> 3)
+  zeroWords vData 0 (PvOff.size >>> 3)
   storeU32 vData PvOff.magic MAGIC_PVAULT
   storeU8  vData PvOff.pdaBump pdaBump
   storeU8  vData PvOff.paused 0
@@ -736,7 +720,7 @@ def handleDepositVault (input : Ptr) : SolanaM Unit := do
   let rData := AccountView.dataPtr receipt
   let rMagic ← loadU32 rData PvRecOff.magic
   if rMagic == 0 then
-    zeroPvWords rData 0 (PvRecOff.size >>> 3)
+    zeroWords rData 0 (PvRecOff.size >>> 3)
     storeU32 rData PvRecOff.magic MAGIC_PVREC
     pubkeyCopy (rData + PvRecOff.vault) (AccountView.keyPtr vault)
     pubkeyCopy (rData + PvRecOff.owner) (AccountView.keyPtr depositor)
@@ -824,7 +808,7 @@ def handleWithdrawVault (input : Ptr) : SolanaM Unit := do
   let remSh := curSh - burnSh
   storeU64 vData PvOff.totalShares (totSh - burnSh)
   if remSh == 0 then
-    zeroPvWords rData 0 (PvRecOff.size >>> 3)
+    zeroWords rData 0 (PvRecOff.size >>> 3)
     storeU32 rData PvRecOff.magic MAGIC_CLOSED
     let recLam ← AccountView.lamports receipt
     let ownLam ← AccountView.lamports owner

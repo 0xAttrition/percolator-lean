@@ -4771,7 +4771,7 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
             0, 0, m_amm_id,
             15,          // baseSpreadBps = 15 bps
             3,           // reduceSpreadBps = 3 bps
-            20,          // maxSkewBps = 20 bps
+            18,          // maxSkewBps = 18 bps (<= baseSpread + reduceSpread = 18 -> provably non-negative round-trip EV!)
             10,          // impactBps = 10 bps
             20_000,      // confMultBps = 2.0x live oracle conf!
             100 * POS_SCALE, // maxInvQty = 100 BTC
@@ -4789,7 +4789,7 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
     send_ok(&mut e.svm, ix_burn_amm_owner(amm_prog, amm_ctx, strat_b.pubkey()), &e.payer, &[&e.payer, &strat_b]);
     send_err_custom(
         &mut e.svm,
-        ix_update_oracle_amm(amm_prog, amm_ctx, strat_b.pubkey(), 1, 15, 3, 20, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000),
+        ix_update_oracle_amm(amm_prog, amm_ctx, strat_b.pubkey(), 1, 15, 3, 18, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000),
         &e.payer, &[&e.payer, &strat_b], 102, "UpdateOracleAmm after BurnAmmOwner MUST fail unauthorized (102)",
     );
 
@@ -5155,6 +5155,120 @@ pub fn test_30_user_pov_adversarial_counterexamples(elf: &[u8], limit_matcher_el
     println!("       [t30] User-POV Adversarial Counterexamples PASSED: #1 Alice/Bob $110/$110 (both orders) + fronted Bob $150, #2 same-slot ADL stale kill, #3 coalition surplus burn, #6 reciprocal OCO, #8 zero latent-loss shift!");
 }
 
+// =========================================================================
+// TEST 31: ORACLE AMM LoF HARDENING REGRESSION SUITE
+//   1. Negative-EV round-trip skew misconfig (`maxSkewBps > baseSpread + reduceSpread`)
+//      rejected in BOTH `InitOracleAmm` and `UpdateOracleAmm` (`Custom(103)`).
+//   2. Stale-mark clamp arbitrage on INVENTORY-REDUCING fill (AMM Long 10 BTC,
+//      `markP = $100`, `maxMove = 1%`, live feed jumps `+5%` to `$105`) rejected
+//      with `AErr.oracleDiverged = Custom(604)` instead of clamping AMM sell down to `$101`!
+//   3. Direct spoofed `lpPfl` (`lpPfl.matcherCtx != amm_ctx`) rejected `AErr.badPortfolio = Custom(605)`.
+// =========================================================================
+pub fn test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(
+    elf: &[u8],
+    oracle_amm_elf: &[u8],
+) {
+    let mut e = BoringEnv::new(elf);
+    let amm_prog = Address::new_unique();
+    e.svm.add_program(amm_prog, oracle_amm_elf).expect("load oracle_amm_matcher.so");
+
+    // Market with maxMoveBps = 75 (0.75%, markHi = $100.75, markLo = $99.25 at $100 mark)
+    let mkt = e.create_market(100 * POS_SCALE, 20, 1000, 500, 100, 0, 75);
+    let mid = read_u64(&e.svm, &mkt, 8);
+
+    // Custom oracle feed pinned at $100.00 ± $0.05
+    let feed_owner = Address::new_unique();
+    let feed_acc = create_prog_acc(&mut e.svm, &feed_owner, 32);
+    let write_feed = |svm: &mut LiteSVM, price: u64, conf: u64, slot: u64| {
+        let mut acc = svm.get_account(&feed_acc).unwrap();
+        acc.data[0..4].copy_from_slice(&0x44454546u32.to_le_bytes()); // "FEED"
+        acc.data[8..16].copy_from_slice(&price.to_le_bytes());
+        acc.data[16..24].copy_from_slice(&conf.to_le_bytes());
+        acc.data[24..32].copy_from_slice(&slot.to_le_bytes());
+        svm.set_account(feed_acc, acc).unwrap();
+    };
+    write_feed(&mut e.svm, 100 * POS_SCALE, 50_000, e.slot);
+
+    let lp = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let taker = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let spoof = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let amm_ctx = create_prog_acc(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+
+    // 1a. InitOracleAmm with negative-EV skew (`maxSkewBps=25 > baseSpread(15) + reduceSpread(3) = 18`) MUST FAIL Custom(103)!
+    send_err_custom(
+        &mut e.svm,
+        ix_init_oracle_amm(
+            amm_prog, amm_ctx, lp.kp.pubkey(), feed_acc,
+            0, 0, mid, 15, 3, 25, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
+        ),
+        &e.payer, &[&e.payer, &lp.kp], 103, "InitOracleAmm MUST reject maxSkewBps > baseSpread + reduceSpread (103)",
+    );
+
+    // Valid init with `maxSkewBps = 18 == 15 + 3` succeeds!
+    send_ok(
+        &mut e.svm,
+        ix_init_oracle_amm(
+            amm_prog, amm_ctx, lp.kp.pubkey(), feed_acc,
+            0, 0, mid, 15, 3, 18, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
+        ),
+        &e.payer, &[&e.payer, &lp.kp],
+    );
+
+    // 1b. UpdateOracleAmm attempting `maxSkewBps = 50 > 15 + 3` MUST FAIL Custom(103)!
+    send_err_custom(
+        &mut e.svm,
+        ix_update_oracle_amm(amm_prog, amm_ctx, lp.kp.pubkey(), 0, 15, 3, 50, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000),
+        &e.payer, &[&e.payer, &lp.kp], 103, "UpdateOracleAmm MUST reject maxSkewBps > baseSpread + reduceSpread (103)",
+    );
+
+    // Bind `amm_ctx` to `lp.pfl`
+    send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, lp.pfl, lp.kp.pubkey(), Some(amm_ctx)), &e.payer, &[&e.payer, &lp.kp]);
+
+    // 2. Taker sells 10 BTC (mode=4) -> AMM goes Long 10 BTC at ~$99.75
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, false, 10 * POS_SCALE, 99 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp],
+    );
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (1, 10 * POS_SCALE), "AMM must be Long 10 BTC");
+
+    // Live oracle jumps +5% to $105.00 while Market markPrice is still $100.00 (markHi = $101.00).
+    // Arb bot tries to BUY 10 BTC (INVENTORY-REDUCING for AMM Long!) to strip AMM inventory at stale $101:
+    // MUST REJECT Custom(604) (`AErr.oracleDiverged`) — zero stale-mark clamp LoF!
+    write_feed(&mut e.svm, 105 * POS_SCALE, 50_000, e.slot);
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, true, 10 * POS_SCALE, 102 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp], 604, "Reducing fill MUST reject AErr.oracleDiverged (604) when live feed exceeds markHi",
+    );
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (1, 10 * POS_SCALE), "AMM Long 10 BTC untouched by stale-mark arb!");
+
+    // 3. Direct spoofed `lpPfl` (`spoof.pfl` not bound to `amm_ctx`) MUST REJECT Custom(605) (`AErr.badPortfolio`)!
+    let mut raw_req = vec![0u8; 80];
+    raw_req[0] = 2; // Op 2 OracleAmmQuote
+    raw_req[1] = 1; // k = 1
+    raw_req[24..32].copy_from_slice(&99u64.to_le_bytes()); // seq
+    raw_req[32] = 0; // mode = 0
+    raw_req[33] = 1; // takerIsLong = 1
+    raw_req[40..48].copy_from_slice(&mid.to_le_bytes());
+    raw_req[48..56].copy_from_slice(&POS_SCALE.to_le_bytes());
+    raw_req[64..72].copy_from_slice(&(100 * POS_SCALE).to_le_bytes());
+    raw_req[72..80].copy_from_slice(&100u64.to_le_bytes());
+    let spoof_ix = Instruction {
+        program_id: amm_prog,
+        accounts: vec![
+            AccountMeta::new(amm_ctx, false),
+            AccountMeta::new_readonly(feed_acc, false),
+            AccountMeta::new_readonly(spoof.pfl, false),
+        ],
+        data: raw_req,
+    };
+    send_err_custom(&mut e.svm, spoof_ix, &e.payer, &[&e.payer], 605, "OracleAmmQuote MUST reject unbound spoof lpPfl (605)");
+
+    e.check("t31-oracle-amm-lof-hardening");
+    println!("       [t31] OracleAmmMatcher LoF Hardening PASSED: negative-EV skew rejected (103), reducing stale-clamp arb killed (604), spoof lpPfl rejected (605)!");
+}
+
 pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8]) {
     test_boring_deposit_withdraw_roundtrip(elf);
     test_boring_simple_long_short_profit_and_loss(elf);
@@ -5186,7 +5300,8 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(elf, matcher_elf, limit_matcher_elf, adapter_elf, pv_elf, reward_elf);
     test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(elf, adapter_elf, pv_elf, oracle_amm_elf);
     test_30_user_pov_adversarial_counterexamples(elf, limit_matcher_elf);
-    println!("[PASS] Suite 12: 30 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
+    test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(elf, oracle_amm_elf);
+    println!("[PASS] Suite 12: 31 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
 }
 
 #[cfg(test)]
@@ -5242,4 +5357,5 @@ mod tests {
     #[test] fn boring_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit() { let (e, m, lm, adp, pv, rew, _) = load_elfs(); test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(&e, &m, &lm, &adp, &pv, &rew); }
     #[test] fn boring_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault() { let (e, _, _, adp, pv, _, oamm) = load_elfs(); test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(&e, &adp, &pv, &oamm); }
     #[test] fn boring_30_user_pov_adversarial_counterexamples() { let (e, _, lm, _, _, _, _) = load_elfs(); test_30_user_pov_adversarial_counterexamples(&e, &lm); }
+    #[test] fn boring_31_oracle_amm_lof_hardening() { let (e, _, _, _, _, _, oamm) = load_elfs(); test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(&e, &oamm); }
 }

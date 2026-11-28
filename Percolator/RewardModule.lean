@@ -346,24 +346,8 @@ def computeVirtBidsU64 (totalPot resRate : UInt64) : SolanaM UInt64 := do
     let v ← mulDiv64Ceil totalPot resRate POS_SCALE
     return if v > MAX_VIRT_BIDS then MAX_VIRT_BIDS else v
 
-def requireNonDup (acc : AccountView) : SolanaM Unit := do
-  SolanaM.require ((← rawLoadU8 acc) == ABI.nonDupMarker) PErr.aliasedAccounts
-
-def zeroRewardWords (base off nWords : UInt64) : SolanaM Unit := do
-  if h : nWords == 0 then return ()
-  else
-    storeU64 base off 0
-    zeroRewardWords base (off + 8) (nWords - 1)
-termination_by nWords.toNat
-decreasing_by
-  have hne : nWords.toNat ≠ 0 := by
-    intro hz
-    have h0 : nWords = 0 := UInt64.toNat_inj.mp (by rw [hz]; rfl)
-    exact h (by rw [h0]; rfl)
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  change (nWords - 1).toNat < nWords.toNat
-  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
-  omega
+def requireNonDup (acc : AccountView) : SolanaM Unit :=
+  AccountView.requireNonDup acc PErr.aliasedAccounts
 
 def writeRewPdaSeeds (sbuf : Ptr) (cfgKeyPtr : Ptr) (bump : UInt8) : SolanaM Ptr := do
   let seedsArr   := sbuf + 8
@@ -581,7 +565,7 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
   SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
 
   let cData := AccountView.dataPtr cfg
-  zeroRewardWords cData 0 (RewOff.size >>> 3)
+  zeroWords cData 0 (RewOff.size >>> 3)
   storeU32 cData RewOff.magic MAGIC_REWARD
   storeU8  cData RewOff.pdaBump bump
   storeU8  cData RewOff.burnMode burnMode
@@ -694,7 +678,7 @@ def handleStartEpoch (input : Ptr) : SolanaM Unit := do
 
   -- Initialize `EpochState` cleanly (zero-init first!)
   let eData := AccountView.dataPtr epochAcc
-  zeroRewardWords eData 0 (EpochOff.size >>> 3)
+  zeroWords eData 0 (EpochOff.size >>> 3)
   storeU32 eData EpochOff.magic MAGIC_EPOCH
   storeU8  eData EpochOff.settled 0
   pubkeyCopy (eData + EpochOff.cfg) (AccountView.keyPtr cfg)
@@ -767,7 +751,7 @@ def handleSubmitBid (input : Ptr) : SolanaM Unit := do
   let epId ← loadU64 eData EpochOff.epochId
   let rMagic ← loadU32 rData BidOff.magic
   if rMagic == 0 then
-    zeroRewardWords rData 0 (BidOff.size >>> 3)
+    zeroWords rData 0 (BidOff.size >>> 3)
     storeU32 rData BidOff.magic MAGIC_BID
     pubkeyCopy (rData + BidOff.cfg) (AccountView.keyPtr cfg)
     pubkeyCopy (rData + BidOff.epochAcc) (AccountView.keyPtr epochAcc)
@@ -885,7 +869,7 @@ def handleSettleEpoch (input : Ptr) : SolanaM Unit := do
   log64 EVT_SETTLE_EPOCH epId quotePaid totBids nextRate
 
 /-- Op 4 (`ClaimQuote`): O(1) claim of exact uniform-price quote payout from ANY settled epoch,
-    automatically closing `bidReceipt` (`zeroRewardWords` + `MAGIC_CLOSED`) and refunding 100%
+    automatically closing `bidReceipt` (`zeroWords` + `MAGIC_CLOSED`) and refunding 100%
     of its rent lamports back to `bidder` (zero rent leak, zero same-tx revival!).
     Accounts (9):
       0. `cfg` (W)
@@ -952,9 +936,9 @@ def handleClaimQuote (input : Ptr) : SolanaM Unit := do
     let denom ← checkedAdd64 totBids virtBids
     payout ← mulDiv64 qPot bidAmt denom
 
-  -- Checks-Effects-Interactions: permanently close `bidReceipt` (`zeroRewardWords` + `MAGIC_CLOSED`),
+  -- Checks-Effects-Interactions: permanently close `bidReceipt` (`zeroWords` + `MAGIC_CLOSED`),
   -- refund 100% of rent lamports to `bidder`, and debit `pendingClaims` BEFORE SPL CPI!
-  zeroRewardWords rData 0 (BidOff.size >>> 3)
+  zeroWords rData 0 (BidOff.size >>> 3)
   storeU32 rData BidOff.magic MAGIC_CLOSED
   let recLam ← AccountView.lamports bidReceipt
   let bidLam ← AccountView.lamports bidder

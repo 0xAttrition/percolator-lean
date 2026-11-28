@@ -74,7 +74,7 @@ theorem pv_requireNonDup_ok_iff (acc : AccountView) (s s' : SvmState) :
 theorem rew_requireNonDup_ok_iff (acc : AccountView) (s s' : SvmState) :
     RewardModule.requireNonDup acc s = .ok () s' ↔
       s.mem acc = ABI.nonDupMarker ∧ s' = s := by
-  unfold RewardModule.requireNonDup rawLoadU8 SolanaM.require
+  unfold RewardModule.requireNonDup AccountView.requireNonDup rawLoadU8 SolanaM.require
   dsimp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, SolanaM.fail, SvmState.readU8]
   by_cases h : s.mem acc = ABI.nonDupMarker
   · simp [h, SolanaM.pure, eq_comm]
