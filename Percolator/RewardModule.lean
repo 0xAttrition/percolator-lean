@@ -655,8 +655,15 @@ def handleStartEpoch (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteVault) (cData + RewOff.quoteVault)) RErr.vaultMismatch
   checkTokenProg quoteTokProg
 
-  -- Pull all newly accrued rewards from `percolator` into `quoteVault` (measuring exact balance delta!)
-  let availMkt ← loadU64 (AccountView.dataPtr mkt) MktOff.rewardAccrued
+  -- Pull all newly accrued rewards from `percolator` into `quoteVault` (measuring exact balance delta!).
+  -- Guard against a tombstoned & closed `Market` (0-byte System account) so leftover `rolloverQuote`
+  -- can ALWAYS keep clearing without an `AccessViolation`!
+  let availMkt ←
+    if (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) &&
+       (← AccountView.dataLen mkt) == MktOff.size &&
+       (← loadU32 (AccountView.dataPtr mkt) MktOff.magic) == MAGIC_MARKET then
+      loadU64 (AccountView.dataPtr mkt) MktOff.rewardAccrued
+    else pure 0
   let mut pulled : UInt64 := 0
   if availMkt > 0 then
     let preQ ← loadU64 (AccountView.dataPtr quoteVault) 64

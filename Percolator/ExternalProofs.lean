@@ -322,15 +322,32 @@ theorem hlp_checkSubsetMarkets_sound
 
 /-! ### 3. `Percolator.OracleAdapter` (`oracle_adapter.so`) Immutability & Clamp Safety on `SvmState.mem` -/
 
+private theorem adpAdminIsZero_preserves (aData : Ptr) (r : Bool) (s s' : SvmState)
+    (h : OracleAdapter.adpAdminIsZero aData s = .ok r s') :
+    s' = s ∧
+    r = ((s.readU64 (aData + (OracleAdapter.AdpOff.admin + 0)) |||
+          s.readU64 (aData + (OracleAdapter.AdpOff.admin + 8)) |||
+          s.readU64 (aData + (OracleAdapter.AdpOff.admin + 16)) |||
+          s.readU64 (aData + (OracleAdapter.AdpOff.admin + 24))) == 0) := by
+  unfold OracleAdapter.adpAdminIsZero loadU64 rawLoadU64 at h
+  simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure] at h
+  cases h; exact ⟨rfl, rfl⟩
+
 /-- **OracleAdapter Theorem #1 (`oracle_initEwma_is_one_shot_immutable`)**:
-    Directly on `SvmState.mem`, `handleInitEwma` succeeds ONLY IF
-    `ewmaAlphaBps == 0 ∧ ewmaPrice == 0 ∧ (flags &&& FLAG_HYBRID_AH) == 0`, AND requires
-    `alphaBps > 0 ∨ hybridAh ≠ 0`, writing those fields so a second `InitEwma` call ALWAYS fails! -/
+    Directly on `SvmState.mem`, `handleInitEwma` succeeds ONLY IF:
+    1. `AdpOff.admin` has NOT been burned to zero (`(w0 ||| w1 ||| w2 ||| w3) ≠ 0`), AND
+    2. `ewmaAlphaBps == 0 ∧ ewmaPrice == 0 ∧ (flags &&& FLAG_HYBRID_AH) == 0`,
+    and requires `alphaBps > 0 ∨ hybridAh ≠ 0`, writing those fields so a second `InitEwma`
+    call ALWAYS fails AND a burned-admin adapter can NEVER have EWMA configured! -/
 theorem oracle_initEwma_is_one_shot_immutable
     (input : Ptr) (s s' : SvmState)
     (h : OracleAdapter.handleInitEwma input s = .ok () s') :
     ∃ adp,
       let aData := AccountView.dataPtr adp
+      (s.readU64 (aData + (OracleAdapter.AdpOff.admin + 0)) |||
+       s.readU64 (aData + (OracleAdapter.AdpOff.admin + 8)) |||
+       s.readU64 (aData + (OracleAdapter.AdpOff.admin + 16)) |||
+       s.readU64 (aData + (OracleAdapter.AdpOff.admin + 24))) ≠ 0 ∧
       s.readU64 (aData + OracleAdapter.AdpOff.ewmaAlphaBps) = 0 ∧
       s.readU64 (aData + OracleAdapter.AdpOff.ewmaPrice) = 0 ∧
       (s.readU8 (aData + OracleAdapter.AdpOff.flags) &&& OracleAdapter.FLAG_HYBRID_AH) = 0 := by
@@ -353,7 +370,10 @@ theorem oracle_initEwma_is_one_shot_immutable
   obtain ⟨_, s₁₅, hr7, h15⟩ := bind_ok_elim h14; have ⟨_, hs₁₅⟩ := require_ok_elim hr7; subst s₁₅
   obtain ⟨mg, s₁₆, hmg, h16⟩ := bind_ok_elim h15; unfold loadU32 rawLoadU32 at hmg; cases hmg
   obtain ⟨_, s₁₇, hr8, h17⟩ := bind_ok_elim h16; have ⟨_, hs₁₇⟩ := require_ok_elim hr8; subst s₁₇
-  obtain ⟨eqA, s₁₈, heqA, h18⟩ := bind_ok_elim h17; have hs₁₈ := pubkeyEq_preserves_ext _ _ _ _ _ heqA; subst s₁₈
+  obtain ⟨isZ, s₁₇a, hiz, h17a⟩ := bind_ok_elim h17
+  have ⟨hs₁₇a, hisZ⟩ := adpAdminIsZero_preserves _ _ _ _ hiz; subst s₁₇a
+  obtain ⟨_, s₁₇b, hrNz, h17b⟩ := bind_ok_elim h17a; have ⟨hNzB, hs₁₇b⟩ := require_ok_elim hrNz; subst s₁₇b
+  obtain ⟨eqA, s₁₈, heqA, h18⟩ := bind_ok_elim h17b; have hs₁₈ := pubkeyEq_preserves_ext _ _ _ _ _ heqA; subst s₁₈
   obtain ⟨_, s₁₉, hr9, h19⟩ := bind_ok_elim h18; have ⟨_, hs₁₉⟩ := require_ok_elim hr9; subst s₁₉
   obtain ⟨cf, s₂₀, hcf, h20⟩ := bind_ok_elim h19; unfold loadU8 rawLoadU8 at hcf; cases hcf
   obtain ⟨ca, s₂₁, hca, h21⟩ := bind_ok_elim h20; unfold loadU64 rawLoadU64 at hca; cases hca
@@ -362,7 +382,98 @@ theorem oracle_initEwma_is_one_shot_immutable
   have ⟨hOS, _⟩ := require_ok_elim hrOS
   simp only [Bool.and_eq_true, beq_iff_eq] at hOS
   obtain ⟨⟨hAlpha0, hEwma0⟩, hFlag0⟩ := hOS
-  exact ⟨adp, hAlpha0, hEwma0, hFlag0⟩
+  have hAdmNe : (s.readU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) |||
+      s.readU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) |||
+      s.readU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) |||
+      s.readU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24))) ≠ 0 := by
+    intro h0; rw [hisZ, h0] at hNzB; cases hNzB
+  exact ⟨adp, hAdmNe, hAlpha0, hEwma0, hFlag0⟩
+
+/-- **OracleAdapter Theorem #2 (`oracle_burnAdmin_zeros_admin_permanently`)**:
+    Directly on `SvmState.mem`, `OracleAdapter.handleBurnAdmin` (Op 4) zeros all 32 bytes of
+    `AdpOff.admin`, causing `adpAdminIsZero` to return `true` forever — permanently blocking
+    `InitEwma`, `PushEwmaMark`, and any future `BurnAdapterAdmin`! -/
+theorem oracle_burnAdmin_zeros_admin_permanently
+    (input : Ptr) (s s' : SvmState)
+    (h : OracleAdapter.handleBurnAdmin input s = .ok () s') :
+    ∃ adp,
+      let aData := AccountView.dataPtr adp
+      regionValid aData OracleAdapter.AdpOff.size →
+      s'.readU64 (aData + (OracleAdapter.AdpOff.admin + 0)) = 0 ∧
+      s'.readU64 (aData + (OracleAdapter.AdpOff.admin + 8)) = 0 ∧
+      s'.readU64 (aData + (OracleAdapter.AdpOff.admin + 16)) = 0 ∧
+      s'.readU64 (aData + (OracleAdapter.AdpOff.admin + 24)) = 0 ∧
+      OracleAdapter.adpAdminIsZero aData s' = .ok true s' := by
+  unfold OracleAdapter.handleBurnAdmin at h
+  obtain ⟨⟨n, adp, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
+  have ⟨hs₁, _, _⟩ := parseIxOnly_preserves_state input s s₁ _ hp; subst s₁; dsimp only at h1
+  obtain ⟨_, s₂, hr1, h2⟩ := bind_ok_elim h1; have ⟨_, hs₂⟩ := require_ok_elim hr1; subst s₂
+  obtain ⟨adm, s₃, hc, h3⟩ := bind_ok_elim h2; rw [AccountView.nextCursor_exact] at hc; injection hc with _ hs₃; subst s₃
+  obtain ⟨b0, s₄, hld0, h4⟩ := bind_ok_elim h3; unfold rawLoadU8 at hld0; cases hld0
+  obtain ⟨b1, s₅, hld1, h5⟩ := bind_ok_elim h4; unfold rawLoadU8 at hld1; cases hld1
+  obtain ⟨_, s₆, hr2, h6⟩ := bind_ok_elim h5; have ⟨_, hs₆⟩ := require_ok_elim hr2; subst s₆
+  obtain ⟨sig, s₇, hsig, h7⟩ := bind_ok_elim h6; unfold AccountView.isSigner rawLoadU8 at hsig; cases hsig
+  obtain ⟨_, s₈, hr3, h8⟩ := bind_ok_elim h7; have ⟨_, hs₈⟩ := require_ok_elim hr3; subst s₈
+  obtain ⟨wr, s₉, hwr, h9⟩ := bind_ok_elim h8; unfold AccountView.isWritable rawLoadU8 at hwr; cases hwr
+  obtain ⟨_, s₁₀, hr4, h10⟩ := bind_ok_elim h9; have ⟨_, hs₁₀⟩ := require_ok_elim hr4; subst s₁₀
+  obtain ⟨eqO, s₁₁, heqO, h11⟩ := bind_ok_elim h10; have hs₁₁ := pubkeyEq_preserves_ext _ _ _ _ _ heqO; subst s₁₁
+  obtain ⟨_, s₁₂, hr5, h12⟩ := bind_ok_elim h11; have ⟨_, hs₁₂⟩ := require_ok_elim hr5; subst s₁₂
+  obtain ⟨dl, s₁₃, hdl, h13⟩ := bind_ok_elim h12; unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl
+  obtain ⟨_, s₁₄, hr6, h14⟩ := bind_ok_elim h13; have ⟨_, hs₁₄⟩ := require_ok_elim hr6; subst s₁₄
+  obtain ⟨mg, s₁₅, hmg, h15⟩ := bind_ok_elim h14; unfold loadU32 rawLoadU32 at hmg; cases hmg
+  obtain ⟨_, s₁₆, hr7, h16⟩ := bind_ok_elim h15; have ⟨_, hs₁₆⟩ := require_ok_elim hr7; subst s₁₆
+  obtain ⟨isZ, s₁₇, hiz, h17⟩ := bind_ok_elim h16; have ⟨hs₁₇, _⟩ := adpAdminIsZero_preserves _ _ _ _ hiz; subst s₁₇
+  obtain ⟨_, s₁₈, hrNz, h18⟩ := bind_ok_elim h17; have ⟨_, hs₁₈⟩ := require_ok_elim hrNz; subst s₁₈
+  obtain ⟨eqA, s₁₉, heqA, h19⟩ := bind_ok_elim h18; have hs₁₉ := pubkeyEq_preserves_ext _ _ _ _ _ heqA; subst s₁₉
+  obtain ⟨_, s₂₀, hr8, h20⟩ := bind_ok_elim h19; have ⟨_, hs₂₀⟩ := require_ok_elim hr8; subst s₂₀
+  obtain ⟨_, s₂₁, hw0, h21⟩ := bind_ok_elim h20; unfold storeU64 rawStoreU64 at hw0; cases hw0
+  obtain ⟨_, s₂₂, hw1, h22⟩ := bind_ok_elim h21; unfold storeU64 rawStoreU64 at hw1; cases hw1
+  obtain ⟨_, s₂₃, hw2, hw3⟩ := bind_ok_elim h22; unfold storeU64 rawStoreU64 at hw2 hw3; cases hw2; cases hw3
+  refine ⟨adp, fun haV => ?_⟩
+  have ha352 : (AccountView.dataPtr adp).toNat + 352 < 2 ^ 64 := haV
+  have hD : ∀ (st : SvmState) (oW oR v : UInt64),
+      oW.toNat + 8 ≤ 352 → oR.toNat + 8 ≤ 352 →
+      (oW.toNat + 8 ≤ oR.toNat ∨ oR.toNat + 8 ≤ oW.toNat) →
+      (st.writeU64 (AccountView.dataPtr adp + oW) v).readU64 (AccountView.dataPtr adp + oR) =
+      st.readU64 (AccountView.dataPtr adp + oR) := by
+    intro st oW oR v hoW hoR hdisj
+    apply readU64_writeU64_of_disjNat
+    · rw [u64_add_toNat_lt _ _ (by omega)]; omega
+    · rw [u64_add_toNat_lt _ _ (by omega)]; omega
+    · rw [u64_add_toNat_lt _ _ (by omega), u64_add_toNat_lt _ _ (by omega)]; omega
+  have w0 : ((((s.writeU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) 0).readU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) = 0 := by
+    rw [hD _ _ _ 0 (by decide) (by decide) (by decide),
+        hD _ _ _ 0 (by decide) (by decide) (by decide),
+        hD _ _ _ 0 (by decide) (by decide) (by decide),
+        SvmState.readU64_writeU64_same]
+  have w1 : ((((s.writeU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) 0).readU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) = 0 := by
+    rw [hD _ _ _ 0 (by decide) (by decide) (by decide),
+        hD _ _ _ 0 (by decide) (by decide) (by decide),
+        SvmState.readU64_writeU64_same]
+  have w2 : ((((s.writeU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) 0).readU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) = 0 := by
+    rw [hD _ _ _ 0 (by decide) (by decide) (by decide), SvmState.readU64_writeU64_same]
+  have w3 : ((((s.writeU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) 0).writeU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) 0).readU64
+      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) = 0 :=
+    SvmState.readU64_writeU64_same _ _ _
+  refine ⟨w0, w1, w2, w3, ?_⟩
+  unfold OracleAdapter.adpAdminIsZero loadU64 rawLoadU64
+  simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, w0, w1, w2, w3]
+  rfl
 
 /-! ### 4. `Percolator.RewardModule` (`reward_module.so`) Token-2022 Delta & Overflow Guard on `SvmState.mem` -/
 

@@ -210,7 +210,8 @@ def checkAllLegsFreshLoop (pflData curSlot idx : UInt64) (requireLocked : Bool) 
         let rSlot ← loadU64 lp LegOff.lastRefreshSlot
         SolanaM.require (rSlot == curSlot) PErr.stalePortfolioLeg
         if requireLocked then
-          SolanaM.require ((← loadU64 lp LegOff.lockedMm) >= (← loadU64 lp LegOff.cachedMm)) PErr.insufficientMargin
+          SolanaM.require ((← loadU8 lp LegOff.bankruptMark) == 0 &&
+                           (← loadU64 lp LegOff.lockedMm) >= (← loadU64 lp LegOff.cachedMm)) PErr.insufficientMargin
     checkAllLegsFreshLoop pflData curSlot (idx + 1) requireLocked
 termination_by (MAX_LEGS - idx).toNat
 decreasing_by
@@ -354,6 +355,7 @@ def syncLegMargins (mktData pflData : Ptr) (slotIdx curSlot : UInt64) : SolanaM 
   storeU64 lp LegOff.cachedMm        newMm
   storeU64 lp LegOff.cachedIm        newIm
   storeU64 lp LegOff.lastRefreshSlot curSlot
+  storeU8  lp LegOff.bankruptMark    0
   -- Rebalance isolated per-leg `lockedMm` against shared `freeCapital` (`PflOff.capital`):
   let oldLock ← loadU64 lp LegOff.lockedMm
   if oldLock > newMm then
@@ -559,7 +561,11 @@ def settleAndRefreshLeg (dexData mktData pflData : Ptr) (slotIdx curSlot : UInt6
       posPnl ← creditSatGain mktData posPnl rawGain
     else if entryK > kSide then
       let loss ← mulDiv64CeilSat rawB (entryK - kSide) POS_SCALE
+      let prevFronted ← loadU64 mktData MktOff.insFronted
       let (pp', sf') ← settleFirewallLoss dexData mktData pflData lp posPnl loss allowBankrupt
+      let curFronted ← loadU64 mktData MktOff.insFronted
+      if sf' > 0 || curFronted < prevFronted then
+        storeU64 mktData MktOff.lastRampSlot curSlot
       posPnl := pp'
       shortfall := sf'
     storeU64 lp LegOff.entryK kSide
@@ -597,6 +603,14 @@ def handleInitDex (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← loadU8 mintData 44) == decimals) PErr.invalidParams
   if allowFreeze == 0 then
     SolanaM.require ((← loadU32 mintData 46) == 0) PErr.invalidParams
+
+  -- Validate `feeVault` is a genuine initialized SPL Token account of `quoteMint`
+  -- (prevents mainnet deployment typos from permanently bricking `createFee` / `SweepSurplus`!).
+  requireKeyEq (AccountView.ownerPtr feeVault) (AccountView.keyPtr tokProg) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen feeVault) == 165) PErr.invalidVaultState
+  let fvData := AccountView.dataPtr feeVault
+  SolanaM.require ((← loadU8 fvData 108) == 1) PErr.invalidVaultState
+  requireKeyEq fvData (AccountView.keyPtr mint) PErr.mintMismatch
 
   -- Create & initialize the `DexVault` PDA token account on-chain (works on real clusters &
   -- immune to 1-lamport pre-funding griefing; runtime enforces PDA seeds ["dvlt", dex, bump]!).
@@ -921,7 +935,7 @@ def handleUpdateOracle (input : Ptr) : SolanaM Unit := do
       SolanaM.require ((← checkedAdd64 diff fundE6) <= maxAllowed) PErr.oracleClamp
       effFundSign := fundSign
       effFundE6   := fundE6
-    let rampThresh := maxAllowed - (maxAllowed >>> 2)
+    let rampThresh := maxAllowed >>> 1
     if maxAllowed > 0 && diff >= rampThresh then
       storeU64 mData MktOff.lastRampSlot curSlot
 
@@ -1180,19 +1194,38 @@ def handleRefreshLeg (input : Ptr) : SolanaM Unit := do
   SolanaM.require (slotIdx < MAX_LEGS) PErr.legNotFound
   requireKeyEq (AccountView.keyPtr mkt) (legPtrAt fData slotIdx + LegOff.market) PErr.marketMismatch
 
-  -- Opt-in `forceHaircut = true` MUST be signed by `pfl.owner` (4th account) AND only applies to
-  -- closed/dead legs (`rawBasis == 0`), so neither a third party nor a malicious portfolio owner can
-  -- wipe unbacked `posPnl` on an open leg to intentionally under-collateralize it below `MM`!
-  let forceHaircut ← if ix.len >= 2 then do pure ((← loadU8 ix.ptr 1) != 0) else pure false
-  if forceHaircut then
-    SolanaM.require (n >= 4) Err.notEnoughAccountKeys
-    let owner ← AccountView.nextCursor pfl
-    requireNonDup owner
-    requireSigner owner
-    requireKeyEq (AccountView.keyPtr owner) (fData + PflOff.owner) PErr.ownerMismatch
-    SolanaM.require ((← loadU64 (legPtrAt fData slotIdx) LegOff.rawBasis) == 0) PErr.nonzeroState
-  let _ ← settleAndRefreshLeg dData mData fData slotIdx curSlot forceHaircut false
-  freeLegIfEmpty fData slotIdx
+  -- Opt-in `optFlag == 1` (`forceHaircut`): MUST be signed by `pfl.owner` (4th account) AND only applies
+  -- to closed/dead legs (`rawBasis == 0`).
+  -- Permissionless `optFlag == 2` (`probeBankrupt`): verifies this leg is genuinely bankrupt
+  -- (`loss > posPnl + freeCap + lockedMm`) WITHOUT mutating balances/`entryK`/`insFronted`, stamping
+  -- `(bankruptMark = 1, lastRefreshSlot = curSlot)` so 2-bankrupt-leg portfolios NEVER deadlock
+  -- `handleLiquidate` while healthy/winning cross-margin legs can NEVER be bypassed!
+  let optFlag ← if ix.len >= 2 then loadU8 ix.ptr 1 else pure 0
+  if optFlag == 2 then
+    let lp := legPtrAt fData slotIdx
+    let side ← loadU8 lp LegOff.side
+    let rawB ← loadU64 lp LegOff.rawBasis
+    SolanaM.require (side != SIDE_FLAT && rawB > 0) PErr.positionHealthy
+    let kSide  ← loadU64 mData (if side == SIDE_LONG then MktOff.kLong else MktOff.kShort)
+    let entryK ← loadU64 lp LegOff.entryK
+    SolanaM.require (entryK > kSide) PErr.positionHealthy
+    let loss     ← mulDiv64CeilSat rawB (entryK - kSide) POS_SCALE
+    let avail1   ← checkedAdd64 (← loadU64 lp LegOff.posPnl) (← loadU64 fData PflOff.capital)
+    let availTot ← checkedAdd64 avail1 (← loadU64 lp LegOff.lockedMm)
+    SolanaM.require (loss > availTot) PErr.positionHealthy
+    storeU8  lp LegOff.bankruptMark 1
+    storeU64 lp LegOff.lastRefreshSlot curSlot
+  else
+    let forceHaircut := optFlag != 0
+    if forceHaircut then
+      SolanaM.require (n >= 4) Err.notEnoughAccountKeys
+      let owner ← AccountView.nextCursor pfl
+      requireNonDup owner
+      requireSigner owner
+      requireKeyEq (AccountView.keyPtr owner) (fData + PflOff.owner) PErr.ownerMismatch
+      SolanaM.require ((← loadU64 (legPtrAt fData slotIdx) LegOff.rawBasis) == 0) PErr.nonzeroState
+    let _ ← settleAndRefreshLeg dData mData fData slotIdx curSlot forceHaircut false
+    freeLegIfEmpty fData slotIdx
 
 /-- Apply optional `execPrice` spread transfer directly between Long & Short `capital`.
     Preserves `C_tot` identically and allows external CLOB/AMM/matcher CPIs with real spreads!
@@ -1636,12 +1669,11 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   -- Bug 1C: if bankrupt (`shortfall > 0 || (freeCap == 0 && legLock == 0)`), ALWAYS force full leg close!
   let rawClose := if shortfall > 0 || (freeCap == 0 && legLock == 0) || reqQty == 0 || reqQty >= rawB then rawB else reqQty
   let remRaw   := rawB - rawClose
-  -- A1 Fix: require ALL open legs on victim to be refreshed in `curSlot` BEFORE evaluating
-  -- per-leg solvency on solvent portfolios, preventing selective liquidation of a hedged spread;
-  -- skip ONLY when this leg is already bankrupt (`shortfall > 0 || (freeCap == 0 && legLock == 0)`)
-  -- so two bankrupt legs or an overflowing self-made market leg can NEVER deadlock liquidation!
-  if shortfall == 0 && (freeCap > 0 || legLock > 0) then
-    checkAllLegsFreshLoop fData curSlot 0 false
+  -- Unconditional Anti-Selective-Liquidation + Zero-Deadlock Check:
+  -- EVERY open leg on the victim MUST have `lastRefreshSlot == curSlot` (either refreshed normally
+  -- so winning cross-margin legs credit `freeCap` BEFORE liquidation, OR probed genuinely bankrupt
+  -- via `RefreshLeg(optFlag = 2)` so 2-bankrupt-leg portfolios never deadlock!).
+  checkAllLegsFreshLoop fData curSlot 0 false
 
   let availCap ← checkedAdd64 freeCap legLock
   let eq ← checkedAdd64 availCap posPnl
@@ -1695,7 +1727,10 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   -- making #113 N-pair self-trade insurance extraction provably $0 under any outage!
 
   if mode == 1 then
-    -- Tier 1/2 Transparent HLP / Counterparty Takeover (**ZERO ADL!**)
+    -- Tier 1/2 Transparent HLP / Counterparty Takeover (**ZERO ADL, SOLVENT LIQUIDATIONS ONLY!**)
+    -- Bankruptcies (`shortfall > 0`) MUST route through `mode = 0` Pure ADL so `adlSide < ADL_ONE`
+    -- immediately socializes bad debt and disables `I_m` fronting (blocks ghost `insFronted` drain!).
+    SolanaM.require (shortfall == 0) PErr.insufficientMargin
     SolanaM.require (n >= 9) Err.notEnoughAccountKeys
     let liqPfl   ← AccountView.nextCursor tokProg
     let liqOwner ← AccountView.nextCursor liqPfl
@@ -2201,8 +2236,13 @@ def prepMatcherOffersLoop (curMkt ctxBuf : Ptr) (i : UInt64) : SolanaM Ptr := do
       SolanaM.require ((mode == 0 || mode == 1 || mode == 4) && maxQty > 0) PErr.invalidParams
 
       let rOff := reqBuf + 32 + i * 48
+      let curSlot  ← loadU64 ctxBuf 48
+      let rampSlot ← loadU64 mData MktOff.lastRampSlot
+      let isRamping : UInt8 :=
+        if rampSlot != 0 && curSlot >= rampSlot && (curSlot - rampSlot) <= RAMP_FRONT_COOLDOWN then 1 else 0
       storeU8  rOff 0  mode
       storeU8  rOff 1  takerIsLong
+      storeU8  rOff 2  isRamping
       storeU64 rOff 8  mid
       storeU64 rOff 16 maxQty
       storeU64 rOff 24 limitPrice
@@ -2327,7 +2367,7 @@ def handleTradeWithMatcher (input : Ptr) : SolanaM Unit := do
 
   let mktArr  ← stackAlloc 64
   let reqBuf  ← stackAlloc 416
-  let ctxBuf  ← stackAlloc 48
+  let ctxBuf  ← stackAlloc 56
   storeU8  reqBuf 0  2
   storeU8  reqBuf 1  k8
   storeU64 reqBuf 8  (← loadU64 lpData PflOff.capital)
@@ -2339,6 +2379,7 @@ def handleTradeWithMatcher (input : Ptr) : SolanaM Unit := do
   storeU64 ctxBuf 24 mktArr
   storeU64 ctxBuf 32 reqBuf
   storeU64 ctxBuf 40 k
+  storeU64 ctxBuf 48 curSlot
 
   let afterMkts ← prepMatcherOffersLoop mkt0 ctxBuf 0
   let reqLen := 32 + k * 48

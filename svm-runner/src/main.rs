@@ -704,30 +704,69 @@ fn ix_set_hlp_matcher(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn ix_deposit_hlp_mkts(
+    hlp_prog: Address, vault: Address, receipt: Address, depositor: Address,
+    depositor_tok: Address, dex: Address, hlp_pfl: Address, mint: Address,
+    dex_vault: Address, tok_prog: Address, perc_prog: Address, amount: u64,
+    mkts: &[Address],
+) -> Instruction {
+    let mut data = vec![0u8; 9];
+    data[0] = 2;
+    data[1..9].copy_from_slice(&amount.to_le_bytes());
+    let mut accounts = vec![
+        AccountMeta::new(vault, false),
+        AccountMeta::new(receipt, false),
+        AccountMeta::new_readonly(depositor, true),
+        AccountMeta::new(depositor_tok, false),
+        AccountMeta::new(dex, false),
+        AccountMeta::new(hlp_pfl, false),
+        AccountMeta::new_readonly(mint, false),
+        AccountMeta::new(dex_vault, false),
+        AccountMeta::new_readonly(tok_prog, false),
+        AccountMeta::new_readonly(perc_prog, false),
+    ];
+    for &m in mkts {
+        accounts.push(AccountMeta::new_readonly(m, false));
+    }
+    Instruction { program_id: hlp_prog, accounts, data }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn ix_deposit_hlp(
     hlp_prog: Address, vault: Address, receipt: Address, depositor: Address,
     depositor_tok: Address, dex: Address, hlp_pfl: Address, mint: Address,
     dex_vault: Address, tok_prog: Address, perc_prog: Address, amount: u64,
 ) -> Instruction {
+    ix_deposit_hlp_mkts(hlp_prog, vault, receipt, depositor, depositor_tok, dex, hlp_pfl, mint, dex_vault, tok_prog, perc_prog, amount, &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ix_withdraw_hlp_mkts(
+    hlp_prog: Address, vault: Address, receipt: Address, owner: Address,
+    dest_tok: Address, dex: Address, hlp_pfl: Address, hlp_auth_pda: Address,
+    mint: Address, dex_vault: Address, tok_prog: Address, perc_prog: Address, burn_shares: u64,
+    mkts: &[Address],
+) -> Instruction {
     let mut data = vec![0u8; 9];
-    data[0] = 2;
-    data[1..9].copy_from_slice(&amount.to_le_bytes());
-    Instruction {
-        program_id: hlp_prog,
-        accounts: vec![
-            AccountMeta::new(vault, false),
-            AccountMeta::new(receipt, false),
-            AccountMeta::new_readonly(depositor, true),
-            AccountMeta::new(depositor_tok, false),
-            AccountMeta::new(dex, false),
-            AccountMeta::new(hlp_pfl, false),
-            AccountMeta::new_readonly(mint, false),
-            AccountMeta::new(dex_vault, false),
-            AccountMeta::new_readonly(tok_prog, false),
-            AccountMeta::new_readonly(perc_prog, false),
-        ],
-        data,
+    data[0] = 3;
+    data[1..9].copy_from_slice(&burn_shares.to_le_bytes());
+    let mut accounts = vec![
+        AccountMeta::new(vault, false),
+        AccountMeta::new(receipt, false),
+        AccountMeta::new(owner, true),
+        AccountMeta::new(dest_tok, false),
+        AccountMeta::new(dex, false),
+        AccountMeta::new(hlp_pfl, false),
+        AccountMeta::new_readonly(hlp_auth_pda, false),
+        AccountMeta::new_readonly(mint, false),
+        AccountMeta::new(dex_vault, false),
+        AccountMeta::new_readonly(tok_prog, false),
+        AccountMeta::new_readonly(perc_prog, false),
+    ];
+    for &m in mkts {
+        accounts.push(AccountMeta::new_readonly(m, false));
     }
+    Instruction { program_id: hlp_prog, accounts, data }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -736,26 +775,7 @@ fn ix_withdraw_hlp(
     dest_tok: Address, dex: Address, hlp_pfl: Address, hlp_auth_pda: Address,
     mint: Address, dex_vault: Address, tok_prog: Address, perc_prog: Address, burn_shares: u64,
 ) -> Instruction {
-    let mut data = vec![0u8; 9];
-    data[0] = 3;
-    data[1..9].copy_from_slice(&burn_shares.to_le_bytes());
-    Instruction {
-        program_id: hlp_prog,
-        accounts: vec![
-            AccountMeta::new(vault, false),
-            AccountMeta::new(receipt, false),
-            AccountMeta::new(owner, true),
-            AccountMeta::new(dest_tok, false),
-            AccountMeta::new(dex, false),
-            AccountMeta::new(hlp_pfl, false),
-            AccountMeta::new_readonly(hlp_auth_pda, false),
-            AccountMeta::new_readonly(mint, false),
-            AccountMeta::new(dex_vault, false),
-            AccountMeta::new_readonly(tok_prog, false),
-            AccountMeta::new_readonly(perc_prog, false),
-        ],
-        data,
-    }
+    ix_withdraw_hlp_mkts(hlp_prog, vault, receipt, owner, dest_tok, dex, hlp_pfl, hlp_auth_pda, mint, dex_vault, tok_prog, perc_prog, burn_shares, &[])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1160,7 +1180,7 @@ fn ix_withdraw_insurance(
     }
 }
 
-fn ix_refresh_leg(prog: Address, dex: Address, mkt: Address, pfl: Address, force_haircut: bool) -> Instruction {
+fn ix_refresh_leg_flag(prog: Address, dex: Address, mkt: Address, pfl: Address, flag: u8) -> Instruction {
     Instruction {
         program_id: prog,
         accounts: vec![
@@ -1168,8 +1188,12 @@ fn ix_refresh_leg(prog: Address, dex: Address, mkt: Address, pfl: Address, force
             AccountMeta::new(mkt, false),
             AccountMeta::new(pfl, false),
         ],
-        data: vec![10, if force_haircut { 1 } else { 0 }],
+        data: vec![10, flag],
     }
+}
+
+fn ix_refresh_leg(prog: Address, dex: Address, mkt: Address, pfl: Address, force_haircut: bool) -> Instruction {
+    ix_refresh_leg_flag(prog, dex, mkt, pfl, if force_haircut { 1 } else { 0 })
 }
 
 fn ix_refresh_leg_signed(
@@ -2669,6 +2693,26 @@ fn main() {
     send_ok(&mut svm, ix_init_portfolio(prog_id, dex, taker_pfl, taker_kp.pubkey()), &payer, &[&payer, &taker_kp]);
     send_ok(&mut svm, ix_deposit_collateral(prog_id, dex, taker_pfl, taker_kp.pubkey(), taker_tok, mint, dex_vault, TOKEN_PROGRAM_ID, 200 * POS_SCALE), &payer, &[&payer, &taker_kp]);
 
+    // Advance past RAMP_FRONT_COOLDOWN (150 slots) after comp_mkt2's ramp to $115 and crank calm $115 keepalive!
+    let sl_post9 = get_slot(&svm) + 152;
+    set_slot(&mut svm, sl_post9);
+    write_feed(&mut svm, 115 * POS_SCALE, 50_000, sl_post9);
+    send_ok(
+        &mut svm,
+        Instruction {
+            program_id: adapter_prog,
+            accounts: vec![
+                AccountMeta::new_readonly(adp_acc, false),
+                AccountMeta::new(comp_mkt2, false),
+                AccountMeta::new_readonly(feed_acc, false),
+                AccountMeta::new_readonly(orac_pda, false),
+                AccountMeta::new_readonly(prog_id, false),
+            ],
+            data: vec![1],
+        },
+        &payer,
+        &[&payer],
+    );
     // Slippage check: ask = $115 * (1 + 90bps) = $116.035 -> limit $115.50 REJECTED (Custom(130))!
     send_err_custom(
         &mut svm,
@@ -3335,18 +3379,19 @@ fn main() {
         .unwrap_or_else(|| "build/hlp_vault.so".to_string());
     let hlp_elf = std::fs::read(&hlp_path).unwrap_or_else(|e| panic!("Failed to read {}: {}", hlp_path, e));
     assert_sbpf_v3_elf(&hlp_path, &hlp_elf);
-    boring_tests::run_all_boring_tests(&elf, &matcher_elf, &limit_matcher_elf, &adapter_elf, &hlp_elf);
+    let reward_so_path = std::env::args()
+        .nth(4)
+        .unwrap_or_else(|| "build/reward_module.so".to_string());
+    let reward_elf = std::fs::read(&reward_so_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", reward_so_path, e));
+    assert_sbpf_v3_elf(&reward_so_path, &reward_elf);
+    boring_tests::run_all_boring_tests(&elf, &matcher_elf, &limit_matcher_elf, &adapter_elf, &hlp_elf, &reward_elf);
 
     // =========================================================================
     // SUITE 13: Gavel-Style `xy = k` Virtual-Reserve X-Minute Uniform-Price Batch
     //   Buy-and-Burn Reward Modules (8-Leg Cross-Margin User x 8 Unique Modules:
     //   6x SPL Token + Token-2022 + wSOL + Full Mainnet R1-R6 Attack Suite!)
     // =========================================================================
-    let reward_so_path = std::env::args()
-        .nth(4)
-        .unwrap_or_else(|| "build/reward_module.so".to_string());
-    let reward_elf = std::fs::read(&reward_so_path)
-        .unwrap_or_else(|e| panic!("Failed to read {}: {}", reward_so_path, e));
     let rew_prog = Keypair::new().pubkey();
     svm.add_program(rew_prog, &reward_elf).expect("RewardModule ELF load failed");
 
@@ -4345,6 +4390,10 @@ fn main() {
     let hlp_cap_post_liq = pfl_total_capital(&svm, &hlp_pfl);
     assert!(hlp_cap_post_liq > hlp_cap_pre_liq, "HLP Portfolio capital grew directly from auto-compounded liquidation takeover fee!");
     // Close HLP's taken-over Long 10.0 cleanly against h_cp1 at mark so LPs can withdraw 100%!
+    // Note: `step_oracle` saturated the ramp clamp, so Matcher.so pauses during `RAMP_FRONT_COOLDOWN` (150 slots)!
+    send_err_custom(&mut svm, ix_trade_with_matcher(prog_id, h_dex, h_mkts[0], h_cp1_pfl, h_cp1.pubkey(), hlp_pfl, matcher_prog, hlp_prop_ctx, None, 4, true, 10 * POS_SCALE, 96 * POS_SCALE), &payer, &[&payer, &h_cp1], 200, "Matcher pauses quotes during ramp cooldown (MErr.paused=200)");
+    let sl_post_ramp = get_slot(&svm) + 152;
+    set_slot(&mut svm, sl_post_ramp);
     send_ok(&mut svm, ix_trade_with_matcher(prog_id, h_dex, h_mkts[0], h_cp1_pfl, h_cp1.pubkey(), hlp_pfl, matcher_prog, hlp_prop_ctx, None, 4, true, 10 * POS_SCALE, 96 * POS_SCALE), &payer, &[&payer, &h_cp1]);
     assert_eq!(read_u8(&svm, &hlp_pfl, 4), 0, "HLP closed taken-over position cleanly!");
 
@@ -4908,14 +4957,14 @@ fn main() {
                     }
                     if act == 14 {
                         let amt = ((next_u64() % 100) + 1) * POS_SCALE;
-                        if send_ixs_try(&mut svm, &[ix_deposit_hlp(hlp_prog, f_hlp_vault, f_hlp_recs[li], f_hlp_lps[li].pubkey(), f_hlp_toks[li], f_dex, f_hlp_pfl, mint, f_vault, TOKEN_PROGRAM_ID, prog_id, amt)], &payer, &[&payer, &f_hlp_lps[li]]).is_ok() {
+                        if send_ixs_try(&mut svm, &[ix_deposit_hlp_mkts(hlp_prog, f_hlp_vault, f_hlp_recs[li], f_hlp_lps[li].pubkey(), f_hlp_toks[li], f_dex, f_hlp_pfl, mint, f_vault, TOKEN_PROGRAM_ID, prog_id, amt, &[f_btc_mkt, f_eth_mkt])], &payer, &[&payer, &f_hlp_lps[li]]).is_ok() {
                             f_ok += 1; f_hlp_ops += 1;
                         }
                     } else {
                         let cur_sh = read_u64(&svm, &f_hlp_recs[li], 72);
                         if cur_sh > 10 * POS_SCALE {
                             let burn = (cur_sh / 10).max(1);
-                            if send_ixs_try(&mut svm, &[ix_withdraw_hlp(hlp_prog, f_hlp_vault, f_hlp_recs[li], f_hlp_lps[li].pubkey(), f_hlp_toks[li], f_dex, f_hlp_pfl, f_hlp_pda, mint, f_vault, TOKEN_PROGRAM_ID, prog_id, burn)], &payer, &[&payer, &f_hlp_lps[li]]).is_ok() {
+                            if send_ixs_try(&mut svm, &[ix_withdraw_hlp_mkts(hlp_prog, f_hlp_vault, f_hlp_recs[li], f_hlp_lps[li].pubkey(), f_hlp_toks[li], f_dex, f_hlp_pfl, f_hlp_pda, mint, f_vault, TOKEN_PROGRAM_ID, prog_id, burn, &[f_btc_mkt, f_eth_mkt])], &payer, &[&payer, &f_hlp_lps[li]]).is_ok() {
                                 f_ok += 1; f_hlp_ops += 1;
                             }
                         }

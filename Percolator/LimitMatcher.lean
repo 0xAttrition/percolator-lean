@@ -68,8 +68,9 @@ end OrdType
 namespace OrdFlag
   def postOnly     : UInt8 := 1 -- bit 0: ALO / Maker-Only (must not cross `markPrice`)
   def fillOrKill   : UInt8 := 2 -- bit 1: FOK (must fill 100% of remaining/slice qty)
-  def reduceOnly   : UInt8 := 4 -- bit 2: Reduce-Only (`mode == 1` only)
-  def priceImprove : UInt8 := 8 -- bit 3: Improve limit fill price to `markPrice` when favorable
+  def reduceOnly   : UInt8 := 4  -- bit 2: Reduce-Only (`mode == 1` only)
+  def priceImprove : UInt8 := 8  -- bit 3: Improve limit fill price to `markPrice` when favorable
+  def pauseOnRamp  : UInt8 := 16 -- bit 4: Auto-skip resting order while market is in outage catch-up ramp
 end OrdFlag
 
 /-! Zero-copy Multi-Order Limit Book Context (`896` bytes, 8-byte aligned):
@@ -313,6 +314,7 @@ decreasing_by
   let isPriceImprove : Bool := (flags &&& OrdFlag.priceImprove) != 0
 
   if isReduceOnly && mode != 1 then return false
+  if (flags &&& OrdFlag.pauseOnRamp) != 0 && (← loadU8 oPtr 2) != 0 then return false
 
   let otype   ← loadU8  op OrdOff.orderType
   let limitP  ← loadU64 op OrdOff.limitPrice

@@ -26,7 +26,7 @@ def MAX_EXIT_WINDOW  : UInt64 := 216_000            -- maximum wind-down exit wi
 def MAX_STALENESS    : UInt64 := 9_000              -- maximum oracle staleness (~1h at 400ms/slot)
 def MAX_LEGS         : UInt64 := 8                  -- max cross-margin legs per Portfolio
 def MIN_FIRST_INS_DEPOSIT : UInt64 := 1_000_000     -- 1.0 quote unit min first LP deposit (anti-ERC4626 inflation)
-def RAMP_FRONT_COOLDOWN   : UInt64 := 2             -- pause new `I_m` fronting for 2 calm slots after a saturated oracle ramp step
+def RAMP_FRONT_COOLDOWN   : UInt64 := 150           -- pause new `I_m` fronting & PropAMM quoting for 150 slots (~1 min) after a ramp/bankruptcy
 def SLOTS_PER_8H          : UInt64 := 72_000        -- 8 hours at 400ms/slot (HL/Binance funding normalization window)
 def PREM_ZERO             : UInt64 := 0x4000000000000000 -- 2^62 biased zero for signed E6 perp premium (100 = 1 bps = 0.01%)
 def MAX_FUND_8H_BPS       : UInt64 := 1_000         -- hard cap on maxFunding8hBps (±10% per 8h)
@@ -199,6 +199,7 @@ end PflOff
 namespace LegOff
   def active          : UInt64 := 0   -- u8 (0=empty, 1=active)
   def side            : UInt64 := 1   -- u8 (0=flat, 1=long, 2=short)
+  def bankruptMark    : UInt64 := 2   -- u8 (1 iff `lastRefreshSlot` was stamped via permissionless bankrupt probe; blocks Withdraw/Trade, unblocks 2-bankrupt-leg Liquidate!)
   def marketId        : UInt64 := 8   -- u64
   def market          : UInt64 := 16  -- Pubkey (32)
   def rawBasis        : UInt64 := 48  -- u64

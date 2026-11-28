@@ -408,7 +408,9 @@ def parseOracleFeed (feed : AccountView) (expectedKeyPtr expectedOwnerPtr expect
     -- Reject negative/zero `i64` price
     SolanaM.require (rawPrice > 0 && (rawPrice >>> 63) == 0) OErr.badFeedFormat
     let fresh := (pubTime >>> 63) == 0 && (curTs >>> 63) == 0 &&
-                 curTs >= pubTime && (curTs - pubTime) <= maxAge && postSlot <= curSlot
+                 ((curTs >= pubTime && (curTs - pubTime) <= maxAge) ||
+                  (pubTime > curTs && (pubTime - curTs) <= 30)) &&
+                 postSlot <= curSlot
     if !fresh then
       if allowStale then return (0, 0)
       else SolanaM.fail OErr.feedStale
@@ -744,6 +746,13 @@ def handleCrank (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 2 signersArr 1
   SolanaM.require (rc == 0) rc
 
+def adpAdminIsZero (aData : Ptr) : SolanaM Bool := do
+  let w0 ← loadU64 aData (AdpOff.admin + 0)
+  let w1 ← loadU64 aData (AdpOff.admin + 8)
+  let w2 ← loadU64 aData (AdpOff.admin + 16)
+  let w3 ← loadU64 aData (AdpOff.admin + 24)
+  return (w0 ||| w1 ||| w2 ||| w3) == 0
+
 /-- Op 2: One-shot immutable `InitEwma` configuring EWMA smoothing & Hybrid After-Hours mode.
     Accounts: `[adp(W), admin(S)]`.
     Data (26 B): `[op=2, hybridAfterHours(u8), ewmaAlphaBps(u64), ewmaMaxDevBps(u64), initEwmaPrice(u64)]`. -/
@@ -761,6 +770,7 @@ def handleInitEwma (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
   let aData := AccountView.dataPtr adp
   SolanaM.require ((← loadU32 aData AdpOff.magic) == MAGIC_ADAPTER) PErr.invalidMagic
+  SolanaM.require (!(← adpAdminIsZero aData)) PErr.unauthorized
   SolanaM.require (← pubkeyEq (AccountView.keyPtr admin) (aData + AdpOff.admin)) PErr.ownerMismatch
 
   -- Strictly one-shot immutable configuration!
@@ -801,6 +811,7 @@ def handlePushEwmaMark (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
   let aData := AccountView.dataPtr adp
   SolanaM.require ((← loadU32 aData AdpOff.magic) == MAGIC_ADAPTER) PErr.invalidMagic
+  SolanaM.require (!(← adpAdminIsZero aData)) PErr.unauthorized
   SolanaM.require (← pubkeyEq (AccountView.keyPtr admin) (aData + AdpOff.admin)) PErr.ownerMismatch
 
   let flags    ← loadU8  aData AdpOff.flags
@@ -824,6 +835,27 @@ def handlePushEwmaMark (input : Ptr) : SolanaM Unit := do
   storeU64 aData AdpOff.ewmaPrice    nextEwma
   storeU64 aData AdpOff.lastEwmaSlot curSlot
 
+/-- Op 4: Permanently burn `AdpOff.admin` to `0` (`[adp(W), admin(S)]`, 1 B `[4]`),
+    locking out `InitEwma` and `PushEwmaMark` forever so the Pyth/Chainlink/Switchboard feed is 100% immutable! -/
+def handleBurnAdmin (input : Ptr) : SolanaM Unit := do
+  let (n, adp, _, progId) ← parseIxOnly input
+  SolanaM.require (n >= 2) Err.notEnoughAccountKeys
+  let admin ← AccountView.nextCursor adp
+  SolanaM.require ((← rawLoadU8 adp) == ABI.nonDupMarker &&
+                   (← rawLoadU8 admin) == ABI.nonDupMarker) PErr.aliasedAccounts
+  SolanaM.require (← AccountView.isSigner admin) Err.missingRequiredSignature
+  SolanaM.require (← AccountView.isWritable adp) Err.invalidAccountData
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr adp) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
+  let aData := AccountView.dataPtr adp
+  SolanaM.require ((← loadU32 aData AdpOff.magic) == MAGIC_ADAPTER) PErr.invalidMagic
+  SolanaM.require (!(← adpAdminIsZero aData)) PErr.unauthorized
+  SolanaM.require (← pubkeyEq (AccountView.keyPtr admin) (aData + AdpOff.admin)) PErr.ownerMismatch
+  storeU64 aData (AdpOff.admin + 0)  0
+  storeU64 aData (AdpOff.admin + 8)  0
+  storeU64 aData (AdpOff.admin + 16) 0
+  storeU64 aData (AdpOff.admin + 24) 0
+
 def dispatch (input : Ptr) : SolanaM Unit := do
   let (_, _, ix, _) ← parseIxOnly input
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
@@ -832,6 +864,7 @@ def dispatch (input : Ptr) : SolanaM Unit := do
   else if op == 1 then handleCrank input
   else if op == 2 then handleInitEwma input
   else if op == 3 then handlePushEwmaMark input
+  else if op == 4 then handleBurnAdmin input
   else SolanaM.fail PErr.invalidInstruction
 
 def entrypoint (input : Ptr) (s : SvmState) : UInt64 × SvmState :=

@@ -321,9 +321,37 @@ def checkHlpVault (vault : AccountView) (progId : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen vault) == HlpOff.size) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr vault) HlpOff.magic) == MAGIC_HLP) PErr.invalidMagic
 
+/-- Verify an active open leg's `entryK == mkt.kSide` against the trailing readonly `Market` accounts,
+    making same-slot `RefreshLeg → UpdateOracle → DepositHlp / WithdrawHlp` NAV sandwiches impossible! -/
+def verifyLegMarketEntryKLoop (mktCur lp percProgKeyPtr rem : UInt64) : SolanaM Unit := do
+  if h : rem > 0 then
+    requireNonDup mktCur
+    if (← pubkeyEq (AccountView.keyPtr mktCur) (lp + LegOff.market)) then
+      SolanaM.require (← pubkeyEq (AccountView.ownerPtr mktCur) percProgKeyPtr) Err.illegalOwner
+      SolanaM.require ((← AccountView.dataLen mktCur) == MktOff.size) Err.invalidAccountData
+      let mData := AccountView.dataPtr mktCur
+      SolanaM.require ((← loadU32 mData MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
+      let side ← loadU8 lp LegOff.side
+      let kSide ← loadU64 mData (if side == SIDE_LONG then MktOff.kLong else MktOff.kShort)
+      SolanaM.require ((← loadU64 lp LegOff.entryK) == kSide) PErr.stalePortfolioLeg
+      return ()
+    else
+      let nxt ← AccountView.nextCursor mktCur
+      verifyLegMarketEntryKLoop nxt lp percProgKeyPtr (rem - 1)
+  else
+    SolanaM.fail PErr.stalePortfolioLeg
+termination_by rem.toNat
+decreasing_by
+  have hpos : 0 < rem.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  change (rem - 1).toNat < rem.toNat
+  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
+  omega
+
 /-- Scan all `MAX_LEGS = 8` slots of `hlpPfl`: require every active open leg to be refreshed
-    in `curSlot` (zero stale-NAV arbitrage!) and sum unclaimed `posPnl`. -/
-def scanHlpPflPosPnlLoop (fData : Ptr) (curSlot idx acc : UInt64) : SolanaM UInt64 := do
+    in `curSlot`, non-bankrupt, AND exact `entryK == mkt.kSide` (zero stale-NAV / same-slot sandwich!),
+    and sum unclaimed `posPnl`. `mCtx` holds `[mktStart, percProgKeyPtr, nMkts]`. -/
+def scanHlpPflPosPnlLoop (fData mCtx : Ptr) (curSlot idx acc : UInt64) : SolanaM UInt64 := do
   if h : idx < MAX_LEGS then
     let lp := fData + PflOff.headerSize + idx * PflOff.legStride
     let act ← loadU8 lp LegOff.active
@@ -331,11 +359,16 @@ def scanHlpPflPosPnlLoop (fData : Ptr) (curSlot idx acc : UInt64) : SolanaM UInt
       let side ← loadU8 lp LegOff.side
       if side != SIDE_FLAT then
         SolanaM.require ((← loadU64 lp LegOff.lastRefreshSlot) == curSlot) PErr.stalePortfolioLeg
+        SolanaM.require ((← loadU8 lp LegOff.bankruptMark) == 0) PErr.insufficientMargin
+        let mktStart ← loadU64 mCtx 0
+        let percKey  ← loadU64 mCtx 8
+        let nMkts    ← loadU64 mCtx 16
+        verifyLegMarketEntryKLoop mktStart lp percKey nMkts
       let p ← loadU64 lp LegOff.posPnl
       let acc' ← checkedAdd64 acc p
-      scanHlpPflPosPnlLoop fData curSlot (idx + 1) acc'
+      scanHlpPflPosPnlLoop fData mCtx curSlot (idx + 1) acc'
     else
-      scanHlpPflPosPnlLoop fData curSlot (idx + 1) acc
+      scanHlpPflPosPnlLoop fData mCtx curSlot (idx + 1) acc
   else
     return acc
 termination_by (MAX_LEGS.toNat - idx.toNat)
@@ -349,14 +382,14 @@ decreasing_by
     omega
 
 /-- Validate `hlpPfl` matches `vault` and return `(totalCap = freeCap + totalLockedMm, navDeposit = totalCap + Σ posPnl)`. -/
-def loadFreshHlpNav (vData : Ptr) (hlpPfl percProg : AccountView) (curSlot : UInt64) :
+def loadFreshHlpNav (vData : Ptr) (hlpPfl percProg : AccountView) (mCtx : Ptr) (curSlot : UInt64) :
     SolanaM (UInt64 × UInt64) := do
   SolanaM.require (← pubkeyEq (AccountView.keyPtr hlpPfl) (vData + HlpOff.hlpPortfolio)) HErr.pflMismatch
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr hlpPfl) (AccountView.keyPtr percProg)) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen hlpPfl) == PflOff.size) Err.invalidAccountData
   let fData := AccountView.dataPtr hlpPfl
   SolanaM.require ((← loadU32 fData PflOff.magic) == MAGIC_PORTFOLIO) PErr.invalidMagic
-  let posPnlSum ← scanHlpPflPosPnlLoop fData curSlot 0 0
+  let posPnlSum ← scanHlpPflPosPnlLoop fData mCtx curSlot 0 0
   let freeCap   ← loadU64 fData PflOff.capital
   let lockedMm  ← loadU64 fData PflOff.totalLockedMm
   let totCap    ← checkedAdd64 freeCap lockedMm
@@ -569,7 +602,7 @@ def handleSetHlpMatcher (input : Ptr) : SolanaM Unit := do
       -- True Zero-Strategist-Rug check: pin `mc.owner == allowedMatcherProg`, valid `MAGIC_MRET`,
       -- and require EVERY market in `mc.allowedMarkets` to be in `HlpVault.allowedMarkets`!
       SolanaM.require (← pubkeyEq (AccountView.ownerPtr mc) (vData + HlpOff.allowedMatcherProg)) HErr.matcherNotAllowed
-      SolanaM.require ((← AccountView.dataLen mc) >= 272) HErr.matcherNotAllowed
+      SolanaM.require ((← AccountView.dataLen mc) == 272) HErr.matcherNotAllowed
       let mcData := AccountView.dataPtr mc
       SolanaM.require ((← loadU32 mcData 0) == MAGIC_MRET) HErr.matcherNotAllowed
       let mcCount := (← loadU8 mcData 201).toUInt64
@@ -621,7 +654,13 @@ def handleDepositHlp (input : Ptr) : SolanaM Unit := do
   SolanaM.require (amount > 0) PErr.invalidParams
 
   let curSlot ← getClockSlot
-  let (_, navDep) ← loadFreshHlpNav vData hlpPfl percProg curSlot
+  let nMkts := n - 10
+  let mktStart ← if nMkts > 0 then AccountView.nextCursor percProg else pure 0
+  let mCtx ← stackAlloc 24
+  storeU64 mCtx 0  mktStart
+  storeU64 mCtx 8  (AccountView.keyPtr percProg)
+  storeU64 mCtx 16 nMkts
+  let (_, navDep) ← loadFreshHlpNav vData hlpPfl percProg mCtx curSlot
   let depCap ← loadU64 vData HlpOff.depositCap
   let postNav ← checkedAdd64 navDep amount
   if depCap > 0 then SolanaM.require (postNav <= depCap) HErr.capExceeded
@@ -714,7 +753,13 @@ def handleWithdrawHlp (input : Ptr) : SolanaM Unit := do
   let unlockSlot ← checkedAdd64 (← loadU64 rData HlpRecOff.lastDepositSlot) (← loadU64 vData HlpOff.lockupSlots)
   SolanaM.require (curSlot >= unlockSlot) HErr.lockupActive
 
-  let (cap, _) ← loadFreshHlpNav vData hlpPfl percProg curSlot
+  let nMkts := n - 11
+  let mktStart ← if nMkts > 0 then AccountView.nextCursor percProg else pure 0
+  let mCtx ← stackAlloc 24
+  storeU64 mCtx 0  mktStart
+  storeU64 mCtx 8  (AccountView.keyPtr percProg)
+  storeU64 mCtx 16 nMkts
+  let (cap, _) ← loadFreshHlpNav vData hlpPfl percProg mCtx curSlot
   let burnSh ← loadU64 ix.ptr 1
   let curSh  ← loadU64 rData HlpRecOff.shares
   let totSh  ← loadU64 vData HlpOff.totalShares

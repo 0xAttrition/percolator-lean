@@ -448,27 +448,44 @@ theorem handleRefreshLeg_end_to_end_stock_and_firewall
   obtain ⟨_, s₂₁, hslotR, h21⟩ := bind_ok_elim h20
   have ⟨hslotB, hs₂₁⟩ := require_ok_elim hslotR; subst s₂₁
   obtain ⟨_, s₂₂, hkM, h22⟩ := bind_ok_elim h21; have hs₂₂ := requireKeyEq_preserves _ _ _ _ _ hkM; subst s₂₂
-  have hCheckFh : ∀ (fh : Bool),
-      (if fh = true then do
-          SolanaM.require (decide (n ≥ 4)) Err.notEnoughAccountKeys
-          let owner ← AccountView.nextCursor pfl
-          requireNonDup owner
-          requireSigner owner
-          requireKeyEq (AccountView.keyPtr owner) (AccountView.dataPtr pfl + PflOff.owner) PErr.ownerMismatch
-          let __do_lift ← loadU64 (legPtrAt (AccountView.dataPtr pfl) slotIdx) LegOff.rawBasis
-          SolanaM.require (__do_lift == 0) PErr.nonzeroState
-          let _ ← settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt) (AccountView.dataPtr pfl) slotIdx curSlot fh false
-          freeLegIfEmpty (AccountView.dataPtr pfl) slotIdx
+  have hCheckOpt : ∀ (optFlag : UInt8),
+      (if optFlag == 2 then do
+          let lp := legPtrAt (AccountView.dataPtr pfl) slotIdx
+          let side ← loadU8 lp LegOff.side
+          let rawB ← loadU64 lp LegOff.rawBasis
+          SolanaM.require (side != SIDE_FLAT && rawB > 0) PErr.positionHealthy
+          let kSide  ← loadU64 (AccountView.dataPtr mkt) (if side == SIDE_LONG then MktOff.kLong else MktOff.kShort)
+          let entryK ← loadU64 lp LegOff.entryK
+          SolanaM.require (entryK > kSide) PErr.positionHealthy
+          let loss     ← mulDiv64CeilSat rawB (entryK - kSide) POS_SCALE
+          let avail1   ← checkedAdd64 (← loadU64 lp LegOff.posPnl) (← loadU64 (AccountView.dataPtr pfl) PflOff.capital)
+          let availTot ← checkedAdd64 avail1 (← loadU64 lp LegOff.lockedMm)
+          SolanaM.require (loss > availTot) PErr.positionHealthy
+          storeU8  lp LegOff.bankruptMark 1
+          storeU64 lp LegOff.lastRefreshSlot curSlot
         else do
-          let _ ← settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt) (AccountView.dataPtr pfl) slotIdx curSlot fh false
+          let forceHaircut := optFlag != 0
+          if forceHaircut then
+            SolanaM.require (n >= 4) Err.notEnoughAccountKeys
+            let owner ← AccountView.nextCursor pfl
+            requireNonDup owner
+            requireSigner owner
+            requireKeyEq (AccountView.keyPtr owner) (AccountView.dataPtr pfl + PflOff.owner) PErr.ownerMismatch
+            SolanaM.require ((← loadU64 (legPtrAt (AccountView.dataPtr pfl) slotIdx) LegOff.rawBasis) == 0) PErr.nonzeroState
+          let _ ← settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt) (AccountView.dataPtr pfl) slotIdx curSlot forceHaircut false
           freeLegIfEmpty (AccountView.dataPtr pfl) slotIdx) s₁₈ = .ok () s' →
-      fh = true →
+      (optFlag != 0 && optFlag != 2) = true →
       regionValid (AccountView.dataPtr pfl) PflOff.size →
       s.stackSp ≤ AccountView.dataPtr pfl →
       s.readU64 (legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.rawBasis) = 0 := by
-    intro fh hbranch hfhT hfV hfSt
-    subst hfhT
-    simp only [↓reduceIte] at hbranch
+    intro optFlag hbranch hfhT hfV hfSt
+    simp only [Bool.and_eq_true] at hfhT
+    have hne2 : (optFlag == 2) = false := by
+      cases heq2 : (optFlag == 2)
+      · rfl
+      · exfalso; have := hfhT.2; simp [bne, heq2] at this
+    rw [ite_eq_right_of_eq_false _ _ (by simp [hne2])] at hbranch
+    rw [ite_eq_left_of_eq_true _ _ (eq_true hfhT.1)] at hbranch
     obtain ⟨_, s24a, hrN4, hga⟩ := bind_ok_elim hbranch; have ⟨_, hs24a⟩ := require_ok_elim hrN4; subst s24a
     obtain ⟨own, s24b, hcOwn, hgb⟩ := bind_ok_elim hga; rw [AccountView.nextCursor_exact] at hcOwn; injection hcOwn with _ hs24b; subst s24b
     obtain ⟨_, s24c, hndO, hgc⟩ := bind_ok_elim hgb; have ⟨_, hs24c⟩ := (prog_requireNonDup_ok_iff _ _ _).mp hndO; subst s24c
@@ -500,16 +517,14 @@ theorem handleRefreshLeg_end_to_end_stock_and_firewall
     rw [← hEqRead]; exact hrbEq
   by_cases hix : ix.len ≥ 2
   · simp only [hix, ↓reduceIte] at h22
-    obtain ⟨b, s23a, hlb, h23⟩ := bind_ok_elim h22; unfold loadU8 rawLoadU8 at hlb; cases hlb
-    obtain ⟨fh, s23b, hpfh, h24⟩ := bind_ok_elim h23
-    simp only [Pure.pure, SolanaM.pure] at hpfh; cases hpfh
-    exact ⟨n, dex, mkt, pfl, ix, pid, slotIdx, (s₁₈.readU8 (ix.ptr + 1) != 0), hp, m0, m1, m2,
-      of_decide_eq_true hslotB, hCheckFh _ h24⟩
+    obtain ⟨optFlag, s23a, hlb, h24⟩ := bind_ok_elim h22; unfold loadU8 rawLoadU8 at hlb; cases hlb
+    exact ⟨n, dex, mkt, pfl, ix, pid, slotIdx, (s₁₈.readU8 (ix.ptr + 1) != 0 && s₁₈.readU8 (ix.ptr + 1) != 2), hp, m0, m1, m2,
+      of_decide_eq_true hslotB, hCheckOpt _ h24⟩
   · simp only [hix, ↓reduceIte] at h22
-    obtain ⟨fh, s23b, hpfh, h24⟩ := bind_ok_elim h22
+    obtain ⟨optFlag, s23b, hpfh, h24⟩ := bind_ok_elim h22
     simp only [Pure.pure, SolanaM.pure] at hpfh; cases hpfh
     exact ⟨n, dex, mkt, pfl, ix, pid, slotIdx, false, hp, m0, m1, m2,
-      of_decide_eq_true hslotB, hCheckFh _ h24⟩
+      of_decide_eq_true hslotB, fun hc => by cases hc⟩
 
 /-- **Whole-Handler Theorem #4 (`handleDepositCollateral_stock_accounting`)**:
     Directly on `SvmState.mem`, the post-CPI accounting commit of `handleDepositCollateral`
@@ -1555,11 +1570,11 @@ private theorem loadOptU64_preserves (ixPtr ixLen off : UInt64) (v : UInt64) (s 
   · unfold loadU64 rawLoadU64 at h; cases h; rfl
   · dsimp only [Pure.pure, SolanaM.pure] at h; cases h; rfl
 
-/-- **All-Leg Freshness & Firewall Lock Soundness (`checkAllLegsFreshLoop_sound`)**:
+/-- **All-Leg Freshness, Anti-Bankrupt-Mark & Firewall Lock Soundness (`checkAllLegsFreshLoop_sound`)**:
     Directly on `Program.checkAllLegsFreshLoop` (`SvmState.mem`):
     never mutates state (`s' = s`), AND guarantees that EVERY active open leg `j ∈ [idx, 8)`
     was refreshed in `curSlot` (`lastRefreshSlot = curSlot`) AND (when `requireLocked = true`)
-    holds its full isolated maintenance margin firewall (`lockedMm ≥ cachedMm`)! -/
+    has `bankruptMark = 0` AND holds its full isolated maintenance margin firewall (`lockedMm ≥ cachedMm`)! -/
 theorem checkAllLegsFreshLoop_sound
     (pflData curSlot idx : UInt64) (requireLocked : Bool) (s s' : SvmState)
     (h : checkAllLegsFreshLoop pflData curSlot idx requireLocked s = .ok () s') :
@@ -1569,7 +1584,9 @@ theorem checkAllLegsFreshLoop_sound
       s.readU8 (lp + LegOff.active) ≠ 0 →
       s.readU8 (lp + LegOff.side) ≠ SIDE_FLAT →
       s.readU64 (lp + LegOff.lastRefreshSlot) = curSlot ∧
-      (requireLocked = true → (s.readU64 (lp + LegOff.cachedMm)).toNat ≤ (s.readU64 (lp + LegOff.lockedMm)).toNat) := by
+      (requireLocked = true →
+        s.readU8 (lp + LegOff.bankruptMark) = 0 ∧
+        (s.readU64 (lp + LegOff.cachedMm)).toNat ≤ (s.readU64 (lp + LegOff.lockedMm)).toNat) := by
   suffices ∀ (k : Nat) (i : UInt64), 8 - i.toNat = k →
       checkAllLegsFreshLoop pflData curSlot i requireLocked s = .ok () s' →
       s' = s ∧
@@ -1578,7 +1595,9 @@ theorem checkAllLegsFreshLoop_sound
         s.readU8 (lp + LegOff.active) ≠ 0 →
         s.readU8 (lp + LegOff.side) ≠ SIDE_FLAT →
         s.readU64 (lp + LegOff.lastRefreshSlot) = curSlot ∧
-        (requireLocked = true → (s.readU64 (lp + LegOff.cachedMm)).toNat ≤ (s.readU64 (lp + LegOff.lockedMm)).toNat) from
+        (requireLocked = true →
+          s.readU8 (lp + LegOff.bankruptMark) = 0 ∧
+          (s.readU64 (lp + LegOff.cachedMm)).toNat ≤ (s.readU64 (lp + LegOff.lockedMm)).toNat) from
     this (8 - idx.toNat) idx rfl h
   intro k
   induction k with
@@ -1624,19 +1643,23 @@ theorem checkAllLegsFreshLoop_sound
             · have hne : j.toNat ≠ i.toNat := fun heq => hji (UInt64.toNat_inj.mp heq)
               exact htail j (by omega) hj8 hja hjs
           · simp only [↓reduceIte] at h5
-            obtain ⟨lk, s₅, hlk, h6⟩ := bind_ok_elim h5
+            obtain ⟨bk, s₄b, hbk, h5b⟩ := bind_ok_elim h5
+            unfold loadU8 rawLoadU8 at hbk; injection hbk with hbkV hs₄b; subst s₄b; subst hbkV
+            obtain ⟨lk, s₅, hlk, h6⟩ := bind_ok_elim h5b
             unfold loadU64 rawLoadU64 at hlk; injection hlk with hlkV hs₅; subst s₅; subst hlkV
             obtain ⟨cm, s₆, hcm, h7⟩ := bind_ok_elim h6
             unfold loadU64 rawLoadU64 at hcm; injection hcm with hcmV hs₆; subst s₆; subst hcmV
             obtain ⟨_, s₇, hreqLk, h8⟩ := bind_ok_elim h7
             have ⟨hLkB, hs₇⟩ := require_ok_elim hreqLk; subst s₇
+            simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hLkB
+            have hBk0 : s.readU8 (legPtrAt pflData i + LegOff.bankruptMark) = 0 := hLkB.1
             have hLkLe : (s.readU64 (legPtrAt pflData i + LegOff.cachedMm)).toNat ≤
                 (s.readU64 (legPtrAt pflData i + LegOff.lockedMm)).toNat :=
-              UInt64.le_iff_toNat_le.mp (of_decide_eq_true hLkB)
+              UInt64.le_iff_toNat_le.mp hLkB.2
             have ⟨hs', htail⟩ := ih (i + 1) (by omega) h8
             refine ⟨hs', fun j hij hj8 hja hjs => ?_⟩
             by_cases hji : j = i
-            · subst hji; exact ⟨hSlEq, fun _ => hLkLe⟩
+            · subst hji; exact ⟨hSlEq, fun _ => ⟨hBk0, hLkLe⟩⟩
             · have hne : j.toNat ≠ i.toNat := fun heq => hji (UInt64.toNat_inj.mp heq)
               exact htail j (by omega) hj8 hja hjs
         · rw [ite_eq_right_of_eq_false _ _ (eq_false hSdNz)] at h3
@@ -1912,12 +1935,11 @@ theorem handleLiquidate_safety_post_fee_and_deadlock_free
       let remRaw   := rawB - rawClose
       0 < rawB.toNat ∧
       ((shortfall > 0 ∨ (freeCap = 0 ∧ legLock = 0)) → remRaw = 0) ∧
-      (shortfall = 0 → (0 < freeCap.toNat ∨ 0 < legLock.toNat) →
-        ∀ j : UInt64, j.toNat < 8 →
-          let lpj := legPtrAt fData j
-          sSet.readU8 (lpj + LegOff.active) ≠ 0 →
-          sSet.readU8 (lpj + LegOff.side) ≠ SIDE_FLAT →
-          sSet.readU64 (lpj + LegOff.lastRefreshSlot) = curSlot) ∧
+      (∀ j : UInt64, j.toNat < 8 →
+        let lpj := legPtrAt fData j
+        sSet.readU8 (lpj + LegOff.active) ≠ 0 →
+        sSet.readU8 (lpj + LegOff.side) ≠ SIDE_FLAT →
+        sSet.readU64 (lpj + LegOff.lastRefreshSlot) = curSlot) ∧
       (shortfall.toNat > 0 ∨ freeCap.toNat + legLock.toNat + posPnl.toNat < legMm.toNat) ∧
       (∃ liqFee : UInt64,
         liqFee.toNat ≤ freeCap.toNat + legLock.toNat ∧
@@ -1976,31 +1998,16 @@ theorem handleLiquidate_safety_post_fee_and_deadlock_free
   obtain ⟨legLock, s₄₁, hll, h41⟩ := bind_ok_elim h40; unfold loadU64 rawLoadU64 at hll; cases hll
   obtain ⟨legMm, s₄₂, hlm, h42⟩ := bind_ok_elim h41; unfold loadU64 rawLoadU64 at hlm; cases hlm
   obtain ⟨posPnl, s₄₃, hpp, h43⟩ := bind_ok_elim h42; unfold loadU64 rawLoadU64 at hpp; cases hpp
-  obtain ⟨s₄₄, hFreshBranch, h44⟩ := if_unit_bind_elim _ _ _ sSet s' () h43
-  have ⟨hs₄₄, hFreshProp⟩ : s₄₄ = sSet ∧
-      (shortfall = 0 →
-       (0 < (sSet.readU64 (AccountView.dataPtr pfl + PflOff.capital)).toNat ∨
-        0 < (sSet.readU64 (legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.lockedMm)).toNat) →
-       ∀ j : UInt64, j.toNat < 8 →
-         let lpj := legPtrAt (AccountView.dataPtr pfl) j
-         sSet.readU8 (lpj + LegOff.active) ≠ 0 →
-         sSet.readU8 (lpj + LegOff.side) ≠ SIDE_FLAT →
-         sSet.readU64 (lpj + LegOff.lastRefreshSlot) = curSlot) := by
-    by_cases hSolv : ((shortfall == 0) &&
-        (decide (sSet.readU64 (AccountView.dataPtr pfl + PflOff.capital) > 0) ||
-         decide (sSet.readU64 (legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.lockedMm) > 0))) = true
-    · rw [ite_eq_left_of_eq_true _ _ (eq_true hSolv)] at hFreshBranch
-      have ⟨hs44, hall⟩ := checkAllLegsFreshLoop_sound _ _ _ _ _ _ hFreshBranch
-      exact ⟨hs44, fun _ _ j hj8 ha hs => (hall j (Nat.zero_le _) hj8 ha hs).1⟩
-    · rw [ite_eq_right_of_eq_false _ _ (eq_false hSolv)] at hFreshBranch
-      refine ⟨hFreshBranch, fun hsf0 hpos => ?_⟩
-      exfalso; apply hSolv
-      simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq]
-      refine ⟨hsf0, ?_⟩
-      rcases hpos with h1 | h2
-      · exact Or.inl (UInt64.lt_iff_toNat_lt.mpr h1)
-      · exact Or.inr (UInt64.lt_iff_toNat_lt.mpr h2)
+  obtain ⟨_, s₄₄, hFreshBranch, h44⟩ := bind_ok_elim h43
+  have ⟨hs₄₄, hall⟩ := checkAllLegsFreshLoop_sound _ _ _ _ _ _ hFreshBranch
   subst s₄₄
+  have hFreshProp :
+      ∀ j : UInt64, j.toNat < 8 →
+        let lpj := legPtrAt (AccountView.dataPtr pfl) j
+        sSet.readU8 (lpj + LegOff.active) ≠ 0 →
+        sSet.readU8 (lpj + LegOff.side) ≠ SIDE_FLAT →
+        sSet.readU64 (lpj + LegOff.lastRefreshSlot) = curSlot :=
+    fun j hj8 ha hs => (hall j (Nat.zero_le _) hj8 ha hs).1
   obtain ⟨availCap, s₄₅, hAv, h45⟩ := bind_ok_elim h44
   have ⟨_, _, hAvNat, hs₄₅⟩ := checkedAdd64_ok_spec _ _ _ _ _ hAv; subst s₄₅
   obtain ⟨eqVal, s₄₆, hEq, h46⟩ := bind_ok_elim h45

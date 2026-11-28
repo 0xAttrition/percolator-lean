@@ -1507,4 +1507,311 @@ theorem sweepSurplus_preserves_stock_and_user_funds
     V - sweepAmt = C + I + R + (S - sweepAmt) ∧ sweepAmt ≤ V := by
   omega
 
+/-! ### 3. Composite User-POV Guarantee #1: U1 Dormant Depositor Always Untouched & 100% Withdrawable -/
+
+/-- Any of the 19 `DexStep` transitions executed by OTHER participants (`≠ targetPid`),
+    leaving `targetPid` completely untouched across arbitrary trading, liquidations, insurance
+    deposits/withdrawals, fronting, oracle updates, admin `SweepSurplus`, and reward claims. -/
+inductive DexStepUntouched (mids pids : List Nat) (targetPid : Nat) : DexState → DexState → Prop where
+  | depositCollateral {st st' pid amt} :
+      pid ∈ pids → pid ≠ targetPid → stepDepositCollateral st pid amt = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | withdrawCollateral {st st' pid amt curSlot} :
+      pid ∈ pids → pid ≠ targetPid → stepWithdrawCollateral st pid amt curSlot = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | depositInsurance {st st' mid lp amt donate} :
+      mid ∈ mids → stepDepositInsurance st mid lp amt donate = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | withdrawInsurance {st st' mid lp burn} :
+      mid ∈ mids → stepWithdrawInsurance st mid lp burn = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | realizeLegPnl {st st' mid pid} :
+      mid ∈ mids → pid ∈ pids → pid ≠ targetPid → stepRealizeLegPnl st mid pid = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | settleContainedLoss {st st' mid pid loss} :
+      mid ∈ mids → pid ∈ pids → pid ≠ targetPid → stepSettleContainedLoss st mid pid loss = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | settleFullCapitalLoss {st st' mid pid loss} :
+      mid ∈ mids → pid ∈ pids → pid ≠ targetPid → stepSettleFullCapitalLoss st mid pid loss = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | realizeFrontedPnl {st st' mid pid} :
+      mid ∈ mids → pid ∈ pids → pid ≠ targetPid → stepRealizeFrontedPnl st mid pid = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | tradeOpenPostAdl {st st' mid pidL pidS qty spLS spSL} :
+      mid ∈ mids → pidL ∈ pids → pidS ∈ pids → pidL ≠ targetPid → pidS ≠ targetPid →
+      stepTradeOpenPostAdl st mid pidL pidS qty spLS spSL = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | tradeReduce {st st' mid pidL pidS qty} :
+      pidL ≠ targetPid → pidS ≠ targetPid →
+      stepTradeReduce st mid pidL pidS qty = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | tradeHandoff {st st' mid pidSell pidBuy qty spBS spSB} :
+      pidSell ∈ pids → pidBuy ∈ pids → pidSell ≠ targetPid → pidBuy ≠ targetPid →
+      stepTradeHandoff st mid pidSell pidBuy qty spBS spSB = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | liquidate {st st' mid pid feeCap loss} :
+      mid ∈ mids → pid ∈ pids → pid ≠ targetPid → stepLiquidate st mid pid feeCap loss = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | liquidateFullCap {st st' mid pid feeCap loss} :
+      mid ∈ mids → pid ∈ pids → pid ≠ targetPid → stepLiquidateFullCap st mid pid feeCap loss = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | liquidateTakeoverPostAdl {st st' mid pid liqPid rawClose feeCap loss} :
+      mid ∈ mids → pid ∈ pids → pid ≠ targetPid → liqPid ≠ targetPid →
+      stepLiquidateTakeoverPostAdl st mid pid liqPid rawClose feeCap loss = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | claimResolved {st st' mid pid} :
+      mid ∈ mids → pid ∈ pids → pid ≠ targetPid → stepClaimResolved st mid pid = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | sweepOrphanInsurance {st st' mid} :
+      mid ∈ mids → stepSweepOrphanInsurance st mid = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | sweepSurplus {st st' signer amt} :
+      stepSweepSurplus st signer amt = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | claimReward {st st' mid signer amt} :
+      mid ∈ mids → stepClaimReward st mid signer amt = some st' →
+      DexStepUntouched mids pids targetPid st st'
+  | updateOracle {st st' mid newPrice fundE6 curSlot} :
+      stepUpdateOracle st mid newPrice fundE6 curSlot = some st' →
+      DexStepUntouched mids pids targetPid st st'
+
+inductive DexReachableUntouched (mids pids : List Nat) (targetPid : Nat) : DexState → DexState → Prop where
+  | refl (st : DexState) : DexReachableUntouched mids pids targetPid st st
+  | step {st0 st1 st2 : DexState} :
+      DexReachableUntouched mids pids targetPid st0 st1 →
+      DexStepUntouched mids pids targetPid st1 st2 →
+      DexReachableUntouched mids pids targetPid st0 st2
+
+private theorem dexStepUntouched_to_dexStep {mids pids targetPid st st'}
+    (h : DexStepUntouched mids pids targetPid st st') :
+    DexStep mids pids st st' := by
+  cases h with
+  | depositCollateral hp _ hs => exact .depositCollateral hp hs
+  | withdrawCollateral hp _ hs => exact .withdrawCollateral hp hs
+  | depositInsurance hm hs => exact .depositInsurance hm hs
+  | withdrawInsurance hm hs => exact .withdrawInsurance hm hs
+  | realizeLegPnl hm hp _ hs => exact .realizeLegPnl hm hp hs
+  | settleContainedLoss hm hp _ hs => exact .settleContainedLoss hm hp hs
+  | settleFullCapitalLoss hm hp _ hs => exact .settleFullCapitalLoss hm hp hs
+  | realizeFrontedPnl hm hp _ hs => exact .realizeFrontedPnl hm hp hs
+  | tradeOpenPostAdl hm hL hS _ _ hs => exact .tradeOpenPostAdl hm hL hS hs
+  | tradeReduce _ _ hs => exact .tradeReduce hs
+  | tradeHandoff hS hB _ _ hs => exact .tradeHandoff hS hB hs
+  | liquidate hm hp _ hs => exact .liquidate hm hp hs
+  | liquidateFullCap hm hp _ hs => exact .liquidateFullCap hm hp hs
+  | liquidateTakeoverPostAdl hm hp _ _ hs => exact .liquidateTakeoverPostAdl hm hp hs
+  | claimResolved hm hp _ hs => exact .claimResolved hm hp hs
+  | sweepOrphanInsurance hm hs => exact .sweepOrphanInsurance hm hs
+  | sweepSurplus hs => exact .sweepSurplus hs
+  | claimReward hm hs => exact .claimReward hm hs
+  | updateOracle hs => exact .updateOracle hs
+
+private theorem option_bind_some {α β : Type} {o : Option α} {f : α → Option β} {b : β}
+    (h : (o >>= f) = some b) : ∃ a, o = some a ∧ f a = some b := by
+  cases o with
+  | none => cases h
+  | some a => exact ⟨a, rfl, h⟩
+
+private theorem option_ite_else_none {α : Type} {c : Prop} [Decidable c] {m : Option α} {b : α}
+    (h : (if c then m else none) = some b) : c ∧ m = some b := by
+  by_cases hc : c
+  · simp only [hc, ↓reduceIte] at h; exact ⟨hc, h⟩
+  · simp only [hc, ↓reduceIte] at h; cases h
+
+private theorem option_ite_then_none {α : Type} {c : Prop} [Decidable c] {m : Option α} {b : α}
+    (h : (if c then none else m) = some b) : ¬c ∧ m = some b := by
+  by_cases hc : c
+  · simp only [hc, ↓reduceIte] at h; cases h
+  · simp only [hc, ↓reduceIte] at h; exact ⟨hc, h⟩
+
+private theorem dexStepUntouched_preserves_target {mids pids targetPid st st'}
+    (h : DexStepUntouched mids pids targetPid st st') :
+    st'.portfolios targetPid = st.portfolios targetPid ∧
+    st'.nextMarketId = st.nextMarketId := by
+  cases h with
+  | depositCollateral _ hne hs =>
+    unfold stepDepositCollateral at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | withdrawCollateral _ hne hs =>
+    unfold stepWithdrawCollateral at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | depositInsurance _ hs =>
+    unfold stepDepositInsurance at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    split at hs
+    · cases hs; exact ⟨rfl, rfl⟩
+    · split at hs
+      · obtain ⟨_, hs⟩ := option_ite_then_none hs; cases hs; exact ⟨rfl, rfl⟩
+      · obtain ⟨_, hs⟩ := option_ite_then_none hs; cases hs; exact ⟨rfl, rfl⟩
+  | withdrawInsurance _ hs =>
+    unfold stepWithdrawInsurance at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    obtain ⟨_, hs⟩ := option_ite_then_none hs
+    cases hs; exact ⟨rfl, rfl⟩
+  | realizeLegPnl _ _ hne hs =>
+    unfold stepRealizeLegPnl at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | settleContainedLoss _ _ hne hs =>
+    unfold stepSettleContainedLoss at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | settleFullCapitalLoss _ _ hne hs =>
+    unfold stepSettleFullCapitalLoss at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | realizeFrontedPnl _ _ hne hs =>
+    unfold stepRealizeFrontedPnl at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | tradeOpenPostAdl _ _ _ hneL hneS hs =>
+    unfold stepTradeOpenPostAdl at hs
+    obtain ⟨_, hs⟩ := option_ite_then_none hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hneL.symm, hneS.symm], rfl⟩
+  | tradeReduce hneL hneS hs =>
+    unfold stepTradeReduce at hs
+    obtain ⟨_, hs⟩ := option_ite_then_none hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    obtain ⟨_, hs⟩ := option_ite_then_none hs
+    obtain ⟨_, hs⟩ := option_ite_then_none hs
+    cases hs; exact ⟨by simp [updateFn, hneL.symm, hneS.symm], rfl⟩
+  | tradeHandoff _ _ hneS hneB hs =>
+    unfold stepTradeHandoff at hs
+    obtain ⟨_, hs⟩ := option_ite_then_none hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    split at hs <;> (obtain ⟨_, hs⟩ := option_ite_then_none hs; cases hs; exact ⟨by simp [updateFn, hneS.symm, hneB.symm], rfl⟩)
+  | liquidate _ _ hne hs =>
+    unfold stepLiquidate at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | liquidateFullCap _ _ hne hs =>
+    unfold stepLiquidateFullCap at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | liquidateTakeoverPostAdl _ _ hneP hneL hs =>
+    unfold stepLiquidateTakeoverPostAdl at hs
+    obtain ⟨_, hs⟩ := option_ite_then_none hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨by simp [updateFn, hneP.symm, hneL.symm], rfl⟩
+  | claimResolved _ _ hne hs =>
+    unfold stepClaimResolved at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    obtain ⟨_, hs⟩ := option_ite_then_none hs
+    cases hs; exact ⟨by simp [updateFn, hne.symm], rfl⟩
+  | sweepOrphanInsurance _ hs =>
+    unfold stepSweepOrphanInsurance at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨rfl, rfl⟩
+  | sweepSurplus hs =>
+    unfold stepSweepSurplus at hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨rfl, rfl⟩
+  | claimReward _ hs =>
+    unfold stepClaimReward at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨rfl, rfl⟩
+  | updateOracle hs =>
+    unfold stepUpdateOracle at hs
+    obtain ⟨_, _, hs⟩ := option_bind_some hs
+    obtain ⟨_, hs⟩ := option_ite_else_none hs
+    cases hs; exact ⟨rfl, rfl⟩
+
+/-- **COMPOSITE USER-POV THEOREM #1 (`reachable_untouched_portfolio_preserved_and_withdrawable` — U1 Dormant Depositor)**:
+    Suppose user `targetPid ∈ pids` holds a flat dormant portfolio `pfl` (`totalIm = 0`, all legs flat,
+    `pfl.capital > 0`). After ANY finite interleaving of all 19 protocol transitions by ALL OTHER
+    traders, liquidators, LPs, oracles, and admins (including crashes, bankruptcies, ADL, fronting,
+    `SweepSurplus`, `ClaimReward`, and `UpdateOracle`):
+    1. `st.portfolios targetPid = some pfl` (capital & legs are 100% bit-for-bit untouched!),
+    2. `pfl.capital ≤ st.totalCapital` AND `pfl.capital ≤ st.vault` (100% backed in SPL vault!),
+    3. `stepWithdrawCollateral st targetPid pfl.capital curSlot` **SUCCEEDS** at ANY `curSlot`,
+       returning exact `pfl.capital` to the depositor with zero admin cooperation! -/
+theorem reachable_untouched_portfolio_preserved_and_withdrawable
+    (mids pids : List Nat) (targetPid curSlot : Nat) (pfl : PortfolioState)
+    (hndM : mids.Nodup) (hndP : pids.Nodup) (hmemP : targetPid ∈ pids)
+    (st0 st : DexState) (h0 : st0.coherent mids pids)
+    (hPfl : st0.portfolios targetPid = some pfl)
+    (hPos : pfl.capital > 0)
+    (hIm0 : pfl.totalIm = 0)
+    (hFlat : ∀ mid, legFreshAt (pfl.legs mid) curSlot = true)
+    (hreach : DexReachableUntouched mids pids targetPid st0 st) :
+    st.portfolios targetPid = some pfl ∧
+    pfl.capital ≤ st.totalCapital ∧
+    pfl.capital ≤ st.vault ∧
+    ∃ stOut, stepWithdrawCollateral st targetPid pfl.capital curSlot = some stOut ∧
+      stOut.vault + pfl.capital = st.vault := by
+  have hAux : DexReachable mids pids st0 st ∧ st.portfolios targetPid = some pfl := by
+    induction hreach with
+    | refl => exact ⟨.refl st0, hPfl⟩
+    | step _ hstep ih =>
+      have ⟨hp, _⟩ := dexStepUntouched_preserves_target hstep
+      exact ⟨.step ih.1 (dexStepUntouched_to_dexStep hstep), hp.trans ih.2⟩
+  have hcoh := reachable_preserves_coherent mids pids hndM hndP st0 st h0 hAux.1
+  rcases hcoh with ⟨hstock, hC, _, _, _⟩
+  unfold DexState.stockExact at hstock
+  have hCapLeTot : pfl.capital ≤ st.totalCapital := by
+    rw [hC]; unfold sumCaps
+    have hle := list_sum_le_of_mem (getCap st.portfolios) pids hmemP
+    simp only [getCap, hAux.2] at hle
+    exact hle
+  have hCapLeVault : pfl.capital ≤ st.vault := by omega
+  have hall : (List.range st.nextMarketId).all (fun mid => legFreshAt (pfl.legs mid) curSlot) = true := by
+    rw [List.all_eq_true]; intro mid _; exact hFlat mid
+  refine ⟨hAux.2, hCapLeTot, hCapLeVault, ?_⟩
+  refine ⟨{ st with
+    vault := st.vault - pfl.capital
+    totalCapital := st.totalCapital - pfl.capital
+    portfolios := updateFn st.portfolios targetPid (some { pfl with capital := pfl.capital - pfl.capital }) },
+    ?_, by dsimp only; omega⟩
+  unfold stepWithdrawCollateral
+  simp only [hAux.2, Bind.bind, Option.bind, hPos, hIm0, hCapLeTot, hCapLeVault, hall,
+    Nat.le_refl, Nat.sub_self, and_self, ↓reduceIte]
+
 end Percolator.TraceProofs
