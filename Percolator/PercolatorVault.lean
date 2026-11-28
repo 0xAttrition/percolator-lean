@@ -155,6 +155,43 @@ theorem pv_nav_no_dilution_arb (amount totalShares capital posPnl : Nat)
   have hdiv := Nat.div_le_div_right (c := totalShares + m) hnum
   rwa [Nat.mul_div_cancel _ hDenPos] at hdiv
 
+/-- **THEOREM 2B (`pv_deposit_symmetric_no_newcomer_loss` — Issue #121 Fix!)**:
+    When `handleDepositVault` enforces `navDep == totCap` (`posPnl = 0`, zero unsettled pending PnL),
+    deposit NAV and withdrawal NAV are 100% SYMMETRIC (`navDep = capital`):
+    1. Incumbents experience ZERO dilution (`payout ≤ amount`), AND
+    2. Newcomers experience ZERO `%` value transfer to incumbents:
+       `amount * (totalShares + minted) < (minted + 1) * (capital + amount)` (within 1 share's
+       floor-rounding atom — ZERO `posPnl / (totCap + posPnl)` skimming!). -/
+theorem pv_deposit_symmetric_no_newcomer_loss (amount totalShares capital : Nat)
+    (hTot : 0 < totalShares) (hCap : 0 < capital) :
+    let (minted, newTot) := pvMintSharesNat amount totalShares capital
+    pvWithdrawPayoutNat minted newTot (capital + amount) ≤ amount ∧
+    amount * newTot < (minted + 1) * (capital + amount) := by
+  have hNoDil := pv_nav_no_dilution_arb amount totalShares capital 0 hTot hCap
+  simp only [Nat.add_zero] at hNoDil
+  have hTne : totalShares ≠ 0 := by omega
+  have hCne : capital ≠ 0 := by omega
+  have hEq : pvMintSharesNat amount totalShares capital =
+      ((amount * totalShares) / capital, totalShares + (amount * totalShares) / capital) := by
+    unfold pvMintSharesNat
+    simp only [hTne, hCne, ↓reduceIte]
+  rw [hEq] at hNoDil ⊢
+  dsimp only at hNoDil ⊢
+  refine ⟨hNoDil, ?_⟩
+  have hlt : amount * totalShares < ((amount * totalShares) / capital + 1) * capital := by
+    have hdm := Nat.div_add_mod (amount * totalShares) capital
+    have hmc := Nat.mul_comm capital ((amount * totalShares) / capital)
+    have hmod : (amount * totalShares) % capital < capital := Nat.mod_lt _ hCap
+    rw [Nat.add_mul, Nat.one_mul]; omega
+  have h1 : amount * (totalShares + (amount * totalShares) / capital) =
+      amount * totalShares + amount * ((amount * totalShares) / capital) := Nat.mul_add _ _ _
+  have h2 : ((amount * totalShares) / capital + 1) * (capital + amount) =
+      ((amount * totalShares) / capital + 1) * capital + ((amount * totalShares) / capital) * amount + amount := by
+    rw [Nat.mul_add ((amount * totalShares) / capital + 1) capital amount,
+        Nat.add_mul ((amount * totalShares) / capital) 1 amount, Nat.one_mul]; omega
+  rw [h1, h2, Nat.mul_comm ((amount * totalShares) / capital) amount]
+  omega
+
 /-- **THEOREM 3 (`pv_withdraw_le_capital`)**:
     For any `burnShares ≤ totalShares`, `pvWithdrawPayoutNat burnShares totalShares capital ≤ capital`. -/
 theorem pv_withdraw_le_capital (burnShares totalShares capital : Nat) (hle : burnShares ≤ totalShares) :
@@ -697,7 +734,14 @@ def handleDepositVault (input : Ptr) : SolanaM Unit := do
   storeU64 mCtx 0  mktStart
   storeU64 mCtx 8  (AccountView.keyPtr percProg)
   storeU64 mCtx 16 nMkts
-  let (_, navDep) ← loadFreshPvNav vData vaultPfl percProg mCtx curSlot
+  let (totCap, navDep) ← loadFreshPvNav vData vaultPfl percProg mCtx curSlot
+  -- Issue #121 fix (0 ABI change): require symmetric realized NAV (`navDep == totCap`, i.e.,
+  -- `Σ posPnl == 0`) on deposits! Prevents newcomers from paying face value for unsettled or
+  -- ADL-haircutted `posPnl` that is excluded from withdrawal NAV (`totCap`), while preserving
+  -- zero incumbent dilution (`pv_nav_no_dilution_arb` + `pv_deposit_symmetric_no_newcomer_loss`).
+  -- On healthy markets, depositors prepend permissionless `RefreshLeg(loser) + RefreshLeg(vault)`
+  -- so `posPnl` realizes 1:1 into `totCap`; withdrawals remain 100% open even when `posPnl > 0`.
+  SolanaM.require (navDep == totCap) PErr.nonzeroState
   let depCap ← loadU64 vData PvOff.depositCap
   let postNav ← checkedAdd64 navDep amount
   if depCap > 0 then SolanaM.require (postNav <= depCap) VErr.capExceeded

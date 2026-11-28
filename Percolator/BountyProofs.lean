@@ -49,14 +49,6 @@ open Percolator.HandlerProofs
 
 /-! ### 1. Reusable `SvmState.mem` Predicates, Key/Signer Specs & Exact Pro-Rata Insurance Algebra -/
 
-private theorem u64_add_toNat_lt (a b : UInt64) (h : a.toNat + b.toNat < 2 ^ 64) :
-    (a + b).toNat = a.toNat + b.toNat := by
-  rw [UInt64.toNat_add, Nat.mod_eq_of_lt h]
-
-private theorem u64_sub_toNat_le (a b : UInt64) (h : b.toNat ≤ a.toNat) :
-    (a - b).toNat = a.toNat - b.toNat :=
-  UInt64.toNat_sub_of_le a b (UInt64.le_iff_toNat_le.mpr h)
-
 /-- 32-byte Pubkey equality directly on `SvmState.mem` (4 × `UInt64` words). -/
 def pubkeyBytesEq (s : SvmState) (a b : Ptr) : Prop :=
   s.readU64 a = s.readU64 b ∧

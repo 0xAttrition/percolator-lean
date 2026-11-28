@@ -53,13 +53,19 @@ def dexStockExact (s : SvmState) (dData : Ptr) : Prop :=
   (s.readU64 (dData + DexOff.totalRewards)).toNat =
   (s.readU64 (dData + DexOff.vaultBalance)).toNat
 
-private theorem u64_add_toNat_of_lt (a b : UInt64) (h : a.toNat + b.toNat < 2 ^ 64) :
+theorem u64_add_toNat_lt (a b : UInt64) (h : a.toNat + b.toNat < 2 ^ 64) :
     (a + b).toNat = a.toNat + b.toNat := by
   rw [UInt64.toNat_add, Nat.mod_eq_of_lt h]
 
-private theorem u64_sub_toNat_of_le (a b : UInt64) (h : b.toNat ≤ a.toNat) :
+theorem u64_sub_toNat_le (a b : UInt64) (h : b.toNat ≤ a.toNat) :
     (a - b).toNat = a.toNat - b.toNat :=
   UInt64.toNat_sub_of_le a b (UInt64.le_iff_toNat_le.mpr h)
+
+private theorem u64_add_toNat_of_lt (a b : UInt64) (h : a.toNat + b.toNat < 2 ^ 64) :
+    (a + b).toNat = a.toNat + b.toNat := u64_add_toNat_lt a b h
+
+private theorem u64_sub_toNat_of_le (a b : UInt64) (h : b.toNat ≤ a.toNat) :
+    (a - b).toNat = a.toNat - b.toNat := u64_sub_toNat_le a b h
 
 private theorem u64_le_of_add_lt (lo a k : UInt64)
     (hlo : lo.toNat ≤ a.toNat) (hk : a.toNat + k.toNat < 2 ^ 64) :

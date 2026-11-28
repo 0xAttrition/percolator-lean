@@ -55,10 +55,6 @@ open Percolator
 open Percolator.Refinement
 open Percolator.AbiProofs
 
-private theorem u64_add_toNat_lt (a b : UInt64) (h : a.toNat + b.toNat < 2 ^ 64) :
-    (a + b).toNat = a.toNat + b.toNat := by
-  rw [UInt64.toNat_add, Nat.mod_eq_of_lt h]
-
 private theorem pubkeyEq_preserves_ext (a b : Ptr) (r : Bool) (s s' : SvmState)
     (h : pubkeyEq a b s = .ok r s') : s' = s := by
   unfold pubkeyEq rawLoadU64 at h

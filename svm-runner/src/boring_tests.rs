@@ -5355,6 +5355,113 @@ pub fn test_32_issue117_active_oi_insurance_withdraw_liveness(elf: &[u8]) {
     println!("       [t32] Issue #117 Active-OI Insurance Withdraw Liveness PASSED: JIT sniper blocked (118), honest LP exited burned-admin pinned-OI market with ${:.6} in 1 tx!", lp_payout as f64 / 1e6);
 }
 
+// =========================================================================
+// TEST 33: ISSUE #121 — PERCOLATOR VAULT SYMMETRIC NAV (NO NEWCOMER OVERCHARGE ON PENDING posPnl)
+// =========================================================================
+pub fn test_33_issue121_pv_symmetric_nav_no_newcomer_loss(
+    elf: &[u8],
+    matcher_elf: &[u8],
+    pv_elf: &[u8],
+) {
+    let mut e = BoringEnv::new(elf);
+    let m_prog = Address::new_unique();
+    let pv_prog = Address::new_unique();
+    e.svm.add_program(m_prog, matcher_elf).unwrap();
+    e.svm.add_program(pv_prog, pv_elf).unwrap();
+
+    // 1. Create market (maxFrontBps = 0 -> winning PnL stays in LegOff.posPnl until loser refreshes)
+    let m = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 75);
+    let m_id = read_u64(&e.svm, &m, 8);
+
+    // 2. Initialize PercolatorVault with LP1 depositing $500 and a PropAMM matcher
+    let pv_strat = Keypair::new();
+    let pv_lp1 = Keypair::new();
+    let pv_lp2 = Keypair::new();
+    for kp in [&pv_strat, &pv_lp1, &pv_lp2] {
+        e.svm.airdrop(&kp.pubkey(), 1_000_000_000).unwrap();
+    }
+    let pv_vault = create_prog_acc(&mut e.svm, &pv_prog, PV_SIZE);
+    let (pv_pda, pv_bump) = Address::find_program_address(&[b"pvlt", pv_vault.as_ref()], &pv_prog);
+    let pv_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
+    e.portfolios.push(pv_pfl);
+    let pv_fee_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_pda, 0);
+    let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_lp1.pubkey(), 1_000 * POS_SCALE);
+    let lp2_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_lp2.pubkey(), 1_000 * POS_SCALE);
+    let lp1_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp2_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_init_pv_vault(pv_prog, pv_vault, pv_strat.pubkey(), e.dex, pv_pfl, pv_pda, pv_fee_tok, e.prog_id, m_prog, pv_bump, 0, 10_000 * POS_SCALE, POS_SCALE, &[m_id]),
+        &e.payer, &[&e.payer, &pv_strat],
+    );
+    send_ok(
+        &mut e.svm,
+        ix_deposit_pv(pv_prog, pv_vault, lp1_rec, pv_lp1.pubkey(), lp1_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 500 * POS_SCALE),
+        &e.payer, &[&e.payer, &pv_lp1],
+    );
+    let pv_prop = create_prog_acc(&mut e.svm, &m_prog, PROP_AMM_SIZE);
+    send_ok(&mut e.svm, ix_init_prop_amm(m_prog, pv_prop, pv_strat.pubkey(), 0, 0, 0, 20 * POS_SCALE, &[m_id]), &e.payer, &[&e.payer, &pv_strat]);
+    send_ok(&mut e.svm, ix_set_pv_matcher(pv_prog, pv_vault, pv_strat.pubkey(), pv_pfl, pv_pda, e.prog_id, Some(pv_prop), None), &e.payer, &[&e.payer, &pv_strat]);
+
+    // 3. Taker goes Short 10 units against Vault (Vault is Long 10 units @ $100)
+    let taker = e.create_trader(2_000 * POS_SCALE, 500 * POS_SCALE);
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, m, taker.pfl, taker.kp.pubkey(), pv_pfl, m_prog, pv_prop, None, 0, false, 10 * POS_SCALE, 100 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp],
+    );
+
+    // 4. Crank oracle up to $105 (so Vault wins +$50 into pending LegOff.posPnl while taker is unrefreshed!)
+    e.update_oracle(m, 105 * POS_SCALE, 0, 0);
+    send_ok(&mut e.svm, ix_refresh_leg(e.prog_id, e.dex, m, pv_pfl, false), &e.payer, &[&e.payer]);
+    // Verify vault leg has non-zero pending posPnl (`totCap = $500`, `navDep = $550 > totCap`)
+    assert!(read_u64(&e.svm, &pv_pfl, 144 + 64) > 0, "Vault leg must hold pending posPnl before loser refreshes");
+
+    // 5. Issue #121 Fix: LP2 DepositVault($300) MUST REJECT with PErr.nonzeroState (119) while posPnl > 0!
+    send_err_custom(
+        &mut e.svm,
+        ix_deposit_pv_mkts(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 300 * POS_SCALE, &[m]),
+        &e.payer, &[&e.payer, &pv_lp2], 119,
+        "Issue #121: DepositVault MUST reject asymmetric navDep > totCap (pending posPnl > 0 -> Custom 119)",
+    );
+
+    // 6. Liveness: LP1 WithdrawVault STILL SUCCEEDS while posPnl > 0 (withdrawals are NEVER blocked!)
+    let lp1_pre = token_amount(&e.svm, &lp1_tok);
+    send_ok(
+        &mut e.svm,
+        ix_withdraw_pv_mkts(pv_prog, pv_vault, lp1_rec, pv_lp1.pubkey(), lp1_tok, e.dex, pv_pfl, pv_pda, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 50 * POS_SCALE, &[m]),
+        &e.payer, &[&e.payer, &pv_lp1],
+    );
+    assert_eq!(token_amount(&e.svm, &lp1_tok) - lp1_pre, 50 * POS_SCALE, "LP1 withdrew $50 cleanly even while posPnl > 0");
+
+    // 7. Permissionless RefreshLeg(taker) + RefreshLeg(pv_pfl) settles posPnl -> 0 (into realized totCap)
+    send_ok(&mut e.svm, ix_refresh_leg(e.prog_id, e.dex, m, taker.pfl, false), &e.payer, &[&e.payer]);
+    send_ok(&mut e.svm, ix_refresh_leg(e.prog_id, e.dex, m, pv_pfl, false), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &pv_pfl, 144 + 64), 0, "Pending posPnl settled to 0 after permissionless refresh");
+
+    // 8. Now LP2 DepositVault($300) SUCCEEDS at exact symmetric NAV, and immediate full withdraw returns
+    //    exact $300 within 1 floor-rounding atom (0% newcomer loss AND 0% incumbent dilution)!
+    let lp2_start = token_amount(&e.svm, &lp2_tok);
+    send_ok(
+        &mut e.svm,
+        ix_deposit_pv_mkts(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 300 * POS_SCALE, &[m]),
+        &e.payer, &[&e.payer, &pv_lp2],
+    );
+    let lp2_shares = read_u64(&e.svm, &lp2_rec, 72);
+    assert!(lp2_shares > 0);
+    send_ok(
+        &mut e.svm,
+        ix_withdraw_pv_mkts(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, pv_pda, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, lp2_shares, &[m]),
+        &e.payer, &[&e.payer, &pv_lp2],
+    );
+    let lp2_end = token_amount(&e.svm, &lp2_tok);
+    assert!(lp2_end <= lp2_start, "Zero incumbent dilution: LP2 cannot withdraw more than deposited");
+    assert!(lp2_start - lp2_end <= 2, "Issue #121: Symmetric NAV -> LP2 immediate roundtrip loses <= 2 atoms (actual {} atoms, 0% overcharge!)", lp2_start - lp2_end);
+
+    e.check("t33-issue121-pv-symmetric-nav");
+    println!("       [t33] Issue #121 PercolatorVault Symmetric NAV PASSED: deposit rejected while posPnl>0 (119), withdraw stayed live, post-refresh roundtrip lost {} atoms (0% newcomer overcharge)!", lp2_start - lp2_end);
+}
+
 pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8]) {
     test_boring_deposit_withdraw_roundtrip(elf);
     test_boring_simple_long_short_profit_and_loss(elf);
@@ -5388,7 +5495,8 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_30_user_pov_adversarial_counterexamples(elf, limit_matcher_elf);
     test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(elf, oracle_amm_elf);
     test_32_issue117_active_oi_insurance_withdraw_liveness(elf);
-    println!("[PASS] Suite 12: 32 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
+    test_33_issue121_pv_symmetric_nav_no_newcomer_loss(elf, matcher_elf, pv_elf);
+    println!("[PASS] Suite 12: 33 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
 }
 
 #[cfg(test)]
@@ -5446,4 +5554,5 @@ mod tests {
     #[test] fn boring_30_user_pov_adversarial_counterexamples() { let (e, _, lm, _, _, _, _) = load_elfs(); test_30_user_pov_adversarial_counterexamples(&e, &lm); }
     #[test] fn boring_31_oracle_amm_lof_hardening() { let (e, _, _, _, _, _, oamm) = load_elfs(); test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(&e, &oamm); }
     #[test] fn boring_32_issue117_active_oi_insurance_withdraw_liveness() { let (e, _, _, _, _, _, _) = load_elfs(); test_32_issue117_active_oi_insurance_withdraw_liveness(&e); }
+    #[test] fn boring_33_issue121_pv_symmetric_nav_no_newcomer_loss() { let (e, m, _, _, pv, _, _) = load_elfs(); test_33_issue121_pv_symmetric_nav_no_newcomer_loss(&e, &m, &pv); }
 }

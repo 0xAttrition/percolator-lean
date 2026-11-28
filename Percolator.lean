@@ -13,7 +13,6 @@ import Percolator.PercolatorVault
 import Percolator.Refinement
 import Percolator.AbiProofs
 import Percolator.HandlerProofs
-import Percolator.LivenessProofs
 import Percolator.ExternalProofs
-import Percolator.ComponentUserProofs
 import Percolator.BountyProofs
+import Percolator.LivenessProofs

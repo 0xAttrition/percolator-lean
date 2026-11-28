@@ -48,14 +48,6 @@ open Percolator.AbiProofs
 
 /-! ### 1. Reusable Whole-Handler Monadic Elimination Lemmas -/
 
-private theorem u64_add_toNat_lt (a b : UInt64) (h : a.toNat + b.toNat < 2 ^ 64) :
-    (a + b).toNat = a.toNat + b.toNat := by
-  rw [UInt64.toNat_add, Nat.mod_eq_of_lt h]
-
-private theorem u64_sub_toNat_le (a b : UInt64) (h : b.toNat ≤ a.toNat) :
-    (a - b).toNat = a.toNat - b.toNat :=
-  UInt64.toNat_sub_of_le a b (UInt64.le_iff_toNat_le.mpr h)
-
 /-- Helper: any pure-read check (`requireSigner`, `requireWritable`, `requireKeyEq`, `requireKeyNe`,
     `checkOwnedMagic`, `checkTokenProg`, `checkDexVaultAndMint`, `checkAllLegsFreshLoop`)
     never mutates `SvmState.mem` or `SvmState.stackSp` (in fact `s' = s`!). -/
