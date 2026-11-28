@@ -1899,16 +1899,17 @@ theorem btc_eth_multi_market_bounty_impossibility_master
     (hBtcNot : notBtc ≤ ((equity * maxUtilBps) / 10_000) / 2)
     (hEthNot : notEth ≤ ((equity * maxUtilBps) / 10_000) / 2)
     (hLev : maxUtilBps ≤ 20_000) (hMm : mmBps ≤ 1_000) (hIm : imBps ≤ 1_000)
-    -- (2) Full 4-algo EV+ flat-price round-trip non-negative EV on both BTC and ETH
+    -- (2) Full 4-algo FEE-AWARE EV+ flat-price round-trip non-negative EV on both BTC and ETH
     (pBtc pEth baseSp redSp maxSkew crossBetaBps crossRebBtc crossRebEth impBps quadBps
-     volPadBtc toxPadBtc basPadBtc volPadEth toxPadEth basPadEth
+     volPadBtc toxPadBtc basPadBtc feeBtc volPadEth toxPadEth basPadEth feeEth
      qBtc qEth maxInvBtc maxInvEth : Nat)
     (hCrossBtc : crossRebBtc ≤ crossBetaBps)
     (hCrossEth : crossRebEth ≤ crossBetaBps)
     (hCrossBase : crossBetaBps ≤ baseSp)
     (hEvGuard : maxSkew + crossBetaBps ≤ baseSp + redSp)
-    -- (3) Cross-beta anti-arb & dust-spam VPIN immunity
+    -- (3) Cross-beta anti-arb, dust-spam VPIN immunity & zero direct-Op-2 VPIN spoofing
     (crossLive extraEdge dustQty flowBiased toxicMaxBps : Nat)
+    (spoofSide : UInt8) (spoofInv : UInt64)
     (hCrossLiveLe : crossLive ≤ baseSp) (hCrossLivePos : 0 < crossLive)
     (hDust : dustQty * 1_000_000 < maxInvBtc)
     -- (4) Symmetric PercolatorVault deposit/redemption NAV (#121)
@@ -1925,22 +1926,23 @@ theorem btc_eth_multi_market_bounty_impossibility_master
     (notBtc + notEth ≤ (equity * maxUtilBps) / 10_000 ∧
      ((notBtc + notEth) * mmBps) / 10_000 * 5 ≤ equity ∧
      ((notBtc + notEth) * imBps) / 10_000 * 5 ≤ equity) ∧
-    -- (B) Full 4-algo EV+ flat-price round-trip on BTC AND ETH is unconditionally non-negative EV
-    ((ammSkewBpsNat qBtc maxInvBtc maxSkew - redSp ≤
+    -- (B) Full 4-algo FEE-AWARE EV+ flat-price round-trip on BTC AND ETH is unconditionally non-negative NET EV after fees!
+    ((ammSkewBpsNat qBtc maxInvBtc maxSkew - redSp + feeBtc ≤
         (baseSp - crossRebBtc) + (if maxInvBtc = 0 then 0 else (qBtc * impBps) / maxInvBtc) +
-        ammQuadImpactBpsNat qBtc maxInvBtc quadBps + volPadBtc + toxPadBtc + basPadBtc ∧
-      pBtc + (pBtc * (ammSkewBpsNat qBtc maxInvBtc maxSkew - redSp)) / 10_000 ≤
+        ammQuadImpactBpsNat qBtc maxInvBtc quadBps + volPadBtc + toxPadBtc + basPadBtc + feeBtc ∧
+      pBtc + (pBtc * (ammSkewBpsNat qBtc maxInvBtc maxSkew - redSp + feeBtc)) / 10_000 ≤
         pBtc + (pBtc * ((baseSp - crossRebBtc) + (if maxInvBtc = 0 then 0 else (qBtc * impBps) / maxInvBtc) +
-        ammQuadImpactBpsNat qBtc maxInvBtc quadBps + volPadBtc + toxPadBtc + basPadBtc)) / 10_000) ∧
-     (ammSkewBpsNat qEth maxInvEth maxSkew - redSp ≤
+        ammQuadImpactBpsNat qBtc maxInvBtc quadBps + volPadBtc + toxPadBtc + basPadBtc + feeBtc)) / 10_000) ∧
+     (ammSkewBpsNat qEth maxInvEth maxSkew - redSp + feeEth ≤
         (baseSp - crossRebEth) + (if maxInvEth = 0 then 0 else (qEth * impBps) / maxInvEth) +
-        ammQuadImpactBpsNat qEth maxInvEth quadBps + volPadEth + toxPadEth + basPadEth ∧
-      pEth + (pEth * (ammSkewBpsNat qEth maxInvEth maxSkew - redSp)) / 10_000 ≤
+        ammQuadImpactBpsNat qEth maxInvEth quadBps + volPadEth + toxPadEth + basPadEth + feeEth ∧
+      pEth + (pEth * (ammSkewBpsNat qEth maxInvEth maxSkew - redSp + feeEth)) / 10_000 ≤
         pEth + (pEth * ((baseSp - crossRebEth) + (if maxInvEth = 0 then 0 else (qEth * impBps) / maxInvEth) +
-        ammQuadImpactBpsNat qEth maxInvEth quadBps + volPadEth + toxPadEth + basPadEth)) / 10_000)) ∧
-    -- (C) Cross-beta amplifying strictly wider than hedging + dust-spam moves VPIN by 0 + bounded surcharges
+        ammQuadImpactBpsNat qEth maxInvEth quadBps + volPadEth + toxPadEth + basPadEth + feeEth)) / 10_000)) ∧
+    -- (C) Cross-beta amplifying > hedging + dust-spam 0 + direct spoof Op 2 0 delta + bounded surcharges
     (((baseSp - crossLive) + extraEdge) + 2 * crossLive = baseSp + crossLive + extraEdge ∧
      (dustQty * 1_000_000) / maxInvBtc = 0 ∧
+     ammAuthFlowMag spoofSide spoofSide spoofInv spoofInv = 0 ∧
      ammQuadImpactBpsNat qBtc maxInvBtc quadBps ≤ quadBps ∧
      ammToxicFlowBpsNat flowBiased true toxicMaxBps ≤ toxicMaxBps) ∧
     -- (D) Symmetric PercolatorVault deposit/redemption NAV: 0% incumbent dilution AND 0% newcomer overcharge
@@ -1957,16 +1959,17 @@ theorem btc_eth_multi_market_bounty_impossibility_master
     hLev hMm hIm
   simp only [List.sum_cons, List.sum_nil, Nat.add_zero] at hUtil
   have hBtcEv := amm_glft_ev_plus_round_trip_nonnegative_ev pBtc baseSp redSp maxSkew crossBetaBps crossRebBtc
-    impBps quadBps volPadBtc toxPadBtc basPadBtc qBtc maxInvBtc hCrossBtc hCrossBase hEvGuard
+    impBps quadBps volPadBtc toxPadBtc basPadBtc feeBtc qBtc maxInvBtc hCrossBtc hCrossBase hEvGuard
   have hEthEv := amm_glft_ev_plus_round_trip_nonnegative_ev pEth baseSp redSp maxSkew crossBetaBps crossRebEth
-    impBps quadBps volPadEth toxPadEth basPadEth qEth maxInvEth hCrossEth hCrossBase hEvGuard
+    impBps quadBps volPadEth toxPadEth basPadEth feeEth qEth maxInvEth hCrossEth hCrossBase hEvGuard
   have hCross := (amm_cross_beta_amplifying_strictly_wider_than_hedging baseSp crossLive extraEdge hCrossLiveLe hCrossLivePos).1
   have hDustZero : (dustQty * 1_000_000) / maxInvBtc = 0 := Nat.div_eq_of_lt hDust
+  have hSpoof0 := ammAuthFlowMag_same_inventory_zero spoofSide spoofInv
   have hQuadTox := amm_quad_impact_and_toxic_flow_monotone_bounded 0 qBtc maxInvBtc quadBps flowBiased toxicMaxBps (Nat.zero_le _)
   have hPv := PercolatorVault.pv_deposit_symmetric_no_newcomer_loss depAmt totSh vaultCap hTotSh hVCap
   have hFw := (svm_to_firewall_multi_market_isolation dData fData realSlot s0 s1 hRealLt hAdvTrace
     qty oldP p5 maxMoveBps liqFeeBps mmLegBps insReal maxDrawReal hEnv hMove hHealthy).1
-  exact ⟨hUtil, ⟨hBtcEv, hEthEv⟩, ⟨hCross, hDustZero, hQuadTox.2.2.1, hQuadTox.2.2.2.1⟩, hPv, hFw⟩
+  exact ⟨hUtil, ⟨hBtcEv, hEthEv⟩, ⟨hCross, hDustZero, hSpoof0, hQuadTox.2.2.1, hQuadTox.2.2.2.1⟩, hPv, hFw⟩
 
 /-- **EV+ AMM & CORE USER UX LIVENESS MASTER THEOREM (`ev_plus_amm_and_core_ux_liveness_master`)**:
     Machine-checked proof (`0 sorry`, `0` custom axioms) that upgrading `OracleAmmMatcher` with
@@ -1992,10 +1995,11 @@ theorem ev_plus_amm_and_core_ux_liveness_master
     -- (2) Contrarian VPIN & dust immunity
     (flowBiased toxicMaxBps dustQty maxInv : Nat)
     (hBuyFlow : flowBiased ≥ 1_000_000) (hDust : dustQty * 1_000_000 < maxInv)
-    -- (3) EV+ total edgeBps bound & clamped quote validity
-    (adjBase skewBps imp quadImp volPad toxicPad basisPad : Nat)
+    -- (3) EV+ total fee-aware edgeBps bound & clamped quote validity
+    (adjBase skewBps imp quadImp volPad toxicPad basisPad mktFeeBps : Nat)
     (hAdj : adjBase ≤ 20_000) (hSkew : skewBps ≤ 10_000) (hImp : imp ≤ 10_000)
-    (hQuad : quadImp ≤ 10_000) (hVol : volPad ≤ 50_000) (hTox : toxicPad ≤ 10_000) (hBas : basisPad ≤ 10_000)
+    (hQuad : quadImp ≤ 10_000) (hVol : volPad ≤ 50_000) (hTox : toxicPad ≤ 10_000)
+    (hBas : basisPad ≤ 10_000) (hFee : mktFeeBps ≤ 1_000)
     (refP dlt markLo markHi : Nat)
     (hRefBounds : markLo ≤ refP ∧ refP ≤ markHi)
     -- (4) Reducing exit clean bounds
@@ -2013,8 +2017,8 @@ theorem ev_plus_amm_and_core_ux_liveness_master
     -- (2) Contrarian fill pays 0 toxic surcharge & dust fill shifts VPIN by 0
     (ammToxicFlowBpsNat flowBiased false toxicMaxBps = 0 ∧
      (dustQty * 1_000_000) / maxInv = 0) ∧
-    -- (3) Total EV+ edgeBps ≤ 120_000 (no overflow) & clamped ask/bid strictly in [markLo, markHi]
-    (adjBase + skewBps + imp + quadImp + volPad + toxicPad + basisPad ≤ 120_000 ∧
+    -- (3) Total fee-aware EV+ edgeBps ≤ 121_000 (no overflow) & clamped ask/bid strictly in [markLo, markHi]
+    (adjBase + skewBps + imp + quadImp + volPad + toxicPad + basisPad + mktFeeBps ≤ 121_000 ∧
      (markLo ≤ min (refP + dlt) markHi ∧ min (refP + dlt) markHi ≤ markHi) ∧
      (markLo ≤ max (refP - dlt) markLo ∧ max (refP - dlt) markLo ≤ markHi)) ∧
     -- (4) Reducing exit preserves exact rawExec inside [markLo, markHi]

@@ -25,7 +25,7 @@ const DEX_SIZE: usize = 208;
 const MKT_SIZE: usize = 416;
 const PFL_SIZE: usize = 976;
 const INS_SIZE: usize = 88;
-const ORACLE_AMM_SIZE: usize = 1584;
+const ORACLE_AMM_SIZE: usize = 1744;
 
 fn open_leg_markets_for_pfl(svm: &LiteSVM, pfl: &Address, exclude: &[Address]) -> Vec<Address> {
     let mut out = Vec::new();
@@ -56,6 +56,7 @@ fn with_trailing_markets(mut ix: Instruction, mkts: &[Address]) -> Instruction {
 
 struct OracleAmmMarketSpec {
     feed: Address,
+    mkt: Address,
     feed_type: u8,
     corr_group: u8,
     market_id: u64,
@@ -77,7 +78,7 @@ struct OracleAmmEvCfg {
 }
 
 fn ix_init_oracle_amm_ev(
-    amm_prog: Address, ctx: Address, owner: Address, paused: u8,
+    amm_prog: Address, ctx: Address, owner: Address, perc_prog: Address, paused: u8,
     base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
     conf_mult_bps: u64, max_util_bps: u64, ev: OracleAmmEvCfg,
     markets: &[OracleAmmMarketSpec],
@@ -101,6 +102,7 @@ fn ix_init_oracle_amm_ev(
     let mut accounts = vec![
         AccountMeta::new(ctx, false),
         AccountMeta::new_readonly(owner, true),
+        AccountMeta::new_readonly(perc_prog, false),
     ];
     for (i, m) in markets.iter().enumerate() {
         let off = 64 + i * 80;
@@ -116,36 +118,37 @@ fn ix_init_oracle_amm_ev(
             data[off + 48..off + 80].copy_from_slice(&fid);
         }
         accounts.push(AccountMeta::new_readonly(m.feed, false));
+        accounts.push(AccountMeta::new_readonly(m.mkt, false));
     }
     Instruction { program_id: amm_prog, accounts, data }
 }
 
 fn ix_init_oracle_amm_multi(
-    amm_prog: Address, ctx: Address, owner: Address, paused: u8,
+    amm_prog: Address, ctx: Address, owner: Address, perc_prog: Address, paused: u8,
     base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
     conf_mult_bps: u64, max_util_bps: u64,
     markets: &[OracleAmmMarketSpec],
 ) -> Instruction {
     ix_init_oracle_amm_ev(
-        amm_prog, ctx, owner, paused,
+        amm_prog, ctx, owner, perc_prog, paused,
         base_spread_bps, reduce_spread_bps, max_skew_bps, impact_bps,
         conf_mult_bps, max_util_bps, OracleAmmEvCfg::default(), markets,
     )
 }
 
 fn ix_init_oracle_amm(
-    amm_prog: Address, ctx: Address, owner: Address, feed: Address,
+    amm_prog: Address, ctx: Address, owner: Address, perc_prog: Address, feed: Address, mkt: Address,
     paused: u8, feed_type: u8, market_id: u64,
     base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
     conf_mult_bps: u64, max_inv_qty: u64, max_fill_qty: u64, max_util_bps: u64,
     max_feed_age: u64, max_conf_bps: u64, feed_id: Option<[u8; 32]>,
 ) -> Instruction {
     ix_init_oracle_amm_multi(
-        amm_prog, ctx, owner, paused,
+        amm_prog, ctx, owner, perc_prog, paused,
         base_spread_bps, reduce_spread_bps, max_skew_bps, impact_bps,
         conf_mult_bps, max_util_bps,
         &[OracleAmmMarketSpec {
-            feed, feed_type, corr_group: 0, market_id, max_inv_qty, max_fill_qty, max_feed_age, max_conf_bps, feed_id,
+            feed, mkt, feed_type, corr_group: 0, market_id, max_inv_qty, max_fill_qty, max_feed_age, max_conf_bps, feed_id,
         }],
     )
 }

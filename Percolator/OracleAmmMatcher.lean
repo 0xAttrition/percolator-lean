@@ -61,12 +61,12 @@ end AErr
 def FLOW_ZERO : UInt64 := 1_000_000
 def FLOW_MAX  : UInt64 := 2_000_000
 
-/-! Exact 1,584-byte zero-copy multi-market EV+ `OracleAmmCtx` layout (8-byte aligned).
+/-! Exact 1,744-byte zero-copy multi-market EV+ `OracleAmmCtx` layout (8-byte aligned).
     Matches `PercolatorVault`'s `MAGIC_MRET @ 0`, `allowedCount @ 201`, and
     `allowedMarkets[0..7] @ 208..272` so a shared multi-market `PercolatorVault`
     (e.g. BTC + ETH) plugs in with ZERO changes to `PercolatorVault` anti-rug checks! -/
 namespace AmmOff
-  def size              : UInt64 := 1584 -- 304 + 8 * 160
+  def size              : UInt64 := 1744 -- 336 + 8 * 176
   def magic             : UInt64 := 0    -- u32 ("MRET")
   def status            : UInt64 := 4    -- u32 (0 = ok)
   def seq               : UInt64 := 8    -- u64
@@ -88,15 +88,18 @@ namespace AmmOff
   def volMultBps        : UInt64 := 298  -- u16 (realized-vol EWMA multiplier in bps)
   def ewmaDecaySlots    : UInt64 := 300  -- u16 (slot decay horizon for vol & toxic-flow EWMAs; 0 = off)
   -- bytes 302..303: pad
-  def slotsBase         : UInt64 := 304  -- 8 × 160B per-market `AmmSlotOff` table
-  def slotStride        : UInt64 := 160
+  def percolatorProg    : UInt64 := 304  -- Pubkey (32B IMMUTABLE pinned Percolator program ID for `lpPfl.owner`!)
+  def slotsBase         : UInt64 := 336  -- 8 × 176B per-market `AmmSlotOff` table
+  def slotStride        : UInt64 := 176
 end AmmOff
 
 namespace AmmSlotOff
   def feedType       : UInt64 := 0   -- u8  (0=Custom, 1=PythV2, 2=Chainlink, 3=Switchboard; IMMUTABLE)
   def flags          : UInt64 := 1   -- u8  (bit 0 = pinFeedId; IMMUTABLE)
   def corrGroup      : UInt64 := 2   -- u8  (0 = independent; 1..255 = correlated beta group; IMMUTABLE)
-  -- bytes 3..7: pad
+  -- byte 3: pad
+  def tradeFeeBps    : UInt64 := 4   -- u16 (IMMUTABLE, read automatically from on-chain `Market.tradeFeeBps` at Init!)
+  -- bytes 6..7: pad
   def maxInvQty      : UInt64 := 8   -- u64 (per-market hard cap on |netInv|)
   def maxFillQty     : UInt64 := 16  -- u64 (per-market max fill per tx)
   def maxFeedAge     : UInt64 := 24  -- u64 (slots for Custom/CL/SB; seconds for PythV2; IMMUTABLE)
@@ -104,11 +107,13 @@ namespace AmmSlotOff
   def feedAccount    : UInt64 := 40  -- Pubkey (32B IMMUTABLE pinned oracle feed account)
   def feedOwner      : UInt64 := 72  -- Pubkey (32B IMMUTABLE pinned oracle feed owner)
   def feedId         : UInt64 := 104 -- [u8; 32] optional IMMUTABLE pinned Pyth feed_id
-  -- Adaptive EV+ state (24 B, updated on-chain on every quote; never affects immutable feed/allowlist!)
+  -- Adaptive EV+ state (40 B, updated strictly from pinned feeds & authenticated `lpPfl` inventory delta!)
   def lastFeedPrice  : UInt64 := 136 -- u64 (previous live oracle price for realized-vol EWMA)
   def lastQuoteSlot  : UInt64 := 144 -- u64 (slot of previous quote for linear slot decay)
   def volEwmaBps     : UInt64 := 152 -- u32 (decayed realized volatility EWMA in bps, ≤ 10_000)
   def flowEwmaBiased : UInt64 := 156 -- u32 (signed Glosten-Milgrom flow EWMA biased by FLOW_ZERO = 1_000_000)
+  def lastAmmInv     : UInt64 := 160 -- u64 (last observed real `lpPfl` rawBasis on this market — anti-spoof VPIN!)
+  def lastAmmSide    : UInt64 := 168 -- u8  (last observed real `lpPfl` side on this market; bytes 169..175 pad)
 end AmmSlotOff
 
 theorem oracleAmm_layout_sizes_valid :
@@ -117,8 +122,9 @@ theorem oracleAmm_layout_sizes_valid :
     AmmOff.crossBetaBps == 202 ∧
     AmmOff.allowedMarkets == 208 ∧
     AmmOff.allowedMarkets + MAX_LEGS * 8 ≤ AmmOff.impactBps ∧
+    AmmOff.percolatorProg + 32 == AmmOff.slotsBase ∧
     AmmOff.slotsBase + MAX_LEGS * AmmOff.slotStride == AmmOff.size ∧
-    AmmSlotOff.flowEwmaBiased + 4 == AmmOff.slotStride ∧
+    AmmSlotOff.lastAmmSide + 8 == AmmOff.slotStride ∧
     AmmOff.slotStride % 8 == 0 ∧
     AmmOff.size % 8 == 0 := by
   decide
@@ -325,34 +331,35 @@ theorem amm_round_trip_nonnegative_ev
   have hDiv := Nat.div_le_div_right (c := 10_000) hMul
   omega
 
-/-- **THEOREM 7B (`amm_glft_ev_plus_round_trip_nonnegative_ev` — Full EV+ Non-Negative Round-Trip Proof!)**:
+/-- **THEOREM 7B (`amm_glft_ev_plus_round_trip_nonnegative_ev` — Full Fee-Aware EV+ Non-Negative Round-Trip Proof!)**:
     EVEN WITH ALL 4 EV+ ALGOS ACTIVE (cross-asset correlated-beta hedge discount `crossRebate ≤ crossBetaBps`,
     quadratic GLFT tail impact `quadImp`, realized-vol EWMA `volPad`, Glosten-Milgrom toxic-flow
-    `toxicPad`, and basis-lag surcharge `basisPad`), enforcing
-    `maxSkewBps + crossBetaBps ≤ baseSpreadBps + reduceSpreadBps` (and `crossBetaBps ≤ baseSpreadBps`)
-    guarantees UNCONDITIONALLY that even at worst-case max cross-hedge discount on entry AND max
-    skew rebate on exit, flat-price round-trip EV is strictly `≥ 0`! -/
+    `toxicPad`, and basis-lag surcharge `basisPad`) **AND** `percolator.so`'s `tradeFeeBps` charged to
+    the LP on opens: because `OracleAmmMatcher` automatically quotes **`+ tradeFeeBps`** on top of every
+    inventory-increasing fill AND enforces `maxSkewBps + crossBetaBps ≤ baseSpreadBps + reduceSpreadBps`
+    (with `crossBetaBps ≤ baseSpreadBps`), **NET** flat-price round-trip LP EV after fees is
+    UNCONDITIONALLY `≥ 0` (`exitRebate + tradeFeeBps ≤ entryGrossBps`)! -/
 theorem amm_glft_ev_plus_round_trip_nonnegative_ev
     (P baseSpread reduceSpread maxSkewBps crossBetaBps crossRebate impactBps quadBps
-     volPad toxicPad basisPad q maxInv : Nat)
+     volPad toxicPad basisPad tradeFeeBps q maxInv : Nat)
     (hCrossLe : crossRebate ≤ crossBetaBps)
     (hCrossBase : crossBetaBps ≤ baseSpread)
     (hEvGuard : maxSkewBps + crossBetaBps ≤ baseSpread + reduceSpread) :
     let skew := ammSkewBpsNat q maxInv maxSkewBps
     let imp  := if maxInv = 0 then 0 else (q * impactBps) / maxInv
     let qImp := ammQuadImpactBpsNat q maxInv quadBps
-    let entryBps := (baseSpread - crossRebate) + imp + qImp + volPad + toxicPad + basisPad
+    let entryGrossBps := (baseSpread - crossRebate) + imp + qImp + volPad + toxicPad + basisPad + tradeFeeBps
     let exitRebate := skew - reduceSpread
-    exitRebate ≤ entryBps ∧
-    P + (P * exitRebate) / 10_000 ≤ P + (P * entryBps) / 10_000 := by
+    exitRebate + tradeFeeBps ≤ entryGrossBps ∧
+    P + (P * (exitRebate + tradeFeeBps)) / 10_000 ≤ P + (P * entryGrossBps) / 10_000 := by
   dsimp only
   have hSkewLe : ammSkewBpsNat q maxInv maxSkewBps ≤ maxSkewBps := by
     unfold ammSkewBpsNat; split
     · exact Nat.zero_le _
     · exact Nat.min_le_left _ _
-  have hBps : ammSkewBpsNat q maxInv maxSkewBps - reduceSpread ≤
+  have hBps : ammSkewBpsNat q maxInv maxSkewBps - reduceSpread + tradeFeeBps ≤
       (baseSpread - crossRebate) + (if maxInv = 0 then 0 else (q * impactBps) / maxInv) +
-      ammQuadImpactBpsNat q maxInv quadBps + volPad + toxicPad + basisPad := by omega
+      ammQuadImpactBpsNat q maxInv quadBps + volPad + toxicPad + basisPad + tradeFeeBps := by omega
   refine ⟨hBps, ?_⟩
   have hMul := Nat.mul_le_mul_left P hBps
   have hDiv := Nat.div_le_div_right (c := 10_000) hMul
@@ -517,10 +524,47 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := idx.toNat_lt; omega)]
   omega
 
-/-- Initialize `nMkts` (`1..8`) immutable per-market feed, `corrGroup` & cap slots in `InitOracleAmm`. -/
-def initAmmMarketsLoop (d ixPtr : Ptr) (curAcc : AccountView) (idx nMkts : UInt64) : SolanaM Unit := do
+/-- Pure authenticated taker-flow magnitude derived strictly from `lpPfl`'s on-chain inventory transition
+    `(prevSide, prevInv) -> (curSide, curInv)`. Any spoofed direct `Op 2` call with 0 real fill has
+    `prevSide == curSide && prevInv == curInv` and returns exact `0`! -/
+@[inline] def ammAuthFlowMag (prevSide curSide : UInt8) (prevInv curInv : UInt64) : UInt64 :=
+  if prevSide == curSide && prevInv == curInv then 0
+  else if prevSide == SIDE_LONG && curSide == SIDE_LONG then
+    if curInv < prevInv then prevInv - curInv else curInv - prevInv
+  else if prevSide == SIDE_SHORT && curSide == SIDE_SHORT then
+    if curInv > prevInv then curInv - prevInv else prevInv - curInv
+  else if curSide == SIDE_SHORT then
+    if prevSide == SIDE_LONG then prevInv + curInv else curInv
+  else if curSide == SIDE_LONG then
+    if prevSide == SIDE_SHORT then prevInv + curInv else curInv
+  else
+    if prevSide == SIDE_LONG || prevSide == SIDE_SHORT then prevInv else 0
+
+/-- Pure authenticated taker-flow direction (`true` = takers bought from AMM, `false` = takers sold). -/
+@[inline] def ammAuthFlowIsBuy (prevSide curSide : UInt8) (prevInv curInv : UInt64) : Bool :=
+  if prevSide == curSide && prevInv == curInv then false
+  else if prevSide == SIDE_LONG && curSide == SIDE_LONG then curInv < prevInv
+  else if prevSide == SIDE_SHORT && curSide == SIDE_SHORT then curInv > prevInv
+  else if curSide == SIDE_SHORT then true
+  else if curSide == SIDE_LONG then false
+  else prevSide == SIDE_LONG
+
+/-- **THEOREM 7E (`ammAuthFlowMag_same_inventory_zero` — Zero Direct-Call VPIN Spoofing!)**:
+    Whenever `lpPfl`'s Percolator-owned inventory `(curSide, curInv)` is unchanged since the last
+    quote (as holds for EVERY direct unauthenticated `OracleAmmMatcher::Op 2` call without a real
+    `TradeWithMatcher` fill!), the authenticated VPIN flow delta is identically `0`! -/
+theorem ammAuthFlowMag_same_inventory_zero (side : UInt8) (inv : UInt64) :
+    ammAuthFlowMag side side inv inv = 0 := by
+  unfold ammAuthFlowMag; simp
+
+/-- Initialize `nMkts` (`1..8`) immutable per-market feed, `corrGroup`, `tradeFeeBps` (read directly
+    from Percolator-owned `mkt_i`!) & cap slots in `InitOracleAmm`.
+    Accounts from `curAcc`: pairs `(feed_i, mkt_i)` for `i = 0..nMkts-1`. -/
+def initAmmMarketsLoop (d ixPtr percProgKey : Ptr) (curAcc : AccountView) (idx nMkts : UInt64) : SolanaM Unit := do
   if h : idx < nMkts then
     SolanaM.require ((← rawLoadU8 curAcc) == ABI.nonDupMarker) PErr.aliasedAccounts
+    let mktAcc ← AccountView.nextCursor curAcc
+    SolanaM.require ((← rawLoadU8 mktAcc) == ABI.nonDupMarker) PErr.aliasedAccounts
     let descPtr    := ixPtr + 64 + idx * 80
     let feedType   ← loadU8  descPtr 0
     let flags      ← loadU8  descPtr 1
@@ -533,23 +577,33 @@ def initAmmMarketsLoop (d ixPtr : Ptr) (curAcc : AccountView) (idx nMkts : UInt6
     SolanaM.require (feedType <= FEED_SWITCHBOARD) OErr.badFeedFormat
     SolanaM.require (marketId > 0 && maxInvQty > 0 && maxFillQty > 0 &&
                      maxFeedAge >= 1 && maxConfBps <= BPS_DEN) PErr.invalidParams
+    -- Verify genuine Percolator `mkt_i` & read its IMMUTABLE `tradeFeeBps` automatically!
+    SolanaM.require (← pubkeyEq (AccountView.ownerPtr mktAcc) percProgKey) Err.illegalOwner
+    SolanaM.require ((← AccountView.dataLen mktAcc) == MktOff.size) Err.invalidAccountData
+    let mData := AccountView.dataPtr mktAcc
+    SolanaM.require ((← loadU32 mData MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
+    SolanaM.require ((← loadU64 mData MktOff.marketId) == marketId) AErr.marketMismatch
+    let mktTradeFee ← loadU64 mData MktOff.tradeFeeBps
+    SolanaM.require (mktTradeFee <= 1_000) PErr.invalidParams
+
     checkNoDupMarketLoop d marketId 0 idx
     storeU64 d (AmmOff.allowedMarkets + idx * 8) marketId
     let sPtr := d + AmmOff.slotsBase + idx * AmmOff.slotStride
-    storeU8  sPtr AmmSlotOff.feedType   feedType
-    storeU8  sPtr AmmSlotOff.flags      (flags &&& 1)
-    storeU8  sPtr AmmSlotOff.corrGroup  corrGroup
-    storeU64 sPtr AmmSlotOff.maxInvQty  maxInvQty
-    storeU64 sPtr AmmSlotOff.maxFillQty maxFillQty
-    storeU64 sPtr AmmSlotOff.maxFeedAge maxFeedAge
-    storeU64 sPtr AmmSlotOff.maxConfBps maxConfBps
+    storeU8  sPtr AmmSlotOff.feedType    feedType
+    storeU8  sPtr AmmSlotOff.flags       (flags &&& 1)
+    storeU8  sPtr AmmSlotOff.corrGroup   corrGroup
+    storeU16 sPtr AmmSlotOff.tradeFeeBps mktTradeFee.toUInt16
+    storeU64 sPtr AmmSlotOff.maxInvQty   maxInvQty
+    storeU64 sPtr AmmSlotOff.maxFillQty  maxFillQty
+    storeU64 sPtr AmmSlotOff.maxFeedAge  maxFeedAge
+    storeU64 sPtr AmmSlotOff.maxConfBps  maxConfBps
     pubkeyCopy (sPtr + AmmSlotOff.feedAccount) (AccountView.keyPtr curAcc)
     pubkeyCopy (sPtr + AmmSlotOff.feedOwner)   (AccountView.ownerPtr curAcc)
     if (flags &&& 1) != 0 then
       pubkeyCopy (sPtr + AmmSlotOff.feedId) (descPtr + 48)
     storeU32 sPtr AmmSlotOff.flowEwmaBiased FLOW_ZERO.toUInt32
-    let nextAcc ← if idx + 1 < nMkts then AccountView.nextCursor curAcc else pure 0
-    initAmmMarketsLoop d ixPtr nextAcc (idx + 1) nMkts
+    let nextAcc ← if idx + 1 < nMkts then AccountView.nextCursor mktAcc else pure 0
+    initAmmMarketsLoop d ixPtr percProgKey nextAcc (idx + 1) nMkts
 termination_by (nMkts.toNat - idx.toNat)
 decreasing_by
   have hlt : idx.toNat < nMkts.toNat := UInt64.lt_iff_toNat_lt.mp h
@@ -558,9 +612,13 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := nMkts.toNat_lt; omega)]
   omega
 
-/-- Op 0 (`InitOracleAmm`): Initialize a `1,584`-byte multi-market (`1..8` markets) EV+
+/-- Op 0 (`InitOracleAmm`): Initialize a `1,744`-byte multi-market (`1..8` markets) EV+
     GLFT / Avellaneda-Stoikov + Glosten-Milgrom Oracle AMM context.
-    Accounts (`2 + nMkts`): `0. ctx (W)`, `1. owner (S)`, `2..2+nMkts-1`: `feedAcc_i (R)`.
+    Automatically pins `percolatorProg` AND reads each market's immutable `tradeFeeBps` directly
+    from its on-chain `Market` account so quotes ALWAYS automatically cover core open fees!
+    Accounts (`3 + 2 * nMkts`):
+      `0. ctx (W)`, `1. owner (S)`, `2. percProg (R, executable)`,
+      `3..3+2*nMkts-1`: pairs `(feedAcc_i (R), mkt_i (R))`.
     Ix data (`64 + 80 * nMkts` B):
       Header (`64` B):
         `[0:u8, paused:u8, nMkts:u8, pad:u8, baseSpreadBps:u64, reduceSpreadBps:u64,
@@ -572,21 +630,26 @@ decreasing_by
           maxFillQty:u64, maxFeedAge:u64, maxConfBps:u64, feedId:32B]`. -/
 def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
   let (n, ctx, ix, progId) ← parseIxOnly input
-  SolanaM.require (n >= 3 && ix.len >= 64) Err.invalidInstructionData
-  let owner ← AccountView.nextCursor ctx
-  let feed0 ← AccountView.nextCursor owner
-  SolanaM.require ((← rawLoadU8 ctx) == ABI.nonDupMarker && (← rawLoadU8 owner) == ABI.nonDupMarker) PErr.aliasedAccounts
+  SolanaM.require (n >= 5 && ix.len >= 64) Err.invalidInstructionData
+  let owner    ← AccountView.nextCursor ctx
+  let percProg ← AccountView.nextCursor owner
+  let feed0    ← AccountView.nextCursor percProg
+  SolanaM.require ((← rawLoadU8 ctx) == ABI.nonDupMarker &&
+                   (← rawLoadU8 owner) == ABI.nonDupMarker &&
+                   (← rawLoadU8 percProg) == ABI.nonDupMarker) PErr.aliasedAccounts
   SolanaM.require (← AccountView.isSigner owner) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable ctx) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr ctx) progId) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen ctx) == AmmOff.size) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr ctx) 0) == 0) Err.accountAlreadyInitialized
+  SolanaM.require (← AccountView.isExecutable percProg) PErr.invalidParams
+  SolanaM.require (!(← pubkeyEq (AccountView.keyPtr percProg) progId)) PErr.invalidParams
 
   let paused            ← loadU8  ix.ptr 1
   let nMkts8            ← loadU8  ix.ptr 2
   let nMkts             := nMkts8.toUInt64
   SolanaM.require (nMkts >= 1 && nMkts <= MAX_LEGS) PErr.invalidParams
-  SolanaM.require (n >= 2 + nMkts && ix.len >= 64 + nMkts * 80) Err.invalidInstructionData
+  SolanaM.require (n >= 3 + nMkts * 2 && ix.len >= 64 + nMkts * 80) Err.invalidInstructionData
 
   let baseSpreadBps     ← loadU64 ix.ptr 4
   let reduceSpreadBps   ← loadU64 ix.ptr 12
@@ -619,6 +682,7 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
   storeU32 d AmmOff.magic MAGIC_MRET
   storeU32 d AmmOff.status 0
   pubkeyCopy (d + AmmOff.owner) (AccountView.keyPtr owner)
+  pubkeyCopy (d + AmmOff.percolatorProg) (AccountView.keyPtr percProg)
   storeU64 d AmmOff.baseSpreadBps     baseSpreadBps
   storeU64 d AmmOff.reduceSpreadBps   reduceSpreadBps
   storeU64 d AmmOff.maxSkewBps        maxSkewBps
@@ -633,7 +697,7 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
   storeU16 d AmmOff.quadImpactBps     quadImpactBps
   storeU16 d AmmOff.volMultBps        volMultBps
   storeU16 d AmmOff.ewmaDecaySlots    ewmaDecaySlots
-  initAmmMarketsLoop d ix.ptr feed0 0 nMkts
+  initAmmMarketsLoop d ix.ptr (AccountView.keyPtr percProg) feed0 0 nMkts
 
 /-- Op 1 (`UpdateOracleAmm`): Owner (if not burned) updates mutable quoting & EV+ parameters.
     `allowedCount`, `allowedMarkets[0..7]`, AND every slot's `(feedType, flags, corrGroup,
@@ -750,13 +814,19 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
   let markHi ← checkedAdd64 markP maxMoveDelta
   let markLo := if markP > maxMoveDelta then markP - maxMoveDelta else 1
 
-  -- Adaptive EV+ EWMA Update #1: Decay prior realized-vol & signed Glosten-Milgrom flow EWMAs by elapsed slots!
+  -- Adaptive EV+ EWMA Update #1: Decay prior realized-vol & signed Glosten-Milgrom flow EWMAs by elapsed slots,
+  -- AND apply ONLY authenticated taker flow observed directly from Percolator-owned `lpPfl` inventory delta!
+  -- Direct unauthenticated `Op 2` calls with 0 real fill see `authMag == 0` -> ZERO synthetic VPIN spoofing!
   let decaySlots := (← loadU16 d AmmOff.ewmaDecaySlots).toUInt64
   let prevP      ← loadU64 sPtr AmmSlotOff.lastFeedPrice
   let prevSlot   ← loadU64 sPtr AmmSlotOff.lastQuoteSlot
   let prevVol    := (← loadU32 sPtr AmmSlotOff.volEwmaBps).toUInt64
   let prevFlow0  := (← loadU32 sPtr AmmSlotOff.flowEwmaBiased).toUInt64
   let prevFlow   := if prevFlow0 == 0 && prevSlot == 0 then FLOW_ZERO else prevFlow0
+  let prevInv    ← loadU64 sPtr AmmSlotOff.lastAmmInv
+  let prevSide   ← loadU8  sPtr AmmSlotOff.lastAmmSide
+  let authMag    := ammAuthFlowMag prevSide ammSide prevInv ammInv
+  let authIsBuy  := ammAuthFlowIsBuy prevSide ammSide prevInv ammInv
   let dt         := if curSlot > prevSlot then curSlot - prevSlot else 0
   let curVol ←
     if decaySlots > 0 then do
@@ -776,16 +846,24 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
     else pure 0
   let curFlow ←
     if decaySlots > 0 then do
-      if dt >= decaySlots then
-        pure FLOW_ZERO
-      else if prevFlow >= FLOW_ZERO then do
-        let mag := prevFlow - FLOW_ZERO
-        let decMag ← mulDiv64 mag (decaySlots - dt) decaySlots
-        pure (FLOW_ZERO + decMag)
-      else do
-        let mag := FLOW_ZERO - prevFlow
-        let decMag ← mulDiv64 mag (decaySlots - dt) decaySlots
-        pure (FLOW_ZERO - decMag)
+      let decFlow ←
+        if dt >= decaySlots then
+          pure FLOW_ZERO
+        else if prevFlow >= FLOW_ZERO then do
+          let mag := prevFlow - FLOW_ZERO
+          let decMag ← mulDiv64 mag (decaySlots - dt) decaySlots
+          pure (FLOW_ZERO + decMag)
+        else do
+          let mag := FLOW_ZERO - prevFlow
+          let decMag ← mulDiv64 mag (decaySlots - dt) decaySlots
+          pure (FLOW_ZERO - decMag)
+      if authMag > 0 then do
+        let flowStep ← mulDiv64 authMag FLOW_ZERO maxInv
+        if authIsBuy then
+          pure (if decFlow + flowStep <= FLOW_MAX then decFlow + flowStep else FLOW_MAX)
+        else
+          pure (if decFlow >= flowStep then decFlow - flowStep else 0)
+      else pure decFlow
     else pure FLOW_ZERO
 
   let rawFill := if maxQty < maxFill then maxQty else maxFill
@@ -903,8 +981,11 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
           pure (if bp < BPS_DEN then bp else BPS_DEN)
         else pure 0
 
+      -- Automatic Fee-On-Top Quoting: ALWAYS add `Market.tradeFeeBps` (read immutably from `mkt_i` at Init!)
+      -- on top of inventory-increasing quotes so the vault's NET flat-price EV after paying core open fees is >= 0!
+      let mktFeeBps := (← loadU16 sPtr AmmSlotOff.tradeFeeBps).toUInt64
       let edge0 ← checkedAdd64 (← checkedAdd64 adjBase skewBps) (← checkedAdd64 imp quadImp)
-      let edge1 ← checkedAdd64 (← checkedAdd64 volPad toxicPad) basisPad
+      let edge1 ← checkedAdd64 (← checkedAdd64 volPad toxicPad) (← checkedAdd64 basisPad mktFeeBps)
       let edgeBps ← checkedAdd64 edge0 edge1
       if isBuying then do
         let refP ← checkedAdd64 (if markP > feedP then markP else feedP) confPad
@@ -922,18 +1003,15 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
 
   SolanaM.require (execPrice > 0 && execPrice <= MAX_PRICE) PErr.invalidParams
 
-  -- Adaptive EV+ EWMA Update #2: Record live feed price, slot, volEwma & signed Glosten-Milgrom flow!
-  if decaySlots > 0 then
-    let flowStep ← mulDiv64 fillQty FLOW_ZERO maxInv
-    let newFlow :=
-      if isBuying then
-        if curFlow + flowStep <= FLOW_MAX then curFlow + flowStep else FLOW_MAX
-      else
-        if curFlow >= flowStep then curFlow - flowStep else 0
+  -- Adaptive EV+ EWMA Update #2: Persist authenticated `lpPfl` inventory & EWMA state!
+  -- When `dt == 0 && authMag == 0` (e.g., same-slot spoofed direct `Op 2`), skip all EWMA writes!
+  if decaySlots > 0 && (dt > 0 || authMag > 0 || prevSlot == 0) then
     storeU64 sPtr AmmSlotOff.lastFeedPrice  feedP
     storeU64 sPtr AmmSlotOff.lastQuoteSlot  curSlot
     storeU32 sPtr AmmSlotOff.volEwmaBps     curVol.toUInt32
-    storeU32 sPtr AmmSlotOff.flowEwmaBiased newFlow.toUInt32
+    storeU32 sPtr AmmSlotOff.flowEwmaBiased curFlow.toUInt32
+    storeU64 sPtr AmmSlotOff.lastAmmInv     ammInv
+    storeU8  sPtr AmmSlotOff.lastAmmSide    ammSide
 
   storeU64 d AmmOff.quotesBase       execPrice
   storeU64 d (AmmOff.quotesBase + 8) fillQty
@@ -973,7 +1051,8 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
   SolanaM.require (mSlot < nAllowed) AErr.marketMismatch
   let sPtr := d + AmmOff.slotsBase + mSlot * AmmOff.slotStride
 
-  -- Validate live `lpPfl` (read-only Portfolio) bound to THIS `ctx` and read exact vault inventory & equity!
+  -- Validate live `lpPfl` (Percolator-owned read-only Portfolio) bound to THIS `ctx`!
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr lpPfl) (d + AmmOff.percolatorProg)) AErr.badPortfolio
   SolanaM.require ((← AccountView.dataLen lpPfl) == PflOff.size) AErr.badPortfolio
   let fData := AccountView.dataPtr lpPfl
   SolanaM.require ((← loadU32 fData PflOff.magic) == MAGIC_PORTFOLIO) AErr.badPortfolio

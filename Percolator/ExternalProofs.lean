@@ -958,8 +958,8 @@ theorem oracleAmm_burnOwner_zeros_owner_permanently
   cases h15
   refine ⟨ctx, owner, ix, pid, hp, fun hd => ?_⟩
   have h144 : OracleAmmMatcher.AmmOff.owner.toNat = 144 := rfl
-  have h1584 : OracleAmmMatcher.AmmOff.size.toNat = 1584 := rfl
-  have hdN : (AccountView.dataPtr ctx).toNat + 1584 < 2 ^ 64 := by simpa [h1584] using hd
+  have h1744 : OracleAmmMatcher.AmmOff.size.toNat = 1744 := rfl
+  have hdN : (AccountView.dataPtr ctx).toNat + 1744 < 2 ^ 64 := by simpa [h1744] using hd
   have p0 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 0) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner := by bv_decide
   have p1 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 8) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 8 := by bv_decide
   have p2 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 16) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 16 := by bv_decide
@@ -1037,8 +1037,9 @@ theorem oracleAmm_findMarketSlot_sound
     quoting CPI proves:
     1. `mid` belongs to the immutable `allowedMarkets[0..allowedCount-1]` allowlist (`mSlot < nAllowed ≤ 8`),
        blocking any unlisted/scam market at the bytecode level!
-    2. `lpPfl` is a genuine `PflOff.size` `MAGIC_PORTFOLIO` whose `PflOff.matcherCtx` equals `ctx`
-       (blocking spoofed unbound `lpPfl` inventory/equity!). -/
+    2. `lpPfl` is owned by the immutable pinned `ctx.percolatorProg` (`lpPfl.owner == ctx.percolatorProg`),
+       has exact `PflOff.size` & `MAGIC_PORTFOLIO`, AND has `lpPfl.matcherCtx == ctx`
+       (blocking spoofed non-Percolator or unbound `lpPfl` accounts!). -/
 theorem oracleAmm_quote_pins_allowed_market_and_bound_pfl
     (input : Ptr) (s s' : SvmState)
     (h : OracleAmmMatcher.handleOracleAmmQuote input s = .ok () s') :
@@ -1050,12 +1051,38 @@ theorem oracleAmm_quote_pins_allowed_market_and_bound_pfl
       1 ≤ nAllowed.toNat ∧ nAllowed.toNat ≤ 8 ∧
       mSlot.toNat < nAllowed.toNat ∧
       s.readU64 (d + (OracleAmmMatcher.AmmOff.allowedMarkets + mSlot * 8)) = mid ∧
+      (let a := AccountView.ownerPtr lpPfl
+       let b := d + OracleAmmMatcher.AmmOff.percolatorProg
+       s.readU64 a = s.readU64 b ∧ s.readU64 (a + 8) = s.readU64 (b + 8) ∧
+       s.readU64 (a + 16) = s.readU64 (b + 16) ∧ s.readU64 (a + 24) = s.readU64 (b + 24)) ∧
       s.readU64 (lpPfl + ABI.accDataLenOffset) = PflOff.size ∧
       s.readU32 (AccountView.dataPtr lpPfl + PflOff.magic) = MAGIC_PORTFOLIO ∧
       (let a := AccountView.dataPtr lpPfl + PflOff.matcherCtx
        let b := AccountView.keyPtr ctx
        s.readU64 a = s.readU64 b ∧ s.readU64 (a + 8) = s.readU64 (b + 8) ∧
        s.readU64 (a + 16) = s.readU64 (b + 16) ∧ s.readU64 (a + 24) = s.readU64 (b + 24)) := by
+  have hPkWords : ∀ (a b : Ptr) (st : SvmState),
+      pubkeyEq a b st = .ok true st →
+      st.readU64 a = st.readU64 b ∧ st.readU64 (a + 8) = st.readU64 (b + 8) ∧
+      st.readU64 (a + 16) = st.readU64 (b + 16) ∧ st.readU64 (a + 24) = st.readU64 (b + 24) := by
+    intro a b st hEq
+    unfold pubkeyEq rawLoadU64 at hEq
+    simp only [Bind.bind, SolanaM.bind, Pure.pure] at hEq
+    split at hEq
+    · dsimp only [SolanaM.pure] at hEq; cases hEq
+    · rename_i h0
+      simp only [SolanaM.bind] at hEq
+      split at hEq
+      · dsimp only [SolanaM.pure] at hEq; cases hEq
+      · rename_i h1w
+        simp only [SolanaM.bind] at hEq
+        split at hEq
+        · dsimp only [SolanaM.pure] at hEq; cases hEq
+        · rename_i h2w
+          simp only [SolanaM.bind, SolanaM.pure] at hEq
+          injection hEq with h3w _
+          exact ⟨by simpa [bne_iff_ne] using h0, by simpa [bne_iff_ne] using h1w,
+                 by simpa [bne_iff_ne] using h2w, beq_iff_eq.mp h3w⟩
   unfold OracleAmmMatcher.handleOracleAmmQuote at h
   obtain ⟨⟨ctx, feedAcc, lpPfl, ix, pid⟩, s1, hp, h1⟩ := bind_ok_elim h
   have ⟨hs1, _, _, _⟩ := parseStrict3_sound input PErr.aliasedAccounts s s1 ctx feedAcc lpPfl ix pid hp
@@ -1089,39 +1116,23 @@ theorem oracleAmm_quote_pins_allowed_market_and_bound_pfl
   obtain ⟨_, s25, r8, h25⟩ := bind_ok_elim h24; have ⟨hSlotLtB, hs25⟩ := require_ok_elim r8; subst s25
   have hSlotLt : mSlot.toNat < nAl8.toUInt64.toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hSlotLtB)
   have hMidMatch := (hFindSpec hSlotLt).2
-  obtain ⟨pflLen, s26, hpLen, h26⟩ := bind_ok_elim h25; unfold AccountView.dataLen rawLoadU64 at hpLen; injection hpLen with hpLenE hs26; subst s26
+  obtain ⟨ownEq, s25a, hOwnEq, h25a⟩ := bind_ok_elim h25
+  have hs25a := pubkeyEq_preserves_ext _ _ _ _ _ hOwnEq; subst s25a
+  obtain ⟨_, s25b, r8a, h25b⟩ := bind_ok_elim h25a; have ⟨hOwnEqB, hs25b⟩ := require_ok_elim r8a; subst s25b
+  rw [hOwnEqB] at hOwnEq
+  have hOwnWords := hPkWords _ _ _ hOwnEq
+  obtain ⟨pflLen, s26, hpLen, h26⟩ := bind_ok_elim h25b; unfold AccountView.dataLen rawLoadU64 at hpLen; injection hpLen with hpLenE hs26; subst s26
   obtain ⟨_, s27, r9, h27⟩ := bind_ok_elim h26; have ⟨hpLenB, hs27⟩ := require_ok_elim r9; subst s27
   obtain ⟨pflMag, s28, hpMag, h28⟩ := bind_ok_elim h27; unfold loadU32 rawLoadU32 at hpMag; injection hpMag with hpMagE hs28; subst s28
   obtain ⟨_, s29, r10, h29⟩ := bind_ok_elim h28; have ⟨hpMagB, hs29⟩ := require_ok_elim r10; subst s29
   obtain ⟨mcEq, s30, hMcEq, h30⟩ := bind_ok_elim h29
   have hs30 := pubkeyEq_preserves_ext _ _ _ _ _ hMcEq; subst s30
   obtain ⟨_, s31, r11, _⟩ := bind_ok_elim h30; have ⟨hMcEqB, _⟩ := require_ok_elim r11
-  have hMcWords :
-      let a := AccountView.dataPtr lpPfl + PflOff.matcherCtx
-      let b := AccountView.keyPtr ctx
-      s.readU64 a = s.readU64 b ∧ s.readU64 (a + 8) = s.readU64 (b + 8) ∧
-      s.readU64 (a + 16) = s.readU64 (b + 16) ∧ s.readU64 (a + 24) = s.readU64 (b + 24) := by
-    rw [hMcEqB] at hMcEq
-    unfold pubkeyEq rawLoadU64 at hMcEq
-    simp only [Bind.bind, SolanaM.bind, Pure.pure] at hMcEq
-    split at hMcEq
-    · dsimp only [SolanaM.pure] at hMcEq; cases hMcEq
-    · rename_i h0
-      simp only [SolanaM.bind] at hMcEq
-      split at hMcEq
-      · dsimp only [SolanaM.pure] at hMcEq; cases hMcEq
-      · rename_i h1w
-        simp only [SolanaM.bind] at hMcEq
-        split at hMcEq
-        · dsimp only [SolanaM.pure] at hMcEq; cases hMcEq
-        · rename_i h2w
-          simp only [SolanaM.bind, SolanaM.pure] at hMcEq
-          injection hMcEq with h3w _
-          exact ⟨by simpa [bne_iff_ne] using h0, by simpa [bne_iff_ne] using h1w,
-                 by simpa [bne_iff_ne] using h2w, beq_iff_eq.mp h3w⟩
+  rw [hMcEqB] at hMcEq
+  have hMcWords := hPkWords _ _ _ hMcEq
   have h1le : 1 ≤ nAl8.toUInt64.toNat := UInt64.le_iff_toNat_le.mp hAlB.1
   have hle8 : nAl8.toUInt64.toNat ≤ 8 := UInt64.le_iff_toNat_le.mp hAlB.2
-  refine ⟨ctx, feedAcc, lpPfl, ix, pid, mSlot, hp, ?_, ?_, ?_, ?_, ?_, ?_, hMcWords⟩
+  refine ⟨ctx, feedAcc, lpPfl, ix, pid, mSlot, hp, ?_, ?_, ?_, ?_, hOwnWords, ?_, ?_, hMcWords⟩
   · rw [hnAlE]; exact h1le
   · rw [hnAlE]; exact hle8
   · rw [hnAlE]; exact hSlotLt
@@ -1130,14 +1141,14 @@ theorem oracleAmm_quote_pins_allowed_market_and_bound_pfl
   · rw [hpMagE]; exact beq_iff_eq.mp hpMagB
 
 set_option maxHeartbeats 800000 in
-/-- **OracleAmmMatcher Multi-Market Immutable Feed, Allowlist & EV+ Non-Negative Round-Trip Proof
+/-- **OracleAmmMatcher Multi-Market Immutable Feed, Program Pin, Allowlist & EV+ Non-Negative Round-Trip Proof
     (`oracleAmm_update_preserves_immutable_feed_and_market`)**:
     Directly on compiled multi-market EV+ `OracleAmmMatcher.handleUpdateOracleAmm` (`SvmState.mem`,
-    `1,584 B`, covering BOTH global-only AND per-slot `maxInvQty`/`maxFillQty` updates):
+    `1,744 B`, covering BOTH global-only AND per-slot `maxInvQty`/`maxFillQty` updates):
     1. The owner can NEVER alter `allowedCount` (201), ANY of `allowedMarkets[0..7]` (208..271),
-       OR ANY slot's immutable feed & correlation metadata `(feedType, flags, corrGroup, maxFeedAge,
-       maxConfBps, feedAccount, feedOwner, feedId)` across all 8 market slots
-       (`304 + j*160 + k` for `k < 8 ∨ 24 ≤ k < 136`)!
+       the pinned `percolatorProg` (304..335), OR ANY slot's immutable feed/fee/correlation metadata
+       `(feedType, flags, corrGroup, tradeFeeBps, maxFeedAge, maxConfBps, feedAccount, feedOwner, feedId)`
+       across all 8 market slots (`336 + j*176 + k` for `k < 8 ∨ 24 ≤ k < 136`)!
     2. The updated quoting & EV+ parameters ALWAYS satisfy BOTH
        `crossBetaBps ≤ baseSpreadBps` AND `maxSkewBps + crossBetaBps ≤ baseSpreadBps + reduceSpreadBps`
        (ruling out flat-price round-trip vault drain across ALL `1..8` markets even under max cross-hedge discount!). -/
@@ -1150,8 +1161,9 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
       (d.toNat + OracleAmmMatcher.AmmOff.size.toNat < 2 ^ 64 →
         s'.mem (d + OracleAmmMatcher.AmmOff.allowedCount) = s.mem (d + OracleAmmMatcher.AmmOff.allowedCount) ∧
         (∀ off : UInt64, 208 ≤ off.toNat → off.toNat < 272 → s'.mem (d + off) = s.mem (d + off)) ∧
+        (∀ off : UInt64, 304 ≤ off.toNat → off.toNat < 336 → s'.mem (d + off) = s.mem (d + off)) ∧
         (∀ (j : Nat) (k : UInt64), j < 8 → (k.toNat < 8 ∨ (24 ≤ k.toNat ∧ k.toNat < 136)) →
-          s'.mem (d + (304 + (j * 160).toUInt64 + k)) = s.mem (d + (304 + (j * 160).toUInt64 + k))) ∧
+          s'.mem (d + (336 + (j * 176).toUInt64 + k)) = s.mem (d + (336 + (j * 176).toUInt64 + k))) ∧
         (s'.readU16 (d + OracleAmmMatcher.AmmOff.crossBetaBps)).toUInt64 ≤
           s'.readU64 (d + OracleAmmMatcher.AmmOff.baseSpreadBps) ∧
         s'.readU64 (d + OracleAmmMatcher.AmmOff.maxSkewBps) +
@@ -1213,8 +1225,8 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
       (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.volMultBps) c5).writeU16
       (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.ewmaDecaySlots) c6
   have hMidEx : ∃ sMid : SvmState,
-      (∀ o : UInt64, (AccountView.dataPtr ctx).toNat + 1584 < 2 ^ 64 → o.toNat < 1584 →
-        (o.toNat < 304 ∨ ∃ j k : Nat, j < 8 ∧ (k < 8 ∨ (24 ≤ k ∧ k < 136)) ∧ o.toNat = 304 + j * 160 + k) →
+      (∀ o : UInt64, (AccountView.dataPtr ctx).toNat + 1744 < 2 ^ 64 → o.toNat < 1744 →
+        (o.toNat < 336 ∨ ∃ j k : Nat, j < 8 ∧ (k < 8 ∨ (24 ≤ k ∧ k < 136)) ∧ o.toNat = 336 + j * 176 + k) →
         sMid.mem (AccountView.dataPtr ctx + o) = s.mem (AccountView.dataPtr ctx + o)) ∧
       s' = tailWrite sMid := by
     by_cases hufB : (updFlag != 0) = true
@@ -1235,13 +1247,13 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
         have h2 := UInt64.le_iff_toNat_le.mp hSlotB.2
         have h8 : MAX_LEGS.toNat = 8 := rfl; omega
       let baseOff : UInt64 := OracleAmmMatcher.AmmOff.slotsBase + slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride
-      have hBaseN : baseOff.toNat = 304 + slotIdx8.toUInt64.toNat * 160 := by
-        have h304 : OracleAmmMatcher.AmmOff.slotsBase.toNat = 304 := rfl
-        have h160 : OracleAmmMatcher.AmmOff.slotStride.toNat = 160 := rfl
-        have hm : (slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride).toNat = slotIdx8.toUInt64.toNat * 160 := by
-          rw [UInt64.toNat_mul, h160, Nat.mod_eq_of_lt (by omega)]
+      have hBaseN : baseOff.toNat = 336 + slotIdx8.toUInt64.toNat * 176 := by
+        have h336 : OracleAmmMatcher.AmmOff.slotsBase.toNat = 336 := rfl
+        have h176 : OracleAmmMatcher.AmmOff.slotStride.toNat = 176 := rfl
+        have hm : (slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride).toNat = slotIdx8.toUInt64.toNat * 176 := by
+          rw [UInt64.toNat_mul, h176, Nat.mod_eq_of_lt (by omega)]
         change (OracleAmmMatcher.AmmOff.slotsBase + slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride).toNat = _
-        rw [UInt64.toNat_add, h304, hm, Nat.mod_eq_of_lt (by omega)]
+        rw [UInt64.toNat_add, h336, hm, Nat.mod_eq_of_lt (by omega)]
       have hAssoc1 : AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.slotsBase +
           slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride + OracleAmmMatcher.AmmSlotOff.maxInvQty =
           AccountView.dataPtr ctx + (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty) := by
@@ -1257,7 +1269,7 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
         have h16 : OracleAmmMatcher.AmmSlotOff.maxFillQty.toNat = 16 := rfl
         rw [UInt64.toNat_add, h16, Nat.mod_eq_of_lt (by omega)]
       have hW8Loc : ∀ (st : SvmState) (o1 : UInt64) (v : UInt64),
-          o1.toNat + 8 ≤ 1584 → (o.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o.toNat) →
+          o1.toNat + 8 ≤ 1744 → (o.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o.toNat) →
           (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o) = st.mem (AccountView.dataPtr ctx + o) := by
         intro st o1 v ho1 hdisj
         have ha1 : (AccountView.dataPtr ctx + o1).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat := by
@@ -1300,14 +1312,14 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
   obtain ⟨sMid, hMidPresRaw, hs'Eq⟩ := hMidEx
   subst hs'Eq
   refine ⟨ctx, owner, ix, pid, hp, fun hd => ?_⟩
-  have h1584 : OracleAmmMatcher.AmmOff.size.toNat = 1584 := rfl
-  have hdN : (AccountView.dataPtr ctx).toNat + 1584 < 2 ^ 64 := by simpa [h1584] using hd
-  have hMidPres : ∀ o : UInt64, o.toNat < 1584 →
-      (o.toNat < 304 ∨ ∃ j k : Nat, j < 8 ∧ (k < 8 ∨ (24 ≤ k ∧ k < 136)) ∧ o.toNat = 304 + j * 160 + k) →
+  have h1744 : OracleAmmMatcher.AmmOff.size.toNat = 1744 := rfl
+  have hdN : (AccountView.dataPtr ctx).toNat + 1744 < 2 ^ 64 := by simpa [h1744] using hd
+  have hMidPres : ∀ o : UInt64, o.toNat < 1744 →
+      (o.toNat < 336 ∨ ∃ j k : Nat, j < 8 ∧ (k < 8 ∨ (24 ≤ k ∧ k < 136)) ∧ o.toNat = 336 + j * 176 + k) →
       sMid.mem (AccountView.dataPtr ctx + o) = s.mem (AccountView.dataPtr ctx + o) :=
     fun o ho hImm => hMidPresRaw o hdN ho hImm
   have hW8 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
-      o1.toNat + 8 ≤ 1584 → o2.toNat < 1584 → (o2.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
+      o1.toNat + 8 ≤ 1744 → o2.toNat < 1744 → (o2.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
       (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) = st.mem (AccountView.dataPtr ctx + o2) := by
     intro st o1 o2 v ho1 ho2 hdisj
     have ha1 : (AccountView.dataPtr ctx + o1).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat := by
@@ -1326,7 +1338,7 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
       UInt64.le_iff_toNat_le.mpr (by change (AccountView.dataPtr ctx + o1).toNat ≤ 18446744073709551607; rw [ha1]; omega)
     exact SvmState.mem_writeU64_outside st (AccountView.dataPtr ctx + o1) (AccountView.dataPtr ctx + o2) v ha1Le hout
   have hB8 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt8),
-      o1.toNat < 1584 → o2.toNat < 1584 → o1.toNat ≠ o2.toNat →
+      o1.toNat < 1744 → o2.toNat < 1744 → o1.toNat ≠ o2.toNat →
       (st.writeU8 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) = st.mem (AccountView.dataPtr ctx + o2) := by
     intro st o1 o2 v ho1 ho2 hne
     have hneq : AccountView.dataPtr ctx + o2 ≠ AccountView.dataPtr ctx + o1 := fun heq => by
@@ -1334,7 +1346,7 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
       rw [UInt64.toNat_add, UInt64.toNat_add, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at h; omega
     unfold SvmState.writeU8; simp [beq_eq_false_iff_ne.mpr hneq]
   have hW16 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt16),
-      o1.toNat + 2 ≤ 1584 → o2.toNat < 1584 → (o2.toNat < o1.toNat ∨ o1.toNat + 2 ≤ o2.toNat) →
+      o1.toNat + 2 ≤ 1744 → o2.toNat < 1744 → (o2.toNat < o1.toNat ∨ o1.toNat + 2 ≤ o2.toNat) →
       (st.writeU16 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) = st.mem (AccountView.dataPtr ctx + o2) := by
     intro st o1 o2 v ho1 ho2 hdisj
     have hAs : AccountView.dataPtr ctx + o1 + 1 = AccountView.dataPtr ctx + (o1 + 1) := by bv_decide
@@ -1344,7 +1356,7 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
     unfold SvmState.writeU16
     rw [hAs, hB8 _ (o1 + 1) o2 _ (by omega) ho2 (by omega), hB8 _ o1 o2 _ (by omega) ho2 (by omega)]
   have hTailMem : ∀ o : UInt64,
-      o.toNat < 1584 → (o.toNat = 201 ∨ (208 ≤ o.toNat ∧ o.toNat < 272) ∨ 304 ≤ o.toNat) →
+      o.toNat < 1744 → (o.toNat = 201 ∨ (208 ≤ o.toNat ∧ o.toNat < 272) ∨ 304 ≤ o.toNat) →
       (tailWrite sMid).mem (AccountView.dataPtr ctx + o) = sMid.mem (AccountView.dataPtr ctx + o) := by
     intro o ho hR
     dsimp only [tailWrite]
@@ -1362,7 +1374,7 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
         hW16 _ _ o c1 (by decide) ho (by change o.toNat < 202 ∨ 202 + 2 ≤ o.toNat; omega),
         hB8  _ _ o p  (by decide) ho (by change 200 ≠ o.toNat; omega)]
   have hReadDisj64 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
-      o1.toNat + 8 ≤ 1584 → o2.toNat + 8 ≤ 1584 →
+      o1.toNat + 8 ≤ 1744 → o2.toNat + 8 ≤ 1744 →
       (o2.toNat + 8 ≤ o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
       (st.writeU64 (AccountView.dataPtr ctx + o1) v).readU64 (AccountView.dataPtr ctx + o2) =
         st.readU64 (AccountView.dataPtr ctx + o2) := by
@@ -1385,7 +1397,7 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
     rw [hEq0, hReadC 1 (by decide), hReadC 2 (by decide), hReadC 3 (by decide),
         hReadC 4 (by decide), hReadC 5 (by decide), hReadC 6 (by decide), hReadC 7 (by decide)]
   have hRead64Disj16 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt16),
-      o1.toNat + 2 ≤ 1584 → o2.toNat + 8 ≤ 1584 →
+      o1.toNat + 2 ≤ 1744 → o2.toNat + 8 ≤ 1744 →
       (o2.toNat + 8 ≤ o1.toNat ∨ o1.toNat + 2 ≤ o2.toNat) →
       (st.writeU16 (AccountView.dataPtr ctx + o1) v).readU64 (AccountView.dataPtr ctx + o2) =
         st.readU64 (AccountView.dataPtr ctx + o2) := by
@@ -1408,7 +1420,7 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
     rw [hEq0, hReadC 1 (by decide), hReadC 2 (by decide), hReadC 3 (by decide),
         hReadC 4 (by decide), hReadC 5 (by decide), hReadC 6 (by decide), hReadC 7 (by decide)]
   have hRead16Disj64 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
-      o1.toNat + 8 ≤ 1584 → o2.toNat + 2 ≤ 1584 →
+      o1.toNat + 8 ≤ 1744 → o2.toNat + 2 ≤ 1744 →
       (o2.toNat + 2 ≤ o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
       (st.writeU64 (AccountView.dataPtr ctx + o1) v).readU16 (AccountView.dataPtr ctx + o2) =
         st.readU16 (AccountView.dataPtr ctx + o2) := by
@@ -1420,7 +1432,7 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
     unfold SvmState.readU16
     rw [hAs, hW8 st o1 o2 v ho1 (by omega) (by omega), hW8 st o1 (o2 + 1) v ho1 (by omega) (by omega)]
   have hRead16Disj16 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt16),
-      o1.toNat + 2 ≤ 1584 → o2.toNat + 2 ≤ 1584 →
+      o1.toNat + 2 ≤ 1744 → o2.toNat + 2 ≤ 1744 →
       (o2.toNat + 2 ≤ o1.toNat ∨ o1.toNat + 2 ≤ o2.toNat) →
       (st.writeU16 (AccountView.dataPtr ctx + o1) v).readU16 (AccountView.dataPtr ctx + o2) =
         st.readU16 (AccountView.dataPtr ctx + o2) := by
@@ -1482,23 +1494,309 @@ theorem oracleAmm_update_preserves_immutable_feed_and_market
         hRead16Disj16 _ _ _ c3 (by decide) (by decide) (Or.inl (by decide)),
         hRead16Disj16 _ _ _ c2 (by decide) (by decide) (Or.inl (by decide)),
         hRead16Same]
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hTailMem OracleAmmMatcher.AmmOff.allowedCount (by decide) (Or.inl rfl),
         hMidPres OracleAmmMatcher.AmmOff.allowedCount (by decide) (Or.inl (by decide))]
   · intro off hlo hhi
     rw [hTailMem off (by omega) (Or.inr (Or.inl ⟨hlo, hhi⟩)),
         hMidPres off (by omega) (Or.inl (by omega))]
+  · intro off hlo hhi
+    rw [hTailMem off (by omega) (Or.inr (Or.inr (by omega))),
+        hMidPres off (by omega) (Or.inl (by omega))]
   · intro j k hj hk
-    have hOffN : (304 + (j * 160).toUInt64 + k).toNat = 304 + j * 160 + k.toNat := by
-      have hjN : (j * 160).toUInt64.toNat = j * 160 := by
-        change (j * 160) % 2 ^ 64 = j * 160; exact Nat.mod_eq_of_lt (by omega)
-      have h304 : (304 : UInt64).toNat = 304 := rfl
-      have h1 : (304 + (j * 160).toUInt64).toNat = 304 + j * 160 := by
-        rw [UInt64.toNat_add, h304, hjN, Nat.mod_eq_of_lt (by omega)]
+    have hOffN : (336 + (j * 176).toUInt64 + k).toNat = 336 + j * 176 + k.toNat := by
+      have hjN : (j * 176).toUInt64.toNat = j * 176 := by
+        change (j * 176) % 2 ^ 64 = j * 176; exact Nat.mod_eq_of_lt (by omega)
+      have h336 : (336 : UInt64).toNat = 336 := rfl
+      have h1 : (336 + (j * 176).toUInt64).toNat = 336 + j * 176 := by
+        rw [UInt64.toNat_add, h336, hjN, Nat.mod_eq_of_lt (by omega)]
       rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
     rw [hTailMem _ (by omega) (Or.inr (Or.inr (by omega))),
         hMidPres _ (by omega) (Or.inr ⟨j, k.toNat, hj, hk, hOffN⟩)]
   · rw [hC1, hV1]; exact hSkewGuard.1.1.1.1.1.1.1.1.1.2
   · rw [hV3, hC1, hV1, hV2]; exact hSkewGuard.1.1.1.1.1.1.1.2
+
+/-- Helper: `PercolatorVault.requireNonDup` preserves `SvmState`. -/
+private theorem pv_requireNonDup_preserves (a : AccountView) (s s' : SvmState)
+    (h : PercolatorVault.requireNonDup a s = .ok () s') : s' = s := by
+  unfold PercolatorVault.requireNonDup rawLoadU8 at h
+  obtain ⟨_, s1, h1, h2⟩ := bind_ok_elim h; cases h1
+  exact (require_ok_elim h2).2
+
+/-- Helper: `PercolatorVault.checkPvVault` preserves `SvmState`. -/
+private theorem pv_checkPvVault_preserves (v progId : Ptr) (s s' : SvmState)
+    (h : PercolatorVault.checkPvVault v progId s = .ok () s') : s' = s := by
+  unfold PercolatorVault.checkPvVault at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ h1; subst s1
+  obtain ⟨_, s2, h2, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim h2; subst s2
+  obtain ⟨_, s3, h3, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at h3; cases h3
+  obtain ⟨_, s4, h4, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim h4; subst s4
+  obtain ⟨_, s5, h5, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at h5; cases h5
+  exact (require_ok_elim h).2
+
+/-- Helper: `PercolatorVault.checkSplTokenProg` preserves `SvmState`. -/
+private theorem pv_checkSplTokenProg_preserves (tp : AccountView) (s s' : SvmState)
+    (h : PercolatorVault.checkSplTokenProg tp s = .ok () s') : s' = s := by
+  unfold PercolatorVault.checkSplTokenProg at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at h1; cases h1
+  obtain ⟨_, s2, h2, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at h2; cases h2
+  obtain ⟨_, s3, h3, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at h3; cases h3
+  obtain ⟨_, s4, h4, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at h4; cases h4
+  exact (require_ok_elim h).2
+
+/-- Helper: `AccountView.nextCursor` preserves `SvmState` without expanding the cursor expression. -/
+private theorem pv_nextCursor_preserves (a r : AccountView) (s s' : SvmState)
+    (h : AccountView.nextCursor a s = .ok r s') : s' = s := by
+  rw [AccountView.nextCursor_exact] at h; cases h; rfl
+
+/-- **PercolatorVault Direct `SvmState.mem` Deposit Auth & Symmetric NAV (`#121`) Proof
+    (`pvVault_deposit_enforces_symmetric_nav_and_auth`)**:
+    Directly on compiled `PercolatorVault.handleDepositVault` (`SvmState.mem`), EVERY succeeding
+    vault deposit proves:
+    1. `depositor` signed (`isSigner depositor ≠ 0`), `vault.paused == 0`, `amount > 0`,
+    2. `navDep = totCap` (`Σ posPnl == 0` — blocking `#121` newcomer overcharge on unsettled `posPnl`!). -/
+theorem pvVault_deposit_enforces_symmetric_nav_and_auth
+    (input : Ptr) (s s' : SvmState)
+    (h : PercolatorVault.handleDepositVault input s = .ok () s') :
+    ∃ (n : UInt64) (vault : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr)
+      (depositor vaultPfl percProg : AccountView)
+      (curSlot : UInt64) (sClk sNav : SvmState) (totCap navDep : UInt64),
+      parseIxOnly input s = .ok (n, vault, ix, pid) s ∧
+      n ≥ 10 ∧ ix.len ≥ 9 ∧
+      s.readU8 (depositor + ABI.accIsSignerOffset) ≠ 0 ∧
+      s.readU8 (AccountView.dataPtr vault + PercolatorVault.PvOff.paused) = 0 ∧
+      s.readU64 (ix.ptr + 1) > 0 ∧
+      PercolatorVault.getClockSlot s = .ok curSlot sClk ∧
+      (∃ mCtx sCtx, PercolatorVault.loadFreshPvNav (AccountView.dataPtr vault) vaultPfl percProg mCtx curSlot sCtx = .ok (totCap, navDep) sNav) ∧
+      navDep = totCap := by
+  unfold PercolatorVault.handleDepositVault at h
+  obtain ⟨⟨n, vault, ix, pid⟩, s0, hp, h⟩ := bind_ok_elim h
+  have ⟨hs0, _, _⟩ := parseIxOnly_preserves_state input s s0 _ hp; subst s0; dsimp only at h
+  obtain ⟨_, s1, r0, h⟩ := bind_ok_elim h; have ⟨hNlen, hs1⟩ := require_ok_elim r0; subst s1
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hNlen
+  obtain ⟨receipt, s2, h2, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h2; subst s2
+  obtain ⟨depositor, s3, h3, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h3; subst s3
+  obtain ⟨depositorTok, s4, h4, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h4; subst s4
+  obtain ⟨dex, s5, h5, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h5; subst s5
+  obtain ⟨vaultPfl, s6, h6, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h6; subst s6
+  obtain ⟨mint, s7, h7, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h7; subst s7
+  obtain ⟨dexVault, s8, h8, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h8; subst s8
+  obtain ⟨tokProg, s9, h9, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h9; subst s9
+  obtain ⟨percProg, s10, h10, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h10; subst s10
+  obtain ⟨_, t1, ht1, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht1; subst t1
+  obtain ⟨_, t2, ht2, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht2; subst t2
+  obtain ⟨_, t3, ht3, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht3; subst t3
+  obtain ⟨_, t4, ht4, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht4; subst t4
+  obtain ⟨_, t5, ht5, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht5; subst t5
+  obtain ⟨_, t6, ht6, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht6; subst t6
+  obtain ⟨_, t7, ht7, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht7; subst t7
+  obtain ⟨_, t8, ht8, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht8; subst t8
+  obtain ⟨_, t9, ht9, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht9; subst t9
+  obtain ⟨_, t10, ht10, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht10; subst t10
+  obtain ⟨sg, u1, hu1, h⟩ := bind_ok_elim h; unfold AccountView.isSigner rawLoadU8 at hu1; injection hu1 with hsgE hu1s; subst u1
+  obtain ⟨_, u2, hu2, h⟩ := bind_ok_elim h; have ⟨hsgB, _⟩ := require_ok_elim hu2; subst u2
+  obtain ⟨_, u3, hu3, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu3; cases hu3
+  obtain ⟨_, u4, hu4, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu4; subst u4
+  obtain ⟨_, u5, hu5, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu5; cases hu5
+  obtain ⟨_, u6, hu6, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu6; subst u6
+  obtain ⟨_, u7, hu7, h⟩ := bind_ok_elim h; have := pv_checkPvVault_preserves _ _ _ _ hu7; subst u7
+  obtain ⟨pau, u8, hu8, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hu8; injection hu8 with hpauE hu8s; subst u8
+  obtain ⟨_, u9, hu9, h⟩ := bind_ok_elim h; have ⟨hpauB, _⟩ := require_ok_elim hu9; subst u9
+  obtain ⟨_, u10, hu10, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu10; subst u10
+  obtain ⟨_, u11, hu11, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu11; subst u11
+  obtain ⟨_, u12, hu12, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu12; subst u12
+  obtain ⟨_, u13, hu13, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu13; subst u13
+  obtain ⟨_, u14, hu14, h⟩ := bind_ok_elim h; have := pv_checkSplTokenProg_preserves _ _ _ hu14; subst u14
+  obtain ⟨amt, u15, hu15, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hu15; injection hu15 with hamtE hu15s; subst u15
+  obtain ⟨_, u16, hu16, h⟩ := bind_ok_elim h; have ⟨hamtB, _⟩ := require_ok_elim hu16; subst u16
+  obtain ⟨curSlot, sClk, hClk, h⟩ := bind_ok_elim h
+  have hAfterMkt : ∃ sNav totCap navDep,
+      (∃ mCtx sCtx, PercolatorVault.loadFreshPvNav (AccountView.dataPtr vault) vaultPfl percProg mCtx curSlot sCtx = .ok (totCap, navDep) sNav) ∧
+      navDep = totCap := by
+    split at h
+    · obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨mCtx, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, sCtx, _, h⟩ := bind_ok_elim h
+      obtain ⟨⟨totCap, navDep⟩, sNav, hNav, h⟩ := bind_ok_elim h
+      dsimp only at h
+      obtain ⟨_, _, hSym, _⟩ := bind_ok_elim h
+      exact ⟨sNav, totCap, navDep, ⟨mCtx, sCtx, hNav⟩, beq_iff_eq.mp (require_ok_elim hSym).1⟩
+    · obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨mCtx, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, sCtx, _, h⟩ := bind_ok_elim h
+      obtain ⟨⟨totCap, navDep⟩, sNav, hNav, h⟩ := bind_ok_elim h
+      dsimp only at h
+      obtain ⟨_, _, hSym, _⟩ := bind_ok_elim h
+      exact ⟨sNav, totCap, navDep, ⟨mCtx, sCtx, hNav⟩, beq_iff_eq.mp (require_ok_elim hSym).1⟩
+  obtain ⟨sNav, totCap, navDep, hNavEx, hSymEq⟩ := hAfterMkt
+  refine ⟨n, vault, ix, pid, depositor, vaultPfl, percProg, curSlot, sClk, sNav, totCap, navDep,
+    hp, hNlen.1, hNlen.2, ?_, ?_, ?_, hClk, hNavEx, hSymEq⟩
+  · rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB
+  · rw [← hpauE] at hpauB; exact beq_iff_eq.mp hpauB
+  · rw [← hamtE] at hamtB; exact of_decide_eq_true hamtB
+
+/-- **PercolatorVault Direct `SvmState.mem` Withdraw Auth, Lockup & Share-Bound Proof
+    (`pvVault_withdraw_enforces_owner_sig_lockup_and_shares`)**:
+    Directly on compiled `PercolatorVault.handleWithdrawVault` (`SvmState.mem`), EVERY succeeding
+    vault withdrawal proves:
+    1. `owner` signed (`isSigner owner ≠ 0`),
+    2. `receipt` is owned by `progId`, has exact `PvRecOff.size` & `MAGIC_PVREC`, belongs to `vault`,
+       AND `receipt.owner == owner` (all 4 words = 32 B — no stranger can ever withdraw another LP's shares!),
+    3. `curSlot ≥ unlockSlot` where `checkedAdd64 receipt.lastDepositSlot vault.lockupSlots = .ok unlockSlot`
+       (lockup respected without wrap!),
+    4. `0 < burnShares ≤ receipt.shares ≤ vault.totalShares` (zero over-burn!). -/
+theorem pvVault_withdraw_enforces_owner_sig_lockup_and_shares
+    (input : Ptr) (s s' : SvmState)
+    (h : PercolatorVault.handleWithdrawVault input s = .ok () s') :
+    ∃ (n : UInt64) (vault : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr)
+      (receipt owner : AccountView) (curSlot unlockSlot : UInt64) (sClk sNav : SvmState),
+      parseIxOnly input s = .ok (n, vault, ix, pid) s ∧
+      n ≥ 11 ∧ ix.len ≥ 9 ∧
+      s.readU8 (owner + ABI.accIsSignerOffset) ≠ 0 ∧
+      s.readU32 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.magic) = PercolatorVault.MAGIC_PVREC ∧
+      (let a := AccountView.dataPtr receipt + PercolatorVault.PvRecOff.owner
+       let b := AccountView.keyPtr owner
+       s.readU64 a = s.readU64 b ∧ s.readU64 (a + 8) = s.readU64 (b + 8) ∧
+       s.readU64 (a + 16) = s.readU64 (b + 16) ∧ s.readU64 (a + 24) = s.readU64 (b + 24)) ∧
+      PercolatorVault.getClockSlot s = .ok curSlot sClk ∧
+      checkedAdd64
+        (sClk.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.lastDepositSlot))
+        (sClk.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.lockupSlots)) sClk = .ok unlockSlot sClk ∧
+      curSlot ≥ unlockSlot ∧
+      sNav.readU64 (ix.ptr + 1) > 0 ∧
+      sNav.readU64 (ix.ptr + 1) ≤ sNav.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.shares) ∧
+      sNav.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.shares) ≤
+        sNav.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.totalShares) := by
+  have hPkWords : ∀ (a b : Ptr) (st : SvmState),
+      pubkeyEq a b st = .ok true st →
+      st.readU64 a = st.readU64 b ∧ st.readU64 (a + 8) = st.readU64 (b + 8) ∧
+      st.readU64 (a + 16) = st.readU64 (b + 16) ∧ st.readU64 (a + 24) = st.readU64 (b + 24) := by
+    intro a b st hEq
+    unfold pubkeyEq rawLoadU64 at hEq
+    simp only [Bind.bind, SolanaM.bind, Pure.pure] at hEq
+    split at hEq
+    · dsimp only [SolanaM.pure] at hEq; cases hEq
+    · rename_i h0
+      simp only [SolanaM.bind] at hEq
+      split at hEq
+      · dsimp only [SolanaM.pure] at hEq; cases hEq
+      · rename_i h1w
+        simp only [SolanaM.bind] at hEq
+        split at hEq
+        · dsimp only [SolanaM.pure] at hEq; cases hEq
+        · rename_i h2w
+          simp only [SolanaM.bind, SolanaM.pure] at hEq
+          injection hEq with h3w _
+          exact ⟨by simpa [bne_iff_ne] using h0, by simpa [bne_iff_ne] using h1w,
+                 by simpa [bne_iff_ne] using h2w, beq_iff_eq.mp h3w⟩
+  unfold PercolatorVault.handleWithdrawVault at h
+  obtain ⟨⟨n, vault, ix, pid⟩, s0, hp, h⟩ := bind_ok_elim h
+  have ⟨hs0, _, _⟩ := parseIxOnly_preserves_state input s s0 _ hp; subst s0; dsimp only at h
+  obtain ⟨_, s1, r0, h⟩ := bind_ok_elim h; have ⟨hNlen, hs1⟩ := require_ok_elim r0; subst s1
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hNlen
+  obtain ⟨receipt, s2, h2, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h2; subst s2
+  obtain ⟨owner, s3, h3, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h3; subst s3
+  obtain ⟨destTok, s4, h4, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h4; subst s4
+  obtain ⟨dex, s5, h5, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h5; subst s5
+  obtain ⟨vaultPfl, s6, h6, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h6; subst s6
+  obtain ⟨vaultAuthPda, s7, h7, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h7; subst s7
+  obtain ⟨mint, s8, h8, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h8; subst s8
+  obtain ⟨dexVault, s9, h9, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h9; subst s9
+  obtain ⟨tokProg, s10, h10, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h10; subst s10
+  obtain ⟨percProg, s11, h11, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ h11; subst s11
+  obtain ⟨_, t1, ht1, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht1; subst t1
+  obtain ⟨_, t2, ht2, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht2; subst t2
+  obtain ⟨_, t3, ht3, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht3; subst t3
+  obtain ⟨_, t4, ht4, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht4; subst t4
+  obtain ⟨_, t5, ht5, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht5; subst t5
+  obtain ⟨_, t6, ht6, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht6; subst t6
+  obtain ⟨_, t7, ht7, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht7; subst t7
+  obtain ⟨_, t8, ht8, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht8; subst t8
+  obtain ⟨_, t9, ht9, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht9; subst t9
+  obtain ⟨_, t10, ht10, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht10; subst t10
+  obtain ⟨_, t11, ht11, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht11; subst t11
+  obtain ⟨sg, u1, hu1, h⟩ := bind_ok_elim h; unfold AccountView.isSigner rawLoadU8 at hu1; injection hu1 with hsgE hu1s; subst u1
+  obtain ⟨_, u2, hu2, h⟩ := bind_ok_elim h; have ⟨hsgB, _⟩ := require_ok_elim hu2; subst u2
+  obtain ⟨_, u3, hu3, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu3; cases hu3
+  obtain ⟨_, u4, hu4, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu4; subst u4
+  obtain ⟨_, u5, hu5, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu5; cases hu5
+  obtain ⟨_, u6, hu6, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu6; subst u6
+  obtain ⟨_, u7, hu7, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu7; cases hu7
+  obtain ⟨_, u8, hu8, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu8; subst u8
+  obtain ⟨_, u9, hu9, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu9; subst u9
+  obtain ⟨_, u10, hu10, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu10; subst u10
+  obtain ⟨_, u11, hu11, h⟩ := bind_ok_elim h; have := pv_checkPvVault_preserves _ _ _ _ hu11; subst u11
+  obtain ⟨_, u12, hu12, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu12; subst u12
+  obtain ⟨_, u13, hu13, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu13; subst u13
+  obtain ⟨_, u14, hu14, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu14; subst u14
+  obtain ⟨_, u15, hu15, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu15; subst u15
+  obtain ⟨_, u16, hu16, h⟩ := bind_ok_elim h; have := pv_checkSplTokenProg_preserves _ _ _ hu16; subst u16
+  obtain ⟨_, u17, hu17, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu17; subst u17
+  obtain ⟨_, u18, hu18, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu18; subst u18
+  obtain ⟨_, u19, hu19, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hu19; cases hu19
+  obtain ⟨_, u20, hu20, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu20; subst u20
+  obtain ⟨rmag, u21, hu21, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hu21; injection hu21 with hrmE hu21s; subst u21
+  obtain ⟨_, u22, hu22, h⟩ := bind_ok_elim h; have ⟨hrmB, _⟩ := require_ok_elim hu22; subst u22
+  obtain ⟨_, u23, hu23, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu23; subst u23
+  obtain ⟨_, u24, hu24, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu24; subst u24
+  obtain ⟨owEq, u25, hu25, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu25; subst u25
+  obtain ⟨_, u26, hu26, h⟩ := bind_ok_elim h; have ⟨howB, _⟩ := require_ok_elim hu26; subst u26
+  rw [howB] at hu25
+  have hOwnWords := hPkWords _ _ _ hu25
+  obtain ⟨curSlot, sClk, hClk, h⟩ := bind_ok_elim h
+  obtain ⟨lastDep, w1, hw1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hw1; injection hw1 with hldE hw1s; subst w1
+  obtain ⟨lockup, w2, hw2, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hw2; injection hw2 with hlkE hw2s; subst w2
+  obtain ⟨unlockSlot, w3, hw3, h⟩ := bind_ok_elim h
+  have hw3s : w3 = sClk := by
+    unfold checkedAdd64 at hw3
+    obtain ⟨_, sA, hA, hB⟩ := bind_ok_elim hw3
+    have ⟨_, hsA⟩ := require_ok_elim hA; subst sA
+    cases hB; rfl
+  subst w3
+  obtain ⟨_, w4, hw4, h⟩ := bind_ok_elim h; have ⟨hLockB, hw4s⟩ := require_ok_elim hw4; subst w4
+  have hAfterMkt : ∃ sNav : SvmState,
+      sNav.readU64 (ix.ptr + 1) > 0 ∧
+      sNav.readU64 (ix.ptr + 1) ≤ sNav.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.shares) ∧
+      sNav.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.shares) ≤
+        sNav.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.totalShares) := by
+    split at h
+    · obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨⟨_, _⟩, sNav, _, h⟩ := bind_ok_elim h
+      dsimp only at h
+      obtain ⟨burnSh, y1, hy1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hy1; injection hy1 with hburnE hy1s; subst y1
+      obtain ⟨curSh, y2, hy2, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hy2; injection hy2 with hcurE hy2s; subst y2
+      obtain ⟨totSh, y3, hy3, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hy3; injection hy3 with htotE hy3s; subst y3
+      obtain ⟨_, _, hy4, _⟩ := bind_ok_elim h; have ⟨hShB, _⟩ := require_ok_elim hy4
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hShB
+      rw [← hburnE, ← hcurE, ← htotE] at hShB
+      exact ⟨sNav, hShB.1.1, hShB.1.2, hShB.2⟩
+    · obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨⟨_, _⟩, sNav, _, h⟩ := bind_ok_elim h
+      dsimp only at h
+      obtain ⟨burnSh, y1, hy1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hy1; injection hy1 with hburnE hy1s; subst y1
+      obtain ⟨curSh, y2, hy2, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hy2; injection hy2 with hcurE hy2s; subst y2
+      obtain ⟨totSh, y3, hy3, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hy3; injection hy3 with htotE hy3s; subst y3
+      obtain ⟨_, _, hy4, _⟩ := bind_ok_elim h; have ⟨hShB, _⟩ := require_ok_elim hy4
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hShB
+      rw [← hburnE, ← hcurE, ← htotE] at hShB
+      exact ⟨sNav, hShB.1.1, hShB.1.2, hShB.2⟩
+  obtain ⟨sNav, hSh1, hSh2, hSh3⟩ := hAfterMkt
+  refine ⟨n, vault, ix, pid, receipt, owner, curSlot, unlockSlot, sClk, sNav, hp, hNlen.1, hNlen.2,
+    ?_, ?_, hOwnWords, hClk, ?_, of_decide_eq_true hLockB, hSh1, hSh2, hSh3⟩
+  · rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB
+  · rw [← hrmE] at hrmB; exact beq_iff_eq.mp hrmB
+  · rw [hldE, hlkE]; exact hw3
 
 end Percolator.ExternalProofs

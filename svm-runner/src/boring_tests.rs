@@ -4775,12 +4775,12 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
     let tok_b = create_tok_acc(&mut e.svm, &e.mint, &lp_b.pubkey(), 10_000 * POS_SCALE);
     send_ok(&mut e.svm, ix_deposit_pv(pv_prog, vault_b, rec_b, lp_b.pubkey(), tok_b, e.dex, pfl_b, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE), &e.payer, &[&e.payer, &lp_b]);
 
-    // Initialize `OracleAmmMatcher` (368B) pinned to `m_amm_id` + `feed_acc`, bind to Vault B, then BURN owner!
+    // Initialize `OracleAmmMatcher` (1744B) pinned to `m_amm_id` + `feed_acc` + `m_amm`, bind to Vault B, then BURN owner!
     let amm_ctx = create_prog_acc(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, strat_b.pubkey(), feed_acc,
+            amm_prog, amm_ctx, strat_b.pubkey(), e.prog_id, feed_acc, m_amm,
             0, 0, m_amm_id,
             15,          // baseSpreadBps = 15 bps
             3,           // reduceSpreadBps = 3 bps
@@ -5211,7 +5211,7 @@ pub fn test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(
     send_err_custom(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, lp.kp.pubkey(), feed_acc,
+            amm_prog, amm_ctx, lp.kp.pubkey(), e.prog_id, feed_acc, mkt,
             0, 0, mid, 15, 3, 25, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
         ),
         &e.payer, &[&e.payer, &lp.kp], 103, "InitOracleAmm MUST reject maxSkewBps > baseSpread + reduceSpread (103)",
@@ -5221,7 +5221,7 @@ pub fn test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, lp.kp.pubkey(), feed_acc,
+            amm_prog, amm_ctx, lp.kp.pubkey(), e.prog_id, feed_acc, mkt,
             0, 0, mid, 15, 3, 18, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
         ),
         &e.payer, &[&e.payer, &lp.kp],
@@ -5548,26 +5548,37 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     );
 
     let amm_ctx = create_prog_acc(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
-    // Reject duplicate marketId in InitOracleAmm!
+    // Reject aliased duplicate market account (109) AND mismatched marketId vs Market account (601) in InitOracleAmm!
     send_err_custom(
         &mut e.svm,
         ix_init_oracle_amm_multi(
-            amm_prog, amm_ctx, strat.pubkey(), 0, 15, 3, 18, 10, 20_000, 20_000,
+            amm_prog, amm_ctx, strat.pubkey(), e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
             &[
-                OracleAmmMarketSpec { feed: btc_feed, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
-                OracleAmmMarketSpec { feed: eth_feed, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+                OracleAmmMarketSpec { feed: btc_feed, mkt: m_btc, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+                OracleAmmMarketSpec { feed: eth_feed, mkt: m_btc, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
             ],
         ),
-        &e.payer, &[&e.payer, &strat], 103, "InitOracleAmm MUST reject duplicate marketId (103)",
+        &e.payer, &[&e.payer, &strat], 109, "InitOracleAmm MUST reject aliased duplicate market account (109)",
+    );
+    send_err_custom(
+        &mut e.svm,
+        ix_init_oracle_amm_multi(
+            amm_prog, amm_ctx, strat.pubkey(), e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
+            &[
+                OracleAmmMarketSpec { feed: btc_feed, mkt: m_btc, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+                OracleAmmMarketSpec { feed: eth_feed, mkt: m_eth, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+            ],
+        ),
+        &e.payer, &[&e.payer, &strat], 601, "InitOracleAmm MUST reject mismatched marketId vs Market account (601)",
     );
     // Valid multi-market init: BTC + ETH on ONE OracleAmmCtx, bind to Vault, burn owner!
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm_multi(
-            amm_prog, amm_ctx, strat.pubkey(), 0, 15, 3, 18, 10, 20_000, 20_000,
+            amm_prog, amm_ctx, strat.pubkey(), e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
             &[
-                OracleAmmMarketSpec { feed: btc_feed, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
-                OracleAmmMarketSpec { feed: eth_feed, feed_type: 0, corr_group: 1, market_id: eth_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+                OracleAmmMarketSpec { feed: btc_feed, mkt: m_btc, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+                OracleAmmMarketSpec { feed: eth_feed, mkt: m_eth, feed_type: 0, corr_group: 1, market_id: eth_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
             ],
         ),
         &e.payer, &[&e.payer, &strat],
@@ -5721,8 +5732,8 @@ pub fn test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(
     e.svm.add_program(pv_prog, pv_elf).unwrap();
     e.svm.add_program(amm_prog, oracle_amm_elf).unwrap();
 
-    let m_btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 75);
-    let m_eth = e.create_market(50 * POS_SCALE,  10, 1000, 500, 50, 0, 75);
+    let m_btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 25, 75);
+    let m_eth = e.create_market(50 * POS_SCALE,  10, 1000, 500, 50, 10, 75);
     let btc_id = read_u64(&e.svm, &m_btc, 8);
     let eth_id = read_u64(&e.svm, &m_eth, 8);
 
@@ -5755,26 +5766,26 @@ pub fn test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(
 
     let amm_ctx = create_prog_acc(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
     let mkts = [
-        OracleAmmMarketSpec { feed: btc_feed, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 100 * POS_SCALE, max_fill_qty: 50 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
-        OracleAmmMarketSpec { feed: eth_feed, feed_type: 0, corr_group: 1, market_id: eth_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 100 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+        OracleAmmMarketSpec { feed: btc_feed, mkt: m_btc, feed_type: 0, corr_group: 1, market_id: btc_id, max_inv_qty: 100 * POS_SCALE, max_fill_qty: 50 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
+        OracleAmmMarketSpec { feed: eth_feed, mkt: m_eth, feed_type: 0, corr_group: 1, market_id: eth_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 100 * POS_SCALE, max_feed_age: 20, max_conf_bps: 500, feed_id: None },
     ];
 
     // 1. Reject unsafe EV+ config (`maxSkew(15) + crossBeta(15) = 30 > base(20) + reduce(5) = 25` -> Custom 103)!
     send_err_custom(
         &mut e.svm,
         ix_init_oracle_amm_ev(
-            amm_prog, amm_ctx, strat.pubkey(), 0, 20, 5, 15, 5, 20_000, 20_000,
+            amm_prog, amm_ctx, strat.pubkey(), e.prog_id, 0, 20, 5, 15, 5, 20_000, 20_000,
             OracleAmmEvCfg { cross_beta_bps: 15, toxic_flow_max_bps: 40, basis_surcharge_bps: 10_000, quad_impact_bps: 20, vol_mult_bps: 5_000, ewma_decay_slots: 32 },
             &mkts,
         ),
         &e.payer, &[&e.payer, &strat], 103, "InitOracleAmm MUST reject maxSkew + crossBeta > base + reduce (103)",
     );
 
-    // 2. Valid EV+ config (`maxSkew(15) + crossBeta(10) == base(20) + reduce(5) == 25`): ALL 4 EV+ algos live!
+    // 2. Valid EV+ config (`maxSkew(15) + crossBeta(10) == base(20) + reduce(5) == 25`): ALL 4 EV+ algos + automatic fee-on-top live!
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm_ev(
-            amm_prog, amm_ctx, strat.pubkey(), 0, 20, 5, 15, 5, 20_000, 20_000,
+            amm_prog, amm_ctx, strat.pubkey(), e.prog_id, 0, 20, 5, 15, 5, 20_000, 20_000,
             OracleAmmEvCfg { cross_beta_bps: 10, toxic_flow_max_bps: 40, basis_surcharge_bps: 10_000, quad_impact_bps: 20, vol_mult_bps: 5_000, ewma_decay_slots: 32 },
             &mkts,
         ),
@@ -5786,22 +5797,67 @@ pub fn test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(
     let t2 = e.create_trader(50_000 * POS_SCALE, 20_000 * POS_SCALE);
     let v_eq0 = read_u64(&e.svm, &v_pfl, 88) + read_u64(&e.svm, &v_pfl, 16);
 
-    // 3. Glosten-Milgrom Toxic-Flow (VPIN) + Quadratic GLFT Tail Impact on BTC:
-    //    Consecutive same-direction buys at identical $100 oracle price MUST strictly widen Ask (`p2 > p1`)!
+    // 2b. ANTI-SPOOF VPIN & `lpPfl.owner` PINNING REGRESSIONS:
+    //     (a) Fake non-Percolator `lpPfl` with matching magic/matcherCtx -> REJECTED `AErr.badPortfolio` (605)!
+    {
+        let fake_pfl = create_prog_acc(&mut e.svm, &feed_owner, PFL_SIZE);
+        let mut acc = e.svm.get_account(&fake_pfl).unwrap();
+        acc.data[0..4].copy_from_slice(&0x4F4C4650u32.to_le_bytes()); // "PFLO"
+        acc.data[112..144].copy_from_slice(amm_ctx.as_ref());
+        e.svm.set_account(fake_pfl, acc).unwrap();
+        let mut qd = vec![0u8; 80];
+        qd[0] = 2; qd[1] = 1;
+        qd[32] = 0; qd[33] = 1;
+        qd[40..48].copy_from_slice(&btc_id.to_le_bytes());
+        qd[48..56].copy_from_slice(&(50 * POS_SCALE).to_le_bytes());
+        qd[64..72].copy_from_slice(&(100 * POS_SCALE).to_le_bytes());
+        qd[72..80].copy_from_slice(&75u64.to_le_bytes());
+        let ix_fake = Instruction {
+            program_id: amm_prog,
+            accounts: vec![AccountMeta::new(amm_ctx, false), AccountMeta::new_readonly(btc_feed, false), AccountMeta::new_readonly(fake_pfl, false)],
+            data: qd,
+        };
+        send_err_custom(&mut e.svm, ix_fake, &e.payer, &[&e.payer], 605, "Fake non-Percolator lpPfl MUST reject (605)");
+    }
+    //     (b) Direct unauthenticated `OracleAmmMatcher::Op 2` call with real `v_pfl` & fake `maxQty = 50 BTC`:
+    //         Because `v_pfl`'s Percolator-owned inventory did NOT change (`delta == 0`), `flowEwmaBiased` MUST STAY 1_000_000!
+    {
+        let mut qd = vec![0u8; 80];
+        qd[0] = 2; qd[1] = 1;
+        qd[32] = 0; qd[33] = 1; // fake taker buy 50 BTC!
+        qd[40..48].copy_from_slice(&btc_id.to_le_bytes());
+        qd[48..56].copy_from_slice(&(50 * POS_SCALE).to_le_bytes());
+        qd[64..72].copy_from_slice(&(100 * POS_SCALE).to_le_bytes());
+        qd[72..80].copy_from_slice(&75u64.to_le_bytes());
+        let ix_spoof = Instruction {
+            program_id: amm_prog,
+            accounts: vec![AccountMeta::new(amm_ctx, false), AccountMeta::new_readonly(btc_feed, false), AccountMeta::new_readonly(v_pfl, false)],
+            data: qd,
+        };
+        send_ok(&mut e.svm, ix_spoof, &e.payer, &[&e.payer]);
+        let flow_spoof = read_u32(&e.svm, &amm_ctx, 336 + 156);
+        assert_eq!(flow_spoof, 1_000_000, "Direct spoofed Op 2 MUST NOT mutate flowEwmaBiased! got {}", flow_spoof);
+    }
+
+    // 3. Automatic Fee-On-Top (+25 bps BTC fee) + Authenticated Glosten-Milgrom VPIN + Quadratic GLFT Tail Impact:
+    //    Fill 1 (`t1` buys 20 BTC) quotes at `base(20) + imp(1) + quad(0) + tradeFee(25) = 46 bps` -> `$100.46`!
+    //    Then `percolator.so` settles `v_pfl` to Short 20 BTC; Fill 2 (`t2` buys 20 BTC) observes the authenticated
+    //    20 BTC delta directly from `v_pfl`, shifts `flowEwmaBiased > FLOW_ZERO`, and strictly widens Ask (`ask2 > ask1`)!
     send_ok(
         &mut e.svm,
         ix_trade_with_matcher(e.prog_id, e.dex, m_btc, t1.pfl, t1.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(btc_feed), 0, true, 20 * POS_SCALE, 101 * POS_SCALE),
         &e.payer, &[&e.payer, &t1.kp],
     );
     let btc_ask1 = read_u64(&e.svm, &amm_ctx, 16);
-    let flow_after1 = read_u32(&e.svm, &amm_ctx, 304 + 156);
-    assert!(flow_after1 > 1_000_000, "VPIN flowEwmaBiased must shift > FLOW_ZERO after taker buy, got {}", flow_after1);
+    assert!(btc_ask1 >= 100_450_000, "BTC Ask MUST automatically include +25 bps tradeFeeBps on top of 20 bps base! got {}", btc_ask1);
     send_ok(
         &mut e.svm,
         ix_trade_with_matcher(e.prog_id, e.dex, m_btc, t2.pfl, t2.kp.pubkey(), v_pfl, amm_prog, amm_ctx, Some(btc_feed), 0, true, 20 * POS_SCALE, 101 * POS_SCALE),
         &e.payer, &[&e.payer, &t2.kp],
     );
     let btc_ask2 = read_u64(&e.svm, &amm_ctx, 16);
+    let flow_after2 = read_u32(&e.svm, &amm_ctx, 336 + 156);
+    assert!(flow_after2 > 1_000_000, "Authenticated VPIN flowEwmaBiased must shift > FLOW_ZERO after real fill, got {}", flow_after2);
     assert!(btc_ask2 > btc_ask1, "Consecutive toxic buy + quadratic GLFT impact MUST widen Ask: ask1={} ask2={}", btc_ask1, btc_ask2);
 
     // 4. Cross-Asset Correlated-Beta Skew (`corrGroup = 1` on BTC + ETH):

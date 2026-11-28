@@ -671,11 +671,11 @@ def handleSetVaultMatcher (input : Ptr) : SolanaM Unit := do
       let mc ← AccountView.nextCursor percProg
       requireNonDup mc
       -- True Zero-Strategist-Rug check: pin `mc.owner == allowedMatcherProg`, exact verified matcher
-      -- layout (`272 B` PropAMM `Matcher` OR `1,584 B` multi-market EV+ `OracleAmmMatcher`), valid `MAGIC_MRET`,
+      -- layout (`272 B` PropAMM `Matcher` OR `1,744 B` multi-market EV+ `OracleAmmMatcher`), valid `MAGIC_MRET`,
       -- and require EVERY market in `mc.allowedMarkets` to be in `PercolatorVault.allowedMarkets`!
       SolanaM.require (← pubkeyEq (AccountView.ownerPtr mc) (vData + PvOff.allowedMatcherProg)) VErr.matcherNotAllowed
       let mcLen ← AccountView.dataLen mc
-      SolanaM.require (mcLen == 272 || mcLen == 1584) VErr.matcherNotAllowed
+      SolanaM.require (mcLen == 272 || mcLen == 1744) VErr.matcherNotAllowed
       let mcData := AccountView.dataPtr mc
       SolanaM.require ((← loadU32 mcData 0) == MAGIC_MRET) VErr.matcherNotAllowed
       let mcCount := (← loadU8 mcData 201).toUInt64
