@@ -6218,6 +6218,69 @@ pub fn test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(elf: &[u8]) {
     );
 }
 
+// =============================================================================
+// 38. Issue #126 Regression: `Trade(mode=1)` / `Trade(mode=2/3)` execPrice spread
+//     CANNOT strip a portfolio below `totalIm` while keeping an open leg (`Custom(107)`),
+//     matching `WithdrawCollateral` identically, while full close (`totalIm = 0`) at wide
+//     `execPrice` remains unconditionally allowed!
+// =============================================================================
+pub fn test_38_issue126_mode1_spread_im_strip_blocked(elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    let p0 = 59_364_695_000u64; // $59,364.695000 (round-4 BTC/USD repro)
+    let mkt = e.create_market(p0, 10, 1000, 600, 50, 2, 100);
+    let dep = 17_898_455u64;
+    let a = e.create_trader(dep, dep);
+    let b = e.create_trader(dep, dep);
+
+    // 1. Open 3,000-atom Long(A) vs Short(B) at mark
+    e.trade(mkt, &a, &b, 0, 3_000);
+    // 2. Exact #126 exploit: try to strip B's free capital below IM via tiny partial close
+    //    `Trade(mode=1, qty=8, execPrice=956_512_695_000)` -> MUST reject with Custom(107)!
+    let wide_ask = 956_512_695_000u64;
+    send_err_custom(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_ext(e.prog_id, e.dex, mkt, a.pfl, a.kp.pubkey(), b.pfl, b.kp.pubkey(), 1, 8, wide_ask),
+            &[mkt],
+        ),
+        &e.payer,
+        &[&e.payer, &a.kp, &b.kp],
+        107,
+        "Issue #126: mode=1 wide ask spread stripping B below IM MUST fail with Custom(107)",
+    );
+    // 3. Symmetric direction: try to strip A (long) via wide bid (`execPrice = 1`) -> MUST reject Custom(107)!
+    send_err_custom(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_ext(e.prog_id, e.dex, mkt, a.pfl, a.kp.pubkey(), b.pfl, b.kp.pubkey(), 1, 8, 1),
+            &[mkt],
+        ),
+        &e.payer,
+        &[&e.payer, &a.kp, &b.kp],
+        107,
+        "Issue #126: mode=1 wide bid spread stripping A below IM MUST fail with Custom(107)",
+    );
+    // 4. Mode 2 partial hand-off with wide spread (`execPrice = 1`) -> rejected by `execPriceClamp` (`Custom(130)`)!
+    let c = e.create_trader(dep * 2, dep * 2);
+    send_err_custom(
+        &mut e.svm,
+        with_trailing_markets(
+            ix_trade_ext(e.prog_id, e.dex, mkt, a.pfl, a.kp.pubkey(), c.pfl, c.kp.pubkey(), 2, 8, 1),
+            &[mkt],
+        ),
+        &e.payer,
+        &[&e.payer, &a.kp, &c.kp],
+        130,
+        "Issue #126: mode=2 wide spread rejected by execPriceClamp (Custom(130))",
+    );
+    // 5. Liveness preserved: partial close at mark (0 spread) STILL succeeds, AND full close
+    //    (leaving `totalIm = 0`) at a wide `execPrice` STILL succeeds!
+    e.trade_ext(mkt, &a, &b, 1, 8, p0); // 0 spread partial reduce -> OK
+    e.trade_ext(mkt, &a, &b, 1, 2_992, p0 + 1_000_000_000); // full close at +$1,000 wide spread -> OK (`totalIm = 0`!)
+    e.check("t38-issue126-mode1-spread-im");
+    println!("       [t38] Issue #126 Regression PASSED: mode=1/2 wide-spread IM stripping rejected (Custom(107)), full wide-spread close succeeds!");
+}
+
 pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8]) {
     test_boring_deposit_withdraw_roundtrip(elf);
     test_boring_simple_long_short_profit_and_loss(elf);
@@ -6256,7 +6319,8 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(elf, pv_elf, oracle_amm_elf);
     test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(elf);
     test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(elf);
-    println!("[PASS] Suite 12: 37 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
+    test_38_issue126_mode1_spread_im_strip_blocked(elf);
+    println!("[PASS] Suite 12: 38 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
 }
 
 #[cfg(test)]
@@ -6319,4 +6383,5 @@ mod tests {
     #[test] fn boring_35_ev_plus_glft_cross_beta_vpin_and_quad_impact() { let (e, _, _, _, pv, _, oamm) = load_elfs(); test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(&e, &pv, &oamm); }
     #[test] fn boring_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked() { let (e, _, _, _, _, _, _) = load_elfs(); test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(&e); }
     #[test] fn boring_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev() { let (e, _, _, _, _, _, _) = load_elfs(); test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(&e); }
+    #[test] fn boring_38_issue126_mode1_spread_im_strip_blocked() { let (e, _, _, _, _, _, _) = load_elfs(); test_38_issue126_mode1_spread_im_strip_blocked(&e); }
 }

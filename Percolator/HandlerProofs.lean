@@ -3070,4 +3070,242 @@ theorem handleDepositInsurance_enforces_zero_insFronted
       obtain ⟨_, _, hReqFr, _⟩ := bind_ok_elim h23
       exact beq_iff_eq.mp (require_ok_elim hReqFr).1
 
+/-- **Helper Theorem (`requirePortfolioIm_sound`)**:
+    Directly on compiled `Program.requirePortfolioIm` (`SvmState.mem`, ZERO copy-paste!):
+    ANY succeeding `requirePortfolioIm` preserves `s' = s`, enforces `checkAllLegsFreshLoop ... true`,
+    and guarantees `(capital + totalLockedMm).toNat ≥ totalIm.toNat` (exact `WithdrawCollateral` IM floor!). -/
+theorem requirePortfolioIm_sound
+    (pflData freshCtx : Ptr) (curSlot : UInt64) (s s' : SvmState)
+    (h : Program.requirePortfolioIm pflData freshCtx curSlot s = .ok () s') :
+    Program.checkAllLegsFreshLoop pflData freshCtx curSlot 0 true s = .ok () s' ∧
+    (s'.readU64 (pflData + PflOff.capital)).toNat +
+      (s'.readU64 (pflData + PflOff.totalLockedMm)).toNat ≥
+      (s'.readU64 (pflData + PflOff.totalIm)).toNat := by
+  unfold Program.requirePortfolioIm at h
+  obtain ⟨_, s₁, hFresh, h1⟩ := bind_ok_elim h
+  obtain ⟨cap, s₂, hCap, h2⟩ := bind_ok_elim h1; unfold loadU64 rawLoadU64 at hCap; cases hCap
+  obtain ⟨lmm, s₃, hLmm, h3⟩ := bind_ok_elim h2; unfold loadU64 rawLoadU64 at hLmm; cases hLmm
+  obtain ⟨totCap, s₄, hAdd, h4⟩ := bind_ok_elim h3
+  have ⟨_, _, hTotNat, hs₄⟩ := checkedAdd64_ok_spec _ _ _ _ _ hAdd; subst s₄
+  obtain ⟨tim, s₅, hTim, h5⟩ := bind_ok_elim h4; unfold loadU64 rawLoadU64 at hTim; cases hTim
+  have ⟨hGe, hs'⟩ := require_ok_elim h5
+  subst hs'
+  have hGeNat : (s'.readU64 (pflData + PflOff.totalIm)).toNat ≤ totCap.toNat :=
+    UInt64.le_iff_toNat_le.mp (of_decide_eq_true hGe)
+  exact ⟨hFresh, by omega⟩
+
+/-- **Whole-Handler Theorem #13 (`tradeCore_issue126_mode1_spread_payer_enforces_im`)**:
+    Closes `percolator-cli#126` directly on compiled `Program.tradeCore` (`SvmState.mem`, ZERO copy-paste!):
+    On ANY succeeding `Trade(mode = 1)` where `execPrice ≠ 0 ∧ execPrice ≠ markP`:
+    - If `execPrice > markP` (short `fSData` pays spread to long `fLData`), `fSData` MUST satisfy
+      `requirePortfolioIm` (`capital + totalLockedMm ≥ totalIm` and all open legs fresh & locked)!
+    - If `execPrice < markP` (long `fLData` pays spread to short `fSData`), `fLData` MUST satisfy
+      `requirePortfolioIm` (`capital + totalLockedMm ≥ totalIm` and all open legs fresh & locked)!
+    Thus `Trade(mode = 1)` can NEVER strip a portfolio with open legs below its IM floor (matching
+    `WithdrawCollateral` identically), while full closes (`totalIm = 0`) remain unconditionally allowed! -/
+theorem tradeCore_issue126_mode1_spread_payer_enforces_im
+    (dData mData fLData fSData argsPtr : Ptr) (s s' : SvmState)
+    (hMode : s.readU8 (argsPtr + 8) = 1)
+    (h : Program.tradeCore dData mData fLData fSData argsPtr s = .ok () s') :
+    ∃ curSlot sPostSpread,
+      let execPrice := s.readU64 (argsPtr + 24)
+      let markP     := sPostSpread.readU64 (mData + MktOff.markPrice)
+      let freshCtx  := s.readU64 (argsPtr + 32)
+      execPrice ≠ 0 → execPrice ≠ markP →
+        (execPrice > markP →
+          ∃ sIm, Program.requirePortfolioIm fSData freshCtx curSlot sPostSpread = .ok () sIm ∧
+            (sIm.readU64 (fSData + PflOff.capital)).toNat +
+              (sIm.readU64 (fSData + PflOff.totalLockedMm)).toNat ≥
+              (sIm.readU64 (fSData + PflOff.totalIm)).toNat) ∧
+        (execPrice < markP →
+          ∃ sIm, Program.requirePortfolioIm fLData freshCtx curSlot sPostSpread = .ok () sIm ∧
+            (sIm.readU64 (fLData + PflOff.capital)).toNat +
+              (sIm.readU64 (fLData + PflOff.totalLockedMm)).toNat ≥
+              (sIm.readU64 (fLData + PflOff.totalIm)).toNat) := by
+  unfold Program.tradeCore at h
+  obtain ⟨mktKeyPtr, _, hl0, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hl0; cases hl0
+  obtain ⟨mode, _, hl1, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hl1; cases hl1
+  obtain ⟨allowWide, _, hl2, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hl2; cases hl2
+  obtain ⟨qty, _, hl3, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hl3; cases hl3
+  obtain ⟨execPrice, _, hl4, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hl4; cases hl4
+  obtain ⟨freshCtx, _, hl5, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hl5; cases hl5
+  obtain ⟨_, s₆, hrQty, h⟩ := bind_ok_elim h; have ⟨_, hs₆⟩ := require_ok_elim hrQty; subst s₆
+  obtain ⟨st, _, hlSt, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hlSt; cases hlSt
+  obtain ⟨curSlot, sClk, _, h⟩ := bind_ok_elim h
+  obtain ⟨mid, _, hlMid, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hlMid; cases hlMid
+  dsimp only at h
+  rw [hMode] at h
+  simp only [show ((1 : UInt8) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
+             beq_self_eq_true] at h
+  -- Unwind mode=1 prefix up to `if oiL == rMktL`
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨slotL, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨slotS, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨oiL, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨oiS, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨rLegL, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨rLegS, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨rMktL, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨rMktS, _, _, h⟩ := bind_ok_elim h
+  obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+  have hTail : ∀ (st0 : SvmState),
+      (do
+        Program.syncLegMargins mData fLData slotL curSlot
+        Program.syncLegMargins mData fSData slotS curSlot
+        Program.applyExecSpread mData fSData fLData (s.readU64 (argsPtr + 16))
+          (s.readU64 (argsPtr + 24)) (s.readU8 (argsPtr + 9) == 0)
+        let markP ← loadU64 mData MktOff.markPrice
+        if s.readU64 (argsPtr + 24) != 0 && s.readU64 (argsPtr + 24) != markP then
+          if s.readU64 (argsPtr + 24) > markP then
+            Program.requirePortfolioIm fSData (s.readU64 (argsPtr + 32)) curSlot
+          else
+            Program.requirePortfolioIm fLData (s.readU64 (argsPtr + 32)) curSlot
+        Program.freeLegIfEmpty fLData slotL
+        Program.freeLegIfEmpty fSData slotS
+        let __do_lift ← loadU64 mData MktOff.markPrice
+        log64 EvtTag.trade (sClk.readU64 (mData + MktOff.marketId) <<< 8 ||| UInt8.toUInt64 1)
+          (s.readU64 (argsPtr + 16)) (s.readU64 (argsPtr + 24)) __do_lift) st0 = .ok () s' →
+      ∃ sPostSpread,
+        let execPrice := s.readU64 (argsPtr + 24)
+        let markP     := sPostSpread.readU64 (mData + MktOff.markPrice)
+        let freshCtx  := s.readU64 (argsPtr + 32)
+        execPrice ≠ 0 → execPrice ≠ markP →
+          (execPrice > markP →
+            ∃ sIm, Program.requirePortfolioIm fSData freshCtx curSlot sPostSpread = .ok () sIm ∧
+              (sIm.readU64 (fSData + PflOff.capital)).toNat +
+                (sIm.readU64 (fSData + PflOff.totalLockedMm)).toNat ≥
+                (sIm.readU64 (fSData + PflOff.totalIm)).toNat) ∧
+          (execPrice < markP →
+            ∃ sIm, Program.requirePortfolioIm fLData freshCtx curSlot sPostSpread = .ok () sIm ∧
+              (sIm.readU64 (fLData + PflOff.capital)).toNat +
+                (sIm.readU64 (fLData + PflOff.totalLockedMm)).toNat ≥
+                (sIm.readU64 (fLData + PflOff.totalIm)).toNat) := by
+    intro st0 ht
+    obtain ⟨_, _, _, ht⟩ := bind_ok_elim ht
+    obtain ⟨_, _, _, ht⟩ := bind_ok_elim ht
+    obtain ⟨_, sPostSpread, _, ht⟩ := bind_ok_elim ht
+    obtain ⟨markP, sMp, hlMp, ht⟩ := bind_ok_elim ht; unfold loadU64 rawLoadU64 at hlMp; cases hlMp
+    dsimp only at ht
+    refine ⟨sPostSpread, fun hNe0 hNeMp => ?_⟩
+    have hCond : (s.readU64 (argsPtr + 24) != 0 && s.readU64 (argsPtr + 24) != sPostSpread.readU64 (mData + MktOff.markPrice)) = true := by
+      simp [bne_iff_ne, hNe0, hNeMp]
+    simp only [hCond, ↓reduceIte] at ht
+    constructor
+    · intro hGt
+      simp only [hGt, ↓reduceIte] at ht
+      obtain ⟨_, sIm, hIm, _⟩ := bind_ok_elim ht
+      exact ⟨sIm, hIm, (requirePortfolioIm_sound _ _ _ _ _ hIm).2⟩
+    · intro hLt
+      have hNotGt : ¬ (s.readU64 (argsPtr + 24) > sPostSpread.readU64 (mData + MktOff.markPrice)) := by
+        intro hGt; exact absurd (UInt64.lt_trans hLt hGt) (UInt64.lt_irrefl _)
+      simp only [hNotGt, ↓reduceIte] at ht
+      obtain ⟨_, sIm, hIm, _⟩ := bind_ok_elim ht
+      exact ⟨sIm, hIm, (requirePortfolioIm_sound _ _ _ _ _ hIm).2⟩
+  have hAfterCap : ∀ (capL capS : UInt64) (stCap : SvmState),
+      (do
+        SolanaM.require (decide (s.readU64 (argsPtr + 16) ≤ capL) && decide (s.readU64 (argsPtr + 16) ≤ capS)) PErr.invalidParams
+        let redL ← Program.proportionalRawRedU64 (s.readU64 (argsPtr + 16)) rLegL rMktL oiL
+        let redS ← Program.proportionalRawRedU64 (s.readU64 (argsPtr + 16)) rLegS rMktS oiS
+        SolanaM.require (decide (redL > 0) && decide (redS > 0) && decide (rLegL ≥ redL) && decide (rLegS ≥ redS) &&
+                         decide (rMktL ≥ redL) && decide (rMktS ≥ redS)) PErr.invalidParams
+        let oiL' := oiL - s.readU64 (argsPtr + 16)
+        let oiS' := oiS - s.readU64 (argsPtr + 16)
+        let rMktL' := rMktL - redL
+        let rMktS' := rMktS - redS
+        SolanaM.require (decide (oiL' ≤ rMktL') && decide (oiS' ≤ rMktS')) PErr.invalidParams
+        storeU64 mData MktOff.oiLong oiL'
+        storeU64 mData MktOff.oiShort oiS'
+        storeU64 mData MktOff.rawBasisLong rMktL'
+        storeU64 mData MktOff.rawBasisShort rMktS'
+        let __adlL ← Program.deriveAdlU64 oiL' rMktL'
+        storeU64 mData MktOff.adlLong __adlL
+        let __adlS ← Program.deriveAdlU64 oiS' rMktS'
+        storeU64 mData MktOff.adlShort __adlS
+        let rLegL' := rLegL - redL
+        let rLegS' := rLegS - redS
+        storeU64 (legPtrAt fLData slotL) LegOff.rawBasis rLegL'
+        storeU64 (legPtrAt fSData slotS) LegOff.rawBasis rLegS'
+        if (rLegL' == 0) = true then do
+          storeU8 (legPtrAt fLData slotL) LegOff.side SIDE_FLAT
+          subU64At mData MktOff.activeLegs 1
+        if (rLegS' == 0) = true then do
+          storeU8 (legPtrAt fSData slotS) LegOff.side SIDE_FLAT
+          subU64At mData MktOff.activeLegs 1
+        Program.syncLegMargins mData fLData slotL curSlot
+        Program.syncLegMargins mData fSData slotS curSlot
+        Program.applyExecSpread mData fSData fLData (s.readU64 (argsPtr + 16))
+          (s.readU64 (argsPtr + 24)) (s.readU8 (argsPtr + 9) == 0)
+        let markP ← loadU64 mData MktOff.markPrice
+        if s.readU64 (argsPtr + 24) != 0 && s.readU64 (argsPtr + 24) != markP then
+          if s.readU64 (argsPtr + 24) > markP then
+            Program.requirePortfolioIm fSData (s.readU64 (argsPtr + 32)) curSlot
+          else
+            Program.requirePortfolioIm fLData (s.readU64 (argsPtr + 32)) curSlot
+        Program.freeLegIfEmpty fLData slotL
+        Program.freeLegIfEmpty fSData slotS
+        let __do_lift ← loadU64 mData MktOff.markPrice
+        log64 EvtTag.trade (sClk.readU64 (mData + MktOff.marketId) <<< 8 ||| UInt8.toUInt64 1)
+          (s.readU64 (argsPtr + 16)) (s.readU64 (argsPtr + 24)) __do_lift) stCap = .ok () s' →
+      ∃ sPostSpread,
+        let execPrice := s.readU64 (argsPtr + 24)
+        let markP     := sPostSpread.readU64 (mData + MktOff.markPrice)
+        let freshCtx  := s.readU64 (argsPtr + 32)
+        execPrice ≠ 0 → execPrice ≠ markP →
+          (execPrice > markP →
+            ∃ sIm, Program.requirePortfolioIm fSData freshCtx curSlot sPostSpread = .ok () sIm ∧
+              (sIm.readU64 (fSData + PflOff.capital)).toNat +
+                (sIm.readU64 (fSData + PflOff.totalLockedMm)).toNat ≥
+                (sIm.readU64 (fSData + PflOff.totalIm)).toNat) ∧
+          (execPrice < markP →
+            ∃ sIm, Program.requirePortfolioIm fLData freshCtx curSlot sPostSpread = .ok () sIm ∧
+              (sIm.readU64 (fLData + PflOff.capital)).toNat +
+                (sIm.readU64 (fLData + PflOff.totalLockedMm)).toNat ≥
+                (sIm.readU64 (fLData + PflOff.totalIm)).toNat) := by
+    intro capL capS stCap hc
+    obtain ⟨_, _, _, hc⟩ := bind_ok_elim hc
+    obtain ⟨redL, _, _, hc⟩ := bind_ok_elim hc
+    obtain ⟨redS, _, _, hc⟩ := bind_ok_elim hc
+    repeat obtain ⟨_, _, _, hc⟩ := bind_ok_elim hc
+    rcases hCondL : (rLegL - redL == (0 : UInt64)) with _ | _
+    · simp only [hCondL, Bool.false_eq_true, ↓reduceIte] at hc
+      rcases hCondS : (rLegS - redS == (0 : UInt64)) with _ | _
+      · simp only [hCondS, Bool.false_eq_true, ↓reduceIte] at hc; exact hTail _ hc
+      · simp only [hCondS, ↓reduceIte] at hc
+        obtain ⟨_, _, _, hc⟩ := bind_ok_elim hc; obtain ⟨_, _, _, hc⟩ := bind_ok_elim hc
+        exact hTail _ hc
+    · simp only [hCondL, ↓reduceIte] at hc
+      obtain ⟨_, _, _, hc⟩ := bind_ok_elim hc; obtain ⟨_, _, _, hc⟩ := bind_ok_elim hc
+      rcases hCondS : (rLegS - redS == (0 : UInt64)) with _ | _
+      · simp only [hCondS, Bool.false_eq_true, ↓reduceIte] at hc; exact hTail _ hc
+      · simp only [hCondS, ↓reduceIte] at hc
+        obtain ⟨_, _, _, hc⟩ := bind_ok_elim hc; obtain ⟨_, _, _, hc⟩ := bind_ok_elim hc
+        exact hTail _ hc
+  rcases hEqL : (oiL == rMktL) with _ | _
+  · simp only [hEqL, Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨capL, _, _, h⟩ := bind_ok_elim h
+    rcases hEqS : (oiS == rMktS) with _ | _
+    · simp only [hEqS, Bool.false_eq_true, ↓reduceIte] at h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨capS, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨sPostSpread, hp⟩ := hAfterCap capL capS _ h; exact ⟨curSlot, sPostSpread, hp⟩
+    · simp only [hEqS, ↓reduceIte] at h
+      obtain ⟨capS, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨sPostSpread, hp⟩ := hAfterCap capL capS _ h; exact ⟨curSlot, sPostSpread, hp⟩
+  · simp only [hEqL, ↓reduceIte] at h
+    obtain ⟨capL, _, _, h⟩ := bind_ok_elim h
+    rcases hEqS : (oiS == rMktS) with _ | _
+    · simp only [hEqS, Bool.false_eq_true, ↓reduceIte] at h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨capS, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨sPostSpread, hp⟩ := hAfterCap capL capS _ h; exact ⟨curSlot, sPostSpread, hp⟩
+    · simp only [hEqS, ↓reduceIte] at h
+      obtain ⟨capS, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨sPostSpread, hp⟩ := hAfterCap capL capS _ h; exact ⟨curSlot, sPostSpread, hp⟩
+
 end Percolator.HandlerProofs

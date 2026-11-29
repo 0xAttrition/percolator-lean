@@ -1614,9 +1614,9 @@ def creditTradeFee (dData mData : Ptr) (totalFee : UInt64) : SolanaM Unit := do
     let markP ← loadU64 mData MktOff.markPrice
     if execPrice != 0 && execPrice != markP then
       if execPrice > markP then
-        checkAllLegsFreshLoop fSData freshCtx curSlot 0 true
+        requirePortfolioIm fSData freshCtx curSlot
       else
-        checkAllLegsFreshLoop fLData freshCtx curSlot 0 true
+        requirePortfolioIm fLData freshCtx curSlot
     freeLegIfEmpty fLData slotL
     freeLegIfEmpty fSData slotS
   else if mode == 2 || mode == 3 then
@@ -1685,11 +1685,12 @@ def creditTradeFee (dData mData : Ptr) (totalFee : UInt64) : SolanaM Unit := do
 
     -- Buyer MUST satisfy full fresh/locked IM!
     requirePortfolioIm fSData freshCtx curSlot
-    -- If seller paid an `execPrice` spread, all seller remaining open legs MUST be fresh & fully locked!
+    -- If seller paid an `execPrice` spread, seller MUST satisfy full fresh/locked IM on remaining open legs
+    -- (prevents stripping IM buffer below `totalIm` via partial hand-offs while keeping full close `totalIm = 0` always open!).
     if execPrice != 0 && execPrice != markP then
       let sellerPaid := (mode == 2 && execPrice < markP) || (mode == 3 && execPrice > markP)
       if sellerPaid then
-        checkAllLegsFreshLoop fLData freshCtx curSlot 0 true
+        requirePortfolioIm fLData freshCtx curSlot
     freeLegIfEmpty fLData slotSell
   else
     SolanaM.fail PErr.invalidParams
