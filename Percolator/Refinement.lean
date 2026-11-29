@@ -4928,9 +4928,20 @@ theorem computeBuiltInFunding_bounds_and_deadband
     else
       let d := cur - baseBiased
       cur - if d < deadbandE6 then d else deadbandE6
-  let fSign_ : UInt8 := if rateBiased ≥ PREM_ZERO then 0 else 1
+  let rawSign : UInt8 := if rateBiased ≥ PREM_ZERO then 0 else 1
   let rateMagRaw := if rateBiased ≥ PREM_ZERO then rateBiased - PREM_ZERO else PREM_ZERO - rateBiased
   let rateMagE6 := if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6
+  let premDt := if decaySlots == 0 || dt < decaySlots then dt else decaySlots
+  let tailDt := dt - premDt
+  let baseDb := if baseIntE6 < deadbandE6 then baseIntE6 else deadbandE6
+  let zeroPremRateE6 := if baseDb < maxFundE6 then baseDb else maxFundE6
+  let premAcc := rateMagE6 * premDt
+  let baseAcc := zeroPremRateE6 * tailDt
+  let fSign_ : UInt8 := if rawSign == 0 || baseAcc > premAcc then 0 else 1
+  let totalRateDt :=
+    if rawSign == 0 then premAcc + baseAcc
+    else if premAcc >= baseAcc then premAcc - baseAcc
+    else baseAcc - premAcc
   have hAfterRaw : ∀ (rawFundE6 : UInt64) (s₁ : SvmState),
       (remBudget = 0 → rawFundE6 = 0) →
       (dt = 0 → rawFundE6 = 0) →
@@ -5013,8 +5024,9 @@ theorem computeBuiltInFunding_bounds_and_deadband
           have hDbLe : deadbandE6.toNat ≤ 65535 := UInt64.le_iff_toNat_le.mp hDbLeU
           apply UInt64.le_iff_toNat_le.mpr
           rw [UInt64.toNat_add, hPzNat, Nat.mod_eq_of_lt (by omega)]; omega
-      dsimp only [fSign_]; rw [ite_eq_left_of_eq_true _ _ (eq_true hRateGe)]
-  by_cases hZero : (rateMagE6 == 0 || dt == 0 || remBudget == 0) = true
+      have hRaw0 : rawSign = 0 := by dsimp only [rawSign]; rw [ite_eq_left_of_eq_true _ _ (eq_true hRateGe)]
+      dsimp only [fSign_]; simp [hRaw0]
+  by_cases hZero : (totalRateDt == 0 || dt == 0 || remBudget == 0) = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true hZero)] at h
     exact hAfterRaw 0 s (fun _ => rfl) (fun _ => rfl) h
   · rw [ite_eq_right_of_eq_false _ _ (eq_false hZero)] at h
@@ -5022,5 +5034,185 @@ theorem computeBuiltInFunding_bounds_and_deadband
     have hRemNz : remBudget ≠ 0 := fun hr0 => hZero (by simp [hr0])
     have hDtNz  : dt ≠ 0 := fun hd0 => hZero (by simp [hd0])
     exact hAfterRaw rf s₁ (fun hr0 => absurd hr0 hRemNz) (fun hd0 => absurd hd0 hDtNz) h2
+
+private theorem extract_builtInFunding_le
+    (fs : UInt8) (rawFundE6 remBudget decaySlots dt cur : UInt64)
+    (fSign : UInt8) (fundE6 nextPrem : UInt64) (s₁ s' : SvmState)
+    (h2 : (let fundE6_ := if rawFundE6 < remBudget then rawFundE6 else remBudget
+       if (decaySlots == 0 || decide (dt ≥ decaySlots)) = true then
+         pure (fs, fundE6_, PREM_ZERO)
+       else
+         let keep := decaySlots - dt
+         if cur ≥ PREM_ZERO then
+           mulDiv64 (cur - PREM_ZERO) keep decaySlots >>= fun dec => pure (fs, fundE6_, PREM_ZERO + dec)
+         else
+           mulDiv64 (PREM_ZERO - cur) keep decaySlots >>= fun dec => pure (fs, fundE6_, PREM_ZERO - dec))
+      s₁ = .ok (fSign, fundE6, nextPrem) s') :
+    fundE6.toNat ≤ rawFundE6.toNat := by
+  have hFe : fundE6 = (if rawFundE6 < remBudget then rawFundE6 else remBudget) := by
+    by_cases hDecB : (decaySlots == 0 || decide (dt ≥ decaySlots)) = true
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hDecB)] at h2
+      dsimp only [Pure.pure, SolanaM.pure] at h2
+      exact (Prod.mk.inj (Prod.mk.inj (SvmStep.ok.inj h2).1).2).1.symm
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hDecB)] at h2
+      by_cases hCurGe : cur ≥ PREM_ZERO
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true hCurGe)] at h2
+        obtain ⟨_, _, _, hret⟩ := bind_ok_elim h2; dsimp only [Pure.pure, SolanaM.pure] at hret
+        exact (Prod.mk.inj (Prod.mk.inj (SvmStep.ok.inj hret).1).2).1.symm
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false hCurGe)] at h2
+        obtain ⟨_, _, _, hret⟩ := bind_ok_elim h2; dsimp only [Pure.pure, SolanaM.pure] at hret
+        exact (Prod.mk.inj (Prod.mk.inj (SvmStep.ok.inj hret).1).2).1.symm
+  subst hFe
+  by_cases hlt : rawFundE6 < remBudget
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hlt)]; exact Nat.le_refl _
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false hlt)]
+    have : ¬(rawFundE6.toNat < remBudget.toNat) := fun hc => hlt (UInt64.lt_iff_toNat_lt.mpr hc)
+    omega
+
+/-- **Refinement #34 (`computeBuiltInFunding_issue124_premDt_capped_at_decaySlots`)**:
+    Directly on compiled `Program.computeBuiltInFunding` (`SvmState.mem`), closes Issue #124:
+    For ANY `fundingCfg` with `decaySlots > 0`, ANY `premBiased`, and ANY `dt ≤ 10_000_000`
+    (covering all valid `maxStaleness ≤ MAX_STALENESS = 86_400`, including `dt > decaySlots`!):
+    1. Trade-driven `premiumEwma` rate `rateMagE6 ≤ maxFundE6` is NEVER multiplied by `dt > decaySlots`;
+       its accrual duration is strictly capped to `premDt = min(dt, decaySlots)`.
+    2. Across `tailDt = dt - premDt`, ONLY the immutable zero-premium baseline rate
+       `zeroPremRateE6 = min(min(baseIntE6, deadbandE6), maxFundE6)` accrues.
+    3. Consequently, `fundE6 ≤ ⌊oldPrice * (maxFundE6 * min(dt, decaySlots) + zeroPremRateE6 * (dt - min(dt, decaySlots))) / (1_000_000 * 72_000)⌋`! -/
+theorem computeBuiltInFunding_issue124_premDt_capped_at_decaySlots
+    (fundingCfg premBiased oldPrice remBudget dt : UInt64)
+    (fSign : UInt8) (fundE6 nextPrem : UInt64) (s s' : SvmState)
+    (hDecayPos : ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)) ≠ 0)
+    (hDtBound  : dt.toNat ≤ 10_000_000)
+    (hSp       : 8 ≤ s.stackSp.toNat)
+    (h : Program.computeBuiltInFunding fundingCfg premBiased oldPrice remBudget dt s = .ok (fSign, fundE6, nextPrem) s') :
+    let baseIntE6      := (fundingCfg &&& (0xFFFF : UInt64)).toNat
+    let deadbandE6     := ((fundingCfg >>> 16) &&& (0xFFFF : UInt64)).toNat
+    let maxFundE6      := (((fundingCfg >>> 32) &&& (0xFFFF : UInt64)) * 100).toNat
+    let decaySlots     := ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat
+    let premDt         := min dt.toNat decaySlots
+    let tailDt         := dt.toNat - premDt
+    let zeroPremRateE6 := min (min baseIntE6 deadbandE6) maxFundE6
+    fundE6.toNat ≤ (oldPrice.toNat * (maxFundE6 * premDt + zeroPremRateE6 * tailDt)) / (1_000_000 * 72_000) := by
+  unfold Program.computeBuiltInFunding at h
+  dsimp only at h
+  let baseIntE6  := fundingCfg &&& (0xFFFF : UInt64)
+  let deadbandE6 := (fundingCfg >>> 16) &&& (0xFFFF : UInt64)
+  let maxFundE6  := ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)) * 100
+  let decaySlots := (fundingCfg >>> 48) &&& (0xFFFF : UInt64)
+  let cur        := if premBiased == 0 then PREM_ZERO else premBiased
+  let baseBiased := PREM_ZERO + baseIntE6
+  let rateBiased :=
+    if baseBiased ≥ cur then
+      let d := baseBiased - cur
+      cur + if d < deadbandE6 then d else deadbandE6
+    else
+      let d := cur - baseBiased
+      cur - if d < deadbandE6 then d else deadbandE6
+  let rawSign : UInt8 := if rateBiased ≥ PREM_ZERO then 0 else 1
+  let rateMagRaw := if rateBiased ≥ PREM_ZERO then rateBiased - PREM_ZERO else PREM_ZERO - rateBiased
+  let rateMagE6 := if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6
+  let premDtU := if decaySlots == 0 || dt < decaySlots then dt else decaySlots
+  let tailDtU := dt - premDtU
+  let baseDb := if baseIntE6 < deadbandE6 then baseIntE6 else deadbandE6
+  let zeroPremRateE6U := if baseDb < maxFundE6 then baseDb else maxFundE6
+  let premAcc := rateMagE6 * premDtU
+  let baseAcc := zeroPremRateE6U * tailDtU
+  let totalRateDt :=
+    if rawSign == 0 then premAcc + baseAcc
+    else if premAcc >= baseAcc then premAcc - baseAcc
+    else baseAcc - premAcc
+  have hBaseLe : baseIntE6.toNat ≤ 65535 :=
+    UInt64.le_iff_toNat_le.mp (by change (fundingCfg &&& (0xFFFF : UInt64)) ≤ (65535 : UInt64); bv_decide)
+  have hMaxFLe : maxFundE6.toNat ≤ 6553500 := by
+    have h1u : ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)) ≤ (65535 : UInt64) := by bv_decide
+    have h1 : ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat ≤ 65535 := UInt64.le_iff_toNat_le.mp h1u
+    have h100 : (100 : UInt64).toNat = 100 := rfl
+    change (((fundingCfg >>> 32) &&& (0xFFFF : UInt64)) * 100).toNat ≤ 6553500
+    rw [UInt64.toNat_mul, h100, Nat.mod_eq_of_lt (by omega)]; omega
+  have hDecLe : decaySlots.toNat ≤ 65535 :=
+    UInt64.le_iff_toNat_le.mp (by change ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)) ≤ (65535 : UInt64); bv_decide)
+  have hRateLe : rateMagE6.toNat ≤ maxFundE6.toNat := by
+    dsimp only [rateMagE6]
+    by_cases hlt : rateMagRaw < maxFundE6
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hlt)]; have := UInt64.lt_iff_toNat_lt.mp hlt; omega
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hlt)]; exact Nat.le_refl _
+  have hPremDtEq : premDtU.toNat = min dt.toNat decaySlots.toNat := by
+    dsimp only [premDtU]
+    have hDecF : (decaySlots == 0) = false := beq_false_of_ne hDecayPos
+    by_cases hlt : dt < decaySlots
+    · simp only [hDecF, hlt, decide_true, Bool.false_or, ↓reduceIte]
+      have := UInt64.lt_iff_toNat_lt.mp hlt; omega
+    · simp only [hDecF, hlt, decide_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+      have hge : ¬(dt.toNat < decaySlots.toNat) := fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
+      omega
+  have hTailDtEq : tailDtU.toNat = dt.toNat - min dt.toNat decaySlots.toNat := by
+    dsimp only [tailDtU]
+    have hLe : premDtU ≤ dt := UInt64.le_iff_toNat_le.mpr (by rw [hPremDtEq]; exact Nat.min_le_left _ _)
+    rw [UInt64.toNat_sub_of_le dt premDtU hLe, hPremDtEq]
+  have hZeroPremEq : zeroPremRateE6U.toNat = min (min baseIntE6.toNat deadbandE6.toNat) maxFundE6.toNat := by
+    have hBaseDbEq : baseDb.toNat = min baseIntE6.toNat deadbandE6.toNat := by
+      dsimp only [baseDb]
+      by_cases hlt : baseIntE6 < deadbandE6
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true hlt)]; have := UInt64.lt_iff_toNat_lt.mp hlt; omega
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false hlt)]
+        have hge : ¬(baseIntE6.toNat < deadbandE6.toNat) := fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
+        omega
+    dsimp only [zeroPremRateE6U]
+    by_cases hlt : baseDb < maxFundE6
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hlt)]; have := UInt64.lt_iff_toNat_lt.mp hlt; omega
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hlt)]
+      have hge : ¬(baseDb.toNat < maxFundE6.toNat) := fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
+      omega
+  have hPremAccLe : premAcc.toNat ≤ maxFundE6.toNat * min dt.toNat decaySlots.toNat := by
+    dsimp only [premAcc]
+    have hpLe : premDtU.toNat ≤ 65535 := by rw [hPremDtEq]; exact Nat.le_trans (Nat.min_le_right _ _) hDecLe
+    have hProdLt : rateMagE6.toNat * premDtU.toNat < UInt64.size := by
+      have hM : rateMagE6.toNat * premDtU.toNat ≤ 6553500 * 65535 :=
+        Nat.mul_le_mul (Nat.le_trans hRateLe hMaxFLe) hpLe
+      have hSz : UInt64.size = 2 ^ 64 := rfl
+      omega
+    rw [UInt64.toNat_mul, Nat.mod_eq_of_lt hProdLt, hPremDtEq]
+    exact Nat.mul_le_mul_right _ hRateLe
+  have hBaseAccEq : baseAcc.toNat = min (min baseIntE6.toNat deadbandE6.toNat) maxFundE6.toNat * (dt.toNat - min dt.toNat decaySlots.toNat) := by
+    dsimp only [baseAcc]
+    have hzLe : zeroPremRateE6U.toNat ≤ 65535 := by rw [hZeroPremEq]; omega
+    have htLe : tailDtU.toNat ≤ 10_000_000 := by rw [hTailDtEq]; omega
+    have hProdLt : zeroPremRateE6U.toNat * tailDtU.toNat < UInt64.size := by
+      have hM : zeroPremRateE6U.toNat * tailDtU.toNat ≤ 65535 * 10_000_000 := Nat.mul_le_mul hzLe htLe
+      have hSz : UInt64.size = 2 ^ 64 := rfl
+      omega
+    rw [UInt64.toNat_mul, Nat.mod_eq_of_lt hProdLt, hZeroPremEq, hTailDtEq]
+  have hTotLe : totalRateDt.toNat ≤ maxFundE6.toNat * min dt.toNat decaySlots.toNat +
+      min (min baseIntE6.toNat deadbandE6.toNat) maxFundE6.toNat * (dt.toNat - min dt.toNat decaySlots.toNat) := by
+    have hPBig : premAcc.toNat ≤ 6553500 * 65535 :=
+      Nat.le_trans hPremAccLe (Nat.mul_le_mul hMaxFLe (Nat.le_trans (Nat.min_le_right _ _) hDecLe))
+    have hBBig : baseAcc.toNat ≤ 65535 * 10_000_000 := by
+      rw [hBaseAccEq]
+      exact Nat.mul_le_mul (by omega) (by omega)
+    dsimp only [totalRateDt]
+    by_cases hr0 : (rawSign == 0) = true
+    · have hSz : UInt64.size = 2 ^ 64 := rfl
+      rw [ite_eq_left_of_eq_true _ _ (eq_true hr0), UInt64.toNat_add, Nat.mod_eq_of_lt (by omega), ← hBaseAccEq]
+      omega
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hr0)]
+      by_cases hge : premAcc ≥ baseAcc
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true hge), UInt64.toNat_sub_of_le premAcc baseAcc hge]; omega
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false hge)]
+        have hlt : premAcc ≤ baseAcc := UInt64.le_iff_toNat_le.mpr (by
+          have : ¬(baseAcc.toNat ≤ premAcc.toNat) := fun hc => hge (UInt64.le_iff_toNat_le.mpr hc); omega)
+        rw [UInt64.toNat_sub_of_le baseAcc premAcc hlt, ← hBaseAccEq]; omega
+  by_cases hZero : (totalRateDt == 0 || dt == 0 || remBudget == 0) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hZero)] at h
+    have h0 := extract_builtInFunding_le _ 0 remBudget decaySlots dt cur fSign fundE6 nextPrem s s' h
+    have h00 : (0 : UInt64).toNat = 0 := rfl
+    exact Nat.le_trans h0 (by rw [h00]; exact Nat.zero_le _)
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false hZero)] at h
+    obtain ⟨rf, s₁, hMd, h2⟩ := bind_ok_elim h
+    have hLeRf := extract_builtInFunding_le _ rf remBudget decaySlots dt cur fSign fundE6 nextPrem s₁ s' h2
+    have ⟨_, hRfEq, _, _⟩ := mulDiv64_ok_spec _ _ _ _ _ _ hSp hMd
+    have hDenEq : (POS_SCALE * SLOTS_PER_8H).toNat = 1_000_000 * 72_000 := by decide
+    rw [hDenEq] at hRfEq
+    have hDivLe := Nat.div_le_div_right (c := 1_000_000 * 72_000) (Nat.mul_le_mul_left oldPrice.toNat hTotLe)
+    exact Nat.le_trans hLeRf (by rw [hRfEq]; exact hDivLe)
 
 end Percolator.Refinement

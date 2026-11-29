@@ -18,14 +18,14 @@ The repository ships a minimal core clearinghouse ([`percolator.so`](Percolator/
 
 | Program | ELF `.so` Size (sBPF v3) | sBPF Insns | Stack | Heap | Formal Lean 4 Proofs (`0 sorry`, `0` custom axioms) |
 |---|---:|---:|---:|---:|---|
-| **[`Percolator.Program`](Percolator/Program.lean)** (Core DEX) | **91,368 B** | 11,379 | 864 B | 0 B | **385 public theorems** across `Spec`/`Proofs`/`TraceProofs`/`ThreatModel`/`BountyProofs`/`LivenessProofs`/`Refinement`/`AbiProofs`/`HandlerProofs`/`ExternalProofs`/`Layout` |
+| **[`Percolator.Program`](Percolator/Program.lean)** (Core DEX) | **91,800 B** | 11,433 | 864 B | 0 B | **387 public theorems** across `Spec`/`Proofs`/`TraceProofs`/`ThreatModel`/`BountyProofs`/`LivenessProofs`/`Refinement`/`AbiProofs`/`HandlerProofs`/`ExternalProofs`/`Layout` |
 | **[`Percolator.Matcher`](Percolator/Matcher.lean)** (CPI-Out PropAMM) | **6,280 B** | 743 | 72 B | 0 B | **7 theorems** (layout, ask/bid bounds, `maxMove` clamp, LP-favorable spread, allowlist) |
 | **[`Percolator.LimitMatcher`](Percolator/LimitMatcher.lean)** (Orderbook) | **14,480 B** | 1,768 | 312 B | 0 B | **9 theorems** (layout, fill conservation, OCO partner sync + reciprocal check, TWAP cap & wrap-free interval, ALO passive, SL/TP triggers, monotone trailing watermark) |
 | **[`Percolator.OracleAmmMatcher`](Percolator/OracleAmmMatcher.lean)** (EV+ Multi-Mkt Oracle AMM) | **24,416 B** | 3,010 | 400 B | 0 B | **14 theorems** (1,744 B EV+ multi-market layout, worst-of-two lag shield, strictly favorable ask/bid, skew rebalancing, fee-aware full 4-algo EV+ non-negative round-trip proof, authenticated-delta VPIN anti-spoof, cross-beta amplifying > hedging, monotone bounded quadratic GLFT & VPIN surcharges, no stale reducing clamp, single- & multi-market portfolio leverage/liquidity cap, disjoint vault risk) |
 | **[`Percolator.OracleAdapter`](Percolator/OracleAdapter.lean)** (Oracle Bridge) | **20,360 B** | 2,503 | 552 B | 0 B | **8 theorems** (clamp + funding bounds, OCR2 ring-buffer, E6 scaling, 2-leg ratio, EWMA bounds/fixed-point/refinement) |
 | **[`Percolator.PercolatorVault`](Percolator/PercolatorVault.lean)** (Percolator Vault) | **20,328 B** | 2,499 | 2,032 B | 0 B | **7 public theorems** (8 incl. private + 3 direct `SvmState.mem` theorems in `ExternalProofs`: layout, anti-inflation lock, NAV non-dilution, symmetric deposit/redemption NAV `#121`, deposit/withdraw auth/lockup/shares, withdrawal solvency, allowlist subset anti-rug) |
 | **[`Percolator.RewardModule`](Percolator/RewardModule.lean)** (Buy & Burn) | **20,712 B** | 2,547 | 704 B | 0 B | **11 public theorems** (12 incl. private; layout, $xy=k$ invariant, batch solvency, quiet-epoch cap, spam monotonicity, anti-collapse healthy/dust/empty rate proofs, exact fee-split conservation) |
-| *Total* | *7 production ELFs* | — | — | **0 B** | **441 public theorems** (513 incl. private lemmas), `0 sorry`, `0` custom axioms |
+| *Total* | *7 production ELFs* | — | — | **0 B** | **443 public theorems** (516 incl. private lemmas), `0 sorry`, `0` custom axioms |
 
 ---
 
@@ -169,7 +169,7 @@ Other legs' `lockedMm` (`otherLocked = totalLockedMm - leg_j.lockedMm`) are **ne
 
 ## 6. Verification & Benchmarks (LiteSVM `0.18.2` / Agave `4.3.2`, sBPF v3)
 
-See [`INVARIANTS.md`](INVARIANTS.md) for the full catalog of **441 public Lean 4 theorems** (`513` incl. private lemmas, `0 sorry`, `0` custom axioms). All **17 end-to-end LiteSVM suites** in [`svm-runner/src/main.rs`](svm-runner/src/main.rs) + **36 standalone tests** in [`svm-runner/src/boring_tests.rs`](svm-runner/src/boring_tests.rs) pass 100% on strict sBPF v3 ELFs (`e_flags = 3`, 0 relocations, 0 heap):
+See [`INVARIANTS.md`](INVARIANTS.md) for the full catalog of **443 public Lean 4 theorems** (`516` incl. private lemmas, `0 sorry`, `0` custom axioms). All **17 end-to-end LiteSVM suites** in [`svm-runner/src/main.rs`](svm-runner/src/main.rs) + **37 standalone tests** in [`svm-runner/src/boring_tests.rs`](svm-runner/src/boring_tests.rs) pass 100% on strict sBPF v3 ELFs (`e_flags = 3`, 0 relocations, 0 heap):
 
 ### Worst-Case 8-Leg / 16-Leg CU & Legacy Wire-MTU Benchmarks (Suite 11)
 
@@ -213,6 +213,7 @@ See [`INVARIANTS.md`](INVARIANTS.md) for the full catalog of **441 public Lean 4
     - **`t34` (`test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants`)**: Verifies ONE shared cross-margin `PercolatorVault` + multi-market `OracleAmmMatcher` (`1,744 B`, `[BTC, ETH]`) quoting BOTH BTC and ETH (`+$8.70` calm round-trip profit), blocking aliased/mismatched markets at init (`109`/`601`), unlisted SCAM markets (`601`), cross-market feed spoofing (`302`), and per-market split-utilization breaches (`603`), while verifying BTC+ETH user, vault LP, and burned-admin active-OI insurance LP withdrawals all succeed cleanly.
     - **`t35` (`test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact`)**: Verifies all 4 EV+ multi-market AMM algorithms + automatic fee-on-top quoting (`BTC=25 bps`, `ETH=10 bps`) + `Op 2` anti-spoof live on BTC + ETH — rejects unsafe `maxSkew + crossBeta > base + reduce` (`103`), rejects fake non-Percolator `lpPfl` (`605`), proves direct spoofed `Op 2` leaves `flowEwmaBiased` untouched (`delta == 0`), verifies automatic `+25 bps` fee-on-top + toxic-flow + quadratic GLFT widening, cross-asset correlated-beta skew (`amp_edge > hedge_edge`), strictly positive net vault EV after fees, and full user collateral withdrawals with 0 friction.
     - **`t36` (`test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked`)**: Verifies Issue `#122` regression — blocks self-handoff (`Trade(mode=3)`) + `RefreshLeg(optFlag=1)` (`forceHaircut`) early payout on live or legacy unlatched `R < P` markets while any open `rawBasis > 0` exists (`0` atoms leaked), preserving exact order-independent `$110/$110` pro-rata payouts once flat.
+    - **`t37` (`test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev`)**: Verifies Issue `#124` regression on exact Round 4 params (`decaySlots = 1,440`, `maxStaleness = 9,000`, `tradeFeeBps = 2`, `maxMoveBps = 100`) — caps trade-driven `premiumEwma` accrual to `premDt = min(dt, decaySlots)` while accruing immutable `zeroPremRateE6` over `tailDt = dt - premDt`, proving calm `dt = 9,000` still accrues exact baseline (`$1.25/BTC`) while single-sided `mode = 2` bull/bear washes right before `dt = 9,000` stay strictly negative-EV (`extra = $10.61 <= $20.00` fees burned).
 13. **Suite 13 — Gavel $xy=k$ Uniform-Price Batch Reward Modules**: 8-leg user × 8 unique modules (6× SPL + Token-2022 + wSOL), R1–R6 verified (`settle max 3,373 CU`, `claim max 2,272 CU`).
 14. **Suite 14 — Unified Single/Multi-Market CPI-Out PropAMM**: 0 signer delegation, 1-CPI `k=2` & `k=5` mixed Long/Short hedged discount, 12 attacks blocked (`evil_matcher.so`).
 15. **Suite 15 — Atomic Position Flip (`mode=4`) + External `PercolatorVault`**: Direct flip `5,962 CU`, `k=3` batch flip `30,863 CU`, `PercolatorVault` takeovers with 0 ADL and 0 rug.
@@ -224,11 +225,11 @@ See [`INVARIANTS.md`](INVARIANTS.md) for the full catalog of **441 public Lean 4
 ## 7. Build & Reproduce
 
 ```bash
-# Run full Lean 4 kernel proof verification (441 public / 513 total theorems, 0 sorry, 0 custom axioms),
+# Run full Lean 4 kernel proof verification (443 public / 516 total theorems, 0 sorry, 0 custom axioms),
 # compile all 8 sBPF v3 .so binaries, and execute all 17 LiteSVM suites:
 ./scripts/build-and-test.sh
 
-# Run all 36 standalone exchange, security, orderbook, outage, funding, EV+ multi-market Oracle AMM & adversarial LiteSVM tests:
+# Run all 37 standalone exchange, security, orderbook, outage, funding, EV+ multi-market Oracle AMM & adversarial LiteSVM tests:
 cargo test --manifest-path svm-runner/Cargo.toml --release
 ```
 

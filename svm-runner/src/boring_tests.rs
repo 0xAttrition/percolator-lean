@@ -6015,6 +6015,158 @@ pub fn test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(elf
     println!("       [t36] Issue #122 Regression PASSED: unlatched R < P self-handoff forceHaircut blocked (0 atoms leaked), order-independent $110/$110 preserved!");
 }
 
+/// Test 37: Issue #124 Regression — Built-in funding `dt > decaySlots` (`dt <= maxStaleness`):
+/// Exact Round 4 params (`baseIntE6=100, deadbandE6=500, maxFund8hBps=100, decaySlots=1440,
+/// tradeFeeBps=2, maxMoveBps=100, maxStaleness=9000`):
+/// 1. Calm `dt = 9,000` (`cur == PREM_ZERO`) still accrues exact full-window baseline funding
+///    `floor(markP * 100 * 9000 / 72_000_000_000) = $1.25 / BTC`.
+/// 2. Single-sided `mode = 2` hand-off wash at `+100 bps` right before a delayed `dt = 9,000`
+///    liveness tick (`6.25x` `decaySlots`!) ONLY applies the washed premium over `premDt = 1,440`
+///    (and immutable baseline `+100 E6` over `tailDt = 7,560`), so extra funding above baseline
+///    across the ENTIRE OI stays strictly `<=` the 1-sided wash fee burned (zero `6.25x` amplification!).
+/// 3. Bearish wash at `-100 bps` right before `dt = 9,000` likewise caps negative premium accrual
+///    to `premDt = 1,440`, offset by `+100 E6 * 7,560` over `tailDt`, keeping wash EV strictly negative!
+pub fn test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(elf: &[u8]) {
+    const PREM_ZERO: u64 = 0x4000_0000_0000_0000;
+    let mut e = BoringEnv::new(elf);
+    let ctok = create_tok_acc(&mut e.svm, &e.mint, &e.admin.pubkey(), 0);
+    let cfg = pack_funding_cfg(100, 500, 100, 1440); // exact Round 4 config
+    let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_create_market(
+            e.prog_id, e.dex, mkt, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+            ctok, e.fee_vault, 100_000 * POS_SCALE, 10, 9_000, cfg,
+            1000, 600, 50, 2, 100, 2500, 10_000 * POS_SCALE,
+        ),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+    e.markets.push(mkt);
+
+    let victim_long = e.create_trader(200_000 * POS_SCALE, 100_000 * POS_SCALE);
+    let atk_short   = e.create_trader(200_000 * POS_SCALE, 100_000 * POS_SCALE);
+    let wash_seller = e.create_trader(200_000 * POS_SCALE, 100_000 * POS_SCALE);
+    let wash_short  = e.create_trader(200_000 * POS_SCALE, 100_000 * POS_SCALE);
+    let wash_buyer  = e.create_trader(200_000 * POS_SCALE, 100_000 * POS_SCALE);
+
+    // Open 1.25 BTC OI: victim_long (Long 1 BTC) vs atk_short (Short 1 BTC),
+    // plus wash_seller (Long 0.25 BTC) vs wash_short (Short 0.25 BTC); wash_buyer starts flat for mode=2 hand-offs!
+    // Note: use mark price ($100,000) so premiumEwma starts at exact PREM_ZERO.
+    e.trade_ext(mkt, &victim_long, &atk_short, 0, POS_SCALE, 100_000 * POS_SCALE);
+    e.trade_ext(mkt, &wash_seller, &wash_short, 0, POS_SCALE / 4, 100_000 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &mkt, 408), PREM_ZERO, "Starts at PREM_ZERO");
+
+    let push_oracle = |e: &mut BoringEnv, mkt: Address, px: u64| {
+        send_ok(
+            &mut e.svm,
+            ix_update_oracle(e.prog_id, mkt, e.oracle.pubkey(), px, 0, 0),
+            &e.payer,
+            &[&e.payer, &e.oracle],
+        );
+    };
+
+    // 1. Calm market over dt = 9,000 slots (full maxStaleness > decaySlots = 1,440):
+    //    Expected exact baseline = floor(100_000e6 * 100 * 9000 / 72_000_000_000) = 1_250_000 ($1.25 / BTC)!
+    let vl0 = e.capital(&victim_long);
+    let as0 = e.capital(&atk_short);
+    e.advance_slot(9_000);
+    push_oracle(&mut e, mkt, 100_000 * POS_SCALE);
+    e.refresh(mkt, &victim_long);
+    e.refresh(mkt, &atk_short);
+    e.refresh(mkt, &wash_seller);
+    e.refresh(mkt, &wash_short);
+    let calm_fund = vl0 - e.capital(&victim_long);
+    assert_eq!(calm_fund, 1_250_000, "Calm dt=9000 accrues exact baseline $1.25 / BTC (got {})", calm_fund);
+    assert_eq!(e.capital(&atk_short) - as0, 1_250_000);
+    assert_eq!(read_u64(&e.svm, &mkt, 408), PREM_ZERO);
+
+    // 2. Issue #124 Attack Repro: Wait 8,999 quiet slots (dt = 9,000 on next tick, 6.25x decaySlots!),
+    //    then execute 4 single-sided `mode = 2` (Long hand-off, only buyer pays 2 bps fee!) washes
+    //    at +100 bps ($101,000) right before the dt = 9,000 liveness oracle push!
+    e.advance_slot(8_999);
+    // Refresh wash participants first while oracle age = 8,999 <= maxStaleness = 9,000!
+    let mut fees_burned: u64 = 0;
+    for i in 0..4 {
+        let (seller, buyer) = if i % 2 == 0 { (&wash_seller, &wash_buyer) } else { (&wash_buyer, &wash_seller) };
+        let b_before = e.capital(buyer);
+        let s_before = e.capital(seller);
+        // mode=2: seller hands off 0.25 BTC Long to buyer at $101,000 (+100 bps)
+        e.trade_ext(mkt, seller, buyer, 2, POS_SCALE / 4, 101_000 * POS_SCALE);
+        let b_after = e.capital(buyer);
+        let s_after = e.capital(seller);
+        // Net capital lost by (buyer + seller) == exact 1-sided 2 bps trade fee burned!
+        fees_burned += (b_before + s_before) - (b_after + s_after);
+    }
+    assert!(read_u64(&e.svm, &mkt, 408) > PREM_ZERO + 5_000, "4x +100bps washes shifted premiumEwma well above +50bps");
+    assert_eq!(fees_burned, 4 * 5_000_000, "4x 0.25 BTC @ 2 bps = exact $20.00 burned (got {})", fees_burned);
+
+    // Now advance +1 slot (total dt since lastOracleSlot = exact 9,000!) and push liveness tick ($100,000)!
+    let vl1 = e.capital(&victim_long);
+    let as1 = e.capital(&atk_short);
+    e.advance_slot(1);
+    push_oracle(&mut e, mkt, 100_000 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &mkt, 408), PREM_ZERO, "premiumEwma decayed to PREM_ZERO on dt=9000");
+    e.refresh(mkt, &victim_long);
+    e.refresh(mkt, &atk_short);
+    e.refresh(mkt, &wash_seller);
+    e.refresh(mkt, &wash_short);
+    let washed_fund = vl1 - e.capital(&victim_long);
+    assert_eq!(e.capital(&atk_short) - as1, washed_fund, "Zero-sum funding transfer");
+    // Exact ceiling for 1 BTC: maxFundE6 (10_000) * premDt (1440) + baseIntE6 (100) * tailDt (7560)
+    // = 14_400_000 + 756_000 = 15_156_000 -> floor(100_000e6 * 15_156_000 / 72_000_000_000) = 21_050_000 ($21.05)!
+    // (Before #124 fix, dt=9000 gave ~$118.75 — 6x larger!)
+    // And extra funding above baseline ($1.25) on 1.0 BTC MUST be strictly <= $20.00 max (1440/72000 * 100bps * $100k)!
+    let extra_over_baseline = washed_fund.saturating_sub(calm_fund);
+    assert!(
+        washed_fund <= 21_050_000,
+        "Issue #124 MUST cap dt=9000 washed funding <= $21.05/BTC (got ${:.4})",
+        washed_fund as f64 / 1e6
+    );
+    assert!(
+        extra_over_baseline <= fees_burned,
+        "Issue #124 MUST keep extra funding (${:.4}) <= 1-sided wash fees burned (${:.4})!",
+        extra_over_baseline as f64 / 1e6,
+        fees_burned as f64 / 1e6
+    );
+
+    // 3. Bearish wash (-100 bps = $99,000) right before dt = 9,000:
+    //    Negative premium accrues ONLY over premDt = 1,440 (offset by +baseIntE6 over tailDt = 7,560)!
+    e.advance_slot(8_999);
+    for i in 0..4 {
+        let (seller, buyer) = if i % 2 == 0 { (&wash_seller, &wash_buyer) } else { (&wash_buyer, &wash_seller) };
+        e.trade_ext(mkt, seller, buyer, 2, POS_SCALE / 4, 99_000 * POS_SCALE);
+    }
+    assert!(read_u64(&e.svm, &mkt, 408) < PREM_ZERO - 5_000, "Bearish washes pushed premiumEwma < -50bps");
+    let vl2 = e.capital(&victim_long);
+    let as2 = e.capital(&atk_short);
+    e.advance_slot(1);
+    push_oracle(&mut e, mkt, 100_000 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &mkt, 408), PREM_ZERO);
+    // Shorts lose here -> refresh Short first so R_m backs Long 1:1
+    e.refresh(mkt, &atk_short);
+    e.refresh(mkt, &wash_short);
+    e.refresh(mkt, &victim_long);
+    e.refresh(mkt, &wash_seller);
+    let bear_gain = e.capital(&victim_long).saturating_sub(vl2);
+    assert_eq!(as2.saturating_sub(e.capital(&atk_short)), bear_gain);
+    // Bearish shift over 1 BTC <= premDt (1440) * 100 bps - tailDt (7560) * 1 bp = $18.95/BTC < $20.00 fees burned!
+    assert!(
+        bear_gain <= 18_950_000 && bear_gain <= fees_burned,
+        "Issue #124 bearish dt=9000 gain (${:.4}) MUST be capped <= $18.95/BTC and <= fees (${:.4})",
+        bear_gain as f64 / 1e6,
+        fees_burned as f64 / 1e6
+    );
+    e.check("t37-issue124-funding-premDt-cap");
+    println!(
+        "       [t37] Issue #124 Regression PASSED: dt=9000 (> decaySlots=1440) calm=${:.2}, bull_wash=${:.2} (extra=${:.2} <= fees=${:.2}), bear_wash=${:.2}!",
+        calm_fund as f64 / 1e6,
+        washed_fund as f64 / 1e6,
+        extra_over_baseline as f64 / 1e6,
+        fees_burned as f64 / 1e6,
+        bear_gain as f64 / 1e6,
+    );
+}
+
 pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8]) {
     test_boring_deposit_withdraw_roundtrip(elf);
     test_boring_simple_long_short_profit_and_loss(elf);
@@ -6052,7 +6204,8 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(elf, pv_elf, oracle_amm_elf);
     test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(elf, pv_elf, oracle_amm_elf);
     test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(elf);
-    println!("[PASS] Suite 12: 36 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
+    test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(elf);
+    println!("[PASS] Suite 12: 37 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault & User-POV Adversarial LiteSVM Tests!");
 }
 
 #[cfg(test)]
@@ -6114,4 +6267,5 @@ mod tests {
     #[test] fn boring_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants() { let (e, _, _, _, pv, _, oamm) = load_elfs(); test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(&e, &pv, &oamm); }
     #[test] fn boring_35_ev_plus_glft_cross_beta_vpin_and_quad_impact() { let (e, _, _, _, pv, _, oamm) = load_elfs(); test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(&e, &pv, &oamm); }
     #[test] fn boring_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked() { let (e, _, _, _, _, _, _) = load_elfs(); test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(&e); }
+    #[test] fn boring_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev() { let (e, _, _, _, _, _, _) = load_elfs(); test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(&e); }
 }

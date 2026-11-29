@@ -793,9 +793,19 @@ def handleUpdateCreateFee (input : Ptr) : SolanaM Unit := do
 /-- Pure built-in Percolator funding step computed deterministically inside `handleUpdateOracle`:
     1. Exact Percolator deadband formula (in signed E6 per 8h):
        `rate8h = clamp(prem + clamp(baseInt - prem, -deadband, +deadband), -maxFund8h, +maxFund8h)`.
-    2. Time-scaled over `SLOTS_PER_8H = 72_000` slots (8h @ 400ms) and strictly capped to
+    2. Issue #124 fix (0 ABI change): Split `dt` into:
+       - `premDt = min(dt, decaySlots)` for the trade-driven `premiumEwma` rate `rate8h`
+         (so ANY trade shifting `premiumEwma` accrues over AT MOST `decaySlots` — never
+         retroactively over `maxStaleness > decaySlots` — preserving the exact telescoping bound
+         `Σ premDt_i * P_i <= decaySlots * P_0` across arbitrary tick intervals!), and
+       - `tailDt = dt - premDt` for the immutable zero-premium baseline rate
+         `zeroPremRateE6 = min(min(baseIntE6, deadbandE6), maxFundE6)` after `premiumEwma` decays
+         to `PREM_ZERO`.
+       For `dt <= decaySlots`, `tailDt == 0` (bit-for-bit identical); for `cur == PREM_ZERO`,
+       baseline funding accrues seamlessly over the full `dt`.
+    3. Time-scaled over `SLOTS_PER_8H = 72_000` slots (8h @ 400ms) and strictly capped to
        `remBudget = maxAllowed - |newPrice - oldPrice|` (so `diff + fundE6 <= maxAllowed` ALWAYS!).
-    3. Linear time decay of `premiumEwma` toward `PREM_ZERO` over `decaySlots`. -/
+    4. Linear time decay of `premiumEwma` toward `PREM_ZERO` over `decaySlots`. -/
 @[inline] def computeBuiltInFunding
     (fundingCfg premBiased oldPrice remBudget dt : UInt64) :
     SolanaM (UInt8 × UInt64 × UInt64) := do
@@ -812,12 +822,23 @@ def handleUpdateCreateFee (input : Ptr) : SolanaM Unit := do
     else
       let d := cur - baseBiased
       cur - (if d < deadbandE6 then d else deadbandE6)
-  let fSign : UInt8 := if rateBiased >= PREM_ZERO then 0 else 1
+  let rawSign : UInt8 := if rateBiased >= PREM_ZERO then 0 else 1
   let rateMagRaw := if rateBiased >= PREM_ZERO then rateBiased - PREM_ZERO else PREM_ZERO - rateBiased
   let rateMagE6 := if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6
+  let premDt := if decaySlots == 0 || dt < decaySlots then dt else decaySlots
+  let tailDt := dt - premDt
+  let baseDb := if baseIntE6 < deadbandE6 then baseIntE6 else deadbandE6
+  let zeroPremRateE6 := if baseDb < maxFundE6 then baseDb else maxFundE6
+  let premAcc := rateMagE6 * premDt
+  let baseAcc := zeroPremRateE6 * tailDt
+  let fSign : UInt8 := if rawSign == 0 || baseAcc > premAcc then 0 else 1
+  let totalRateDt :=
+    if rawSign == 0 then premAcc + baseAcc
+    else if premAcc >= baseAcc then premAcc - baseAcc
+    else baseAcc - premAcc
   let rawFundE6 ←
-    if rateMagE6 == 0 || dt == 0 || remBudget == 0 then pure 0
-    else mulDiv64 oldPrice (rateMagE6 * dt) (POS_SCALE * SLOTS_PER_8H)
+    if totalRateDt == 0 || dt == 0 || remBudget == 0 then pure 0
+    else mulDiv64 oldPrice totalRateDt (POS_SCALE * SLOTS_PER_8H)
   let fundE6 := if rawFundE6 < remBudget then rawFundE6 else remBudget
   let nextPrem ←
     if decaySlots == 0 || dt >= decaySlots then pure PREM_ZERO
