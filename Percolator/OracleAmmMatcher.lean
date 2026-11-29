@@ -430,6 +430,36 @@ theorem amm_quad_impact_and_toxic_flow_monotone_bounded
     have hnot : ¬ (flowBiased < 1_000_000) := by omega
     simp [hnot]
 
+/-- **THEOREM 7E (`ammVolHawkes_spam_cannot_strip` — Sampling-Frequency Invariant Hawkes Jump-Decay Vol)**:
+    Replaces per-write `3/4` blending (which permissionless direct `Op 2` quotes could strip by `(3/4)^N`)
+    with pure time-decay Hawkes jump accumulation (`curVol = min(10_000, decVol + instVol)`) and skips
+    EWMA writes whenever `authMag == 0 ∧ feedP == prevP ∧ prevSlot ≠ 0`:
+    1. **Jump Accumulation (No Averaging Down):** `decVol ≤ min 10_000 (decVol + instVol) ≤ 10_000`
+       and `min 10_000 instVol ≤ min 10_000 (decVol + instVol)` (for `decVol ≤ 10_000`).
+    2. **Super-Additive Time Decay:** Splitting any quiet interval `d1 + d2 ≤ tau` into two steps
+       satisfies `(tau - d1) * (tau - d2) ≥ tau * (tau - (d1 + d2))`, so repeated calls NEVER
+       decay volatility faster than wall-clock `decaySlots`! -/
+theorem ammVolHawkes_spam_cannot_strip
+    (decVol instVol d1 d2 tau : Nat)
+    (hDecLe : decVol ≤ 10_000)
+    (hSumLe : d1 + d2 ≤ tau) :
+    decVol ≤ min 10_000 (decVol + instVol) ∧
+    min 10_000 instVol ≤ min 10_000 (decVol + instVol) ∧
+    min 10_000 (decVol + instVol) ≤ 10_000 ∧
+    tau * (tau - (d1 + d2)) ≤ (tau - d1) * (tau - d2) := by
+  refine ⟨by omega, by omega, Nat.min_le_left _ _, ?_⟩
+  have hL : tau * (tau - (d1 + d2)) + tau * (d1 + d2) = tau * tau := by
+    rw [← Nat.mul_add, Nat.sub_add_cancel hSumLe]
+  have hR1 : (tau - d1) * (tau - d2) + (tau - d1) * d2 = (tau - d1) * tau := by
+    rw [← Nat.mul_add, Nat.sub_add_cancel (by omega)]
+  have hR2 : (tau - d1) * tau + d1 * tau = tau * tau := by
+    rw [← Nat.add_mul, Nat.sub_add_cancel (by omega)]
+  have hR3 : (tau - d1) * d2 + d1 * d2 = tau * d2 := by
+    rw [← Nat.add_mul, Nat.sub_add_cancel (by omega)]
+  have hDist : tau * (d1 + d2) = d1 * tau + tau * d2 := by
+    rw [Nat.mul_add, Nat.mul_comm tau d1]
+  omega
+
 /-- **THEOREM 8 (`amm_reducing_no_stale_clamp_loss`)**:
     When `handleOracleAmmQuote` enforces `rawExec ≤ markHi` on reducing asks and
     `rawExec ≥ markLo` on reducing bids (`AErr.oracleDiverged`), a stale `markP`
@@ -839,10 +869,10 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
           let rawV ← mulDiv64 dP BPS_DEN prevP
           pure (if rawV < BPS_DEN then rawV else BPS_DEN)
         else pure 0
-      -- EWMA blend (75% decayed prior + 25% instantaneous jump, or jump-take-max so sudden shock reacts in 1 tx!)
-      let blendVol := (decVol * 3 + instVol) >>> 2
-      let v1 := if instVol > blendVol then instVol else blendVol
-      pure (if v1 > BPS_DEN then BPS_DEN else v1)
+      -- Hawkes / Ornstein-Uhlenbeck pure time-decay jump accumulation (sampling-frequency invariant!):
+      -- NO per-write 3/4 shrinkage so permissionless direct `Op 2` quotes can NEVER strip `volEwmaBps`!
+      let v1 := decVol + instVol
+      pure (if v1 < BPS_DEN then v1 else BPS_DEN)
     else pure 0
   let curFlow ←
     if decaySlots > 0 then do
@@ -1003,9 +1033,10 @@ def handleUpdateOracleAmm (input : Ptr) : SolanaM Unit := do
 
   SolanaM.require (execPrice > 0 && execPrice <= MAX_PRICE) PErr.invalidParams
 
-  -- Adaptive EV+ EWMA Update #2: Persist authenticated `lpPfl` inventory & EWMA state!
-  -- When `dt == 0 && authMag == 0` (e.g., same-slot spoofed direct `Op 2`), skip all EWMA writes!
-  if decaySlots > 0 && (dt > 0 || authMag > 0 || prevSlot == 0) then
+  -- Adaptive EV+ EWMA Update #2: Persist authenticated `lpPfl` inventory & Hawkes/VPIN state!
+  -- Skip ALL EWMA writes unless a REAL Percolator fill (`authMag > 0`), REAL feed move (`feedP != prevP`),
+  -- or first-ever init (`prevSlot == 0`) occurred -> permissionless direct `Op 2` spam is 100% no-op on EWMA!
+  if decaySlots > 0 && (authMag > 0 || feedP != prevP || prevSlot == 0) then
     storeU64 sPtr AmmSlotOff.lastFeedPrice  feedP
     storeU64 sPtr AmmSlotOff.lastQuoteSlot  curSlot
     storeU32 sPtr AmmSlotOff.volEwmaBps     curVol.toUInt32

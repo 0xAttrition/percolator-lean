@@ -5916,12 +5916,63 @@ pub fn test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(
     let v_eq_end = read_u64(&e.svm, &v_pfl, 88) + read_u64(&e.svm, &v_pfl, 16);
     assert!(v_eq_end > v_eq0, "Full EV+ round-trips MUST earn strictly positive profit for shared vault! start={} end={}", v_eq0, v_eq_end);
 
-    // 6. UX Verification: both traders withdraw 100% of remaining collateral with 0 friction,
-    //    and dust-spam (qty = 100 atoms << maxInv/1e6) leaves VPIN flowEwmaBiased unchanged!
+    // 6. UX Verification: both traders withdraw 100% of remaining collateral with 0 friction!
     e.withdraw_all(&t1);
     e.withdraw_all(&t2);
     assert_eq!(e.capital(&t1), 0);
     assert_eq!(e.capital(&t2), 0);
+
+    // 7. Hawkes Time-Decay Volatility Anti-Strip Regression (sampling-frequency invariance):
+    //    After a +30 bps BTC feed shock (`$100.00 -> $100.30`), 8 permissionless direct `Op 2` quotes
+    //    across 8 separate slots with unchanged feed + 0 fill MUST perform ZERO EWMA writes:
+    //    `volEwmaBps` & `lastQuoteSlot` stay untouched (NOT stripped `30 -> 21 -> 15 -> ... -> 0`!),
+    //    and the quote at `+8` slots still applies full time-decayed `volPad`!
+    {
+        e.advance_slot(40);
+        e.touch_oracle(m_btc);
+        write_feed(&mut e.svm, btc_feed, 100_300_000, 0, e.slot); // +30 bps shock vs prevP = $100.00!
+        let mut qd = vec![0u8; 80];
+        qd[0] = 2; qd[1] = 1;
+        qd[32] = 0; qd[33] = 1;
+        qd[40..48].copy_from_slice(&btc_id.to_le_bytes());
+        qd[48..56].copy_from_slice(&(POS_SCALE).to_le_bytes());
+        qd[64..72].copy_from_slice(&(100_300_000u64).to_le_bytes());
+        qd[72..80].copy_from_slice(&75u64.to_le_bytes());
+        let mk_direct_q = |seq: u64| {
+            let mut d = qd.clone();
+            d[24..32].copy_from_slice(&seq.to_le_bytes());
+            Instruction {
+                program_id: amm_prog,
+                accounts: vec![
+                    AccountMeta::new(amm_ctx, false),
+                    AccountMeta::new_readonly(btc_feed, false),
+                    AccountMeta::new_readonly(v_pfl, false),
+                ],
+                data: d,
+            }
+        };
+        send_ok(&mut e.svm, mk_direct_q(100), &e.payer, &[&e.payer]);
+        let vol_shock = read_u32(&e.svm, &amm_ctx, 336 + 152);
+        let slot_shock = read_u64(&e.svm, &amm_ctx, 336 + 144);
+        assert_eq!(vol_shock, 30, "Hawkes shock MUST record exact 30 bps volEwmaBps, got {}", vol_shock);
+        assert_eq!(slot_shock, e.slot);
+        // Spam 8 permissionless direct `Op 2` quotes across 8 distinct slots (feed unchanged, 0 fill)!
+        for k in 1..=8u64 {
+            e.advance_slot(1);
+            send_ok(&mut e.svm, mk_direct_q(100 + k), &e.payer, &[&e.payer]);
+        }
+        let vol_after_spam = read_u32(&e.svm, &amm_ctx, 336 + 152);
+        let slot_after_spam = read_u64(&e.svm, &amm_ctx, 336 + 144);
+        assert_eq!(vol_after_spam, 30, "8x direct Op 2 spam MUST NOT strip volEwmaBps! got {}", vol_after_spam);
+        assert_eq!(slot_after_spam, slot_shock, "8x direct Op 2 spam MUST NOT advance lastQuoteSlot!");
+        // Quote at +8 slots still includes decVol = floor(30 * 24 / 32) = 22 bps -> volPad = 11 bps on top of base(20)+fee(25) = 56 bps!
+        let ask_after_spam = read_u64(&e.svm, &amm_ctx, 16);
+        assert!(
+            ask_after_spam >= 100_300_000 + (100_300_000 * 55 / 10_000),
+            "Post-spam quote MUST still carry full unstripped time-decayed volPad! got {}",
+            ask_after_spam
+        );
+    }
 
     e.check("t35-ev-plus-glft-cross-beta-vpin");
     println!("       [t35] EV+ GLFT + Cross-Beta + VPIN + Quad Impact + UX PASSED: toxic Ask widened ({} -> {}), cross-beta amp_edge={} > hedge_edge={}, net vault EV=+${:.4}, full user UX withdrawals OK!",
