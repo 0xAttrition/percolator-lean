@@ -34,6 +34,8 @@ import Percolator.Verify.T1Conservation
 import Percolator.Verify.T2OutflowAuth
 import Percolator.Verify.T3NonSigner
 import Percolator.Verify.T4Fronting
+import Percolator.Verify.T4InsTrace
+import Percolator.Verify.ChainBridge
 import Percolator.Verify.T5OracleAuth
 import Percolator.Verify.T6ShareMath
 import Percolator.Verify.T7BlackoutAndT8AmmEdge
@@ -132,41 +134,55 @@ theorem percolator_serializeTx_signer_unforgeable
 
 /-- **MASTER THEOREM (`bounty_not_claimable` — Honest, Non-Circular Full-Suite Composition)**:
     Given explicit `DeploymentFacts` (ZERO global `PdaInjective`; finite `PdaListDistinct`,
-    explicit `noInboundCpiPdaAuth`, explicit upgrade authority `A3Mu…`, and explicit Issue #14
-    mainnet matcher upgrade flag) and bounded fixed-target `PercolatorTCB`:
+    proof-bearing `noInboundCpiPdaAuth_holds`, pinned mainnet Issue #14 matcher ELF SHA-256
+    `ammMatcherMatchesFix`, `maxFrontBps_le`, `ammBaseSpread_ge5`, `coreTradeFee_ge2`, and
+    explicit upgrade authority `A3Mu…`) and bounded fixed-target `PercolatorTCB`:
 
     Across ANY finite multi-transaction trace `NonSigningTrace u w₀ wₙ` where an honest user `u`
     holds an idle non-delegated portfolio `p ∈ w₀.portfolios` (under arbitrary moving prices,
     funding, ADL, liquidations, matcher trades, external programs, unsolicited SPL donations,
     and adversarial slot jumps):
 
-    1. **T1 (Global Conservation & Honest Vault Backing)**:
-       `WorldInv wₙ ∧ C + I + R + S + F = V ∧ V ≤ splBalance vaultTok` + aggregate solvency
-       + fixed-target vault PDA uniqueness (`PercolatorTCB.vaultPdaTargetSeedUnique`).
-    2. **T2 + T5 (Zero-Admin Surface Across All 3 Core/Oracle/AMM Programs)**:
+    1. **T1 + Account-Database `ChainStep` (Global Conservation & Derived Runtime Laws)**:
+       `WorldInv wₙ ∧ C + I + R + S + F = V ∧ V ≤ splBalance vaultTok` + aggregate solvency,
+       PLUS `ChainBridge.chainTargetTx_runtime_laws_derived` (derived `stackSp`, `defaultCpiHandler`,
+       `ValidSerializedInput`, unforgeable `serializeTx` signers, off-curve PDA exclusion) and
+       unconditional `ChainStep.externalTx` preservation of T1/T3/T4!
+    2. **T1E (Fixed-Target Vault PDA Uniqueness + Proof-Bearing Deployment Facts)**:
+       Fixed-target vault PDA uniqueness (`PercolatorTCB.vaultPdaTargetSeedUnique`),
+       `df.noInboundCpiPdaAuth_holds`, and `df.ammMatcherMatchesFix`.
+    3. **T2 + T5 (Zero-Admin Surface Across All 3 Core/Oracle/AMM Programs)**:
        Percolator `Op 1`/`Op 3`, `OracleAdapter` `Op 2`/`Op 3`/`Op 4`, and `OracleAmmMatcher`
        `Op 1`/`Op 3` unconditionally fail `PErr.unauthorized`.
-    3. **T3A (Prize 3 — Idle Non-Signer Portfolio Monotonicity)**:
+    4. **T3A (Prize 3 — Idle Non-Signer Portfolio Monotonicity)**:
        `p ∈ wₙ.portfolios`, remains idle & non-delegated, `worldPflCapital w₀ p.base ≤ worldPflCapital wₙ p.base`,
        and `worldPflCollateral w₀ p.base ≤ worldPflCollateral wₙ p.base`.
-    4. **T3B (Prizes 1 & 2 — Non-Signer Insurance Receipt Protection)**:
-       No non-signing `Op 9` or `Op 19` transaction can withdraw from or close ANY `InsReceipt` owned by `u`.
-    5. **T6 (Share-Pool Anti-Inflation)**:
+    5. **T3B + T4Ins (Prizes 1 & 2 — TRACE-LEVEL Insurance Pot & Redemption Monotonicity + T4 Cap)**:
+       - Trace-level per-share NAV & exact redemption monotonicity (`T4Ins.ins_pot_trace_monotone`)
+         across ALL 24 compiled opcodes when `maxFrontBps = 0`,
+       - Trace-level raw `I_m` monotonicity (`T4Ins.ins_pot_raw_trace_monotone`) when no `Op 9` withdraws,
+       - Non-signer `Op 9`/`Op 19` receipt protection (`T3.op9/op19_cannot_*`),
+       - General `maxFrontBps > 0` T4 fronting cap linked to `df.maxFrontBpsBound` (`T4Ins.deployed_fronting_cap_bound`).
+    6. **T6 (Share-Pool Anti-Inflation)**:
        Mint/redeem roundtrip yields zero profit (`T6.lp_roundtrip_no_profit`).
-    6. **T7 & T8/S3 (Enumerated Product-Risk Bounds — Prizes 4 & 5)**:
-       K=4 five-slot blackout `< 381 bps` + fixed AMM non-reducing full-edge guarantee
-       (requiring `df.ammMatcherUpgradedToFix` on live mainnet for Prize 5!).
-    7. **T9 (Reward Module Safety — S1)**:
-       Exact 3-bucket escrow conservation, multi-bidder batch solvency, quiet-epoch auction cap,
-       and single-claim `DEAD` non-revival (`MAGIC_CLOSED ≠ MAGIC_BID ∧ MAGIC_CLOSED ≠ 0`).
-    8. **T10 (Protocol-Favoring Rounding — S2)**:
-       Mainnet `fee ≥ 2 bps + spread ≥ 5 bps` strictly dominates 1-µUSDC integer rounding dust.
+    7. **T7 + T8 + S3 (Prizes 4 & 5 — COMPILED HANDLER-LEVEL AMM Refinement & Pyth Staleness Bound)**:
+       K=4 five-slot blackout `< 381 bps`, compiled `OracleAmmMatcher.oracleAmmQuoteBody` refinement
+       to `ammNonReducing{Buy,Sell}Quote` (`T7T8.compiled_oracleAmmQuoteBody_nonReducing_refines_quote`),
+       and compiled S3 any-taker Pyth-V2 staleness bound (`T7T8.compiled_oracleAmmQuoteBody_s3_any_taker_bound`).
+    8. **T9 (Reward Module Safety — S1, COMPILED HANDLER-LEVEL + Batch Solvency)**:
+       Compiled `RewardModule.handleStartEpoch`, `handleSubmitBid`, and `handleClaimQuote` auth,
+       pinned accounts, `DEAD` non-revival, and pro-rata payout cap + batch solvency & quiet-epoch bound.
+    9. **T10 (Protocol-Favoring Rounding — S2, ALL 7 COMPILED HANDLERS + Deployed Fee/Spread)**:
+       All 7 compiled handler rounding theorems (`computeMarginReq`, `deriveAdlU64`, `haircutPayoutU64`,
+       `postAdlRawAddU64`, `applyExecSpread`, `creditTradeFee`, `RewardModule.handleClaimQuote`) plus
+       deployed `df.coreTradeFeeBps ≥ 2` + `df.ammBaseSpreadBps ≥ 5` dominance over 1-µUSDC rounding dust.
 
     *Honest scope boundary (`/tmp/perc.md` §S5)*:
-    - Prizes 1–3 have ZERO bug-based non-signer extraction paths (with T4 fronting bound if `maxFrontBps > 0`).
+    - Prizes 1–3 have ZERO bug-based non-signer extraction paths (strictly monotone per-share NAV
+      when `maxFrontBps = 0`, or bounded by `T4Ins.deployed_fronting_cap_bound` when `maxFrontBps > 0`).
     - Prizes 4 & 5 remain claimable BY DESIGN through honest market moves, funding, legitimate liquidation
-      of an unhealthy Prize 4, skilled flow against stale Pyth quotes (bounded by T7/T8/S3 once Issue #14
-      `217e27a` is upgraded on mainnet), or quiet-epoch reward auctions (bounded by T9).
+      of an unhealthy Prize 4, skilled flow against stale Pyth quotes (bounded at the compiled AMM
+      handler level by T7/T8/S3 on mainnet `16c2140` / `217e27a`), or quiet-epoch reward auctions (bounded by T9).
     - Upgrade authority `df.upgradeAuthority` (`A3Mu…`) is explicitly outside every theorem. -/
 theorem bounty_not_claimable
     (df : DeploymentFacts) {vaultBump : UInt8}
@@ -178,16 +194,30 @@ theorem bounty_not_claimable
     (hNoDel : T3.noDelegatedMatcher w₀ p.base)
     (hEmpty : T3.portfolioEmptyLegs w₀ p.base)
     (hTrace : T3.NonSigningTrace u w₀ wₙ) :
-    -- 1. T1: Global 5-bucket conservation, honest vault backing V ≤ SPL, aggregate solvency
-    (WorldInv wₙ ∧
-     worldDexC wₙ + worldDexI wₙ + worldDexR wₙ + worldDexS wₙ + worldDexF wₙ = worldDexV wₙ ∧
-     worldDexV wₙ ≤ worldSplVaultBalance wₙ ∧
-     worldTotalUserClaimPos wₙ + worldTotalInsurance wₙ + worldTotalFees wₙ ≤ worldSplVaultBalance wₙ) ∧
-    -- 2. T1E: Fixed-target vault PDA uniqueness (ZERO global PdaInjective!)
-    (∀ (otherKey : Pubkey) (otherBump : UInt8),
-      pdaDerive (pda3SeedsBytes TAG_DEX_VAULT otherKey otherBump) (pubkeyToBytes df.percProgId) =
-      pdaDerive (pda3SeedsBytes TAG_DEX_VAULT df.dexKey vaultBump) (pubkeyToBytes df.percProgId) →
-      otherKey = df.dexKey ∧ otherBump = vaultBump) ∧
+    -- 1. T1 + ChainStep: Global 5-bucket conservation, V ≤ SPL, aggregate solvency + derived ChainStep laws
+    ((WorldInv wₙ ∧
+      worldDexC wₙ + worldDexI wₙ + worldDexR wₙ + worldDexS wₙ + worldDexF wₙ = worldDexV wₙ ∧
+      worldDexV wₙ ≤ worldSplVaultBalance wₙ ∧
+      worldTotalUserClaimPos wₙ + worldTotalInsurance wₙ + worldTotalFees wₙ ≤ worldSplVaultBalance wₙ) ∧
+     (∀ (allowedSigners : Pubkey → Prop) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray),
+       (∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k) →
+       metas.length ≤ 255 →
+       (∀ m ∈ metas, (c.acctOrEmpty m.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64) →
+       ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs c metas signers) + 8 + ix.size + 32 < 2 ^ 64 →
+       let sPre := serializeTx c metas signers ix df.percProgId
+       (32768 ≤ sPre.stackSp.toNat ∧ sPre.stackSp.toNat ≤ STACK_MEM_HI.toNat) ∧
+       (sPre.cpiHandler = defaultCpiHandler ∧ sPre.txDataAllocated = 0) ∧
+       ValidSerializedInput sPre ACC_MEM_LO (txAccSpecs c metas signers) (UInt64.ofNat ix.size) ∧
+       df.vaultPdaKey ∉ signers)) ∧
+    -- 2. T1E: Fixed-target vault PDA uniqueness + proof-bearing DeploymentFacts
+    ((∀ (otherKey : Pubkey) (otherBump : UInt8),
+       pdaDerive (pda3SeedsBytes TAG_DEX_VAULT otherKey otherBump) (pubkeyToBytes df.percProgId) =
+       pdaDerive (pda3SeedsBytes TAG_DEX_VAULT df.dexKey vaultBump) (pubkeyToBytes df.percProgId) →
+       otherKey = df.dexKey ∧ otherBump = vaultBump) ∧
+     (∀ (extProg ownerKey : Pubkey) (seeds : List UInt8),
+       df.isDeployedExternalProg extProg → df.isProtectedOwner ownerKey → seeds.length ≤ 512 →
+       pdaDerive seeds (pubkeyToBytes extProg) ≠ pubkeyToBytes ownerKey) ∧
+     df.ammMatcherElfSha256 = "a1e48a5bdc92563d36bd7312f4adabe5620b3341a70a3f753299fb6924a4c2f3") ∧
     -- 3. T2 + T5: Zero-admin surface across Percolator, OracleAdapter, OracleAmmMatcher
     ((∀ input s, Program.handleUpdateCreateFee input s = .err PErr.unauthorized s ∧
                  Program.handleUpdateMarketAuth input s = .err PErr.unauthorized s) ∧
@@ -204,46 +234,198 @@ theorem bounty_not_claimable
      worldPflLockedMm w₀ p.base = worldPflLockedMm wₙ p.base ∧
      worldPflPosPnl wₙ p.base = 0 ∧
      worldPflCollateral w₀ p.base ≤ worldPflCollateral wₙ p.base) ∧
-    -- 5. T3B (Prizes 1 & 2): Non-signer cannot withdraw from or close u's InsReceipt
-    (∀ (signers : UserSecurity.Pubkey → Prop) (input : Ptr) (wa wb : World),
-      ¬ signers u → PercTxStep signers input wa wb →
-      (Program.handleWithdrawInsurance input wa.svm = .ok () wb.svm →
-        ∃ (dex mkt receipt lp destTok mint vaultPda tokProg : AccountView)
-          (ix : LeanSVM.ByteSlice) (progId : Ptr),
-          Input.parseStrict8 input PErr.aliasedAccounts wa.svm =
-            .ok (dex, mkt, receipt, lp, destTok, mint, vaultPda, tokProg, ix, progId) wa.svm ∧
-          UserSecurity.readPubkey wa.svm (AccountView.dataPtr receipt + InsOff.owner) ≠ u) ∧
-      (Program.handleCloseAccount input wa.svm = .ok () wb.svm →
-        ∃ (acc auth destRaw : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
-          Input.parse3 input wa.svm = .ok (acc, auth, destRaw, ix, progId) wa.svm ∧
-          (wa.svm.readU32 (AccountView.dataPtr acc) = MAGIC_INSURANCE →
-            UserSecurity.readPubkey wa.svm (AccountView.dataPtr acc + InsOff.owner) ≠ u))) ∧
+    -- 5. T3B + T4Ins (Prizes 1 & 2): TRACE-LEVEL insurance pot & redemption monotonicity + receipt auth + T4 cap
+    ((∀ (m : MarketRec) (wEnd : World),
+       m ∈ w₀.markets →
+       T4Ins.worldMktMaxFrontBps w₀ m.base = 0 →
+       0 < worldMktInsurance w₀ m.base →
+       T4Ins.PosSharesTrace m.base w₀ wEnd →
+       m ∈ wEnd.markets ∧
+       T4Ins.worldMktMaxFrontBps wEnd m.base = 0 ∧
+       0 < worldMktInsurance wEnd m.base ∧
+       0 < T4Ins.worldMktTotalInsShares wEnd m.base ∧
+       worldMktInsurance w₀ m.base * T4Ins.worldMktTotalInsShares wEnd m.base ≤
+         worldMktInsurance wEnd m.base * T4Ins.worldMktTotalInsShares w₀ m.base ∧
+       (∀ sh : Nat,
+         (sh * worldMktInsurance w₀ m.base) / T4Ins.worldMktTotalInsShares w₀ m.base ≤
+         (sh * worldMktInsurance wEnd m.base) / T4Ins.worldMktTotalInsShares wEnd m.base)) ∧
+     (∀ (m : MarketRec) (wEnd : World),
+       m ∈ w₀.markets →
+       T4Ins.worldMktMaxFrontBps w₀ m.base = 0 →
+       0 < worldMktInsurance w₀ m.base →
+       0 < T4Ins.worldMktTotalInsShares w₀ m.base →
+       T4Ins.NoOp9Trace m.base w₀ wEnd →
+       worldMktInsurance w₀ m.base ≤ worldMktInsurance wEnd m.base) ∧
+     (∀ (signers : UserSecurity.Pubkey → Prop) (input : Ptr) (wa wb : World),
+       ¬ signers u → PercTxStep signers input wa wb →
+       (Program.handleWithdrawInsurance input wa.svm = .ok () wb.svm →
+         ∃ (dex mkt receipt lp destTok mint vaultPda tokProg : AccountView)
+           (ix : LeanSVM.ByteSlice) (progId : Ptr),
+           Input.parseStrict8 input PErr.aliasedAccounts wa.svm =
+             .ok (dex, mkt, receipt, lp, destTok, mint, vaultPda, tokProg, ix, progId) wa.svm ∧
+           UserSecurity.readPubkey wa.svm (AccountView.dataPtr receipt + InsOff.owner) ≠ u) ∧
+       (Program.handleCloseAccount input wa.svm = .ok () wb.svm →
+         ∃ (acc auth destRaw : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+           Input.parse3 input wa.svm = .ok (acc, auth, destRaw, ix, progId) wa.svm ∧
+           (wa.svm.readU32 (AccountView.dataPtr acc) = MAGIC_INSURANCE →
+             UserSecurity.readPubkey wa.svm (AccountView.dataPtr acc + InsOff.owner) ≠ u))) ∧
+     (∀ (d m f want curSlot paid : UInt64) (forceH : Bool) (s s' : SvmState),
+       T4.FrontingLayout d m f →
+       16 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+       (s.readU16 (m + MktOff.maxFrontBps)).toNat ≤ df.maxFrontBpsBound.toNat →
+       Program.realizeWinnerPnl d m f want curSlot forceH s = .ok paid s' →
+       let ins0 := (s.readU64 (m + MktOff.insurance)).toNat
+       let ins1 := (s'.readU64 (m + MktOff.insurance)).toNat
+       let fr0  := (s.readU64 (m + MktOff.insFronted)).toNat
+       let fr1  := (s'.readU64 (m + MktOff.insFronted)).toNat
+       (df.maxFrontBpsBound = 0 → ins1 = ins0) ∧
+       (ins1 < ins0 → ins1 + fr1 = ins0 + fr0 ∧
+         fr1 ≤ ((ins0 + fr0) * df.maxFrontBpsBound.toNat) / BPS_DEN.toNat))) ∧
     -- 6. T6: Share-pool anti-inflation roundtrip no-profit
     (∀ amount totSh nav : Nat, 0 < totSh → 0 < nav →
       (((amount * totSh) / nav) * (nav + amount)) / (totSh + (amount * totSh) / nav) ≤ amount) ∧
-    -- 7. T7/T8: Concrete K=4 blackout < 381 bps & fixed AMM non-reducing full-edge guarantee
+    -- 7. T7/T8/S3 (Prizes 4 & 5): K=4 blackout + COMPILED OracleAmmMatcher refinement & S3 Pyth staleness bound
     (((10000 + 75) ^ 5 ≤ 10381 * 10000 ^ 4) ∧
-     (∀ markP feedP confPad edgeBps markHi ask : Nat,
-       T7T8.ammNonReducingBuyQuote markP feedP confPad edgeBps markHi = some ask →
-       let refP := max markP feedP + confPad
-       ask = refP + (refP * edgeBps) / 10000 ∧ ask ≤ markHi)) ∧
-    -- 8. T9: Reward module batch solvency, quiet-epoch auction cap, & DEAD single-claim lock
-    (∀ (Q Bvirt : Nat) (bids : List Nat) (b : Nat), Bvirt > 0 →
-      let B := bids.sum
-      RewardModule.epochQuotePaidNat Q B Bvirt + RewardModule.epochRolloverNat Q B Bvirt = Q ∧
-      (bids.map (fun bi => RewardModule.batchPayoutNat Q bi B Bvirt)).sum ≤
-        RewardModule.epochQuotePaidNat Q B Bvirt ∧
-      RewardModule.epochQuotePaidNat Q B Bvirt ≤ Q ∧
-      RewardModule.batchPayoutNat Q b B Bvirt * Bvirt ≤ Q * b ∧
-      MAGIC_CLOSED ≠ RewardModule.MAGIC_BID ∧ MAGIC_CLOSED ≠ 0) ∧
-    -- 9. T10: Mainnet fee (≥ 2 bps) + spread (≥ 5 bps) strictly dominates 1-µUSDC rounding dust
-    (∀ notional tradeFeeBps baseSpreadBps : Nat,
-      0 < notional → 2 ≤ tradeFeeBps → 5 ≤ baseSpreadBps →
-      1 ≤ T10.ceilMulDiv notional tradeFeeBps BPS_DEN.toNat ∧
-      2 ≤ T10.ceilMulDiv notional tradeFeeBps BPS_DEN.toNat +
-          T10.ceilMulDiv notional tradeFeeBps BPS_DEN.toNat) := by
-  refine ⟨T1.worldTrace_solvent hInv₀ hTrace.toWorldTrace,
-    fun ok ob hEq => T1.vault_pda_target_unique tcb hEq,
+     (∀ (d sPtr fData : Ptr) (feedAcc : AccountView)
+        (reqSeq mid maxQty markP maxMove mSlot nAllowed : UInt64)
+        (mode takerIsLong isRamping : UInt8) (s s' : SvmState),
+       d.toNat + 32 ≤ 2 ^ 64 → 256 ≤ s.stackSp.toNat →
+       OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
+         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s = .ok () s' →
+       let isBuying : Bool := (mode != 1 && takerIsLong != 0) || (mode == 1 && takerIsLong == 0)
+       (∃ (ammSide : UInt8) (ammInv : UInt64),
+         ((isBuying && ammSide == SIDE_LONG && ammInv > 0) ||
+          (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)) = true) ∨
+       (∃ feedP confPad mktFeeBps edgeBps markHi markLo maxInv fillQty execPrice : UInt64,
+         s'.readU64 (d + OracleAmmMatcher.AmmOff.quotesBase) = execPrice ∧
+         s'.readU64 (d + (OracleAmmMatcher.AmmOff.quotesBase + 8)) = fillQty ∧
+         fillQty.toNat ≤ maxInv.toNat ∧
+         0 < execPrice.toNat ∧ execPrice.toNat ≤ MAX_PRICE.toNat ∧
+         mktFeeBps.toNat ≤ edgeBps.toNat ∧
+         (isBuying = true →
+           T7T8.ammNonReducingBuyQuote markP.toNat feedP.toNat confPad.toNat edgeBps.toNat markHi.toNat =
+             some execPrice.toNat) ∧
+         (isBuying = false →
+           T7T8.ammNonReducingSellQuote markP.toNat feedP.toNat confPad.toNat edgeBps.toNat markLo.toNat =
+             some execPrice.toNat))) ∧
+     (∀ (d sPtr fData : Ptr) (feedAcc : AccountView)
+        (reqSeq mid maxQty markP maxMove mSlot nAllowed : UInt64)
+        (mode takerIsLong isRamping : UInt8) (s s' : SvmState),
+       d.toNat + 32 ≤ 2 ^ 64 → 256 ≤ s.stackSp.toNat →
+       OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
+         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s = .ok () s' →
+       let isBuying : Bool := (mode != 1 && takerIsLong != 0) || (mode == 1 && takerIsLong == 0)
+       (∃ (ammSide : UInt8) (ammInv : UInt64),
+         ((isBuying && ammSide == SIDE_LONG && ammInv > 0) ||
+          (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)) = true) ∨
+       (∃ feedP confPad mktFeeBps edgeBps maxInv : UInt64,
+         let execPrice := (s'.readU64 (d + OracleAmmMatcher.AmmOff.quotesBase)).toNat
+         let fillQty   := (s'.readU64 (d + (OracleAmmMatcher.AmmOff.quotesBase + 8))).toNat
+         fillQty ≤ maxInv.toNat ∧
+         mktFeeBps.toNat ≤ edgeBps.toNat ∧
+         (∀ P_true Δ_age takerFee : Nat,
+           isBuying = true → P_true ≤ feedP.toNat + Δ_age →
+           let dlt := ((max markP.toNat feedP.toNat + confPad.toNat) * edgeBps.toNat) / BPS_DEN.toNat
+           P_true - (execPrice + takerFee) ≤ Δ_age - (confPad.toNat + dlt + takerFee) ∧
+           ((P_true - (execPrice + takerFee)) * fillQty) / POS_SCALE.toNat ≤
+             ((Δ_age - (confPad.toNat + dlt + takerFee)) * maxInv.toNat) / POS_SCALE.toNat ∧
+           (Δ_age ≤ confPad.toNat + dlt + takerFee → P_true ≤ execPrice + takerFee)) ∧
+         (∀ P_true Δ_age takerFee : Nat,
+           isBuying = false → feedP.toNat ≤ P_true + Δ_age →
+           let dlt := ((min markP.toNat feedP.toNat - confPad.toNat) * edgeBps.toNat) / BPS_DEN.toNat
+           (execPrice - takerFee) - P_true ≤ Δ_age - (confPad.toNat + dlt + takerFee) ∧
+           (((execPrice - takerFee) - P_true) * fillQty) / POS_SCALE.toNat ≤
+             ((Δ_age - (confPad.toNat + dlt + takerFee)) * maxInv.toNat) / POS_SCALE.toNat ∧
+           (Δ_age ≤ confPad.toNat + dlt + takerFee → execPrice ≤ P_true + takerFee))))) ∧
+    -- 8. T9 (S1): COMPILED RewardModule handlers (StartEpoch, SubmitBid, ClaimQuote) + batch solvency & DEAD lock
+    ((∀ (input : Ptr) (s s' : SvmState),
+       RewardModule.handleStartEpoch input s = .ok () s' →
+       ∃ (n : UInt64) (cfg epochAcc : AccountView)
+         (ix : LeanSVM.ByteSlice) (progId : Ptr),
+         Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+         s.readU32 (AccountView.dataPtr cfg + RewardModule.RewOff.magic) = RewardModule.MAGIC_REWARD ∧
+         s.readU32 (AccountView.dataPtr epochAcc + 0) = 0 ∧
+         s.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.activeQuote) = 0) ∧
+     (∀ (input : Ptr) (s s' : SvmState),
+       64 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+       RewardModule.handleSubmitBid input s = .ok () s' →
+       ∃ (n : UInt64) (cfg epochAcc bidder : AccountView)
+         (ix : LeanSVM.ByteSlice) (progId : Ptr),
+         Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+         s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0 ∧
+         0 < (s.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.activeQuote)).toNat ∧
+         s.readU8 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.settled) = 0) ∧
+     (∀ (input : Ptr) (s s' : SvmState),
+       8 ≤ s.stackSp.toNat →
+       RewardModule.handleClaimQuote input s = .ok () s' →
+       ∃ (n : UInt64) (cfg epochAcc bidReceipt bidder : AccountView)
+         (ix : LeanSVM.ByteSlice) (progId : Ptr) (payout : UInt64),
+         Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+         s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0 ∧
+         s.readU8 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.settled) = 1 ∧
+         s.readU32 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.magic) = RewardModule.MAGIC_BID ∧
+         payout.toNat ≤
+           RewardModule.batchPayoutNat
+             (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
+             (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
+             (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat
+             (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat) ∧
+     (∀ (Q Bvirt : Nat) (bids : List Nat) (b : Nat), Bvirt > 0 →
+       let B := bids.sum
+       RewardModule.epochQuotePaidNat Q B Bvirt + RewardModule.epochRolloverNat Q B Bvirt = Q ∧
+       (bids.map (fun bi => RewardModule.batchPayoutNat Q bi B Bvirt)).sum ≤
+         RewardModule.epochQuotePaidNat Q B Bvirt ∧
+       RewardModule.epochQuotePaidNat Q B Bvirt ≤ Q ∧
+       RewardModule.batchPayoutNat Q b B Bvirt * Bvirt ≤ Q * b ∧
+       MAGIC_CLOSED ≠ RewardModule.MAGIC_BID ∧ MAGIC_CLOSED ≠ 0)) ∧
+    -- 9. T10 (S2): ALL 7 COMPILED handler rounding theorems + deployed fee (≥2 bps) & spread (≥5 bps) dominance
+    ((∀ effQty markPrice bps r s s', 16 ≤ s.stackSp.toNat →
+       Program.computeMarginReq effQty markPrice bps s = .ok r s' →
+       effQty.toNat * markPrice.toNat * bps.toNat ≤ r.toNat * (POS_SCALE.toNat * BPS_DEN.toNat)) ∧
+     (∀ oi rawBasis adl s s', 8 ≤ s.stackSp.toNat → oi.toNat < rawBasis.toNat →
+       Program.deriveAdlU64 oi rawBasis s = .ok adl s' →
+       adl.toNat * rawBasis.toNat ≤ ADL_ONE.toNat * oi.toNat) ∧
+     (∀ p realizedPool posPnlTot pay s s', 8 ≤ s.stackSp.toNat →
+       Program.haircutPayoutU64 p realizedPool posPnlTot s = .ok pay s' →
+       pay.toNat * posPnlTot.toNat ≤ p.toNat * min realizedPool.toNat posPnlTot.toNat) ∧
+     (∀ qty oiSide rawSide r s s', 8 ≤ s.stackSp.toNat → 0 < rawSide.toNat →
+       Program.postAdlRawAddU64 qty oiSide rawSide s = .ok r s' →
+       qty.toNat * rawSide.toNat ≤ r.toNat * oiSide.toNat) ∧
+     (∀ mData fLData fSData qty execPrice clampSpread s s',
+       16 ≤ s.stackSp.toNat →
+       s.stackSp.toNat ≤ (fLData + PflOff.capital).toNat ∧ (fLData + PflOff.capital).toNat + 8 ≤ 2 ^ 64 →
+       s.stackSp.toNat ≤ (fSData + PflOff.capital).toNat ∧ (fSData + PflOff.capital).toNat + 8 ≤ 2 ^ 64 →
+       execPrice ≠ 0 →
+       execPrice ≠ s.readU64 (mData + MktOff.markPrice) →
+       Program.applyExecSpread mData fLData fSData qty execPrice clampSpread s = .ok () s' →
+       let markP := s.readU64 (mData + MktOff.markPrice)
+       let diff  := if execPrice > markP then execPrice.toNat - markP.toNat else markP.toNat - execPrice.toNat
+       qty.toNat * diff ≤ T10.ceilMulDiv qty.toNat diff POS_SCALE.toNat * POS_SCALE.toNat) ∧
+     (∀ dData mData totalFee s s', Program.creditTradeFee dData mData totalFee s = .ok () s' →
+       let rewBps := (s.writeU64 (dData + DexOff.totalCapital)
+                        (s.readU64 (dData + DexOff.totalCapital) - totalFee)).readU64 (mData + MktOff.rewardBps)
+       T10.floorMulDiv totalFee.toNat rewBps.toNat BPS_DEN.toNat * BPS_DEN.toNat ≤
+         totalFee.toNat * rewBps.toNat) ∧
+     (∀ (input : Ptr) (s s' : SvmState), 8 ≤ s.stackSp.toNat →
+       RewardModule.handleClaimQuote input s = .ok () s' →
+       ∃ (epochAcc bidReceipt : AccountView) (payout : UInt64),
+         payout.toNat *
+           ((s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat +
+            (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat) ≤
+         (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat *
+           (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat) ∧
+     (∀ notional : Nat, 0 < notional →
+       1 ≤ T10.ceilMulDiv notional df.coreTradeFeeBps BPS_DEN.toNat ∧
+       2 ≤ T10.ceilMulDiv notional df.coreTradeFeeBps BPS_DEN.toNat +
+           T10.ceilMulDiv notional df.ammBaseSpreadBps BPS_DEN.toNat)) := by
+  refine ⟨⟨T1.worldTrace_solvent hInv₀ hTrace.toWorldTrace,
+           fun allowedSigners c metas signers ix hSign hMax hSmall hNW =>
+             let ⟨hSp, hCpi, hVal, _, hPda⟩ :=
+               ChainBridge.chainTargetTx_runtime_laws_derived df tcb c metas signers ix hSign hMax hSmall hNW
+             ⟨hSp, hCpi, hVal, hPda⟩⟩,
+    ⟨fun ok ob hEq => T1.vault_pda_target_unique tcb hEq,
+     df.noInboundCpiPdaAuth_holds,
+     df.ammMatcherMatchesFix⟩,
     ⟨fun input s => ⟨op1_updateCreateFee_always_fails input s, op3_updateMarketAuth_always_fails input s⟩,
      fun input s => ⟨T5.oracleAdapter_op2_initEwma_always_fails input s,
                      T5.oracleAdapter_op3_pushEwmaMark_always_fails input s,
@@ -251,21 +433,60 @@ theorem bounty_not_claimable
      fun input s => ⟨T5.oracleAmm_op1_update_always_fails input s,
                      T5.oracleAmm_op3_burnOwner_always_fails input s⟩⟩,
     T3.idle_user_no_unauthorized_loss hInv₀ hp hOwnU hTrace hNoDel hEmpty,
-    fun signers input wa wb hNoSig hTx =>
-      ⟨fun h9 => T3.op9_cannot_debit_nonsigner_ins_receipt hNoSig hTx h9,
-       fun h19 => T3.op19_cannot_close_nonsigner_ins_receipt hNoSig hTx h19⟩,
+    ⟨fun m wEnd hm hMfb hIPos hTr => T4Ins.ins_pot_trace_monotone hInv₀ hm hMfb hIPos hTr,
+     fun m wEnd hm hMfb hIPos hSPos hTr => (T4Ins.ins_pot_raw_trace_monotone hInv₀ hm hMfb hIPos hSPos hTr).2.2.2,
+     fun signers input wa wb hNoSig hTx =>
+       ⟨fun h9 => T3.op9_cannot_debit_nonsigner_ins_receipt hNoSig hTx h9,
+        fun h19 => T3.op19_cannot_close_nonsigner_ins_receipt hNoSig hTx h19⟩,
+     fun d m f want curSlot paid forceH s s' hL hLo hHi hMfbLe hOk => by
+       have hDep := T4Ins.deployed_fronting_cap_bound df hL hLo hHi hMfbLe hOk
+       exact ⟨hDep.1, hDep.2⟩⟩,
     fun amount totSh nav hSh hNav => T6.lp_roundtrip_no_profit amount totSh nav hSh hNav,
     ⟨T7T8.concrete_k4_five_slot_compound_under_381bps,
-     fun markP feedP confPad edgeBps markHi ask hQ =>
-       let h := T7T8.amm_nonreducing_buy_full_edge markP feedP confPad edgeBps markHi ask hQ
-       ⟨h.1, h.2.1⟩⟩,
-    fun Q Bvirt bids b hv =>
-      let h := T9.reward_module_batch_solvency_and_auction_bound Q Bvirt bids b hv
-      ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, T9.closed_bid_receipt_cannot_be_reclaimed_or_revived.1,
-       T9.closed_bid_receipt_cannot_be_reclaimed_or_revived.2⟩,
-    fun notional feeBps spreadBps hN hF hS =>
-      let h := T10.fee_plus_spread_dominates_rounding_dust notional feeBps spreadBps hN hF hS
-      ⟨h.1, h.2.1⟩⟩
+     fun d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s' hdNW hSp hOk =>
+       T7T8.compiled_oracleAmmQuoteBody_nonReducing_refines_quote d sPtr fData feedAcc
+         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s' hdNW hSp hOk,
+     fun d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s' hdNW hSp hOk =>
+       T7T8.compiled_oracleAmmQuoteBody_s3_any_taker_bound d sPtr fData feedAcc
+         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s' hdNW hSp hOk⟩,
+    ⟨fun input s s' hOk => by
+       obtain ⟨n, cfg, ep, _, _, _, _, _, ix, progId, h0, _, _, hMag, hEp0, hAQ0, _⟩ :=
+         T9.startEpoch_requires_idle_and_pinned_accounts hOk
+       exact ⟨n, cfg, ep, ix, progId, h0, hMag, hEp0, hAQ0⟩,
+     fun input s s' hLo hHi hOk => by
+       obtain ⟨n, cfg, ep, _, bid, ix, progId, h0, _, _, _, _, hSig, hAQ, _, hSet0, _⟩ :=
+         T9.submitBid_authenticated_and_non_revivable hLo hHi hOk
+       exact ⟨n, cfg, ep, bid, ix, progId, h0, hSig, hAQ, hSet0⟩,
+     fun input s s' hLo hOk => by
+       obtain ⟨n, cfg, ep, rec, bid, _, _, _, ix, progId, payout, h0, _, _, _, _, hSig, hSet1, hMag, _, _, _, _, _, _, _, hPay⟩ :=
+         T9.claimQuote_authorized_prorata_and_once hLo hOk
+       exact ⟨n, cfg, ep, rec, bid, ix, progId, payout, h0, hSig, hSet1, hMag, hPay⟩,
+     fun Q Bvirt bids b hv =>
+       let h := T9.reward_module_batch_solvency_and_auction_bound Q Bvirt bids b hv
+       ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, T9.closed_bid_receipt_cannot_be_reclaimed_or_revived.1,
+        T9.closed_bid_receipt_cannot_be_reclaimed_or_revived.2⟩⟩,
+    ⟨fun effQty markPrice bps r s s' hSp hOk =>
+       (T10.compiled_computeMarginReq_rounds_up effQty markPrice bps r s s' hSp hOk).2.1,
+     fun oi rawBasis adl s s' hSp hLt hOk =>
+       (T10.compiled_deriveAdlU64_rounds_down oi rawBasis adl s s' hSp hLt hOk).2,
+     fun p rp tot pay s s' hSp hOk =>
+       (T10.compiled_haircutPayoutU64_rounds_down p rp tot pay s s' hSp hOk).2,
+     fun qty oi raw r s s' hSp hPos hOk =>
+       (T10.compiled_postAdlRawAddU64_rounds_up qty oi raw r s s' hSp hPos hOk).2,
+     fun mData fLData fSData qty execPrice clampSpread s s' hSp hL hS hNe0 hNeM hOk =>
+       (T10.compiled_applyExecSpread_rounds_up mData fLData fSData qty execPrice clampSpread s s' hSp hL hS hNe0 hNeM hOk).1,
+     fun dData mData totalFee s s' hOk =>
+       (T10.compiled_creditTradeFee_reward_rounds_down_and_conserves dData mData totalFee s s' hOk).1,
+     fun input s s' hSp hOk => by
+       obtain ⟨ep, rec, payout, _, hMul⟩ := T10.compiled_rewardClaimQuote_rounds_down hSp hOk
+       exact ⟨ep, rec, payout, hMul⟩,
+     fun notional hN => by
+       have hF := T10.fee_plus_spread_dominates_rounding_dust notional df.coreTradeFeeBps df.ammBaseSpreadBps
+         hN df.coreTradeFee_ge2 df.ammBaseSpread_ge5
+       have hSpPos : 1 ≤ T10.ceilMulDiv notional df.ammBaseSpreadBps BPS_DEN.toNat :=
+         T10.ceilMulDiv_pos_of_pos notional df.ammBaseSpreadBps BPS_DEN.toNat hN
+           (Nat.lt_of_lt_of_le (by decide) df.ammBaseSpread_ge5) (by decide)
+       exact ⟨hF.1, by omega⟩⟩⟩
 
 /-! ===========================================================================
     SECTION 3: 0-HYPOTHESIS REAL-`Program.dispatch` NON-VACUITY WITNESSES
@@ -889,7 +1110,9 @@ theorem percolator_chainTrace_real_dispatch_witness :
   exact ⟨hTr, hC2, hC3Check, hC4⟩
 
 /-- **0-HYPOTHESIS DEPLOYMENT-FACTS SATISFIABILITY WITNESS (`percolator_deployment_facts_satisfiable`)**:
-    Proves `DeploymentFacts` (with concrete `PdaListDistinct` verified by `decide`) is non-vacuous! -/
+    Proves `DeploymentFacts` (with concrete `PdaListDistinct` verified by `decide` and ALL
+    proof-bearing fields: `noInboundCpiPdaAuth_holds`, `ammMatcherMatchesFix`, `maxFrontBps_le`,
+    `ammBaseSpread_ge5`, `coreTradeFee_ge2`) is non-vacuous! -/
 theorem percolator_deployment_facts_satisfiable :
     ∃ df : DeploymentFacts, df.percProgId ≠ splTokenProgId ∧ PdaListDistinct df.deployedPdas := by
   refine ⟨{
@@ -907,9 +1130,19 @@ theorem percolator_deployment_facts_satisfiable :
     feeVaultKey := ⟨70, 71, 72, 73⟩
     deployedPdas := [([1, 2, 3], [4, 5])]
     deployedPdasDistinct := rfl
-    noInboundCpiPdaAuth := True
-    ammMatcherUpgradedToFix := True
+    isDeployedExternalProg := fun _ => False
+    isProtectedOwner := fun _ => False
+    noInboundCpiPdaAuth_holds := fun _ _ _ h => False.elim h
+    ammMatcherElfSha256 := "a1e48a5bdc92563d36bd7312f4adabe5620b3341a70a3f753299fb6924a4c2f3"
+    ammMatcherMatchesFix := rfl
     maxFrontBps := fun _ => 0
+    maxFrontBpsBound := 0
+    maxFrontBps_le := fun _ => Nat.le_refl 0
+    pythMaxFeedAgeSecs := 30
+    ammBaseSpreadBps := 5
+    coreTradeFeeBps := 2
+    ammBaseSpread_ge5 := Nat.le_refl 5
+    coreTradeFee_ge2 := Nat.le_refl 2
     prize1BtcInsKey := ⟨101, 0, 0, 0⟩
     prize2EthInsKey := ⟨102, 0, 0, 0⟩
     prize3LooseKey := ⟨103, 0, 0, 0⟩

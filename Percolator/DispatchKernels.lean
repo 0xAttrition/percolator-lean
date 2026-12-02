@@ -123,10 +123,27 @@ private theorem outer_ite_false {p : Prop} [Decidable p] {α : Type} {a b : SvmS
     {s : SvmState} {r : α} (hp : ¬ p) (h : (if p then a else b) s = r) : b s = r := by
   rw [ite_eq_right_iff.mpr (fun ht => absurd ht hp)] at h; exact h
 
-/-- Exact signed-integer accounting delta for a 1-portfolio transition `(d, m, p)`.
-    Every atomic store updates ONE of the 9 integer deltas, `trans` adds deltas, and
-    `toRel1` projects any balanced transition (`dC+dI+dR+dS+dF = 0`, `dC=dpC`, `dI=dmI`, `dR=dmR`, `dF=dmF`)
-    into `KernelRel1`! -/
+/-- Per-market insurance safety preserved by every kernel step:
+    1. `MktOff.maxFrontBps` is birth-immutable (never overwritten after `CreateMarket`),
+    2. `MktOff.totalInsShares` is never altered by trading/settlement/liquidation/dust kernels,
+    3. Whenever `maxFrontBps = 0` (fronting disabled) AND `0 < totalInsShares` (an LP holds shares),
+       the market's isolated insurance pot `mktIns` is **monotonically non-decreasing**! -/
+def MktInsPres (mData : Ptr) (s s' : SvmState) : Prop :=
+  s'.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps) ∧
+  s'.readU64 (mData + MktOff.totalInsShares) = s.readU64 (mData + MktOff.totalInsShares) ∧
+  (s.readU16 (mData + MktOff.maxFrontBps) = 0 →
+   0 < (s.readU64 (mData + MktOff.totalInsShares)).toNat →
+   mktIns s mData ≤ mktIns s' mData)
+
+theorem MktInsPres.refl (m : Ptr) (s : SvmState) : MktInsPres m s s :=
+  ⟨rfl, rfl, fun _ _ => Nat.le_refl _⟩
+
+theorem MktInsPres.trans {m : Ptr} {s₁ s₂ s₃ : SvmState}
+    (h1 : MktInsPres m s₁ s₂) (h2 : MktInsPres m s₂ s₃) : MktInsPres m s₁ s₃ :=
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, fun hMfb hSh =>
+    Nat.le_trans (h1.2.2 hMfb hSh)
+      (h2.2.2 (h1.1.trans hMfb) (by rw [h1.2.1]; exact hSh))⟩
+
 structure AcctDelta1 (d m p : Ptr) (dC dI dR dS dF dpC dmI dmR dmF : Int) (s s' : SvmState) : Prop where
   memOutside : ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
     ¬ inSpan d DexOff.size a → ¬ inSpan m MktOff.size a → ¬ inSpan p PflOff.size a →
@@ -145,6 +162,8 @@ structure AcctDelta1 (d m p : Ptr) (dC dI dR dS dF dpC dmI dmR dmF : Int) (s s' 
   eqMF : (mktRew s' m : Int) = (mktRew s m : Int) + dmF
   stackLe : s'.stackSp.toNat ≤ s.stackSp.toNat
   cpiEq   : s'.cpiHandler = s.cpiHandler
+  mfbEq   : s'.readU16 (m + MktOff.maxFrontBps) = s.readU16 (m + MktOff.maxFrontBps)
+  shEq    : s'.readU64 (m + MktOff.totalInsShares) = s.readU64 (m + MktOff.totalInsShares)
 
 structure KernelRel1 (dData mData pData : Ptr) (s s' : SvmState) : Prop where
   memOutside : ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
@@ -164,6 +183,7 @@ structure KernelRel1 (dData mData pData : Ptr) (s s' : SvmState) : Prop where
             (s.readU64 (dData + DexOff.totalRewards)).toNat + mktRew s' mData
   stackLe : s'.stackSp.toNat ≤ s.stackSp.toNat
   cpiEq   : s'.cpiHandler = s.cpiHandler
+  mktInsPres : MktInsPres mData s s'
 
 structure KernelRel2 (dData mData p1Data p2Data : Ptr) (s s' : SvmState) : Prop where
   memOutside : ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
@@ -185,12 +205,13 @@ structure KernelRel2 (dData mData p1Data p2Data : Ptr) (s s' : SvmState) : Prop 
              (s.readU64 (dData + DexOff.totalRewards)).toNat + mktRew s' mData
   stackLe  : s'.stackSp.toNat ≤ s.stackSp.toNat
   cpiEq    : s'.cpiHandler = s.cpiHandler
+  mktInsPres : MktInsPres mData s s'
 
 theorem AcctDelta1.refl (d m p : Ptr) (s : SvmState) :
     AcctDelta1 d m p 0 0 0 0 0 0 0 0 0 s s :=
   ⟨fun _ _ _ _ _ => rfl, .refl d s, .refl m s, .refl p s,
    by omega, by omega, by omega, by omega, by omega,
-   by omega, by omega, by omega, by omega, Nat.le_refl _, rfl⟩
+   by omega, by omega, by omega, by omega, Nat.le_refl _, rfl, rfl, rfl⟩
 
 theorem AcctDelta1.trans {d m p : Ptr}
     {dC1 dI1 dR1 dS1 dF1 dpC1 dmI1 dmR1 dmF1 dC2 dI2 dR2 dS2 dF2 dpC2 dmI2 dmR2 dmF2 : Int}
@@ -210,7 +231,8 @@ theorem AcctDelta1.trans {d m p : Ptr}
    by have := h1.eqMI; have := h2.eqMI; omega,
    by have := h1.eqMR; have := h2.eqMR; omega,
    by have := h1.eqMF; have := h2.eqMF; omega,
-   Nat.le_trans h2.stackLe h1.stackLe, h2.cpiEq.trans h1.cpiEq⟩
+   Nat.le_trans h2.stackLe h1.stackLe, h2.cpiEq.trans h1.cpiEq,
+   h2.mfbEq.trans h1.mfbEq, h2.shEq.trans h1.shEq⟩
 
 theorem AcctDelta1.congr {d m p : Ptr}
     {a1 a2 a3 a4 a5 a6 a7 a8 a9 b1 b2 b3 b4 b5 b6 b7 b8 b9 : Int} {s s' : SvmState}
@@ -226,10 +248,13 @@ theorem AcctDelta1.trans0 {d m p : Ptr} {s₁ s₂ s₃ : SvmState}
     AcctDelta1 d m p 0 0 0 0 0 0 0 0 0 s₁ s₃ :=
   (h1.trans h2).congr rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
-theorem AcctDelta1.toRel1 {d m p : Ptr} {dC dI dR dS dF dpC dmI dmR dmF : Int} {s s' : SvmState}
+theorem AcctDelta1.toRel1_withInsPres {d m p : Ptr} {dC dI dR dS dF dpC dmI dmR dmF : Int} {s s' : SvmState}
     (h : AcctDelta1 d m p dC dI dR dS dF dpC dmI dmR dmF s s')
     (hZero : dC + dI + dR + dS + dF = 0)
-    (hC : dC = dpC) (hI : dI = dmI) (hR : dR = dmR) (hF : dF = dmF) :
+    (hC : dC = dpC) (hI : dI = dmI) (hR : dR = dmR) (hF : dF = dmF)
+    (hInsMono : s.readU16 (m + MktOff.maxFrontBps) = 0 →
+                0 < (s.readU64 (m + MktOff.totalInsShares)).toNat →
+                mktIns s m ≤ mktIns s' m) :
     KernelRel1 d m p s s' :=
   ⟨h.memOutside, h.dexMeta, h.mktMeta, h.pflMeta,
    by unfold dexFiveSum; have := h.eqC; have := h.eqI; have := h.eqR; have := h.eqS; have := h.eqF; omega,
@@ -237,7 +262,15 @@ theorem AcctDelta1.toRel1 {d m p : Ptr} {dC dI dR dS dF dpC dmI dmR dmF : Int} {
    by have := h.eqI; have := h.eqMI; omega,
    by have := h.eqR; have := h.eqMR; omega,
    by have := h.eqF; have := h.eqMF; omega,
-   h.stackLe, h.cpiEq⟩
+   h.stackLe, h.cpiEq, ⟨h.mfbEq, h.shEq, hInsMono⟩⟩
+
+theorem AcctDelta1.toRel1 {d m p : Ptr} {dC dI dR dS dF dpC dmI dmR dmF : Int} {s s' : SvmState}
+    (h : AcctDelta1 d m p dC dI dR dS dF dpC dmI dmR dmF s s')
+    (hZero : dC + dI + dR + dS + dF = 0)
+    (hC : dC = dpC) (hI : dI = dmI) (hR : dR = dmR) (hF : dF = dmF)
+    (hInsNonNeg : 0 ≤ dmI := by omega) :
+    KernelRel1 d m p s s' :=
+  h.toRel1_withInsPres hZero hC hI hR hF (fun _ _ => by have := h.eqMI; omega)
 
 theorem KernelRel1.refl (d m p : Ptr) (s : SvmState) : KernelRel1 d m p s s :=
   (AcctDelta1.refl d m p s).toRel1 (by omega) rfl rfl rfl rfl
@@ -251,11 +284,12 @@ theorem KernelRel1.trans {d m p : Ptr} {s₁ s₂ s₃ : SvmState}
    by have := h1.insSync; have := h2.insSync; omega,
    by have := h1.resSync; have := h2.resSync; omega,
    by have := h1.rewSync; have := h2.rewSync; omega,
-   Nat.le_trans h2.stackLe h1.stackLe, h2.cpiEq.trans h1.cpiEq⟩
+   Nat.le_trans h2.stackLe h1.stackLe, h2.cpiEq.trans h1.cpiEq,
+   h1.mktInsPres.trans h2.mktInsPres⟩
 
 theorem KernelRel2.refl (d m p1 p2 : Ptr) (s : SvmState) : KernelRel2 d m p1 p2 s s :=
   ⟨fun _ _ _ _ _ _ => rfl, .refl d s, .refl m s, .refl p1 s, .refl p2 s,
-   rfl, rfl, rfl, rfl, rfl, Nat.le_refl _, rfl⟩
+   rfl, rfl, rfl, rfl, rfl, Nat.le_refl _, rfl, .refl m s⟩
 
 theorem KernelRel2.trans {d m p1 p2 : Ptr} {s₁ s₂ s₃ : SvmState}
     (h1 : KernelRel2 d m p1 p2 s₁ s₂) (h2 : KernelRel2 d m p1 p2 s₂ s₃) : KernelRel2 d m p1 p2 s₁ s₃ :=
@@ -267,13 +301,15 @@ theorem KernelRel2.trans {d m p1 p2 : Ptr} {s₁ s₂ s₃ : SvmState}
    by have := h1.insSync; have := h2.insSync; omega,
    by have := h1.resSync; have := h2.resSync; omega,
    by have := h1.rewSync; have := h2.rewSync; omega,
-   Nat.le_trans h2.stackLe h1.stackLe, h2.cpiEq.trans h1.cpiEq⟩
+   Nat.le_trans h2.stackLe h1.stackLe, h2.cpiEq.trans h1.cpiEq,
+   h1.mktInsPres.trans h2.mktInsPres⟩
 
 theorem KernelRel2.swap {d m p1 p2 : Ptr} {s s' : SvmState}
     (h : KernelRel2 d m p1 p2 s s') : KernelRel2 d m p2 p1 s s' :=
   ⟨fun a ha hd hm hp2 hp1 => h.memOutside a ha hd hm hp1 hp2,
    h.dexMeta, h.mktMeta, h.pfl2Meta, h.pfl1Meta,
-   h.fiveEq, by have := h.capSync; omega, h.insSync, h.resSync, h.rewSync, h.stackLe, h.cpiEq⟩
+   h.fiveEq, by have := h.capSync; omega, h.insSync, h.resSync, h.rewSync, h.stackLe, h.cpiEq,
+   h.mktInsPres⟩
 
 theorem AcctDelta1.of_accUnchanged {d m p : Ptr} {s s' : SvmState}
     (hL : ValidLayout1 d m p) (hU : AccMemUnchanged s s') :
@@ -297,6 +333,13 @@ theorem AcctDelta1.of_accUnchanged {d m p : Ptr} {s s' : SvmState}
       s'.readU8 (b + off) = s.readU8 (b + off) := fun b off sz hLo hHi hOff => by
     have hbo := u64_add_toNat_noWrap b off (by omega)
     exact hU.readU8_eq (b + off) (by omega)
+  have hRd16 : ∀ (b off sz : UInt64), ACC_MEM_LO.toNat ≤ b.toNat →
+      b.toNat + sz.toNat < 2 ^ 64 → off.toNat + 2 ≤ sz.toNat →
+      s'.readU16 (b + off) = s.readU16 (b + off) := fun b off sz hLo hHi hOff => by
+    unfold SvmState.readU16
+    have hbo := u64_add_toNat_noWrap b off (by omega)
+    have hbo1 := u64_add_toNat_noWrap (b + off) 1 (by have : (1 : UInt64).toNat = 1 := rfl; omega)
+    rw [hU.memAbove (b + off) (by omega), hU.memAbove (b + off + 1) (by omega)]
   refine ⟨fun a ha _ _ _ => hU.memAbove a ha,
     ⟨hRd32 d DexOff.magic DexOff.size hL.dLo hL.dHi (by decide),
      hRdPk d DexOff.quoteMint DexOff.size hL.dLo hL.dHi (by decide),
@@ -320,7 +363,9 @@ theorem AcctDelta1.of_accUnchanged {d m p : Ptr} {s s' : SvmState}
     by unfold mktIns; rw [hRd64 m MktOff.insurance MktOff.size hL.mLo hL.mHi (by decide)]; omega,
     by unfold mktRes; rw [hRd64 m MktOff.realizedPool MktOff.size hL.mLo hL.mHi (by decide)]; omega,
     by unfold mktRew; rw [hRd64 m MktOff.rewardAccrued MktOff.size hL.mLo hL.mHi (by decide)]; omega,
-    hU.stackLe, hU.cpiEq⟩
+    hU.stackLe, hU.cpiEq,
+    hRd16 m MktOff.maxFrontBps MktOff.size hL.mLo hL.mHi (by decide),
+    hRd64 m MktOff.totalInsShares MktOff.size hL.mLo hL.mHi (by decide)⟩
 
 theorem KernelRel1.of_accUnchanged {d m p : Ptr} {s s' : SvmState}
     (hL : ValidLayout1 d m p) (hU : AccMemUnchanged s s') : KernelRel1 d m p s s' :=
@@ -350,7 +395,8 @@ theorem KernelRel1.liftLeft {d m p1 p2 : Ptr} {s s' : SvmState}
         readU64_eq_of_memEqRange s' s rfl rfl hP2Eq hL.l2.pHi (by decide)]
   exact ⟨fun a ha hd hm hp1 _ => h.memOutside a ha hd hm hp1,
     h.dexMeta, h.mktMeta, h.pflMeta, hP2M,
-    h.fiveEq, by have := h.capSync; omega, h.insSync, h.resSync, h.rewSync, h.stackLe, h.cpiEq⟩
+    h.fiveEq, by have := h.capSync; omega, h.insSync, h.resSync, h.rewSync, h.stackLe, h.cpiEq,
+    h.mktInsPres⟩
 
 theorem KernelRel1.liftRight {d m p1 p2 : Ptr} {s s' : SvmState}
     (hL : ValidLayout2 d m p1 p2) (h : KernelRel1 d m p2 s s') : KernelRel2 d m p1 p2 s s' :=
@@ -386,6 +432,14 @@ private theorem dexMetaEq_of_mem {d : Ptr} (hdHi : d.toNat + DexOff.size.toNat <
     readPubkey_eq_of_mem_span_pure s' s (d + DexOff.feeVault) (by omega)
       (fun a ha1 ha2 => h a ⟨by omega, by omega⟩),
     readU64_eq_of_memEqRange s' s rfl rfl h (by omega) (by decide)⟩
+
+private theorem readU16_eq_of_mem_span_pure {s' s : SvmState} {p : UInt64}
+    (hp : p.toNat + 2 < 2 ^ 64) (h : ∀ a : UInt64, p.toNat ≤ a.toNat → a.toNat < p.toNat + 2 → s'.mem a = s.mem a) :
+    s'.readU16 p = s.readU16 p := by
+  unfold SvmState.readU16
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hp1 := u64_add_toNat_noWrap p 1 (by omega)
+  rw [h p (Nat.le_refl _) (by omega), h (p + 1) (by omega) (by omega)]
 
 private theorem mktMetaEq_of_mem {m : Ptr} (hmHi : m.toNat + MktOff.size.toNat < 2 ^ 64)
     {s s' : SvmState} (h : ∀ a : UInt64, (inSpan m 48 a ∨ inSpan (m + MktOff.rewardBps) 8 a) → s'.mem a = s.mem a) :
@@ -479,7 +533,10 @@ theorem delta1_write_dex {d m p : Ptr} (hL : ValidLayout1 d m p) (s : SvmState) 
     by unfold mktIns; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
     by unfold mktRes; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
     by unfold mktRew; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
-    Nat.le_refl _, rfl⟩
+    Nat.le_refl _, rfl,
+    readU16_eq_of_mem_span_pure (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); omega)
+      (fun a ha1 ha2 => hMEq a (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); exact ⟨by omega, by omega⟩)),
+    readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)⟩
 
 /-- Master Market single-word write lemma for `insurance`, `realizedPool`, `rewardAccrued`! -/
 theorem delta1_write_mkt_acct {d m p : Ptr} (hL : ValidLayout1 d m p) (s : SvmState) (off v : UInt64)
@@ -537,7 +594,12 @@ theorem delta1_write_mkt_acct {d m p : Ptr} (hL : ValidLayout1 d m p) (s : SvmSt
     hSlot MktOff.insurance (by decide) (Or.inl rfl),
     hSlot MktOff.realizedPool (by decide) (Or.inr (Or.inl rfl)),
     hSlot MktOff.rewardAccrued (by decide) (Or.inr (Or.inr rfl)),
-    Nat.le_refl _, rfl⟩
+    Nat.le_refl _, rfl,
+    readU16_eq_of_mem_span_pure (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); omega)
+      (fun a ha1 ha2 => mem_writeU64_outside_pure s (m + off) a v (by have := hL.mHi; omega)
+        (by intro ⟨a1, a2⟩; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by have := hL.mHi; omega); omega)),
+    readU64_writeU64_sameAcc_disj s m off MktOff.totalInsShares v MktOff.size hL.mHi hB.2.1 (by decide)
+      (by rcases hAcct with rfl | rfl | rfl; exact Or.inl (by decide); exact Or.inl (by decide); exact Or.inr (by decide))⟩
 
 /-- Master Portfolio capital / totalLockedMm write lemma! -/
 theorem delta1_write_pfl_cap {d m p : Ptr} (hL : ValidLayout1 d m p) (s : SvmState) (off v : UInt64)
@@ -585,15 +647,19 @@ theorem delta1_write_pfl_cap {d m p : Ptr} (hL : ValidLayout1 d m p) (s : SvmSta
     by unfold mktIns; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
     by unfold mktRes; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
     by unfold mktRew; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
-    Nat.le_refl _, rfl⟩
+    Nat.le_refl _, rfl,
+    readU16_eq_of_mem_span_pure (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); omega)
+      (fun a ha1 ha2 => hMEq a (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); exact ⟨by omega, by omega⟩)),
+    readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)⟩
 
-/-- Neutral market write (`UInt64` outside meta/I/R/F) → `AcctDelta1 ... 0 0 0 0 0 0 0 0 0`! -/
+/-- Neutral market write (`UInt64` outside meta/I/R/F/totalInsShares) → `AcctDelta1 ... 0 0 0 0 0 0 0 0 0`! -/
 theorem delta1_write_mkt_neutral {d m p : Ptr} (hL : ValidLayout1 d m p) (s : SvmState) (off v : UInt64)
     (hBound : off.toNat + 8 ≤ MktOff.size.toNat) (hNotMeta : 48 ≤ off.toNat)
     (hNotRes  : off.toNat + 8 ≤ 216 ∨ 224 ≤ off.toNat)
     (hNotIns  : off.toNat + 8 ≤ 224 ∨ 232 ≤ off.toNat)
     (hNotRewB : off.toNat + 8 ≤ 352 ∨ 360 ≤ off.toNat)
-    (hNotRew  : off.toNat + 8 ≤ 360 ∨ 368 ≤ off.toNat) :
+    (hNotRew  : off.toNat + 8 ≤ 360 ∨ 368 ≤ off.toNat)
+    (hNotSh   : off.toNat + 8 ≤ 248 ∨ 256 ≤ off.toNat := by decide) :
     AcctDelta1 d m p 0 0 0 0 0 0 0 0 0 s (s.writeU64 (m + off) v) := by
   have hmo := u64_add_toNat_noWrap m off (by have := hL.mHi; omega)
   have hOut : ∀ a : UInt64, ¬ inSpan m MktOff.size a → (s.writeU64 (m + off) v).mem a = s.mem a :=
@@ -628,7 +694,11 @@ theorem delta1_write_mkt_neutral {d m p : Ptr} (hL : ValidLayout1 d m p) (s : Sv
     by unfold mktIns; rw [hDisj MktOff.insurance (by decide) hNotIns]; omega,
     by unfold mktRes; rw [hDisj MktOff.realizedPool (by decide) hNotRes]; omega,
     by unfold mktRew; rw [hDisj MktOff.rewardAccrued (by decide) hNotRew]; omega,
-    Nat.le_refl _, rfl⟩
+    Nat.le_refl _, rfl,
+    readU16_eq_of_mem_span_pure (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); omega)
+      (fun a ha1 ha2 => mem_writeU64_outside_pure s (m + off) a v (by have := hL.mHi; omega)
+        (by intro ⟨a1, a2⟩; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by have := hL.mHi; omega); omega)),
+    hDisj MktOff.totalInsShares (by decide) hNotSh⟩
 
 theorem delta1_write_mkt_deficit {d m p : Ptr} (hL : ValidLayout1 d m p) (s : SvmState) (v : UInt8) :
     AcctDelta1 d m p 0 0 0 0 0 0 0 0 0 s (s.writeU8 (m + MktOff.deficitMode) v) := by
@@ -671,7 +741,10 @@ theorem delta1_write_mkt_deficit {d m p : Ptr} (hL : ValidLayout1 d m p) (s : Sv
     by unfold mktIns; rw [hMOff MktOff.insurance (by decide) (by decide)]; omega,
     by unfold mktRes; rw [hMOff MktOff.realizedPool (by decide) (by decide)]; omega,
     by unfold mktRew; rw [hMOff MktOff.rewardAccrued (by decide) (by decide)]; omega,
-    Nat.le_refl _, rfl⟩
+    Nat.le_refl _, rfl,
+    readU16_eq_of_mem_span_pure (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); omega)
+      (fun a ha1 ha2 => hOut a (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); omega)),
+    hMOff MktOff.totalInsShares (by decide) (by decide)⟩
 
 /-- Neutral portfolio mutation (outside `magic, totalLockedMm, dex, owner, capital`) → `AcctDelta1 ... 0..0`! -/
 theorem delta1_of_pfl_nonCapMeta {d m p : Ptr} (hL : ValidLayout1 d m p)
@@ -711,7 +784,10 @@ theorem delta1_of_pfl_nonCapMeta {d m p : Ptr} (hL : ValidLayout1 d m p)
     by unfold mktIns; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
     by unfold mktRes; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
     by unfold mktRew; rw [readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)]; omega,
-    hSp, hCpi⟩
+    hSp, hCpi,
+    readU16_eq_of_mem_span_pure (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); omega)
+      (fun a ha1 ha2 => hMEq a (by have := hL.mHi; have : MktOff.maxFrontBps.toNat = 6 := rfl; have := u64_add_toNat_noWrap m MktOff.maxFrontBps (by omega); exact ⟨by omega, by omega⟩)),
+    readU64_eq_of_memEqRange _ _ rfl rfl hMEq hL.mHi (by decide)⟩
 
 theorem legPtrAt_bounds (p slotIdx : UInt64) (hp : p.toNat + PflOff.size.toNat < 2 ^ 64)
     (hIdx : slotIdx.toNat < MAX_LEGS.toNat) :
@@ -1490,6 +1566,7 @@ theorem compiled_settleFirewallLoss_rel {d m p slotIdx posPnl loss : UInt64}
 
 theorem compiled_realizeFrontedPnl_rel {d m p posPnl rPool totPnl availIns r : UInt64} {s s' : SvmState}
     (hL : ValidLayout1 d m p)
+    (hMfbNe0 : s.readU16 (m + MktOff.maxFrontBps) ≠ 0)
     (h : Program.realizeFrontedPnl d m p posPnl rPool totPnl availIns s = .ok r s') :
     KernelRel1 d m p s s' ∧ s'.stackSp = s.stackSp := by
   unfold Program.realizeFrontedPnl at h
@@ -1534,7 +1611,7 @@ theorem compiled_realizeFrontedPnl_rel {d m p posPnl rPool totPnl availIns r : U
         have hD6 := delta1_write_mkt_neutral hL s5 MktOff.totalPosPnl (s5.readU64 (m + MktOff.totalPosPnl) - posPnl)
           (by decide) (by decide) (Or.inr (by decide)) (Or.inr (by decide)) (Or.inl (by decide)) (Or.inl (by decide))
         have hAll := ((hD3.trans hD4).trans hD5).trans hD6
-        refine ⟨hAll.toRel1 ?_ ?_ ?_ ?_ ?_, by change s5.stackSp = s.stackSp; rw [hSp5, hSp4, hSp3]⟩ <;>
+        refine ⟨hAll.toRel1_withInsPres ?_ ?_ ?_ ?_ ?_ (fun h0 _ => absurd h0 hMfbNe0), by change s5.stackSp = s.stackSp; rw [hSp5, hSp4, hSp3]⟩ <;>
           (try simp only [↓reduceIte, show DexOff.totalCapital ≠ DexOff.totalInsurance by decide,
             show DexOff.totalCapital ≠ DexOff.totalResidual by decide,
             show DexOff.totalCapital ≠ DexOff.totalSurplus by decide,
@@ -1614,7 +1691,7 @@ theorem compiled_realizeWinnerPnl_rel {d m p posPnl curSlot r : UInt64} {forceH 
       obtain ⟨_, a2, ha2, ka2⟩ := bind_ok_elim ka1; have ⟨d2, sp2⟩ := delta1_subU64_dex hL (Or.inr (Or.inr (Or.inl rfl))) ha2
       obtain ⟨_, a3, ha3, ka3⟩ := bind_ok_elim ka2; have ⟨d3, sp3⟩ := delta1_addU64_pfl hL (Or.inl rfl) ha3
       have ⟨d4, sp4⟩ := delta1_addU64_dex hL (Or.inl rfl) ka3
-      refine ⟨(((d1.trans d2).trans d3).trans d4).toRel1 ?_ ?_ ?_ ?_ ?_, by rw [sp4, sp3, sp2, sp1]⟩ <;>
+      refine ⟨(((d1.trans d2).trans d3).trans d4).toRel1 ?_ ?_ ?_ ?_ ?_ ?_, by rw [sp4, sp3, sp2, sp1]⟩ <;>
         (simp only [↓reduceIte, show DexOff.totalResidual ≠ DexOff.totalCapital by decide,
           show DexOff.totalResidual ≠ DexOff.totalInsurance by decide,
           show DexOff.totalResidual ≠ DexOff.totalSurplus by decide,
@@ -1720,7 +1797,22 @@ theorem compiled_realizeWinnerPnl_rel {d m p posPnl curSlot r : UInt64} {forceH 
                 (if capIns > fr then (if capIns - fr < ins then capIns - fr else ins) else 0) s12 = .ok r s' →
               KernelRel1 d m p s s' ∧ s.stackSp.toNat - 8 ≤ s'.stackSp.toNat := by
             intro s12 capIns hU12 hsp12 hrf
-            have ⟨hRrf, hSprf⟩ := compiled_realizeFrontedPnl_rel hL hrf
+            have hMfbPos : 0 < (s.readU16 (m + MktOff.maxFrontBps)).toNat := by
+              have hA1 := (Bool.and_eq_true _ _).mp hFrontCond
+              have hA2 := (Bool.and_eq_true _ _).mp hA1.1
+              have hA3 := (Bool.and_eq_true _ _).mp hA2.1
+              have hA4 := (Bool.and_eq_true _ _).mp hA3.1
+              have hA5 := (Bool.and_eq_true _ _).mp hA4.1
+              have hLt := of_decide_eq_true hA5.1
+              have hEqMfb : mfb = s.readU16 (m + MktOff.maxFrontBps) := by
+                have := loadU16_ok_pure h4; exact this.1
+              rw [hEqMfb] at hLt
+              exact UInt16.lt_iff_toNat_lt.mp hLt
+            have hMfb12Ne : s12.readU16 (m + MktOff.maxFrontBps) ≠ 0 := by
+              have hEq12 : s12.readU16 (m + MktOff.maxFrontBps) = s.readU16 (m + MktOff.maxFrontBps) :=
+                (KernelRel1.of_accUnchanged hL hU12).mktInsPres.1
+              intro hz; rw [hEq12] at hz; rw [hz] at hMfbPos; exact Nat.lt_irrefl 0 hMfbPos
+            have ⟨hRrf, hSprf⟩ := compiled_realizeFrontedPnl_rel hL hMfb12Ne hrf
             exact ⟨(KernelRel1.of_accUnchanged hL hU12).trans hRrf, by rw [hSprf]; exact hsp12⟩
           by_cases hMfb : (mfb.toUInt64 == BPS_DEN) = true
           · simp only [hMfb, ↓reduceIte] at k11
@@ -1854,21 +1946,25 @@ theorem compiled_sweepResolvedDust_rel {d m p : Ptr} {s s' : SvmState}
             (by decide) (by decide) (Or.inr (by decide)) (Or.inr (by decide)) (Or.inl (by decide)) (Or.inl (by decide))).toRel1
             (by omega) rfl rfl rfl rfl
         have hSpC : sC.stackSp = s.stackSp := by rw [hsC]; exact hSpA
-        obtain ⟨tis, sD, hD, kD⟩ := bind_ok_elim kC; have ⟨_, hsD⟩ := loadU64_ok_pure hD; subst sD
+        obtain ⟨tis, sD, hD, kD⟩ := bind_ok_elim kC; have ⟨hTisEq, hsD⟩ := loadU64_ok_pure hD; subst sD
         split at kD
-        · obtain ⟨oi, sE, hE, kE⟩ := bind_ok_elim kD; have ⟨hOiEq, hsE⟩ := loadU64_ok_pure hE; subst sE
+        · rename_i hTisZero
+          obtain ⟨oi, sE, hE, kE⟩ := bind_ok_elim kD; have ⟨hOiEq, hsE⟩ := loadU64_ok_pure hE; subst sE
           split at kE
           · obtain ⟨_, sF, hF, kF⟩ := bind_ok_elim kE; have hsF := storeU64_ok_pure hF; subst sF
             obtain ⟨_, sG, hG, kG⟩ := bind_ok_elim kF; have ⟨dG, spG⟩ := delta1_subU64_dex hL (Or.inr (Or.inl rfl)) hG
             have ⟨dH, spH⟩ := delta1_addU64_dex hL (Or.inr (Or.inr (Or.inr (Or.inl rfl)))) kG
             have dF := delta1_write_mkt_acct hL sC MktOff.insurance 0 (Or.inl rfl)
+            have hSh0 : sC.readU64 (m + MktOff.totalInsShares) = 0 := by
+              rw [← hTisEq]; exact beq_iff_eq.mp hTisZero
             have hRF : KernelRel1 d m p sC s' :=
-              ((dF.trans dG).trans dH).toRel1
+              ((dF.trans dG).trans dH).toRel1_withInsPres
                 (by dsimp only [DexOff.totalCapital, DexOff.totalInsurance, DexOff.totalResidual, DexOff.totalSurplus, DexOff.totalRewards]; simp; omega)
                 (by simp [show DexOff.totalInsurance ≠ DexOff.totalCapital by decide, show DexOff.totalSurplus ≠ DexOff.totalCapital by decide])
                 (by rw [← hOiEq]; dsimp only [DexOff.totalInsurance, DexOff.totalSurplus, MktOff.insurance]; simp)
                 (by simp [show DexOff.totalInsurance ≠ DexOff.totalResidual by decide, show DexOff.totalSurplus ≠ DexOff.totalResidual by decide, show MktOff.insurance ≠ MktOff.realizedPool by decide])
                 (by simp [show DexOff.totalInsurance ≠ DexOff.totalRewards by decide, show DexOff.totalSurplus ≠ DexOff.totalRewards by decide, show MktOff.insurance ≠ MktOff.rewardAccrued by decide])
+                (fun _ hPos => by rw [hSh0] at hPos; exact absurd hPos (Nat.lt_irrefl 0))
             exact ⟨(hRA.trans hRC).trans hRF, by rw [spH, spG]; exact hSpC⟩
           · cases kE; exact ⟨hRA.trans hRC, hSpC⟩
         · cases kD; exact ⟨hRA.trans hRC, hSpC⟩
@@ -1890,6 +1986,7 @@ theorem compiled_sweepResolvedDust_rel {d m p : Ptr} {s s' : SvmState}
             (by simp [show DexOff.totalResidual ≠ DexOff.totalInsurance by decide, show MktOff.realizedPool ≠ MktOff.insurance by decide])
             (by rw [← hDustEq]; dsimp only [DexOff.totalInsurance, DexOff.totalResidual, MktOff.insurance, MktOff.realizedPool]; simp)
             (by simp [show DexOff.totalResidual ≠ DexOff.totalRewards by decide, show DexOff.totalInsurance ≠ DexOff.totalRewards by decide, show MktOff.realizedPool ≠ MktOff.rewardAccrued by decide, show MktOff.insurance ≠ MktOff.rewardAccrued by decide])
+            (by simp [show MktOff.realizedPool ≠ MktOff.insurance by decide])
         exact hStep2 s7 hR7 (by rw [sp7, sp6, sp4]; rfl) k7
       · obtain ⟨_, s6, h6, k6⟩ := bind_ok_elim k5; have ⟨d6, sp6⟩ := delta1_addU64_dex hL (Or.inr (Or.inr (Or.inr (Or.inl rfl)))) h6
         have hR6 : KernelRel1 d m p s s6 :=
@@ -1899,6 +1996,7 @@ theorem compiled_sweepResolvedDust_rel {d m p : Ptr} {s s' : SvmState}
             (by simp [show DexOff.totalResidual ≠ DexOff.totalInsurance by decide, show DexOff.totalSurplus ≠ DexOff.totalInsurance by decide, show MktOff.realizedPool ≠ MktOff.insurance by decide])
             (by rw [← hDustEq]; dsimp only [DexOff.totalSurplus, DexOff.totalResidual, MktOff.realizedPool]; simp)
             (by simp [show DexOff.totalResidual ≠ DexOff.totalRewards by decide, show DexOff.totalSurplus ≠ DexOff.totalRewards by decide, show MktOff.realizedPool ≠ MktOff.rewardAccrued by decide])
+            (by simp [show MktOff.realizedPool ≠ MktOff.insurance by decide])
         exact hStep2 s6 hR6 (by rw [sp6, sp4]; rfl) k6
     · exact hStep2 s (KernelRel1.refl d m p s) rfl k2
   · cases k1; exact ⟨KernelRel1.refl d m p s, rfl⟩
@@ -1967,7 +2065,8 @@ theorem compiled_applyExecSpread_rel {d m p1 p2 qty execP : UInt64} {clampS : Bo
       by have := dA.eqI; have := dB.eqI; have := dA.eqMI; have := dB.eqMI; omega,
       by have := dA.eqR; have := dB.eqR; have := dA.eqMR; have := dB.eqMR; omega,
       by have := dA.eqF; have := dB.eqF; have := dA.eqMF; have := dB.eqMF; omega,
-      Nat.le_refl _, dB.cpiEq.trans dA.cpiEq⟩, rfl⟩
+      Nat.le_refl _, dB.cpiEq.trans dA.cpiEq,
+      ⟨dB.mfbEq.trans dA.mfbEq, dB.shEq.trans dA.shEq, fun _ _ => by have := dA.eqMI; have := dB.eqMI; omega⟩⟩, rfl⟩
   unfold Program.applyExecSpread at h
   split at h
   · cases h; exact ⟨KernelRel2.refl d m p1 p2 s, by omega⟩
@@ -2206,7 +2305,9 @@ theorem compiled_debitFee2_and_credit_rel {d m p1 p2 fee : UInt64} {s s' : SvmSt
     by have := d4.eqI; have := d5.eqI; have := d6.eqI; have := d4.eqMI; have := d5.eqMI; have := d6.eqMI; omega,
     by have := d4.eqR; have := d5.eqR; have := d6.eqR; have := d4.eqMR; have := d5.eqMR; have := d6.eqMR; omega,
     by have := d4.eqF; have := d5.eqF; have := d6.eqF; have := d4.eqMF; have := d5.eqMF; have := d6.eqMF; omega,
-    d6.stackLe, d6.cpiEq.trans (d5.cpiEq.trans d4.cpiEq)⟩, hsp6⟩
+    d6.stackLe, d6.cpiEq.trans (d5.cpiEq.trans d4.cpiEq),
+    ⟨d6.mfbEq.trans (d5.mfbEq.trans d4.mfbEq), d6.shEq.trans (d5.shEq.trans d4.shEq),
+     fun _ _ => by have := d4.eqMI; have := d5.eqMI; have := d6.eqMI; cases toS <;> (simp only [↓reduceIte, Bool.false_eq_true] at *; omega)⟩⟩, hsp6⟩
 
 /-- 1-portfolio fee debit helper (used in `tradeCore` modes 2 & 3: debit `fee` from `p.capital`,
     call `creditTradeFee d m fee` → exact `KernelRel1`!). -/
@@ -2282,26 +2383,27 @@ theorem compiled_tradeCore_rel {d m fL fS argsPtr : Ptr} {s s' : SvmState}
     have hLg := log64_ok_pure kL1
     have hULg : AccMemUnchanged sEnd s' := ⟨fun a _ => by rw [hLg.1], by rw [hLg.2.1]; exact Nat.le_refl _, hLg.2.2.2⟩
     exact ⟨hREnd.trans (KernelRel2.of_accUnchanged hL hULg), by rw [hLg.2.1]; exact hspEnd⟩
-  have hDerive : ∀ (oi rb : UInt64) (sA : SvmState) (off : UInt64) (sB : SvmState),
-      off.toNat + 8 ≤ MktOff.size.toNat → 48 ≤ off.toNat →
-      (off.toNat + 8 ≤ 216 ∨ 224 ≤ off.toNat) → (off.toNat + 8 ≤ 224 ∨ 232 ≤ off.toNat) →
-      (off.toNat + 8 ≤ 352 ∨ 360 ≤ off.toNat) → (off.toNat + 8 ≤ 360 ∨ 368 ≤ off.toNat) →
-      8 ≤ sA.stackSp.toNat → sA.stackSp.toNat ≤ STACK_MEM_HI.toNat →
-      (do storeU64 m off (← Program.deriveAdlU64 oi rb)) sA = .ok () sB →
+  let hDerive (oi rb : UInt64) (sA : SvmState) (off : UInt64) (sB : SvmState)
+      (h1 : off.toNat + 8 ≤ MktOff.size.toNat) (h2 : 48 ≤ off.toNat)
+      (h3 : off.toNat + 8 ≤ 216 ∨ 224 ≤ off.toNat) (h4 : off.toNat + 8 ≤ 224 ∨ 232 ≤ off.toNat)
+      (h5 : off.toNat + 8 ≤ 352 ∨ 360 ≤ off.toNat) (h6 : off.toNat + 8 ≤ 360 ∨ 368 ≤ off.toNat)
+      (hspLoA : 8 ≤ sA.stackSp.toNat) (hspHiA : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+      (hd : (do storeU64 m off (← Program.deriveAdlU64 oi rb)) sA = .ok () sB)
+      (h7 : off.toNat + 8 ≤ 248 ∨ 256 ≤ off.toNat := by decide) :
       KernelRel2 d m fL fS sA sB ∧ sA.stackSp.toNat - 8 ≤ sB.stackSp.toNat := by
-    intro oi rb sA off sB h1 h2 h3 h4 h5 h6 hspLoA hspHiA hd
     obtain ⟨v, sA1, hA1, kA1⟩ := bind_ok_elim hd
     have ⟨hUA1, hspA1⟩ := deriveAdlU64_ok_accUnchanged hspLoA hspHiA hA1
     have hsB := storeU64_ok_pure kA1; subst sB
     have hR1 := KernelRel2.of_accUnchanged hL hUA1
-    have hR2 := ((delta1_write_mkt_neutral hL.l1 sA1 off v h1 h2 h3 h4 h5 h6).toRel1 (by omega) rfl rfl rfl rfl).liftLeft hL
+    have hR2 := ((delta1_write_mkt_neutral hL.l1 sA1 off v h1 h2 h3 h4 h5 h6 h7).toRel1 (by omega) rfl rfl rfl rfl).liftLeft hL
     exact ⟨hR1.trans hR2, hspA1⟩
-  have hMktWr : ∀ (sA : SvmState) (off v : UInt64),
-      off.toNat + 8 ≤ MktOff.size.toNat → 48 ≤ off.toNat →
-      (off.toNat + 8 ≤ 216 ∨ 224 ≤ off.toNat) → (off.toNat + 8 ≤ 224 ∨ 232 ≤ off.toNat) →
-      (off.toNat + 8 ≤ 352 ∨ 360 ≤ off.toNat) → (off.toNat + 8 ≤ 360 ∨ 368 ≤ off.toNat) →
-      KernelRel2 d m fL fS sA (sA.writeU64 (m + off) v) := fun sA off v h1 h2 h3 h4 h5 h6 =>
-    ((delta1_write_mkt_neutral hL.l1 sA off v h1 h2 h3 h4 h5 h6).toRel1 (by omega) rfl rfl rfl rfl).liftLeft hL
+  let hMktWr (sA : SvmState) (off v : UInt64)
+      (h1 : off.toNat + 8 ≤ MktOff.size.toNat) (h2 : 48 ≤ off.toNat)
+      (h3 : off.toNat + 8 ≤ 216 ∨ 224 ≤ off.toNat) (h4 : off.toNat + 8 ≤ 224 ∨ 232 ≤ off.toNat)
+      (h5 : off.toNat + 8 ≤ 352 ∨ 360 ≤ off.toNat) (h6 : off.toNat + 8 ≤ 360 ∨ 368 ≤ off.toNat)
+      (h7 : off.toNat + 8 ≤ 248 ∨ 256 ≤ off.toNat := by decide) :
+      KernelRel2 d m fL fS sA (sA.writeU64 (m + off) v) :=
+    ((delta1_write_mkt_neutral hL.l1 sA off v h1 h2 h3 h4 h5 h6 h7).toRel1 (by omega) rfl rfl rfl rfl).liftLeft hL
   by_cases hm0 : (mode == 0) = true
   · simp only [hm0, ↓reduceIte] at k10
     -- ===== MODE 0: OPEN / INCREASE =====

@@ -36,6 +36,7 @@
   ZERO `sorry`, ZERO `bv_decide`, ZERO `maxHeartbeats` bumps, ZERO warnings!
 -/
 import Percolator.Verify.Assumptions
+import Percolator.Verify.T9RewardModule
 
 namespace Percolator.Verify.T10
 
@@ -241,5 +242,350 @@ theorem fee_plus_spread_dominates_rounding_dust
     change notional * tradeFeeBps ≤ ceilMulDiv notional tradeFeeBps 10_000 * 10_000 at hCeilGe
     omega
   omega
+
+/-! ===========================================================================
+    SECTION 4: COMPILED HANDLER-LEVEL ROUNDING THEOREMS
+    (Directly links deployed `Percolator.Program` & `Percolator.RewardModule`
+     `SolanaM` handlers to `ceilMulDiv` / `floorMulDiv`!)
+    =========================================================================== -/
+
+/-- **T10C (`compiled_computeMarginReq_rounds_up`)**:
+    Directly on compiled `Program.computeMarginReq`, every margin requirement rounds UP
+    against the trader (`effQty * markPrice * bps ≤ r * (POS_SCALE * BPS_DEN)`),
+    and is strictly `≥ 1` whenever `effQty > 0 ∧ markPrice > 0 ∧ bps > 0`! -/
+theorem compiled_computeMarginReq_rounds_up (effQty markPrice bps r : UInt64) (s s' : SvmState)
+    (hSp : 16 ≤ s.stackSp.toNat)
+    (hOk : Program.computeMarginReq effQty markPrice bps s = .ok r s') :
+    let notional := ceilMulDiv effQty.toNat markPrice.toNat POS_SCALE.toNat
+    r.toNat = (if effQty = 0 then 0 else ceilMulDiv notional bps.toNat BPS_DEN.toNat) ∧
+    effQty.toNat * markPrice.toNat * bps.toNat ≤ r.toNat * (POS_SCALE.toNat * BPS_DEN.toNat) ∧
+    (0 < effQty.toNat → 0 < markPrice.toNat → 0 < bps.toNat → 1 ≤ r.toNat) := by
+  unfold Program.computeMarginReq at hOk
+  by_cases hz : effQty = 0
+  · subst hz
+    simp only [beq_self_eq_true, ↓reduceIte, pure_ok_iff] at hOk
+    rcases hOk with ⟨rfl, rfl⟩
+    refine ⟨by simp, by simp, fun h => by simp at h⟩
+  · have hbz : (effQty == 0) = false := beq_false_of_ne hz
+    simp only [hbz, Bool.false_eq_true, ↓reduceIte, bind_ok_iff] at hOk
+    rcases hOk with ⟨notionalU64, s1, hNot, hReq⟩
+    have ⟨_, hNotEq, hNotGe, hNotPos⟩ := compiled_mulDiv64Ceil_rounds_up (by omega) hNot
+    have ⟨_, _, hsp1, _⟩ := Math.mulDiv64Ceil_ok_spec _ _ _ _ _ _ (by omega) hNot
+    have hSp1 : 8 ≤ s1.stackSp.toNat := by
+      rcases hsp1 with hEq | hEq <;> rw [hEq]
+      · omega
+      · rw [u64_sub_toNat_noWrap (by change 8 ≤ s.stackSp.toNat; omega)]
+        change 8 ≤ s.stackSp.toNat - 8; omega
+    have ⟨_, hReqEq, hReqGe, hReqPos⟩ := compiled_mulDiv64Ceil_rounds_up hSp1 hReq
+    have hR : r.toNat = ceilMulDiv (ceilMulDiv effQty.toNat markPrice.toNat POS_SCALE.toNat) bps.toNat BPS_DEN.toNat := by
+      rw [hReqEq, hNotEq]
+    refine ⟨by simp [hz, hR], ?_, fun ha hm hb => ?_⟩
+    · calc effQty.toNat * markPrice.toNat * bps.toNat
+          ≤ (notionalU64.toNat * POS_SCALE.toNat) * bps.toNat := Nat.mul_le_mul_right _ hNotGe
+        _ = (notionalU64.toNat * bps.toNat) * POS_SCALE.toNat := by
+              rw [Nat.mul_assoc, Nat.mul_comm POS_SCALE.toNat bps.toNat, ← Nat.mul_assoc]
+        _ ≤ (r.toNat * BPS_DEN.toNat) * POS_SCALE.toNat := Nat.mul_le_mul_right _ hReqGe
+        _ = r.toNat * (POS_SCALE.toNat * BPS_DEN.toNat) := by
+              rw [Nat.mul_assoc, Nat.mul_comm BPS_DEN.toNat POS_SCALE.toNat]
+    · have hNPos : 0 < notionalU64.toNat := by
+        have := hNotPos ha hm; omega
+      exact hReqPos hNPos hb
+
+/-- **T10D (`compiled_deriveAdlU64_rounds_down`)**:
+    Directly on compiled `Program.deriveAdlU64`, when `oi < rawBasis` (`0 < rawBasis`),
+    the ADL factor rounds strictly DOWN (`adl * rawBasis ≤ ADL_ONE * oi`). -/
+theorem compiled_deriveAdlU64_rounds_down (oi rawBasis adl : UInt64) (s s' : SvmState)
+    (hSp : 8 ≤ s.stackSp.toNat)
+    (hLt : oi.toNat < rawBasis.toNat)
+    (hOk : Program.deriveAdlU64 oi rawBasis s = .ok adl s') :
+    adl.toNat = floorMulDiv ADL_ONE.toNat oi.toNat rawBasis.toNat ∧
+    adl.toNat * rawBasis.toNat ≤ ADL_ONE.toNat * oi.toNat := by
+  unfold Program.deriveAdlU64 at hOk
+  have hNotZero : (rawBasis == 0) = false := beq_false_of_ne (fun h => by subst h; simp at hLt)
+  have hNotGe : ¬ (rawBasis ≤ oi) := fun hle => by
+    have := UInt64.le_iff_toNat_le.mp hle; omega
+  have hCond : (rawBasis == 0 || decide (oi ≥ rawBasis)) = false := by
+    simp [hNotZero, hNotGe]
+  simp only [hCond, Bool.false_eq_true, ↓reduceIte] at hOk
+  have ⟨_, hEq, hLe⟩ := compiled_mulDiv64_rounds_down hSp hOk
+  exact ⟨hEq, hLe⟩
+
+/-- **T10E (`compiled_haircutPayoutU64_rounds_down`)**:
+    Directly on compiled `Program.haircutPayoutU64`, every positive-PnL pro-rata payout rounds
+    strictly DOWN (`pay * posPnlTot ≤ p * min(realizedPool, posPnlTot)`). -/
+theorem compiled_haircutPayoutU64_rounds_down (p realizedPool posPnlTot pay : UInt64) (s s' : SvmState)
+    (hSp : 8 ≤ s.stackSp.toNat)
+    (hOk : Program.haircutPayoutU64 p realizedPool posPnlTot s = .ok pay s') :
+    pay.toNat = (if posPnlTot = 0 then 0
+                 else floorMulDiv p.toNat (min realizedPool.toNat posPnlTot.toNat) posPnlTot.toNat) ∧
+    pay.toNat * posPnlTot.toNat ≤ p.toNat * min realizedPool.toNat posPnlTot.toNat := by
+  unfold Program.haircutPayoutU64 at hOk
+  by_cases hCond : (posPnlTot == 0 || p == 0 || realizedPool == 0) = true
+  · simp only [hCond, ↓reduceIte, pure_ok_iff] at hOk
+    rcases hOk with ⟨rfl, rfl⟩
+    simp only [Bool.or_eq_true, beq_iff_eq] at hCond
+    rcases hCond with (rfl | rfl) | rfl
+    · simp
+    · constructor
+      · split <;> simp [floorMulDiv]
+      · simp
+    · constructor
+      · split <;> simp [floorMulDiv]
+      · simp
+  · have hCondF : (posPnlTot == 0 || p == 0 || realizedPool == 0) = false :=
+      Bool.eq_false_iff.mpr hCond
+    simp only [hCondF, Bool.false_eq_true, ↓reduceIte] at hOk
+    have hTotNe : posPnlTot ≠ 0 := by
+      intro hz; subst hz; simp at hCondF
+    have ⟨_, hEq, hLe⟩ := compiled_mulDiv64_rounds_down hSp hOk
+    have hMin : (if realizedPool < posPnlTot then realizedPool else posPnlTot).toNat =
+        min realizedPool.toNat posPnlTot.toNat := by
+      split <;> rename_i hCmp
+      · have : realizedPool.toNat < posPnlTot.toNat := UInt64.lt_iff_toNat_lt.mp hCmp; omega
+      · have : ¬ (realizedPool.toNat < posPnlTot.toNat) := fun h => hCmp (UInt64.lt_iff_toNat_lt.mpr h); omega
+    rw [hMin] at hEq hLe
+    exact ⟨by simp [hTotNe, hEq], hLe⟩
+
+/-- **T10F (`compiled_postAdlRawAddU64_rounds_up`)**:
+    Directly on compiled `Program.postAdlRawAddU64`, post-ADL raw basis minted rounds strictly UP
+    (`qty * rawSide ≤ r * oiSide`) so `(oi + qty) / (raw + r) ≤ oi / raw` NEVER inflates! -/
+theorem compiled_postAdlRawAddU64_rounds_up (qty oiSide rawSide r : UInt64) (s s' : SvmState)
+    (hSp : 8 ≤ s.stackSp.toNat)
+    (hRawPos : 0 < rawSide.toNat)
+    (hOk : Program.postAdlRawAddU64 qty oiSide rawSide s = .ok r s') :
+    0 < oiSide.toNat ∧
+    qty.toNat * rawSide.toNat ≤ r.toNat * oiSide.toNat := by
+  unfold Program.postAdlRawAddU64 at hOk
+  have hRawNe : (rawSide == 0) = false := beq_false_of_ne (fun hz => by subst hz; simp at hRawPos)
+  simp only [hRawNe, Bool.false_eq_true, ↓reduceIte, bind_ok_iff] at hOk
+  rcases hOk with ⟨_, _, hReq, hRest⟩
+  rw [require_ok_iff] at hReq; rcases hReq with ⟨hOiPosB, rfl⟩
+  have hOiPos : 0 < oiSide.toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hOiPosB)
+  by_cases hEqOi : oiSide = rawSide
+  · subst hEqOi
+    simp only [beq_self_eq_true, ↓reduceIte, pure_ok_iff] at hRest
+    rcases hRest with ⟨rfl, rfl⟩
+    exact ⟨hOiPos, Nat.le_refl _⟩
+  · have hNeB : (oiSide == rawSide) = false := beq_false_of_ne hEqOi
+    simp only [hNeB, Bool.false_eq_true, ↓reduceIte, bind_ok_iff] at hRest
+    rcases hRest with ⟨r0, s1, hCeil, hPure⟩
+    rw [pure_ok_iff] at hPure; rcases hPure with ⟨rfl, rfl⟩
+    have ⟨_, _, hGe, _⟩ := compiled_mulDiv64Ceil_rounds_up hSp hCeil
+    refine ⟨hOiPos, ?_⟩
+    split <;> rename_i hCmp
+    · have hLt : r0.toNat < qty.toNat := UInt64.lt_iff_toNat_lt.mp hCmp
+      exact Nat.le_trans hGe (Nat.mul_le_mul_right _ (by omega))
+    · exact hGe
+
+/-- **T10G (`compiled_applyExecSpread_rounds_up`)**:
+    Directly on compiled `Program.applyExecSpread`, whenever `execPrice ≠ 0 ∧ execPrice ≠ markP`,
+    the spread `spread` debited from the spread payer equals `ceilMulDiv qty diff POS_SCALE`
+    (`qty * diff ≤ spread * POS_SCALE`, rounding strictly UP against the payer, `≥ 1` when `qty > 0`,
+    and the spread payer's pre-trade capital covers `spread`!). -/
+theorem compiled_applyExecSpread_rounds_up
+    (mData fLData fSData qty execPrice : UInt64) (clampSpread : Bool) (s s' : SvmState)
+    (hSp : 16 ≤ s.stackSp.toNat)
+    (hAboveL : s.stackSp.toNat ≤ (fLData + PflOff.capital).toNat ∧ (fLData + PflOff.capital).toNat + 8 ≤ 2 ^ 64)
+    (hAboveS : s.stackSp.toNat ≤ (fSData + PflOff.capital).toNat ∧ (fSData + PflOff.capital).toNat + 8 ≤ 2 ^ 64)
+    (hExecNe0 : execPrice ≠ 0)
+    (hExecNeM : execPrice ≠ s.readU64 (mData + MktOff.markPrice))
+    (hOk : Program.applyExecSpread mData fLData fSData qty execPrice clampSpread s = .ok () s') :
+    let markP := s.readU64 (mData + MktOff.markPrice)
+    let diff  := if execPrice > markP then execPrice.toNat - markP.toNat else markP.toNat - execPrice.toNat
+    let spread := ceilMulDiv qty.toNat diff POS_SCALE.toNat
+    qty.toNat * diff ≤ spread * POS_SCALE.toNat ∧
+    (0 < qty.toNat → 1 ≤ spread) ∧
+    (execPrice > markP → spread ≤ (s.readU64 (fLData + PflOff.capital)).toNat) ∧
+    (execPrice < markP → spread ≤ (s.readU64 (fSData + PflOff.capital)).toNat) := by
+  have hReadAbove : ∀ (sA sB : SvmState) (a : UInt64),
+      sA.stackSp.toNat ≤ a.toNat → a.toNat + 8 ≤ 2 ^ 64 →
+      (∀ x : UInt64, (x < sA.stackSp - 8 ∨ sA.stackSp ≤ x) → sB.mem x = sA.mem x) →
+      sB.readU64 a = sA.readU64 a := by
+    intro sA sB a hLo hHi hMem
+    apply readU64_eq_of_memEqRange hHi
+    intro i hi
+    unfold inSpan at hi
+    exact hMem i (Or.inr (UInt64.le_iff_toNat_le.mpr (by omega)))
+  unfold Program.applyExecSpread at hOk
+  have hE0 : (execPrice == 0) = false := beq_false_of_ne hExecNe0
+  simp only [hE0, Bool.false_eq_true, ↓reduceIte, bind_ok_iff] at hOk
+  rcases hOk with ⟨markP, s1, hLoadM, hOk⟩
+  rw [loadU64_ok_iff] at hLoadM; rcases hLoadM with ⟨hMP, hS1⟩
+  subst s1; subst markP
+  have hEM : (execPrice == s.readU64 (mData + MktOff.markPrice)) = false := beq_false_of_ne hExecNeM
+  simp only [hEM, Bool.false_eq_true, ↓reduceIte] at hOk
+  have ⟨s2, hSp2, hSp2Le, hCapL, hCapS, hOk2⟩ :
+      ∃ s2, 8 ≤ s2.stackSp.toNat ∧ s2.stackSp.toNat ≤ s.stackSp.toNat ∧
+        s2.readU64 (fLData + PflOff.capital) = s.readU64 (fLData + PflOff.capital) ∧
+        s2.readU64 (fSData + PflOff.capital) = s.readU64 (fSData + PflOff.capital) ∧
+        (do
+          let diff := if execPrice > s.readU64 (mData + MktOff.markPrice)
+                      then execPrice - s.readU64 (mData + MktOff.markPrice)
+                      else s.readU64 (mData + MktOff.markPrice) - execPrice
+          let spread ← Math.mulDiv64Ceil qty diff POS_SCALE
+          if spread > 0 then
+            if execPrice > s.readU64 (mData + MktOff.markPrice) then
+              let cL ← loadU64 fLData PflOff.capital
+              SolanaM.require (cL >= spread) PErr.insufficientFunds
+              storeU64 fLData PflOff.capital (cL - spread)
+              Program.addU64At fSData PflOff.capital spread
+            else
+              let cS ← loadU64 fSData PflOff.capital
+              SolanaM.require (cS >= spread) PErr.insufficientFunds
+              storeU64 fSData PflOff.capital (cS - spread)
+              Program.addU64At fLData PflOff.capital spread) s2 = .ok () s' := by
+    cases clampSpread
+    · simp only [Bool.false_eq_true, ↓reduceIte] at hOk
+      exact ⟨s, by omega, Nat.le_refl _, rfl, rfl, hOk⟩
+    · simp only [↓reduceIte, bind_ok_iff] at hOk
+      rcases hOk with ⟨_, sA, hLM, maxSlip, s1', hMD, _, sReq, hReq, hRest⟩
+      rw [loadU64_ok_iff] at hLM; rcases hLM with ⟨_, hSA⟩; subst sA
+      rw [require_ok_iff] at hReq; rcases hReq with ⟨_, hSReq⟩; subst sReq
+      have ⟨_, _, hsp1', hMem1'⟩ := Math.mulDiv64_ok_spec _ _ _ _ _ _ (by omega) hMD
+      have ⟨hSp1Lo, hSp1Le⟩ : 8 ≤ s1'.stackSp.toNat ∧ s1'.stackSp.toNat ≤ s.stackSp.toNat := by
+        rcases hsp1' with hEq | hEq <;> rw [hEq]
+        · omega
+        · rw [u64_sub_toNat_noWrap (by change 8 ≤ s.stackSp.toNat; omega)]
+          change 8 ≤ s.stackSp.toNat - 8 ∧ s.stackSp.toNat - 8 ≤ s.stackSp.toNat; omega
+      exact ⟨s1', hSp1Lo, hSp1Le,
+        hReadAbove s s1' _ hAboveL.1 hAboveL.2 hMem1',
+        hReadAbove s s1' _ hAboveS.1 hAboveS.2 hMem1', (bind_ok_iff _ _ _ _ _).mpr hRest⟩
+  rw [bind_ok_iff] at hOk2
+  rcases hOk2 with ⟨spreadU64, s3, hCeil, hBranch⟩
+  have ⟨_, hSpreadEq, hSpreadGe, hSpreadPos⟩ := compiled_mulDiv64Ceil_rounds_up hSp2 hCeil
+  have ⟨_, _, _, hMem3⟩ := Math.mulDiv64Ceil_ok_spec _ _ _ _ _ _ hSp2 hCeil
+  have hCapL3 : s3.readU64 (fLData + PflOff.capital) = s.readU64 (fLData + PflOff.capital) :=
+    (hReadAbove s2 s3 _ (by omega) hAboveL.2 hMem3).trans hCapL
+  have hCapS3 : s3.readU64 (fSData + PflOff.capital) = s.readU64 (fSData + PflOff.capital) :=
+    (hReadAbove s2 s3 _ (by omega) hAboveS.2 hMem3).trans hCapS
+  have hDiffEq :
+      (if execPrice > s.readU64 (mData + MktOff.markPrice)
+       then execPrice - s.readU64 (mData + MktOff.markPrice)
+       else s.readU64 (mData + MktOff.markPrice) - execPrice).toNat =
+      (if execPrice > s.readU64 (mData + MktOff.markPrice)
+       then execPrice.toNat - (s.readU64 (mData + MktOff.markPrice)).toNat
+       else (s.readU64 (mData + MktOff.markPrice)).toNat - execPrice.toNat) := by
+    split <;> rename_i hCmp
+    · have : (s.readU64 (mData + MktOff.markPrice)).toNat < execPrice.toNat := UInt64.lt_iff_toNat_lt.mp hCmp
+      exact u64_sub_toNat_noWrap (by omega)
+    · have : ¬ ((s.readU64 (mData + MktOff.markPrice)).toNat < execPrice.toNat) := fun h => hCmp (UInt64.lt_iff_toNat_lt.mpr h)
+      exact u64_sub_toNat_noWrap (by omega)
+  have hDiffPos : 0 < (if execPrice > s.readU64 (mData + MktOff.markPrice)
+       then execPrice - s.readU64 (mData + MktOff.markPrice)
+       else s.readU64 (mData + MktOff.markPrice) - execPrice).toNat := by
+    rw [hDiffEq]
+    have hNeNat : execPrice.toNat ≠ (s.readU64 (mData + MktOff.markPrice)).toNat :=
+      fun h => hExecNeM (UInt64.toNat_inj.mp h)
+    split <;> rename_i hCmp
+    · have : (s.readU64 (mData + MktOff.markPrice)).toNat < execPrice.toNat := UInt64.lt_iff_toNat_lt.mp hCmp; omega
+    · have : ¬ ((s.readU64 (mData + MktOff.markPrice)).toNat < execPrice.toNat) := fun h => hCmp (UInt64.lt_iff_toNat_lt.mpr h); omega
+  rw [hDiffEq] at hSpreadEq hSpreadGe
+  refine ⟨by rw [← hSpreadEq]; exact hSpreadGe,
+          fun hQtyPos => by rw [← hSpreadEq]; exact hSpreadPos hQtyPos hDiffPos, ?_, ?_⟩
+  · intro hGt
+    by_cases hSpPos : spreadU64 > 0
+    · simp only [hSpPos, hGt, ↓reduceIte, bind_ok_iff] at hBranch
+      rcases hBranch with ⟨cL, sCL, hCL, _, _, hReq, _⟩
+      rw [loadU64_ok_iff] at hCL; rcases hCL with ⟨hCLEq, hSCL⟩; subst sCL; subst cL
+      rw [require_ok_iff] at hReq; rcases hReq with ⟨hGe, _⟩
+      have hGeNat : spreadU64.toNat ≤ (s3.readU64 (fLData + PflOff.capital)).toNat :=
+        UInt64.le_iff_toNat_le.mp (of_decide_eq_true hGe)
+      rw [hCapL3, hSpreadEq] at hGeNat
+      exact hGeNat
+    · have hZero : spreadU64.toNat = 0 := by
+        have : ¬ (0 < spreadU64.toNat) := fun h => hSpPos (UInt64.lt_iff_toNat_lt.mpr h)
+        omega
+      rw [← hSpreadEq, hZero]; exact Nat.zero_le _
+  · intro hLt
+    have hNotGt : ¬ (execPrice > s.readU64 (mData + MktOff.markPrice)) := fun h => by
+      have h1 := UInt64.lt_iff_toNat_lt.mp h
+      have h2 := UInt64.lt_iff_toNat_lt.mp hLt
+      omega
+    by_cases hSpPos : spreadU64 > 0
+    · simp only [hSpPos, hNotGt, ↓reduceIte, bind_ok_iff] at hBranch
+      rcases hBranch with ⟨cS, sCS, hCS, _, _, hReq, _⟩
+      rw [loadU64_ok_iff] at hCS; rcases hCS with ⟨hCSEq, hSCS⟩; subst sCS; subst cS
+      rw [require_ok_iff] at hReq; rcases hReq with ⟨hGe, _⟩
+      have hGeNat : spreadU64.toNat ≤ (s3.readU64 (fSData + PflOff.capital)).toNat :=
+        UInt64.le_iff_toNat_le.mp (of_decide_eq_true hGe)
+      rw [hCapS3, hSpreadEq] at hGeNat
+      exact hGeNat
+    · have hZero : spreadU64.toNat = 0 := by
+        have : ¬ (0 < spreadU64.toNat) := fun h => hSpPos (UInt64.lt_iff_toNat_lt.mpr h)
+        omega
+      rw [← hSpreadEq, hZero]; exact Nat.zero_le _
+
+/-- **T10H (`compiled_creditTradeFee_reward_rounds_down_and_conserves`)**:
+    Directly on compiled `Program.creditTradeFee`, the reward share `rewFee` rounds strictly DOWN
+    (`rewFee * 10_000 ≤ totalFee * rewBps`), and `rewFee + remFee = totalFee` conserves every atom! -/
+theorem compiled_creditTradeFee_reward_rounds_down_and_conserves
+    (dData mData totalFee : UInt64) (s s' : SvmState)
+    (hOk : Program.creditTradeFee dData mData totalFee s = .ok () s') :
+    let rewBps := (s.writeU64 (dData + DexOff.totalCapital)
+                     (s.readU64 (dData + DexOff.totalCapital) - totalFee)).readU64 (mData + MktOff.rewardBps)
+    let rewFee := floorMulDiv totalFee.toNat rewBps.toNat BPS_DEN.toNat
+    let remFee := totalFee.toNat - rewFee
+    rewFee * BPS_DEN.toNat ≤ totalFee.toNat * rewBps.toNat ∧
+    (rewBps.toNat ≤ BPS_DEN.toNat → rewFee + remFee = totalFee.toNat) := by
+  unfold Program.creditTradeFee at hOk
+  rw [bind_ok_iff] at hOk; rcases hOk with ⟨_, s1, hSub, hOk⟩
+  rw [prog_subU64At_ok_iff] at hSub; rcases hSub with ⟨_, rfl⟩
+  rw [bind_ok_iff] at hOk; rcases hOk with ⟨rewBps, s2, hLoadR, hOk⟩
+  rw [loadU64_ok_iff] at hLoadR; rcases hLoadR with ⟨rfl, rfl⟩
+  have hBpsPos : 0 < BPS_DEN.toNat := by decide
+  have ⟨hFloor, _⟩ := floorMulDiv_le_exact totalFee.toNat
+    ((s.writeU64 (dData + DexOff.totalCapital)
+      (s.readU64 (dData + DexOff.totalCapital) - totalFee)).readU64 (mData + MktOff.rewardBps)).toNat
+    BPS_DEN.toNat hBpsPos
+  refine ⟨hFloor, fun hLeBps => ?_⟩
+  have hLeTot : floorMulDiv totalFee.toNat
+      ((s.writeU64 (dData + DexOff.totalCapital)
+        (s.readU64 (dData + DexOff.totalCapital) - totalFee)).readU64 (mData + MktOff.rewardBps)).toNat
+      BPS_DEN.toNat ≤ totalFee.toNat := by
+    unfold floorMulDiv
+    exact Nat.div_le_of_le_mul (by
+      rw [Nat.mul_comm BPS_DEN.toNat totalFee.toNat]
+      exact Nat.mul_le_mul_left totalFee.toNat hLeBps)
+  omega
+
+/-- **T10I (`compiled_rewardClaimQuote_rounds_down`)**:
+    Directly on compiled `RewardModule.handleClaimQuote` (via `T9.claimQuote_authorized_prorata_and_once`),
+    every bidder's quote payout rounds strictly DOWN (`payout * (totBids + virtBids) ≤ qPot * bidAmt`)! -/
+theorem compiled_rewardClaimQuote_rounds_down {input : Ptr} {s s' : SvmState}
+    (hSpLo : 8 ≤ s.stackSp.toNat)
+    (hOk : RewardModule.handleClaimQuote input s = .ok () s') :
+    ∃ (epochAcc bidReceipt : AccountView) (payout : UInt64),
+      let qPot     := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
+      let bidAmt   := (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
+      let totBids  := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat
+      let virtBids := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat
+      payout.toNat ≤ floorMulDiv qPot bidAmt (totBids + virtBids) ∧
+      payout.toNat * (totBids + virtBids) ≤ qPot * bidAmt := by
+  rcases T9.claimQuote_authorized_prorata_and_once hSpLo hOk with
+    ⟨_, _, epochAcc, bidReceipt, _, _, _, _, _, _, payout,
+     _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hPayLe⟩
+  refine ⟨epochAcc, bidReceipt, payout, ?_, ?_⟩
+  · unfold RewardModule.batchPayoutNat at hPayLe
+    unfold floorMulDiv
+    split at hPayLe
+    · have hZ : payout.toNat = 0 := Nat.eq_zero_of_le_zero hPayLe
+      rw [hZ]; exact Nat.zero_le _
+    · exact hPayLe
+  · unfold RewardModule.batchPayoutNat at hPayLe
+    split at hPayLe
+    · have hZ : payout.toNat = 0 := by omega
+      rw [hZ, Nat.zero_mul]; exact Nat.zero_le _
+    · rename_i hDenNe
+      have hDenPos : 0 <
+          (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat +
+          (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat := by
+        omega
+      have ⟨hFloor, _⟩ := floorMulDiv_le_exact
+        (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
+        (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
+        ((s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat +
+         (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat)
+        hDenPos
+      exact Nat.le_trans (Nat.mul_le_mul_right _ hPayLe) hFloor
 
 end Percolator.Verify.T10

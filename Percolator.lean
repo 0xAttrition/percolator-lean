@@ -28,6 +28,8 @@ import Percolator.Verify.T1Conservation
 import Percolator.Verify.T2OutflowAuth
 import Percolator.Verify.T3NonSigner
 import Percolator.Verify.T4Fronting
+import Percolator.Verify.T4InsTrace
+import Percolator.Verify.ChainBridge
 import Percolator.Verify.T5OracleAuth
 import Percolator.Verify.T6ShareMath
 import Percolator.Verify.T7BlackoutAndT8AmmEdge

@@ -109,16 +109,38 @@ structure DeploymentFacts where
       by computation (`LeanSVM.Verify.PdaListDistinct`) — ZERO global `PdaInjective`! -/
   deployedPdas         : List (List UInt8 × List UInt8)
   deployedPdasDistinct : PdaListDistinct deployedPdas
-  /-- Explicit inbound-CPI deployment fact (`/tmp/perc.md` §Re-check): no deployed external
-      program (matcher, reward module, vault) holds PDA signing authority over any protected
-      user portfolio or insurance receipt. -/
-  noInboundCpiPdaAuth  : Prop
-  /-- Explicit mainnet upgrade status for Issue #14 Finding 1 (`217e27a`): live mainnet
-      `oracle_amm_matcher.so` must be upgraded to the fail-closed fix for Prize 5 T8 coverage. -/
-  ammMatcherUpgradedToFix : Prop
+  /-- Deployed external programs (matcher, reward module, vault, oracle adapter). -/
+  isDeployedExternalProg : Pubkey → Prop
+  /-- Protected on-chain user owner keys (Prizes 1–3). -/
+  isProtectedOwner       : Pubkey → Prop
+  /-- **Proof obligation (NOT a bare `Prop` data field!)**: no deployed external program can
+      derive a PDA (within Solana's ≤ 512-byte seed limit) matching any protected owner key,
+      ruling out inbound-CPI PDA signing authority over protected user records. -/
+  noInboundCpiPdaAuth_holds :
+    ∀ (extProg ownerKey : Pubkey) (seeds : List UInt8),
+      isDeployedExternalProg extProg →
+      isProtectedOwner ownerKey →
+      seeds.length ≤ 512 →
+      pdaDerive seeds (pubkeyToBytes extProg) ≠ pubkeyToBytes ownerKey
+  /-- Deployed `oracle_amm_matcher.so` ELF SHA-256 hex digest (verified on mainnet at `16c2140`). -/
+  ammMatcherElfSha256  : String
+  /-- **Proof obligation**: deployed `oracle_amm_matcher.so` matches the certified `217e27a`
+      Issue #14 Finding 1 fail-closed build (`a1e48a5b...`). -/
+  ammMatcherMatchesFix :
+    ammMatcherElfSha256 = "a1e48a5bdc92563d36bd7312f4adabe5620b3341a70a3f753299fb6924a4c2f3"
   /-- Per-market birth-immutable `maxFrontBps` (`0` = insurance fronting disabled -> strict
       insurance monotonicity for Prizes 1 & 2; `> 0` = bounded by `T4.fronting_bounded`). -/
   maxFrontBps      : UInt64 → UInt16
+  /-- On-chain upper bound on `maxFrontBps` across all deployed markets (`0` ⇒ fronting disabled). -/
+  maxFrontBpsBound : UInt16
+  /-- **Proof obligation**: every deployed market's `maxFrontBps` respects `maxFrontBpsBound`. -/
+  maxFrontBps_le   : ∀ mid : UInt64, (maxFrontBps mid).toNat ≤ maxFrontBpsBound.toNat
+  /-- On-chain deployed Pyth-V2 / AMM / core fee parameters (S3 any-taker staleness & T10). -/
+  pythMaxFeedAgeSecs : Nat
+  ammBaseSpreadBps   : Nat
+  coreTradeFeeBps    : Nat
+  ammBaseSpread_ge5  : 5 ≤ ammBaseSpreadBps
+  coreTradeFee_ge2   : 2 ≤ coreTradeFeeBps
   /-- Named prize account pubkeys (Prizes 1–5 of `percolator-cli` bounty). -/
   prize1BtcInsKey  : Pubkey
   prize2EthInsKey  : Pubkey
