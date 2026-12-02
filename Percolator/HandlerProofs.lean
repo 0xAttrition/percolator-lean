@@ -320,19 +320,22 @@ theorem handleTombstoneMarket_all_zero_and_preserves_dex
       hbyte DexOff.totalRewards (by decide), hbyte DexOff.vaultBalance (by decide)]
   exact hStock
 
-/-- **Whole-Handler Theorem #2 (`handleStartWindDown_enforces_staleness_or_admin`)**:
+/-- **Whole-Handler Theorem #2 (`handleStartWindDown_enforces_staleness_or_admin` — 100% Adminless Stale-Only WindDown)**:
     Directly on `SvmState.mem`, `handleStartWindDown` transitions `STATUS_ACTIVE → STATUS_WINDDOWN`
-    ONLY IF the signer is `mkt.marketAdmin` (with nonzero key) OR `curSlot - lastOracleSlot > maxStaleness`,
+    **STRICTLY** when `curSlot - lastOracleSlot > maxStaleness` (ZERO `marketAdmin` early-winddown bypass!),
     and NEVER mutates any byte outside `mData` (preserving `dexStockExact` bit-for-bit!). -/
 theorem handleStartWindDown_enforces_staleness_or_admin
     (input : Ptr) (s s' : SvmState)
     (h : Program.handleStartWindDown input s = .ok () s') :
-    ∃ mkt caller ix pid curSlot,
+    ∃ mkt caller ix pid curSlot sClk,
       parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, caller, ix, pid) s ∧
+      getClockSlot s = .ok curSlot sClk ∧
       let mData := AccountView.dataPtr mkt
       s.readU8 (mData + MktOff.status) = STATUS_ACTIVE ∧
+      curSlot ≥ sClk.readU64 (mData + MktOff.lastOracleSlot) ∧
+      curSlot - sClk.readU64 (mData + MktOff.lastOracleSlot) > sClk.readU64 (mData + MktOff.maxStaleness) ∧
       (regionValid mData MktOff.size → s'.readU8 (mData + MktOff.status) = STATUS_WINDDOWN) ∧
-      s'.readU64 (mData + MktOff.windDownSlot) = curSlot := by
+      (regionValid mData MktOff.size → s'.readU64 (mData + MktOff.windDownSlot) = curSlot) := by
   unfold Program.handleStartWindDown at h
   obtain ⟨⟨mkt, caller, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
   have ⟨hs₁, _, _⟩ := parseStrict2_sound input PErr.aliasedAccounts s s₁ mkt caller ix pid hp; subst s₁; dsimp only at h1
@@ -342,46 +345,26 @@ theorem handleStartWindDown_enforces_staleness_or_admin
   obtain ⟨st, s₅, hst, h5⟩ := bind_ok_elim h4; unfold loadU8 rawLoadU8 at hst; cases hst
   obtain ⟨_, s₆, hstReq, h6⟩ := bind_ok_elim h5; have ⟨hstEq, hs₆⟩ := require_ok_elim hstReq; subst s₆
   obtain ⟨curSlot, s₇, hclk, h7⟩ := bind_ok_elim h6
-  obtain ⟨isZero, s₈, hiz, h8⟩ := bind_ok_elim h7
-  have hs₈ := pubkeyIsZero_preserves _ _ _ _ hiz; subst s₈
-  have hFinish : ∀ (isAdmin : Bool) (stA : SvmState),
-      (if (!isAdmin) = true then do
-          let lastSlot ← loadU64 (AccountView.dataPtr mkt) MktOff.lastOracleSlot
-          let maxStale ← loadU64 (AccountView.dataPtr mkt) MktOff.maxStaleness
-          SolanaM.require (decide ((if curSlot ≥ lastSlot then curSlot - lastSlot else 0) > maxStale)) PErr.oracleNotStale
-          storeU8 (AccountView.dataPtr mkt) MktOff.status STATUS_WINDDOWN
-          storeU64 (AccountView.dataPtr mkt) MktOff.windDownSlot curSlot
-        else do
-          storeU8 (AccountView.dataPtr mkt) MktOff.status STATUS_WINDDOWN
-          storeU64 (AccountView.dataPtr mkt) MktOff.windDownSlot curSlot) stA = .ok () s' →
-      s' = (stA.writeU8 (AccountView.dataPtr mkt + MktOff.status) STATUS_WINDDOWN).writeU64
-             (AccountView.dataPtr mkt + MktOff.windDownSlot) curSlot := by
-    intro isAdmin stA hfin
-    cases isAdmin
-    · simp only [Bool.not_false, ↓reduceIte] at hfin
-      obtain ⟨ls, sa, hls, hb1⟩ := bind_ok_elim hfin; unfold loadU64 rawLoadU64 at hls; cases hls
-      obtain ⟨ms, sb, hms, hb2⟩ := bind_ok_elim hb1; unfold loadU64 rawLoadU64 at hms; cases hms
-      obtain ⟨_, sc, hr, hb3⟩ := bind_ok_elim hb2; have ⟨_, hsc⟩ := require_ok_elim hr; subst sc
-      obtain ⟨_, sd, hwrSt, hwrSl⟩ := bind_ok_elim hb3
-      unfold storeU8 rawStoreU8 at hwrSt; cases hwrSt
-      unfold storeU64 rawStoreU64 at hwrSl; cases hwrSl; rfl
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hfin
-      obtain ⟨_, sd, hwrSt, hwrSl⟩ := bind_ok_elim hfin
-      unfold storeU8 rawStoreU8 at hwrSt; cases hwrSt
-      unfold storeU64 rawStoreU64 at hwrSl; cases hwrSl; rfl
-  have hs'Eq : s' = (s₇.writeU8 (AccountView.dataPtr mkt + MktOff.status) STATUS_WINDDOWN).writeU64
-      (AccountView.dataPtr mkt + MktOff.windDownSlot) curSlot := by
-    cases isZero
-    · simp only [Bool.false_eq_true, ↓reduceIte] at h8
-      obtain ⟨isAdm, s₉, heqA, h9⟩ := bind_ok_elim h8
-      have hs₉ := pubkeyEq_preserves _ _ _ _ _ heqA; subst s₉
-      exact hFinish isAdm s₇ h9
-    · simp only [↓reduceIte] at h8
-      obtain ⟨isAdm, s₉, hpF, h9⟩ := bind_ok_elim h8
-      simp only [Pure.pure, SolanaM.pure] at hpF; cases hpF
-      exact hFinish false s₇ h9
-  subst hs'Eq
-  refine ⟨mkt, caller, ix, pid, curSlot, hp, beq_iff_eq.mp hstEq, ?_, ?_⟩
+  obtain ⟨ls, sa, hls, hb1⟩ := bind_ok_elim h7; unfold loadU64 rawLoadU64 at hls; cases hls
+  obtain ⟨ms, sb, hms, hb2⟩ := bind_ok_elim hb1; unfold loadU64 rawLoadU64 at hms; cases hms
+  obtain ⟨_, sc, hr, hb3⟩ := bind_ok_elim hb2; have ⟨hAgeB, hsc⟩ := require_ok_elim hr; subst sc
+  obtain ⟨_, sd, hwrSt, hwrSl⟩ := bind_ok_elim hb3
+  unfold storeU8 rawStoreU8 at hwrSt; cases hwrSt
+  unfold storeU64 rawStoreU64 at hwrSl; cases hwrSl
+  have hAgeGt : (if curSlot ≥ s₇.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) then
+      curSlot - s₇.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) else 0) >
+      s₇.readU64 (AccountView.dataPtr mkt + MktOff.maxStaleness) := of_decide_eq_true hAgeB
+  have hGe : curSlot ≥ s₇.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) := by
+    by_cases hlt : curSlot ≥ s₇.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot)
+    · exact hlt
+    · simp only [hlt, ↓reduceIte] at hAgeGt
+      have := UInt64.lt_iff_toNat_lt.mp hAgeGt
+      have hz : (0 : UInt64).toNat = 0 := rfl
+      omega
+  have hGt : curSlot - s₇.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) >
+      s₇.readU64 (AccountView.dataPtr mkt + MktOff.maxStaleness) := by
+    simpa [hGe] using hAgeGt
+  refine ⟨mkt, caller, ix, pid, curSlot, s₇, hp, hclk, beq_iff_eq.mp hstEq, hGe, hGt, ?_, ?_⟩
   · intro hmV
     have hm400 : (AccountView.dataPtr mkt).toNat + 416 < 2 ^ 64 := hmV
     have h4 : MktOff.status.toNat = 4 := rfl
@@ -393,14 +376,16 @@ theorem handleStartWindDown_enforces_staleness_or_admin
       (by rw [u64_add_toNat_lt _ _ (by omega), h128]; omega)
       (by rw [u64_add_toNat_lt _ _ (by omega), u64_add_toNat_lt _ _ (by omega), h4, h128]; omega)
     rw [hstDisj]; simp [SvmState.readU8, SvmState.writeU8]
-  · exact SvmState.readU64_writeU64_same _ _ _
+  · intro _
+    exact SvmState.readU64_writeU64_same _ _ _
 
 /-- **Whole-Handler Theorem #3 (`handleRefreshLeg_end_to_end_stock_and_firewall`)**:
-    Directly on the COMPLETE `Program.handleRefreshLeg` handler (`SvmState.mem`), composing
-    ABI soundness + Gap #8 (`forceHaircut = true → rawBasis == 0 ∧ owner signer`):
-    1. All 3 core accounts (`dex, mkt, pfl`) satisfy `nonDupMarker` (`0xFF`).
+    Directly on the COMPLETE `Program.handleRefreshLeg` handler (`SvmState.mem`), proving:
+    1. All 3 core accounts (`dex, mkt, pfl`) satisfy `nonDupMarker` (`0xFF`) and `slotIdx < MAX_LEGS`.
     2. If `forceHaircut = true` (and `pfl` is above the stack frame, as on Solana), the leg
-       MUST already be closed (`rawBasis == 0`) — closing LoF Gap #8 on the actual whole handler! -/
+       MUST already be closed (`rawBasis == 0`) — closing LoF Gap #8 on the actual whole handler!
+    (Stock conservation & firewall isolation of `settleAndRefreshLeg` are proved in `Refinement.lean`
+    and `BountyProofs.lean`.) -/
 theorem handleRefreshLeg_end_to_end_stock_and_firewall
     (input : Ptr) (s s' : SvmState)
     (hsp : 104 ≤ s.stackSp.toNat)
@@ -1220,7 +1205,7 @@ theorem handleCreateMarket_params_no_u64_wraparound
       sumIm.toNat = mmBps.toNat + maxMoveBps.toNat →
       (decide (sumK5 ≤ mmBps) && decide (sumIm ≤ imBps)) = true →
       (decide (tradeFeeBps ≤ 1000) && decide (s.readU64 (ix.ptr + 84) > 0) && decide (s.readU64 (ix.ptr + 84) ≤ MAX_OI)) = true →
-      checkFundingCfg fundingCfg tradeFeeBps maxMoveBps s = .ok () sAfter →
+      checkFundingCfg fundingCfg tradeFeeBps maxMoveBps rewardBpsU s = .ok () sAfter →
       0 < mmBps.toNat ∧ mmBps.toNat < imBps.toNat ∧ imBps.toNat ≤ 10_000 ∧
       liqFeeBps.toNat ≤ mmBps.toNat ∧ maxMoveBps.toNat ≤ 1_500 ∧
       (5 * maxMoveBps.toNat + (maxMoveBps.toNat * maxMoveBps.toNat * 12 + 9999) / 10000) +
@@ -1287,12 +1272,18 @@ theorem handleCreateMarket_params_no_u64_wraparound
     rw [ite_eq_left_of_eq_true _ _ (eq_true hBne)] at hCfgOk
     have ⟨hCB, _⟩ := require_ok_elim hCfgOk
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hCB
-    obtain ⟨⟨⟨⟨⟨⟨⟨hTfPos, hMfGe1⟩, hMfLe⟩, hDcGe1⟩, _⟩, _⟩, hFgB⟩, hMgB⟩ := hCB
+    obtain ⟨⟨⟨⟨⟨⟨⟨hIrrecPos, hMfGe1⟩, hMfLe⟩, hDcGe1⟩, _⟩, _⟩, hFgB⟩, hMgB⟩ := hCB
+    have hIrrecLeTf : (if tradeFeeBps > (tradeFeeBps * rewardBpsU) / BPS_DEN then tradeFeeBps - (tradeFeeBps * rewardBpsU) / BPS_DEN else 0).toNat ≤ tradeFeeBps.toNat := by
+      split
+      · rename_i hgt
+        rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt hgt)]; omega
+      · exact Nat.zero_le _
     have hMfLeN : ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat ≤ 1_000 := UInt64.le_iff_toNat_le.mp hMfLe
     have hDcLeU : ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)) ≤ (65_535 : UInt64) := by bv_decide
     have hDcLeN : ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat ≤ 65_535 := UInt64.le_iff_toNat_le.mp hDcLeU
     have hSl72 : SLOTS_PER_8H.toNat = 72_000 := rfl
-    have hFeeBudEq : (tradeFeeBps * SLOTS_PER_8H).toNat = tradeFeeBps.toNat * 72_000 := by
+    have hIrrecBudEq : ((if tradeFeeBps > (tradeFeeBps * rewardBpsU) / BPS_DEN then tradeFeeBps - (tradeFeeBps * rewardBpsU) / BPS_DEN else 0) * SLOTS_PER_8H).toNat =
+        (if tradeFeeBps > (tradeFeeBps * rewardBpsU) / BPS_DEN then tradeFeeBps - (tradeFeeBps * rewardBpsU) / BPS_DEN else 0).toNat * 72_000 := by
       rw [UInt64.toNat_mul, hSl72, Nat.mod_eq_of_lt (by omega)]
     have hMfProd : (((fundingCfg >>> 32) &&& (0xFFFF : UInt64)) * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64))).toNat =
         ((fundingCfg >>> 32) &&& (0xFFFF : UInt64)).toNat * ((fundingCfg >>> 48) &&& (0xFFFF : UInt64)).toNat := by
@@ -1306,10 +1297,14 @@ theorem handleCreateMarket_params_no_u64_wraparound
       rw [UInt64.toNat_mul, Nat.mod_eq_of_lt (by omega)]
     have hFgN := UInt64.le_iff_toNat_le.mp hFgB
     have hMgN := UInt64.le_iff_toNat_le.mp hMgB
-    rw [hMfProd, hFeeBudEq] at hFgN
-    rw [hMmProd, hFeeBudEq] at hMgN
-    exact ⟨UInt64.lt_iff_toNat_lt.mp hTfPos, UInt64.le_iff_toNat_le.mp hMfGe1, hMfLeN,
-      UInt64.le_iff_toNat_le.mp hDcGe1, hFgN, hMgN⟩
+    rw [hMfProd, hIrrecBudEq] at hFgN
+    rw [hMmProd, hIrrecBudEq] at hMgN
+    have hIrrecPosN : 0 < (if tradeFeeBps > (tradeFeeBps * rewardBpsU) / BPS_DEN then tradeFeeBps - (tradeFeeBps * rewardBpsU) / BPS_DEN else 0).toNat :=
+      UInt64.lt_iff_toNat_lt.mp hIrrecPos
+    exact ⟨by omega, UInt64.le_iff_toNat_le.mp hMfGe1, hMfLeN,
+      UInt64.le_iff_toNat_le.mp hDcGe1,
+      Nat.le_trans hFgN (Nat.mul_le_mul_right 72_000 hIrrecLeTf),
+      Nat.le_trans hMgN (Nat.mul_le_mul_right 72_000 hIrrecLeTf)⟩
   have hRes :
       0 < mmBps.toNat ∧ mmBps.toNat < imBps.toNat ∧ imBps.toNat ≤ 10_000 ∧
       liqFeeBps.toNat ≤ mmBps.toNat ∧ maxMoveBps.toNat ≤ 1_500 ∧
@@ -2344,6 +2339,7 @@ theorem handleLiquidate_safety_post_fee_and_deadlock_free
   obtain ⟨_, s₁₄, hm5, h14⟩ := bind_ok_elim h13; have ⟨m5, hs₁₄⟩ := (prog_requireNonDup_ok_iff _ _ _).mp hm5; subst s₁₄
   obtain ⟨_, s₁₅, hm6, h15⟩ := bind_ok_elim h14; have ⟨m6, hs₁₅⟩ := (prog_requireNonDup_ok_iff _ _ _).mp hm6; subst s₁₅
   obtain ⟨mode, s₁₆, hmd, h16⟩ := bind_ok_elim h15; have hs₁₆ := loadOptU8_preserves _ _ _ _ _ _ hmd; subst s₁₆
+  obtain ⟨_, s₁₆b, hmdOk, h16⟩ := bind_ok_elim h16; have ⟨_, hs₁₆b⟩ := require_ok_elim hmdOk; subst s₁₆b
   obtain ⟨reqQty, s₁₇, hrq, h17⟩ := bind_ok_elim h16; have hs₁₇ := loadOptU64_preserves _ _ _ _ _ _ hrq; subst s₁₇
   obtain ⟨_, s₁₈, hw1, h18⟩ := bind_ok_elim h17; have hs₁₈ := requireWritable_preserves _ _ _ hw1; subst s₁₈
   obtain ⟨_, s₁₉, hw2, h19⟩ := bind_ok_elim h18; have hs₁₉ := requireWritable_preserves _ _ _ hw2; subst s₁₉

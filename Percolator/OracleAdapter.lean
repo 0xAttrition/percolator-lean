@@ -75,7 +75,7 @@ namespace AdpOff
   def feedType          : UInt64 := 5   -- u8 (0=Custom, 1=PythV2, 2=Chainlink, 3=Switchboard)
   def quoteFeedType     : UInt64 := 6   -- u8 (same enum when FLAG_HAS_QUOTE set)
   def flags             : UInt64 := 7   -- u8 (bit0=hasQuote, bit1=pinFeedId, bit2=pinQuoteFeedId, bit3=hybridAH)
-  def admin             : UInt64 := 8   -- Pubkey (32)
+  def unused32B         : UInt64 := 8   -- reserved 32B zero padding (permanently 0; zero adapter admin!)
   def percProg          : UInt64 := 40  -- Pubkey (32)
   def market            : UInt64 := 72  -- Pubkey (32)
   def feedAccount       : UInt64 := 104 -- Pubkey (32)
@@ -524,24 +524,23 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
                    (← rawLoadU8 percProg) == ABI.nonDupMarker &&
                    (← rawLoadU8 mkt) == ABI.nonDupMarker &&
                    (← rawLoadU8 feed) == ABI.nonDupMarker) PErr.aliasedAccounts
-  SolanaM.require (← AccountView.isSigner admin) Err.missingRequiredSignature
+  SolanaM.require (← AccountView.isSigner adp) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable adp) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr adp) progId) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr adp) 0) == 0) Err.accountAlreadyInitialized
-  -- Pin adapter initialization strictly to the bound market's active `marketAdmin`
-  -- (blocks unauthorized claim/hijack of an uninitialized adapter PDA bound to a market!).
+  -- Verify `mkt` is a genuine active/winddown Percolator market owned by `percProg` with nonzero `oracleAuth`
+  -- (`adp` MUST sign to block 2-tx mempool front-running hijack; `AdpOff.unused32B` is permanently `0`!).
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
   let mData := AccountView.dataPtr mkt
   SolanaM.require ((← loadU32 mData MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
   SolanaM.require ((← loadU8 mData MktOff.status) != STATUS_TOMBSTONED) PErr.invalidStatus
-  let ma0 ← loadU64 mData (MktOff.marketAdmin + 0)
-  let ma1 ← loadU64 mData (MktOff.marketAdmin + 8)
-  let ma2 ← loadU64 mData (MktOff.marketAdmin + 16)
-  let ma3 ← loadU64 mData (MktOff.marketAdmin + 24)
-  SolanaM.require ((ma0 ||| ma1 ||| ma2 ||| ma3) != 0) PErr.unauthorized
-  SolanaM.require (← pubkeyEq (AccountView.keyPtr admin) (mData + MktOff.marketAdmin)) PErr.unauthorized
+  let oa0 ← loadU64 mData (MktOff.oracleAuth + 0)
+  let oa1 ← loadU64 mData (MktOff.oracleAuth + 8)
+  let oa2 ← loadU64 mData (MktOff.oracleAuth + 16)
+  let oa3 ← loadU64 mData (MktOff.oracleAuth + 24)
+  SolanaM.require ((oa0 ||| oa1 ||| oa2 ||| oa3) != 0) PErr.unauthorized
 
   let pdaBump     ← loadU8  ix.ptr 1
   let feedType    ← loadU8  ix.ptr 2
@@ -566,15 +565,37 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
     pubkeyCopy (aData + AdpOff.quoteFeedOwner) (AccountView.ownerPtr qFeed)
     flags := flags ||| FLAG_HAS_QUOTE
     if ix.len >= 92 then
-      pubkeyCopy (aData + AdpOff.quoteFeedId) (ix.ptr + 60)
-      flags := flags ||| FLAG_PIN_QFID
+      let qf0 ← loadU64 ix.ptr 60
+      let qf1 ← loadU64 ix.ptr 68
+      let qf2 ← loadU64 ix.ptr 76
+      let qf3 ← loadU64 ix.ptr 84
+      if (qf0 ||| qf1 ||| qf2 ||| qf3) != 0 then
+        pubkeyCopy (aData + AdpOff.quoteFeedId) (ix.ptr + 60)
+        flags := flags ||| FLAG_PIN_QFID
+  -- Optional birth-only immutable EWMA / Hybrid After-Hours configuration (`ix.len >= 117`):
+  -- bytes 92..117 = `[hybridAh:u8, alphaBps:u64, maxDevBps:u64, initEwma:u64]`.
+  -- Configured strictly at `InitAdapter` birth (`Op 2` / `Op 3` / `Op 4` all unconditionally fail
+  -- `PErr.unauthorized`, closing any post-init Ed25519 keypair backdoor!).
+  if ix.len >= 117 then
+    let hybridAh  ← loadU8  ix.ptr 92
+    let alphaBps  ← loadU64 ix.ptr 93
+    let maxDevBps ← loadU64 ix.ptr 101
+    let initEwma  ← loadU64 ix.ptr 109
+    SolanaM.require (alphaBps <= BPS_DEN && maxDevBps <= BPS_DEN && initEwma <= MAX_PRICE) PErr.invalidParams
+    SolanaM.require (alphaBps > 0 || hybridAh != 0) PErr.invalidParams
+    if hybridAh != 0 then
+      flags := flags ||| FLAG_HYBRID_AH
+    storeU64 aData AdpOff.ewmaAlphaBps  alphaBps
+    storeU64 aData AdpOff.ewmaMaxDevBps maxDevBps
+    storeU64 aData AdpOff.ewmaPrice     initEwma
+    storeU64 aData AdpOff.lastEwmaSlot  0
 
   storeU32 aData AdpOff.magic MAGIC_ADAPTER
   storeU8  aData AdpOff.pdaBump pdaBump
   storeU8  aData AdpOff.feedType feedType
   storeU8  aData AdpOff.quoteFeedType qFeedType
   storeU8  aData AdpOff.flags flags
-  pubkeyCopy (aData + AdpOff.admin)       (AccountView.keyPtr admin)
+  -- `AdpOff.unused32B` is ALWAYS left permanently all-zeros (`0`) from `zeroWords` (zero persistent operator key!).
   pubkeyCopy (aData + AdpOff.percProg)    (AccountView.keyPtr percProg)
   pubkeyCopy (aData + AdpOff.market)      (AccountView.keyPtr mkt)
   pubkeyCopy (aData + AdpOff.feedAccount) (AccountView.keyPtr feed)
@@ -658,7 +679,18 @@ def handleCrank (input : Ptr) : SolanaM Unit := do
   let baseP ← if rawBaseP > 0 && baseConfOk then do
       if useEwma then
         SolanaM.require (← AccountView.isWritable adp) Err.invalidAccountData
-        let nextEwma := ewmaBlendU64 prevEwma rawBaseP alphaBps
+        -- Actively enforce `ewmaMaxDevBps` outlier-spike clamp when configured (`> 0`):
+        let maxDevBps ← loadU64 aData AdpOff.ewmaMaxDevBps
+        let clampedBase ← if maxDevBps > 0 && prevEwma > 0 then do
+            let maxDev ← mulDiv64 prevEwma maxDevBps BPS_DEN
+            if rawBaseP > prevEwma then
+              let d := rawBaseP - prevEwma
+              pure (if d > maxDev then prevEwma + maxDev else rawBaseP)
+            else
+              let d := prevEwma - rawBaseP
+              pure (if d > maxDev then (if prevEwma > maxDev then prevEwma - maxDev else 1) else rawBaseP)
+          else pure rawBaseP
+        let nextEwma := ewmaBlendU64 prevEwma clampedBase alphaBps
         storeU64 aData AdpOff.ewmaPrice nextEwma
         storeU64 aData AdpOff.lastEwmaSlot curSlot
         pure nextEwma
@@ -730,115 +762,22 @@ def handleCrank (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 2 signersArr 1
   SolanaM.require (rc == 0) rc
 
-def adpAdminIsZero (aData : Ptr) : SolanaM Bool := do
-  let w0 ← loadU64 aData (AdpOff.admin + 0)
-  let w1 ← loadU64 aData (AdpOff.admin + 8)
-  let w2 ← loadU64 aData (AdpOff.admin + 16)
-  let w3 ← loadU64 aData (AdpOff.admin + 24)
-  return (w0 ||| w1 ||| w2 ||| w3) == 0
+/-- Op 2 (`InitEwma` — permanently disabled; closes post-init Ed25519 `adp` keypair backdoor!):
+    EWMA & Hybrid After-Hours parameters are configured strictly at `InitAdapter` birth (`ix.len >= 117`).
+    After `InitAdapter`, NO keypair (not even the original `adp` private key!) can ever mutate
+    `OracleAdapter` configuration! -/
+def handleInitEwma (_input : Ptr) : SolanaM Unit :=
+  SolanaM.fail PErr.unauthorized
 
-/-- Op 2: One-shot immutable `InitEwma` configuring EWMA smoothing & Hybrid After-Hours mode.
-    Accounts: `[adp(W), admin(S)]`.
-    Data (26 B): `[op=2, hybridAfterHours(u8), ewmaAlphaBps(u64), ewmaMaxDevBps(u64), initEwmaPrice(u64)]`. -/
-def handleInitEwma (input : Ptr) : SolanaM Unit := do
-  let (n, adp, ix, progId) ← parseIxOnly input
-  SolanaM.require (n >= 2) Err.notEnoughAccountKeys
-  SolanaM.require (ix.len >= 26) Err.invalidInstructionData
-  let admin ← AccountView.nextCursor adp
+/-- Op 3 (`PushEwmaMark` — permanently disabled, zero operator price-walk surface!):
+    `AdpOff.unused32B` is permanently `0`, so NO operator can ever walk `ewmaPrice` every 400ms slot! -/
+def handlePushEwmaMark (_input : Ptr) : SolanaM Unit :=
+  SolanaM.fail PErr.unauthorized
 
-  SolanaM.require ((← rawLoadU8 adp) == ABI.nonDupMarker &&
-                   (← rawLoadU8 admin) == ABI.nonDupMarker) PErr.aliasedAccounts
-  SolanaM.require (← AccountView.isSigner admin) Err.missingRequiredSignature
-  SolanaM.require (← AccountView.isWritable adp) Err.invalidAccountData
-  SolanaM.require (← pubkeyEq (AccountView.ownerPtr adp) progId) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
-  let aData := AccountView.dataPtr adp
-  SolanaM.require ((← loadU32 aData AdpOff.magic) == MAGIC_ADAPTER) PErr.invalidMagic
-  SolanaM.require (!(← adpAdminIsZero aData)) PErr.unauthorized
-  SolanaM.require (← pubkeyEq (AccountView.keyPtr admin) (aData + AdpOff.admin)) PErr.ownerMismatch
-
-  -- Strictly one-shot immutable configuration!
-  let curFlags ← loadU8  aData AdpOff.flags
-  let curAlpha ← loadU64 aData AdpOff.ewmaAlphaBps
-  let curEwma  ← loadU64 aData AdpOff.ewmaPrice
-  SolanaM.require (curAlpha == 0 && curEwma == 0 && (curFlags &&& FLAG_HYBRID_AH) == 0) Err.accountAlreadyInitialized
-
-  let hybridAh    ← loadU8  ix.ptr 1
-  let alphaBps    ← loadU64 ix.ptr 2
-  let maxDevBps   ← loadU64 ix.ptr 10
-  let initEwma    ← loadU64 ix.ptr 18
-  SolanaM.require (alphaBps <= BPS_DEN && maxDevBps <= BPS_DEN && initEwma <= MAX_PRICE) PErr.invalidParams
-  SolanaM.require (alphaBps > 0 || hybridAh != 0) PErr.invalidParams
-
-  if hybridAh != 0 then
-    storeU8 aData AdpOff.flags (curFlags ||| FLAG_HYBRID_AH)
-  storeU64 aData AdpOff.ewmaAlphaBps  alphaBps
-  storeU64 aData AdpOff.ewmaMaxDevBps maxDevBps
-  storeU64 aData AdpOff.ewmaPrice     initEwma
-  storeU64 aData AdpOff.lastEwmaSlot  0
-
-/-- Op 3: Bounded per-slot `PushEwmaMark` (`[adp(W), admin(S)]`, 9 B `[op=3, markE6(u64)]`).
-    Allows the adapter admin to smoothly nudge the carried EWMA base mark during after-hours
-    (e.g. from futures/book pricing while equity cash markets are closed), strictly clamped
-    to `±ewmaMaxDevBps` per slot and blended via `ewmaAlphaBps`! -/
-def handlePushEwmaMark (input : Ptr) : SolanaM Unit := do
-  let (n, adp, ix, progId) ← parseIxOnly input
-  SolanaM.require (n >= 2) Err.notEnoughAccountKeys
-  SolanaM.require (ix.len >= 9) Err.invalidInstructionData
-  let admin ← AccountView.nextCursor adp
-
-  SolanaM.require ((← rawLoadU8 adp) == ABI.nonDupMarker &&
-                   (← rawLoadU8 admin) == ABI.nonDupMarker) PErr.aliasedAccounts
-  SolanaM.require (← AccountView.isSigner admin) Err.missingRequiredSignature
-  SolanaM.require (← AccountView.isWritable adp) Err.invalidAccountData
-  SolanaM.require (← pubkeyEq (AccountView.ownerPtr adp) progId) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
-  let aData := AccountView.dataPtr adp
-  SolanaM.require ((← loadU32 aData AdpOff.magic) == MAGIC_ADAPTER) PErr.invalidMagic
-  SolanaM.require (!(← adpAdminIsZero aData)) PErr.unauthorized
-  SolanaM.require (← pubkeyEq (AccountView.keyPtr admin) (aData + AdpOff.admin)) PErr.ownerMismatch
-
-  let flags    ← loadU8  aData AdpOff.flags
-  let prevEwma ← loadU64 aData AdpOff.ewmaPrice
-  SolanaM.require ((flags &&& FLAG_HYBRID_AH) != 0 && prevEwma > 0) OErr.ewmaNotEnabled
-
-  let (curSlot, _) ← getClockSlotAndTs
-  let lastSlot ← loadU64 aData AdpOff.lastEwmaSlot
-  SolanaM.require (curSlot > lastSlot) OErr.ewmaSameSlot
-
-  let markE6 ← loadU64 ix.ptr 1
-  SolanaM.require (markE6 > 0 && markE6 <= MAX_PRICE) PErr.invalidParams
-
-  let maxDevBps ← loadU64 aData AdpOff.ewmaMaxDevBps
-  let maxDev ← mulDiv64 prevEwma maxDevBps BPS_DEN
-  let diff := if markE6 >= prevEwma then markE6 - prevEwma else prevEwma - markE6
-  SolanaM.require (diff <= maxDev) OErr.ewmaDevExceeded
-
-  let alphaBps ← loadU64 aData AdpOff.ewmaAlphaBps
-  let nextEwma := ewmaBlendU64 prevEwma markE6 alphaBps
-  storeU64 aData AdpOff.ewmaPrice    nextEwma
-  storeU64 aData AdpOff.lastEwmaSlot curSlot
-
-/-- Op 4: Permanently burn `AdpOff.admin` to `0` (`[adp(W), admin(S)]`, 1 B `[4]`),
-    locking out `InitEwma` and `PushEwmaMark` forever so the Pyth/Chainlink/Switchboard feed is 100% immutable! -/
-def handleBurnAdmin (input : Ptr) : SolanaM Unit := do
-  let (n, adp, _, progId) ← parseIxOnly input
-  SolanaM.require (n >= 2) Err.notEnoughAccountKeys
-  let admin ← AccountView.nextCursor adp
-  SolanaM.require ((← rawLoadU8 adp) == ABI.nonDupMarker &&
-                   (← rawLoadU8 admin) == ABI.nonDupMarker) PErr.aliasedAccounts
-  SolanaM.require (← AccountView.isSigner admin) Err.missingRequiredSignature
-  SolanaM.require (← AccountView.isWritable adp) Err.invalidAccountData
-  SolanaM.require (← pubkeyEq (AccountView.ownerPtr adp) progId) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
-  let aData := AccountView.dataPtr adp
-  SolanaM.require ((← loadU32 aData AdpOff.magic) == MAGIC_ADAPTER) PErr.invalidMagic
-  SolanaM.require (!(← adpAdminIsZero aData)) PErr.unauthorized
-  SolanaM.require (← pubkeyEq (AccountView.keyPtr admin) (aData + AdpOff.admin)) PErr.ownerMismatch
-  storeU64 aData (AdpOff.admin + 0)  0
-  storeU64 aData (AdpOff.admin + 8)  0
-  storeU64 aData (AdpOff.admin + 16) 0
-  storeU64 aData (AdpOff.admin + 24) 0
+/-- Op 4 (`BurnAdmin` — permanently disabled, already adminless from birth!):
+    `AdpOff.unused32B` is permanently `0` from `InitAdapter`. -/
+def handleBurnAdmin (_input : Ptr) : SolanaM Unit :=
+  SolanaM.fail PErr.unauthorized
 
 def dispatch (input : Ptr) : SolanaM Unit := do
   let (_, _, ix, _) ← parseIxOnly input

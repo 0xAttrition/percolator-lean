@@ -113,7 +113,7 @@ namespace DexOff
   def vaultBump       : UInt64 := 5   -- u8
   def decimals        : UInt64 := 6   -- u8
   def allowFreeze     : UInt64 := 7   -- u8  (0 = forbid freeze_authority; 1 = allow blessed issuer mint)
-  def admin           : UInt64 := 8   -- Pubkey (32)
+  def unused32B       : UInt64 := 8   -- reserved 32B zero padding (permanently 0; zero DEX admin!)
   def quoteMint       : UInt64 := 40  -- Pubkey (32)
   def vaultPda        : UInt64 := 72  -- Pubkey (32)
   def feeVault        : UInt64 := 104 -- Pubkey (32)
@@ -139,7 +139,7 @@ namespace MktOff
   def marketId       : UInt64 := 8   -- u64
   def dex            : UInt64 := 16  -- Pubkey (32)
   def oracleAuth     : UInt64 := 48  -- Pubkey (32)
-  def marketAdmin    : UInt64 := 80  -- Pubkey (32) (0 = burned)
+  def unused32B      : UInt64 := 80  -- reserved 32B zero padding (permanently 0; zero market admin!)
   def markPrice      : UInt64 := 112 -- u64 (E6)
   def lastOracleSlot : UInt64 := 120 -- u64
   def windDownSlot   : UInt64 := 128 -- u64

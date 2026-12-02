@@ -15,4 +15,7 @@ import Percolator.AbiProofs
 import Percolator.HandlerProofs
 import Percolator.ExternalProofs
 import Percolator.BountyProofs
+import Percolator.Round4DispatchProofs
 import Percolator.LivenessProofs
+import Percolator.RefinementBridge
+import Percolator.UnusedFieldProofs

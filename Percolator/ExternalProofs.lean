@@ -253,7 +253,8 @@ theorem pv_checkMarketAllowed_sound
       by_cases heq : (s.readU64 (vData + (PercolatorVault.PvOff.allowedMarkets + idx * 8)) == mid) = true
       · simp only [heq, ↓reduceIte, Pure.pure, SolanaM.pure] at h2; cases h2
         have hv : s.readU64 (vData + PercolatorVault.PvOff.allowedMarkets + idx * 8) = mid := by
-          have hadd : vData + (PercolatorVault.PvOff.allowedMarkets + idx * 8) = vData + PercolatorVault.PvOff.allowedMarkets + idx * 8 := by bv_decide
+          have hadd : vData + (PercolatorVault.PvOff.allowedMarkets + idx * 8) = vData + PercolatorVault.PvOff.allowedMarkets + idx * 8 :=
+            (UInt64.add_assoc _ _ _).symm
           rw [← hadd]; exact beq_iff_eq.mp heq
         exact ⟨rfl, idx, UInt64.le_refl idx, hlt, hv⟩
       · simp only [heq] at h2
@@ -318,160 +319,98 @@ theorem pv_checkSubsetMarkets_sound
       have := UInt64.le_iff_toNat_le.mp hkGe; have := UInt64.lt_iff_toNat_lt.mp hkLt
       exact absurd (UInt64.lt_iff_toNat_lt.mpr (by omega)) hlt
 
-/-! ### 3. `Percolator.OracleAdapter` (`oracle_adapter.so`) Immutability & Clamp Safety on `SvmState.mem` -/
+/-! ### 3. `Percolator.OracleAdapter` (`oracle_adapter.so`) Zero-Admin & One-Shot EWMA on `SvmState.mem` -/
 
-private theorem adpAdminIsZero_preserves (aData : Ptr) (r : Bool) (s s' : SvmState)
-    (h : OracleAdapter.adpAdminIsZero aData s = .ok r s') :
-    s' = s ∧
-    r = ((s.readU64 (aData + (OracleAdapter.AdpOff.admin + 0)) |||
-          s.readU64 (aData + (OracleAdapter.AdpOff.admin + 8)) |||
-          s.readU64 (aData + (OracleAdapter.AdpOff.admin + 16)) |||
-          s.readU64 (aData + (OracleAdapter.AdpOff.admin + 24))) == 0) := by
-  unfold OracleAdapter.adpAdminIsZero loadU64 rawLoadU64 at h
-  simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure] at h
-  cases h; exact ⟨rfl, rfl⟩
+/-- **OracleAdapter Theorem #1 (`oracle_pushEwmaMark_always_unauthorized`)**:
+    Op 3 (`PushEwmaMark`) is permanently disabled and unconditionally fails `PErr.unauthorized`
+    (zero operator key can walk `ewmaPrice`!). -/
+theorem oracle_pushEwmaMark_always_unauthorized (input : Ptr) (s : SvmState) :
+    OracleAdapter.handlePushEwmaMark input s = .err PErr.unauthorized s := rfl
 
-/-- **OracleAdapter Theorem #1 (`oracle_initEwma_is_one_shot_immutable`)**:
-    Directly on `SvmState.mem`, `handleInitEwma` succeeds ONLY IF:
-    1. `AdpOff.admin` has NOT been burned to zero (`(w0 ||| w1 ||| w2 ||| w3) ≠ 0`), AND
-    2. `ewmaAlphaBps == 0 ∧ ewmaPrice == 0 ∧ (flags &&& FLAG_HYBRID_AH) == 0`,
-    and requires `alphaBps > 0 ∨ hybridAh ≠ 0`, writing those fields so a second `InitEwma`
-    call ALWAYS fails AND a burned-admin adapter can NEVER have EWMA configured! -/
-theorem oracle_initEwma_is_one_shot_immutable
+/-- **OracleAdapter Theorem #2 (`oracle_burnAdmin_always_unauthorized`)**:
+    Op 4 (`BurnAdmin`) is permanently disabled and unconditionally fails `PErr.unauthorized`
+    (`AdpOff.unused32B` is permanently `0` from birth!). -/
+theorem oracle_burnAdmin_always_unauthorized (input : Ptr) (s : SvmState) :
+    OracleAdapter.handleBurnAdmin input s = .err PErr.unauthorized s := rfl
+
+/-- **OracleAdapter Theorem #3 (`oracle_initAdapter_requires_adp_signer`)**:
+    Directly on `SvmState.mem`, `handleInitAdapter` (Op 0) succeeds ONLY IF `adp` signed
+    (`isSigner adp ≠ 0`, closing 2-tx mempool front-running hijack!), `adp.magic == 0`,
+    `feedType ≤ FEED_SWITCHBOARD`, `maxFeedAge ≥ 1`, and `maxConfBps ≤ BPS_DEN`! -/
+theorem oracle_initAdapter_requires_adp_signer
     (input : Ptr) (s s' : SvmState)
-    (h : OracleAdapter.handleInitEwma input s = .ok () s') :
-    ∃ adp,
-      let aData := AccountView.dataPtr adp
-      (s.readU64 (aData + (OracleAdapter.AdpOff.admin + 0)) |||
-       s.readU64 (aData + (OracleAdapter.AdpOff.admin + 8)) |||
-       s.readU64 (aData + (OracleAdapter.AdpOff.admin + 16)) |||
-       s.readU64 (aData + (OracleAdapter.AdpOff.admin + 24))) ≠ 0 ∧
-      s.readU64 (aData + OracleAdapter.AdpOff.ewmaAlphaBps) = 0 ∧
-      s.readU64 (aData + OracleAdapter.AdpOff.ewmaPrice) = 0 ∧
-      (s.readU8 (aData + OracleAdapter.AdpOff.flags) &&& OracleAdapter.FLAG_HYBRID_AH) = 0 := by
-  unfold OracleAdapter.handleInitEwma at h
-  obtain ⟨⟨n, adp, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
-  have ⟨hs₁, _, _⟩ := parseIxOnly_preserves_state input s s₁ _ hp; subst s₁; dsimp only at h1
-  obtain ⟨_, s₂, hr1, h2⟩ := bind_ok_elim h1; have ⟨_, hs₂⟩ := require_ok_elim hr1; subst s₂
-  obtain ⟨_, s₃, hr2, h3⟩ := bind_ok_elim h2; have ⟨_, hs₃⟩ := require_ok_elim hr2; subst s₃
-  obtain ⟨adm, s₄, hc, h4⟩ := bind_ok_elim h3; rw [AccountView.nextCursor_exact] at hc; injection hc with _ hs₄; subst s₄
-  obtain ⟨b0, s₅, hld0, h5⟩ := bind_ok_elim h4; unfold rawLoadU8 at hld0; cases hld0
-  obtain ⟨b1, s₆, hld1, h6⟩ := bind_ok_elim h5; unfold rawLoadU8 at hld1; cases hld1
-  obtain ⟨_, s₇, hr3, h7⟩ := bind_ok_elim h6; have ⟨_, hs₇⟩ := require_ok_elim hr3; subst s₇
-  obtain ⟨sig, s₈, hsig, h8⟩ := bind_ok_elim h7; unfold AccountView.isSigner rawLoadU8 at hsig; cases hsig
-  obtain ⟨_, s₉, hr4, h9⟩ := bind_ok_elim h8; have ⟨_, hs₉⟩ := require_ok_elim hr4; subst s₉
-  obtain ⟨wr, s₁₀, hwr, h10⟩ := bind_ok_elim h9; unfold AccountView.isWritable rawLoadU8 at hwr; cases hwr
-  obtain ⟨_, s₁₁, hr5, h11⟩ := bind_ok_elim h10; have ⟨_, hs₁₁⟩ := require_ok_elim hr5; subst s₁₁
-  obtain ⟨eqO, s₁₂, heqO, h12⟩ := bind_ok_elim h11; have hs₁₂ := pubkeyEq_preserves_ext _ _ _ _ _ heqO; subst s₁₂
-  obtain ⟨_, s₁₃, hr6, h13⟩ := bind_ok_elim h12; have ⟨_, hs₁₃⟩ := require_ok_elim hr6; subst s₁₃
-  obtain ⟨dl, s₁₄, hdl, h14⟩ := bind_ok_elim h13; unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl
-  obtain ⟨_, s₁₅, hr7, h15⟩ := bind_ok_elim h14; have ⟨_, hs₁₅⟩ := require_ok_elim hr7; subst s₁₅
-  obtain ⟨mg, s₁₆, hmg, h16⟩ := bind_ok_elim h15; unfold loadU32 rawLoadU32 at hmg; cases hmg
-  obtain ⟨_, s₁₇, hr8, h17⟩ := bind_ok_elim h16; have ⟨_, hs₁₇⟩ := require_ok_elim hr8; subst s₁₇
-  obtain ⟨isZ, s₁₇a, hiz, h17a⟩ := bind_ok_elim h17
-  have ⟨hs₁₇a, hisZ⟩ := adpAdminIsZero_preserves _ _ _ _ hiz; subst s₁₇a
-  obtain ⟨_, s₁₇b, hrNz, h17b⟩ := bind_ok_elim h17a; have ⟨hNzB, hs₁₇b⟩ := require_ok_elim hrNz; subst s₁₇b
-  obtain ⟨eqA, s₁₈, heqA, h18⟩ := bind_ok_elim h17b; have hs₁₈ := pubkeyEq_preserves_ext _ _ _ _ _ heqA; subst s₁₈
-  obtain ⟨_, s₁₉, hr9, h19⟩ := bind_ok_elim h18; have ⟨_, hs₁₉⟩ := require_ok_elim hr9; subst s₁₉
-  obtain ⟨cf, s₂₀, hcf, h20⟩ := bind_ok_elim h19; unfold loadU8 rawLoadU8 at hcf; cases hcf
-  obtain ⟨ca, s₂₁, hca, h21⟩ := bind_ok_elim h20; unfold loadU64 rawLoadU64 at hca; cases hca
-  obtain ⟨ce, s₂₂, hce, h22⟩ := bind_ok_elim h21; unfold loadU64 rawLoadU64 at hce; cases hce
-  obtain ⟨_, s₂₃, hrOS, _⟩ := bind_ok_elim h22
-  have ⟨hOS, _⟩ := require_ok_elim hrOS
-  simp only [Bool.and_eq_true, beq_iff_eq] at hOS
-  obtain ⟨⟨hAlpha0, hEwma0⟩, hFlag0⟩ := hOS
-  have hAdmNe : (s.readU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) |||
-      s.readU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) |||
-      s.readU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) |||
-      s.readU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24))) ≠ 0 := by
-    intro h0; rw [hisZ, h0] at hNzB; cases hNzB
-  exact ⟨adp, hAdmNe, hAlpha0, hEwma0, hFlag0⟩
+    (h : OracleAdapter.handleInitAdapter input s = .ok () s') :
+    ∃ n adp ix pid,
+      parseIxOnly input s = .ok (n, adp, ix, pid) s ∧
+      n ≥ 5 ∧ ix.len ≥ 28 ∧
+      s.readU8 (adp + ABI.accIsSignerOffset) ≠ 0 ∧
+      s.readU32 (AccountView.dataPtr adp) = 0 ∧
+      s.readU8 (ix.ptr + 2) ≤ OracleAdapter.FEED_SWITCHBOARD ∧
+      s.readU64 (ix.ptr + 4) ≥ 1 ∧
+      s.readU64 (ix.ptr + 12) ≤ BPS_DEN := by
+  unfold OracleAdapter.handleInitAdapter at h
+  obtain ⟨⟨n, adp, ix, pid⟩, s₁, hp, h⟩ := bind_ok_elim h
+  have ⟨hs₁, _, _⟩ := parseIxOnly_preserves_state input s s₁ _ hp; subst s₁; dsimp only at h
+  obtain ⟨_, s₂, r0, h⟩ := bind_ok_elim h; have ⟨hn5, hs₂⟩ := require_ok_elim r0; subst s₂
+  obtain ⟨_, s₃, r1, h⟩ := bind_ok_elim h; have ⟨hix28, hs₃⟩ := require_ok_elim r1; subst s₃
+  obtain ⟨admin, s₄, c1, h⟩ := bind_ok_elim h; rw [AccountView.nextCursor_exact] at c1; injection c1 with _ hs₄; subst s₄
+  obtain ⟨percProg, s₅, c2, h⟩ := bind_ok_elim h; rw [AccountView.nextCursor_exact] at c2; injection c2 with _ hs₅; subst s₅
+  obtain ⟨mkt, s₆, c3, h⟩ := bind_ok_elim h; rw [AccountView.nextCursor_exact] at c3; injection c3 with _ hs₆; subst s₆
+  obtain ⟨feed, s₇, c4, h⟩ := bind_ok_elim h; rw [AccountView.nextCursor_exact] at c4; injection c4 with _ hs₇; subst s₇
+  obtain ⟨_, s₈, d0, h⟩ := bind_ok_elim h; unfold rawLoadU8 at d0; cases d0
+  obtain ⟨_, s₉, d1, h⟩ := bind_ok_elim h; unfold rawLoadU8 at d1; cases d1
+  obtain ⟨_, s₁₀, d2, h⟩ := bind_ok_elim h; unfold rawLoadU8 at d2; cases d2
+  obtain ⟨_, s₁₁, d3, h⟩ := bind_ok_elim h; unfold rawLoadU8 at d3; cases d3
+  obtain ⟨_, s₁₂, d4, h⟩ := bind_ok_elim h; unfold rawLoadU8 at d4; cases d4
+  obtain ⟨_, s₁₃, r2, h⟩ := bind_ok_elim h; have ⟨_, hs₁₃⟩ := require_ok_elim r2; subst s₁₃
+  obtain ⟨sg, s₁₄, hsg, h⟩ := bind_ok_elim h; unfold AccountView.isSigner rawLoadU8 at hsg; injection hsg with hsgE hs₁₄; subst s₁₄
+  obtain ⟨_, s₁₅, r3, h⟩ := bind_ok_elim h; have ⟨hsgB, hs₁₅⟩ := require_ok_elim r3; subst s₁₅
+  obtain ⟨_, s₁₆, hwr, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hwr; cases hwr
+  obtain ⟨_, s₁₇, r4, h⟩ := bind_ok_elim h; have ⟨_, hs₁₇⟩ := require_ok_elim r4; subst s₁₇
+  obtain ⟨_, s₁₈, ho, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ ho; subst s₁₈
+  obtain ⟨_, s₁₉, r5, h⟩ := bind_ok_elim h; have ⟨_, hs₁₉⟩ := require_ok_elim r5; subst s₁₉
+  obtain ⟨_, s₂₀, hdl, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl
+  obtain ⟨_, s₂₁, r6, h⟩ := bind_ok_elim h; have ⟨_, hs₂₁⟩ := require_ok_elim r6; subst s₂₁
+  obtain ⟨mg, s₂₂, hmg, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hmg; injection hmg with hmgE hs₂₂; subst s₂₂
+  obtain ⟨_, s₂₃, r7, h⟩ := bind_ok_elim h; have ⟨hmgB, hs₂₃⟩ := require_ok_elim r7; subst s₂₃
+  obtain ⟨_, s₂₄, ho2, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ ho2; subst s₂₄
+  obtain ⟨_, s₂₅, r8, h⟩ := bind_ok_elim h; have ⟨_, hs₂₅⟩ := require_ok_elim r8; subst s₂₅
+  obtain ⟨_, s₂₆, hdl2, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hdl2; cases hdl2
+  obtain ⟨_, s₂₇, r9, h⟩ := bind_ok_elim h; have ⟨_, hs₂₇⟩ := require_ok_elim r9; subst s₂₇
+  obtain ⟨_, s₂₈, hmg2, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hmg2; cases hmg2
+  obtain ⟨_, s₂₉, r10, h⟩ := bind_ok_elim h; have ⟨_, hs₂₉⟩ := require_ok_elim r10; subst s₂₉
+  obtain ⟨_, s₃₀, hst, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hst; cases hst
+  obtain ⟨_, s₃₁, r11, h⟩ := bind_ok_elim h; have ⟨_, hs₃₁⟩ := require_ok_elim r11; subst s₃₁
+  obtain ⟨_, s₃₂, w0, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at w0; cases w0
+  obtain ⟨_, s₃₃, w1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at w1; cases w1
+  obtain ⟨_, s₃₄, w2, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at w2; cases w2
+  obtain ⟨_, s₃₅, w3, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at w3; cases w3
+  obtain ⟨_, s₃₆, r12, h⟩ := bind_ok_elim h; have ⟨_, hs₃₆⟩ := require_ok_elim r12; subst s₃₆
+  obtain ⟨_, s₃₇, l1, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at l1; cases l1
+  obtain ⟨ft, s₃₈, l2, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at l2; injection l2 with hftE hs₃₈; subst s₃₈
+  obtain ⟨_, s₃₉, l3, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at l3; cases l3
+  obtain ⟨age, s₄₀, l4, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l4; injection l4 with hageE hs₄₀; subst s₄₀
+  obtain ⟨conf, s₄₁, l5, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l5; injection l5 with hconfE hs₄₁; subst s₄₁
+  obtain ⟨_, s₄₂, l6, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l6; cases l6
+  obtain ⟨_, s₄₃, r13, h⟩ := bind_ok_elim h; have ⟨hftB, hs₄₃⟩ := require_ok_elim r13; subst s₄₃
+  obtain ⟨_, s₄₄, r14, _⟩ := bind_ok_elim h; have ⟨hparB, _⟩ := require_ok_elim r14
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hparB
+  have hmg0 : s.readU32 (AccountView.dataPtr adp) = 0 := by
+    have h0 := beq_iff_eq.mp hmgB
+    rw [← hmgE] at h0; simpa [UInt64.add_zero] using h0
+  refine ⟨n, adp, ix, pid, hp, of_decide_eq_true hn5, of_decide_eq_true hix28, ?_, hmg0, ?_, ?_, ?_⟩
+  · rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB
+  · rw [hftE]; exact of_decide_eq_true hftB
+  · rw [hageE]; exact hparB.1.1
+  · rw [hconfE]; exact hparB.1.2
 
-/-- **OracleAdapter Theorem #2 (`oracle_burnAdmin_zeros_admin_permanently`)**:
-    Directly on `SvmState.mem`, `OracleAdapter.handleBurnAdmin` (Op 4) zeros all 32 bytes of
-    `AdpOff.admin`, causing `adpAdminIsZero` to return `true` forever — permanently blocking
-    `InitEwma`, `PushEwmaMark`, and any future `BurnAdapterAdmin`! -/
-theorem oracle_burnAdmin_zeros_admin_permanently
-    (input : Ptr) (s s' : SvmState)
-    (h : OracleAdapter.handleBurnAdmin input s = .ok () s') :
-    ∃ adp,
-      let aData := AccountView.dataPtr adp
-      regionValid aData OracleAdapter.AdpOff.size →
-      s'.readU64 (aData + (OracleAdapter.AdpOff.admin + 0)) = 0 ∧
-      s'.readU64 (aData + (OracleAdapter.AdpOff.admin + 8)) = 0 ∧
-      s'.readU64 (aData + (OracleAdapter.AdpOff.admin + 16)) = 0 ∧
-      s'.readU64 (aData + (OracleAdapter.AdpOff.admin + 24)) = 0 ∧
-      OracleAdapter.adpAdminIsZero aData s' = .ok true s' := by
-  unfold OracleAdapter.handleBurnAdmin at h
-  obtain ⟨⟨n, adp, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
-  have ⟨hs₁, _, _⟩ := parseIxOnly_preserves_state input s s₁ _ hp; subst s₁; dsimp only at h1
-  obtain ⟨_, s₂, hr1, h2⟩ := bind_ok_elim h1; have ⟨_, hs₂⟩ := require_ok_elim hr1; subst s₂
-  obtain ⟨adm, s₃, hc, h3⟩ := bind_ok_elim h2; rw [AccountView.nextCursor_exact] at hc; injection hc with _ hs₃; subst s₃
-  obtain ⟨b0, s₄, hld0, h4⟩ := bind_ok_elim h3; unfold rawLoadU8 at hld0; cases hld0
-  obtain ⟨b1, s₅, hld1, h5⟩ := bind_ok_elim h4; unfold rawLoadU8 at hld1; cases hld1
-  obtain ⟨_, s₆, hr2, h6⟩ := bind_ok_elim h5; have ⟨_, hs₆⟩ := require_ok_elim hr2; subst s₆
-  obtain ⟨sig, s₇, hsig, h7⟩ := bind_ok_elim h6; unfold AccountView.isSigner rawLoadU8 at hsig; cases hsig
-  obtain ⟨_, s₈, hr3, h8⟩ := bind_ok_elim h7; have ⟨_, hs₈⟩ := require_ok_elim hr3; subst s₈
-  obtain ⟨wr, s₉, hwr, h9⟩ := bind_ok_elim h8; unfold AccountView.isWritable rawLoadU8 at hwr; cases hwr
-  obtain ⟨_, s₁₀, hr4, h10⟩ := bind_ok_elim h9; have ⟨_, hs₁₀⟩ := require_ok_elim hr4; subst s₁₀
-  obtain ⟨eqO, s₁₁, heqO, h11⟩ := bind_ok_elim h10; have hs₁₁ := pubkeyEq_preserves_ext _ _ _ _ _ heqO; subst s₁₁
-  obtain ⟨_, s₁₂, hr5, h12⟩ := bind_ok_elim h11; have ⟨_, hs₁₂⟩ := require_ok_elim hr5; subst s₁₂
-  obtain ⟨dl, s₁₃, hdl, h13⟩ := bind_ok_elim h12; unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl
-  obtain ⟨_, s₁₄, hr6, h14⟩ := bind_ok_elim h13; have ⟨_, hs₁₄⟩ := require_ok_elim hr6; subst s₁₄
-  obtain ⟨mg, s₁₅, hmg, h15⟩ := bind_ok_elim h14; unfold loadU32 rawLoadU32 at hmg; cases hmg
-  obtain ⟨_, s₁₆, hr7, h16⟩ := bind_ok_elim h15; have ⟨_, hs₁₆⟩ := require_ok_elim hr7; subst s₁₆
-  obtain ⟨isZ, s₁₇, hiz, h17⟩ := bind_ok_elim h16; have ⟨hs₁₇, _⟩ := adpAdminIsZero_preserves _ _ _ _ hiz; subst s₁₇
-  obtain ⟨_, s₁₈, hrNz, h18⟩ := bind_ok_elim h17; have ⟨_, hs₁₈⟩ := require_ok_elim hrNz; subst s₁₈
-  obtain ⟨eqA, s₁₉, heqA, h19⟩ := bind_ok_elim h18; have hs₁₉ := pubkeyEq_preserves_ext _ _ _ _ _ heqA; subst s₁₉
-  obtain ⟨_, s₂₀, hr8, h20⟩ := bind_ok_elim h19; have ⟨_, hs₂₀⟩ := require_ok_elim hr8; subst s₂₀
-  obtain ⟨_, s₂₁, hw0, h21⟩ := bind_ok_elim h20; unfold storeU64 rawStoreU64 at hw0; cases hw0
-  obtain ⟨_, s₂₂, hw1, h22⟩ := bind_ok_elim h21; unfold storeU64 rawStoreU64 at hw1; cases hw1
-  obtain ⟨_, s₂₃, hw2, hw3⟩ := bind_ok_elim h22; unfold storeU64 rawStoreU64 at hw2 hw3; cases hw2; cases hw3
-  refine ⟨adp, fun haV => ?_⟩
-  have ha352 : (AccountView.dataPtr adp).toNat + 352 < 2 ^ 64 := haV
-  have hD : ∀ (st : SvmState) (oW oR v : UInt64),
-      oW.toNat + 8 ≤ 352 → oR.toNat + 8 ≤ 352 →
-      (oW.toNat + 8 ≤ oR.toNat ∨ oR.toNat + 8 ≤ oW.toNat) →
-      (st.writeU64 (AccountView.dataPtr adp + oW) v).readU64 (AccountView.dataPtr adp + oR) =
-      st.readU64 (AccountView.dataPtr adp + oR) := by
-    intro st oW oR v hoW hoR hdisj
-    apply readU64_writeU64_of_disjNat
-    · rw [u64_add_toNat_lt _ _ (by omega)]; omega
-    · rw [u64_add_toNat_lt _ _ (by omega)]; omega
-    · rw [u64_add_toNat_lt _ _ (by omega), u64_add_toNat_lt _ _ (by omega)]; omega
-  have w0 : ((((s.writeU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) 0).readU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) = 0 := by
-    rw [hD _ _ _ 0 (by decide) (by decide) (by decide),
-        hD _ _ _ 0 (by decide) (by decide) (by decide),
-        hD _ _ _ 0 (by decide) (by decide) (by decide),
-        SvmState.readU64_writeU64_same]
-  have w1 : ((((s.writeU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) 0).readU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) = 0 := by
-    rw [hD _ _ _ 0 (by decide) (by decide) (by decide),
-        hD _ _ _ 0 (by decide) (by decide) (by decide),
-        SvmState.readU64_writeU64_same]
-  have w2 : ((((s.writeU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) 0).readU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) = 0 := by
-    rw [hD _ _ _ 0 (by decide) (by decide) (by decide), SvmState.readU64_writeU64_same]
-  have w3 : ((((s.writeU64 (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 0)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 8)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 16)) 0).writeU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) 0).readU64
-      (AccountView.dataPtr adp + (OracleAdapter.AdpOff.admin + 24)) = 0 :=
-    SvmState.readU64_writeU64_same _ _ _
-  refine ⟨w0, w1, w2, w3, ?_⟩
-  unfold OracleAdapter.adpAdminIsZero loadU64 rawLoadU64
-  simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, w0, w1, w2, w3]
-  rfl
+/-- **OracleAdapter Theorem #4 (`oracle_initEwma_always_unauthorized`)**:
+    Directly on `SvmState.mem`, `handleInitEwma` (Op 2) unconditionally fails `PErr.unauthorized`
+    without reading or writing any memory! EWMA/Hybrid-AH configuration is strictly birth-only inside
+    `handleInitAdapter` (`Op 0`, `ix.len >= 117`), closing any post-init Ed25519 keypair backdoor. -/
+theorem oracle_initEwma_always_unauthorized
+    (input : Ptr) (s : SvmState) :
+    OracleAdapter.handleInitEwma input s = .err PErr.unauthorized s := rfl
 
 /-! ### 4. `Percolator.RewardModule` (`reward_module.so`) Token-2022 Delta & Overflow Guard on `SvmState.mem` -/
 
@@ -615,8 +554,8 @@ theorem limitMatcher_crankTrailing_enforces_pinned_dex
     succeeding `FillOrders` CPI caller-auth check guarantees:
     1. State is bit-for-bit preserved (`s' = s`),
     2. `sysvarAcc` is the canonical 32-byte `Sysvar1nstructions` pubkey,
-    3. The top-level instruction opcode is strictly `IxOp.tradeWithMatcher` (`23`),
-       targeting BOTH pinned `dexPtr` at account `0` AND `ctx` at account `5` AND `percolatorProgPtr`! -/
+    3. The top-level instruction targets `dexPtr` at account `0`, `ctx` at account `5`,
+       `percolatorProgPtr` as program ID, and opcode `IxOp.tradeWithMatcher` (`23`). -/
 theorem limitMatcher_caller_auth_pins_sysvar_dex_ctx_op
     (ctx sysvarAcc : AccountView) (percolatorProgPtr dexPtr : Ptr) (s s' : SvmState)
     (h : LimitMatcher.checkCallerIsPercolatorTradeWithMatcher ctx sysvarAcc percolatorProgPtr dexPtr s = .ok () s') :
@@ -624,7 +563,17 @@ theorem limitMatcher_caller_auth_pins_sysvar_dex_ctx_op
     s.readU64 (AccountView.keyPtr sysvarAcc)      = LimitMatcher.SYSVAR_IX_W0 ∧
     s.readU64 (AccountView.keyPtr sysvarAcc + 8)  = LimitMatcher.SYSVAR_IX_W1 ∧
     s.readU64 (AccountView.keyPtr sysvarAcc + 16) = LimitMatcher.SYSVAR_IX_W2 ∧
-    s.readU64 (AccountView.keyPtr sysvarAcc + 24) = LimitMatcher.SYSVAR_IX_W3 := by
+    s.readU64 (AccountView.keyPtr sysvarAcc + 24) = LimitMatcher.SYSVAR_IX_W3 ∧
+    ∃ (topIxBase : Ptr) (nAccs : UInt64),
+      let sData := AccountView.dataPtr sysvarAcc
+      let acc0Key := sData + topIxBase + 2 + 1
+      let acc5Key := sData + topIxBase + 2 + 5 * 33 + 1
+      let topProg := sData + topIxBase + 2 + nAccs * 33
+      let topData := topProg + 34
+      pubkeyEq acc0Key dexPtr s = .ok true s ∧
+      pubkeyEq acc5Key (AccountView.keyPtr ctx) s = .ok true s ∧
+      pubkeyEq topProg percolatorProgPtr s = .ok true s ∧
+      s.readU8 topData = IxOp.tradeWithMatcher := by
   unfold LimitMatcher.checkCallerIsPercolatorTradeWithMatcher at h
   obtain ⟨w0, s₁, h0, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at h0; cases h0
   obtain ⟨w1, s₂, h1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at h1; cases h1
@@ -636,37 +585,47 @@ theorem limitMatcher_caller_auth_pins_sysvar_dex_ctx_op
   obtain ⟨ni, s₈, hni, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at hni; cases hni
   obtain ⟨ci, s₉, hci, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at hci; cases hci
   obtain ⟨_, s₁₀, hr7, h⟩ := bind_ok_elim h; have ⟨_, hs₁₀⟩ := require_ok_elim hr7; subst s₁₀
-  obtain ⟨ixs, s₁₁, hixs, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at hixs; cases hixs
+  obtain ⟨ixs, s₁₁, hixs, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at hixs; injection hixs with eixs _; subst s₁₁
   obtain ⟨_, s₁₂, hr8, h⟩ := bind_ok_elim h; have ⟨_, hs₁₂⟩ := require_ok_elim hr8; subst s₁₂
-  obtain ⟨na, s₁₃, hna, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at hna; cases hna
+  obtain ⟨na, s₁₃, hna, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at hna; injection hna with ena _; subst s₁₃
   obtain ⟨_, s₁₄, hr9, h⟩ := bind_ok_elim h; have ⟨_, hs₁₄⟩ := require_ok_elim hr9; subst s₁₄
   obtain ⟨_, s₁₅, hr10, h⟩ := bind_ok_elim h; have ⟨_, hs₁₅⟩ := require_ok_elim hr10; subst s₁₅
   obtain ⟨ed, s₁₆, hed, h⟩ := bind_ok_elim h; have hs₁₆ := pubkeyEq_preserves_ext _ _ _ _ _ hed; subst s₁₆
-  obtain ⟨_, s₁₇, hr11, h⟩ := bind_ok_elim h; have ⟨_, hs₁₇⟩ := require_ok_elim hr11; subst s₁₇
+  obtain ⟨_, s₁₇, hr11, h⟩ := bind_ok_elim h; have ⟨hEdT, hs₁₇⟩ := require_ok_elim hr11; subst s₁₇
   obtain ⟨ec, s₁₈, hec, h⟩ := bind_ok_elim h; have hs₁₈ := pubkeyEq_preserves_ext _ _ _ _ _ hec; subst s₁₈
-  obtain ⟨_, s₁₉, hr12, h⟩ := bind_ok_elim h; have ⟨_, hs₁₉⟩ := require_ok_elim hr12; subst s₁₉
+  obtain ⟨_, s₁₉, hr12, h⟩ := bind_ok_elim h; have ⟨hEcT, hs₁₉⟩ := require_ok_elim hr12; subst s₁₉
   obtain ⟨ep, s₂₀, hep, h⟩ := bind_ok_elim h; have hs₂₀ := pubkeyEq_preserves_ext _ _ _ _ _ hep; subst s₂₀
-  obtain ⟨_, s₂₁, hr13, h⟩ := bind_ok_elim h; have ⟨_, hs₂₁⟩ := require_ok_elim hr13; subst s₂₁
+  obtain ⟨_, s₂₁, hr13, h⟩ := bind_ok_elim h; have ⟨hEpT, hs₂₁⟩ := require_ok_elim hr13; subst s₂₁
   obtain ⟨tdl, s₂₂, htdl, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at htdl; cases htdl
   obtain ⟨_, s₂₃, hr14, h⟩ := bind_ok_elim h; have ⟨_, hs₂₃⟩ := require_ok_elim hr14; subst s₂₃
   obtain ⟨topOp, s₂₄, htop, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at htop; cases htop
-  have ⟨_, hs'⟩ := require_ok_elim h
+  have ⟨hOpB, hs'⟩ := require_ok_elim h
   simp only [Bool.and_eq_true, beq_iff_eq] at hSysB
   obtain ⟨⟨⟨e0, e1⟩, e2⟩, e3⟩ := hSysB
-  have hadd0 : AccountView.keyPtr sysvarAcc + 0 = AccountView.keyPtr sysvarAcc := by bv_decide
-  rw [hadd0] at e0
-  exact ⟨hs', e0, e1, e2, e3⟩
+  rw [UInt64.add_zero] at e0
+  subst hEdT; subst hEcT; subst hEpT
+  have hOpEq := beq_iff_eq.mp hOpB
+  refine ⟨hs', e0, e1, e2, e3, ixs.toUInt64, na.toUInt64, ?_, ?_, hep, ?_⟩
+  · have h3 : sysvarAcc.dataPtr + ixs.toUInt64 + 2 + 1 = sysvarAcc.dataPtr + ixs.toUInt64 + 3 := by rw [UInt64.add_assoc]; rfl
+    rw [h3]; exact hed
+  · have h168 : sysvarAcc.dataPtr + ixs.toUInt64 + 2 + 5 * 33 + 1 = sysvarAcc.dataPtr + ixs.toUInt64 + 168 := by
+      rw [UInt64.add_assoc, UInt64.add_assoc]; rfl
+    rw [h168]; exact hec
+  · have h36 : sysvarAcc.dataPtr + ixs.toUInt64 + 2 + na.toUInt64 * 33 + 34 =
+        sysvarAcc.dataPtr + ixs.toUInt64 + (36 + na.toUInt64 * 33) := by
+      rw [UInt64.add_assoc (sysvarAcc.dataPtr + ixs.toUInt64), UInt64.add_assoc (sysvarAcc.dataPtr + ixs.toUInt64)]
+      congr 1; rw [UInt64.add_comm (2 : UInt64), UInt64.add_assoc, UInt64.add_comm (na.toUInt64 * 33)]; rfl
+    rw [h36]; exact hOpEq
 
 /-! ### 5. Cross-Component User-Expected Behavior Direct `SvmState.mem` Proofs
     (`PercolatorVault`, `RewardModule`, `OracleAmmMatcher`, + All-Components Master Envelope) -/
 
-/-- **PercolatorVault 5-Dimension Coherent NAV Soundness (`pvVault_verifyLegMarketEntryK_enforces_postOracle_entryK`)**:
+/-- **PercolatorVault Coherent NAV Soundness (`pvVault_verifyLegMarketEntryK_enforces_postOracle_entryK`)**:
     Directly on compiled `PercolatorVault.verifyLegMarketEntryKLoop` (`SvmState.mem`):
-    never mutates state (`s' = s`), AND guarantees that every active open leg of `vaultPfl` matches a
-    genuine `Percolator` `Market` account (`owner = percProg`, `dataLen = MktOff.size`, `MAGIC_MARKET`)
-    with EXACT `leg.entryK = mkt.kSide`, `(mkt.lastOracleSlot ≠ curSlot ∨ leg.postOracle = 1)`, AND
-    live ADL/margin coherence (`leg.cachedMm = expMm`) — making same-slot `RefreshLeg → UpdateOracle/ADL → DepositVault/WithdrawVault`
-    NAV sandwiches impossible! -/
+    preserves all memory above `s.stackSp` (`s'.stackSp ≤ s.stackSp`), AND guarantees that every
+    active open leg of `vaultPfl` matches a genuine `Percolator` `Market` account (`dataLen = MktOff.size`,
+    `MAGIC_MARKET`) with EXACT `leg.entryK = mkt.kSide` and `(mkt.lastOracleSlot ≠ curSlot ∨ leg.postOracle = 1)`
+    (closing same-slot `RefreshLeg → UpdateOracle → DepositVault/WithdrawVault` NAV sandwiches). -/
 theorem pvVault_verifyLegMarketEntryK_enforces_postOracle_entryK
     (mktCur lp percProgKeyPtr curSlot rem : UInt64) (s s' : SvmState)
     (hsp : 24 ≤ s.stackSp.toNat)
@@ -890,104 +849,104 @@ theorem rewardModule_claimQuote_enforces_settled_and_auth
   exact ⟨n, cfg, ep, br, bd, ix, pid, hp, UInt64.le_iff_toNat_le.mp (of_decide_eq_true hnB),
     bne_iff_ne.mp hSgB, beq_iff_eq.mp hStB, beq_iff_eq.mp hRmB, beq_iff_eq.mp hEidB⟩
 
-/-- Helper: reading `UInt64` at `a` after writing `UInt64` at disjoint `b` is unchanged. -/
-private theorem readU64_writeU64_disj_ext (st : SvmState) (b a v : UInt64)
-    (hb : b.toNat + 8 < 2 ^ 64) (ha : a.toNat + 8 < 2 ^ 64)
-    (hdisj : a.toNat + 8 ≤ b.toNat ∨ b.toNat + 8 ≤ a.toNat) :
-    (st.writeU64 b v).readU64 a = st.readU64 a := by
-  have hbyte : ∀ k : UInt64, k.toNat < 8 → (st.writeU64 b v).mem (a + k) = st.mem (a + k) := by
-    intro k hk
-    have hak : (a + k).toNat = a.toNat + k.toNat := by
-      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-    have hb8 : (b + 8).toNat = b.toNat + 8 := by
-      have h8 : (8 : UInt64).toNat = 8 := rfl
-      rw [UInt64.toNat_add, h8, Nat.mod_eq_of_lt (by omega)]
-    have hout : a + k < b ∨ b + 8 ≤ a + k :=
-      hdisj.elim
-        (fun h1 => Or.inl (UInt64.lt_iff_toNat_lt.mpr (by rw [hak]; omega)))
-        (fun h2 => Or.inr (UInt64.le_iff_toNat_le.mpr (by rw [hak, hb8]; omega)))
-    have hbLe : b ≤ 0xFFFFFFFFFFFFFFF7 := UInt64.le_iff_toNat_le.mpr (by change b.toNat ≤ 18446744073709551607; omega)
-    exact SvmState.mem_writeU64_outside st b (a + k) v hbLe hout
-  have hbyte0 : (st.writeU64 b v).mem a = st.mem a := by
-    simpa [show a + 0 = a by bv_decide] using hbyte 0 (by decide)
-  have h4 : ∀ k : UInt64, k.toNat < 4 → a + 4 + k = a + (4 + k) := fun k _ => by bv_decide
-  unfold SvmState.readU64 SvmState.readU32
-  rw [h4 1 (by decide), h4 2 (by decide), h4 3 (by decide)]
-  rw [show (4 : UInt64) + 1 = 5 by decide, show (4 : UInt64) + 2 = 6 by decide, show (4 : UInt64) + 3 = 7 by decide]
-  rw [hbyte0, hbyte 1 (by decide), hbyte 2 (by decide), hbyte 3 (by decide),
-      hbyte 4 (by decide), hbyte 5 (by decide), hbyte 6 (by decide), hbyte 7 (by decide)]
+/-- **OracleAmmMatcher Zero-Owner Proof #1 (`oracleAmm_burnOwner_always_unauthorized`)**:
+    Op 3 (`BurnAmmOwner`) is permanently disabled and unconditionally fails `PErr.unauthorized`
+    (`AmmOff.unused32B` is permanently `0` from birth!). -/
+theorem oracleAmm_burnOwner_always_unauthorized (input : Ptr) (s : SvmState) :
+    OracleAmmMatcher.handleBurnAmmOwner input s = .err PErr.unauthorized s := rfl
 
-/-- **OracleAmmMatcher Autonomous Burn Proof (`oracleAmm_burnOwner_zeros_owner_permanently`)**:
-    Directly on compiled `OracleAmmMatcher.handleBurnAmmOwner` (`SvmState.mem`):
-    zeroes all 4 `UInt64` words of `AmmOff.owner`, permanently locking out `UpdateOracleAmm`! -/
-theorem oracleAmm_burnOwner_zeros_owner_permanently
+/-- **OracleAmmMatcher Zero-Owner Proof #2 (`oracleAmm_update_always_unauthorized`)**:
+    Op 1 (`UpdateOracleAmm`) is permanently disabled and unconditionally fails `PErr.unauthorized`
+    — ZERO operator key can ever mutate spreads, caps, pause bit, or allowlist! -/
+theorem oracleAmm_update_always_unauthorized (input : Ptr) (s : SvmState) :
+    OracleAmmMatcher.handleUpdateOracleAmm input s = .err PErr.unauthorized s := rfl
+
+/-- **OracleAmmMatcher Init Hardening Proof (`oracleAmm_init_enforces_ctx_signer_and_safe_params`)**:
+    Directly on compiled `OracleAmmMatcher.handleInitOracleAmm` (`SvmState.mem`), EVERY succeeding
+    `InitOracleAmm` proves:
+    1. `ctx` signed (`isSigner ctx ≠ 0`, closing 2-tx mempool front-running hijack!) and `ctx.magic == 0`,
+    2. `paused ≤ 1` and `1 ≤ nMkts ≤ 8`,
+    3. Safe immutable quoting bounds: `baseSpreadBps ≥ 1`, `reduceSpreadBps ≤ baseSpreadBps ≤ BPS_DEN`,
+       `crossBetaBps ≤ baseSpreadBps`, `maxSkewBps + crossBetaBps ≤ baseSpreadBps + reduceSpreadBps`,
+       `10_000 ≤ confMultBps ≤ 50_000`, `1 ≤ maxUtilBps ≤ 20_000`! -/
+theorem oracleAmm_init_enforces_ctx_signer_and_safe_params
     (input : Ptr) (s s' : SvmState)
-    (h : OracleAmmMatcher.handleBurnAmmOwner input s = .ok () s') :
-    ∃ ctx owner ix pid,
-      parseStrict2 input PErr.aliasedAccounts s = .ok (ctx, owner, ix, pid) s ∧
-      let d := AccountView.dataPtr ctx
-      (d.toNat + OracleAmmMatcher.AmmOff.size.toNat < 2 ^ 64 →
-        s'.readU64 (d + OracleAmmMatcher.AmmOff.owner)      = 0 ∧
-        s'.readU64 (d + OracleAmmMatcher.AmmOff.owner + 8)  = 0 ∧
-        s'.readU64 (d + OracleAmmMatcher.AmmOff.owner + 16) = 0 ∧
-        s'.readU64 (d + OracleAmmMatcher.AmmOff.owner + 24) = 0) := by
-  unfold OracleAmmMatcher.handleBurnAmmOwner at h
-  obtain ⟨⟨ctx, owner, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
-  have ⟨hs₁, _, _⟩ := parseStrict2_sound input PErr.aliasedAccounts s s₁ ctx owner ix pid hp
-  subst s₁; dsimp only at h1
-  obtain ⟨sg, s₂, hsg, h2⟩ := bind_ok_elim h1; unfold AccountView.isSigner rawLoadU8 at hsg; cases hsg
-  obtain ⟨_, s₃, r1, h3⟩ := bind_ok_elim h2; have ⟨_, hs₃⟩ := require_ok_elim r1; subst s₃
-  obtain ⟨wr, s₄, hwr, h4⟩ := bind_ok_elim h3; unfold AccountView.isWritable rawLoadU8 at hwr; cases hwr
-  obtain ⟨_, s₅, r2, h5⟩ := bind_ok_elim h4; have ⟨_, hs₅⟩ := require_ok_elim r2; subst s₅
-  obtain ⟨eqO, s₆, heqO, h6⟩ := bind_ok_elim h5; have hs₆ := pubkeyEq_preserves_ext _ _ _ _ _ heqO; subst s₆
-  obtain ⟨_, s₇, r3, h7⟩ := bind_ok_elim h6; have ⟨_, hs₇⟩ := require_ok_elim r3; subst s₇
-  obtain ⟨dl, s₈, hdl, h8⟩ := bind_ok_elim h7; unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl
-  obtain ⟨_, s₉, r4, h9⟩ := bind_ok_elim h8; have ⟨_, hs₉⟩ := require_ok_elim r4; subst s₉
-  obtain ⟨mg, s₁₀, hmg, h10⟩ := bind_ok_elim h9; unfold loadU32 rawLoadU32 at hmg; cases hmg
-  obtain ⟨_, s₁₁, r5, h11⟩ := bind_ok_elim h10; have ⟨_, hs₁₁⟩ := require_ok_elim r5; subst s₁₁
-  obtain ⟨iz, s₁₂, hiz, h12⟩ := bind_ok_elim h11
-  have hs₁₂ : s₁₂ = s := by
-    unfold OracleAmmMatcher.ammOwnerIsZero loadU64 rawLoadU64 at hiz
-    dsimp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure] at hiz; cases hiz; rfl
-  subst s₁₂
-  obtain ⟨_, s₁₃, r6, h13⟩ := bind_ok_elim h12; have ⟨_, hs₁₃⟩ := require_ok_elim r6; subst s₁₃
-  obtain ⟨eqA, s₁₄, heqA, h14⟩ := bind_ok_elim h13; have hs₁₄ := pubkeyEq_preserves_ext _ _ _ _ _ heqA; subst s₁₄
-  obtain ⟨_, s₁₅, r7, h15⟩ := bind_ok_elim h14; have ⟨_, hs₁₅⟩ := require_ok_elim r7; subst s₁₅
-  unfold storeU64 rawStoreU64 at h15
-  dsimp only [Bind.bind, SolanaM.bind] at h15
-  cases h15
-  refine ⟨ctx, owner, ix, pid, hp, fun hd => ?_⟩
-  have h144 : OracleAmmMatcher.AmmOff.owner.toNat = 144 := rfl
-  have h1744 : OracleAmmMatcher.AmmOff.size.toNat = 1744 := rfl
-  have hdN : (AccountView.dataPtr ctx).toNat + 1744 < 2 ^ 64 := by simpa [h1744] using hd
-  have p0 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 0) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner := by bv_decide
-  have p1 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 8) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 8 := by bv_decide
-  have p2 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 16) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 16 := by bv_decide
-  have p3 : AccountView.dataPtr ctx + (OracleAmmMatcher.AmmOff.owner + 24) = AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 24 := by bv_decide
-  rw [p0, p1, p2, p3]
-  have a0 : (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner).toNat = (AccountView.dataPtr ctx).toNat + 144 := by
-    rw [UInt64.toNat_add, h144, Nat.mod_eq_of_lt (by omega)]
-  have a1 : (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 8).toNat = (AccountView.dataPtr ctx).toNat + 152 := by
-    rw [UInt64.toNat_add, a0]; show ((AccountView.dataPtr ctx).toNat + 144 + 8) % 2^64 = _; exact Nat.mod_eq_of_lt (by omega)
-  have a2 : (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 16).toNat = (AccountView.dataPtr ctx).toNat + 160 := by
-    rw [UInt64.toNat_add, a0]; show ((AccountView.dataPtr ctx).toNat + 144 + 16) % 2^64 = _; exact Nat.mod_eq_of_lt (by omega)
-  have a3 : (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 24).toNat = (AccountView.dataPtr ctx).toNat + 168 := by
-    rw [UInt64.toNat_add, a0]; show ((AccountView.dataPtr ctx).toNat + 144 + 24) % 2^64 = _; exact Nat.mod_eq_of_lt (by omega)
-  have hd0 : (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner).toNat + 8 < 2^64 := by omega
-  have hd1 : (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 8).toNat + 8 < 2^64 := by omega
-  have hd2 : (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 16).toNat + 8 < 2^64 := by omega
-  have hd3 : (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.owner + 24).toNat + 8 < 2^64 := by omega
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · rw [readU64_writeU64_disj_ext _ _ _ 0 hd3 hd0 (Or.inl (by omega)),
-        readU64_writeU64_disj_ext _ _ _ 0 hd2 hd0 (Or.inl (by omega)),
-        readU64_writeU64_disj_ext _ _ _ 0 hd1 hd0 (Or.inl (by omega)),
-        SvmState.readU64_writeU64_same]
-  · rw [readU64_writeU64_disj_ext _ _ _ 0 hd3 hd1 (Or.inl (by omega)),
-        readU64_writeU64_disj_ext _ _ _ 0 hd2 hd1 (Or.inl (by omega)),
-        SvmState.readU64_writeU64_same]
-  · rw [readU64_writeU64_disj_ext _ _ _ 0 hd3 hd2 (Or.inl (by omega)),
-        SvmState.readU64_writeU64_same]
-  · exact SvmState.readU64_writeU64_same _ _ _
+    (h : OracleAmmMatcher.handleInitOracleAmm input s = .ok () s') :
+    ∃ n ctx ix pid,
+      parseIxOnly input s = .ok (n, ctx, ix, pid) s ∧
+      n ≥ 6 ∧ ix.len ≥ 64 ∧
+      s.readU8 (ctx + ABI.accIsSignerOffset) ≠ 0 ∧
+      s.readU32 (AccountView.dataPtr ctx) = 0 ∧
+      s.readU8 (ix.ptr + 1) ≤ 1 ∧
+      1 ≤ (s.readU8 (ix.ptr + 2)).toUInt64 ∧ (s.readU8 (ix.ptr + 2)).toUInt64 ≤ MAX_LEGS ∧
+      s.readU64 (ix.ptr + 4) ≥ 1 ∧
+      s.readU64 (ix.ptr + 12) ≤ s.readU64 (ix.ptr + 4) ∧
+      (s.readU16 (ix.ptr + 52)).toUInt64 ≤ s.readU64 (ix.ptr + 4) ∧
+      s.readU64 (ix.ptr + 20) + (s.readU16 (ix.ptr + 52)).toUInt64 ≤
+        s.readU64 (ix.ptr + 4) + s.readU64 (ix.ptr + 12) ∧
+      10_000 ≤ s.readU64 (ix.ptr + 36) ∧ s.readU64 (ix.ptr + 36) ≤ 50_000 ∧
+      1 ≤ s.readU64 (ix.ptr + 44) ∧ s.readU64 (ix.ptr + 44) ≤ 20_000 := by
+  unfold OracleAmmMatcher.handleInitOracleAmm at h
+  obtain ⟨⟨n, ctx, ix, pid⟩, s₁, hp, h⟩ := bind_ok_elim h
+  have ⟨hs₁, _, _⟩ := parseIxOnly_preserves_state input s s₁ _ hp; subst s₁; dsimp only at h
+  obtain ⟨_, s₂, r0, h⟩ := bind_ok_elim h; have ⟨hN6, hs₂⟩ := require_ok_elim r0; subst s₂
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hN6
+  obtain ⟨payer, s₃, c1, h⟩ := bind_ok_elim h; rw [AccountView.nextCursor_exact] at c1; injection c1 with _ hs₃; subst s₃
+  obtain ⟨percProg, s₄, c2, h⟩ := bind_ok_elim h; rw [AccountView.nextCursor_exact] at c2; injection c2 with _ hs₄; subst s₄
+  obtain ⟨feed0, s₅, c3, h⟩ := bind_ok_elim h; rw [AccountView.nextCursor_exact] at c3; injection c3 with _ hs₅; subst s₅
+  obtain ⟨_, s₆, d0, h⟩ := bind_ok_elim h; unfold rawLoadU8 at d0; cases d0
+  obtain ⟨_, s₇, d1, h⟩ := bind_ok_elim h; unfold rawLoadU8 at d1; cases d1
+  obtain ⟨_, s₈, d2, h⟩ := bind_ok_elim h; unfold rawLoadU8 at d2; cases d2
+  obtain ⟨_, s₉, r1, h⟩ := bind_ok_elim h; have ⟨_, hs₉⟩ := require_ok_elim r1; subst s₉
+  obtain ⟨sg, s₁₀, hsg, h⟩ := bind_ok_elim h; unfold AccountView.isSigner rawLoadU8 at hsg; injection hsg with hsgE hs₁₀; subst s₁₀
+  obtain ⟨_, s₁₁, r2, h⟩ := bind_ok_elim h; have ⟨hsgB, hs₁₁⟩ := require_ok_elim r2; subst s₁₁
+  obtain ⟨_, s₁₂, hwr, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hwr; cases hwr
+  obtain ⟨_, s₁₃, r3, h⟩ := bind_ok_elim h; have ⟨_, hs₁₃⟩ := require_ok_elim r3; subst s₁₃
+  obtain ⟨_, s₁₄, ho, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ ho; subst s₁₄
+  obtain ⟨_, s₁₅, r4, h⟩ := bind_ok_elim h; have ⟨_, hs₁₅⟩ := require_ok_elim r4; subst s₁₅
+  obtain ⟨_, s₁₆, hdl, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl
+  obtain ⟨_, s₁₇, r5, h⟩ := bind_ok_elim h; have ⟨_, hs₁₇⟩ := require_ok_elim r5; subst s₁₇
+  obtain ⟨mg, s₁₈, hmg, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hmg; injection hmg with hmgE hs₁₈; subst s₁₈
+  obtain ⟨_, s₁₉, r6, h⟩ := bind_ok_elim h; have ⟨hmgB, hs₁₉⟩ := require_ok_elim r6; subst s₁₉
+  obtain ⟨_, s₂₀, hex, h⟩ := bind_ok_elim h; unfold AccountView.isExecutable rawLoadU8 at hex; cases hex
+  obtain ⟨_, s₂₁, r7, h⟩ := bind_ok_elim h; have ⟨_, hs₂₁⟩ := require_ok_elim r7; subst s₂₁
+  obtain ⟨_, s₂₂, heqP, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ heqP; subst s₂₂
+  obtain ⟨_, s₂₃, r8, h⟩ := bind_ok_elim h; have ⟨_, hs₂₃⟩ := require_ok_elim r8; subst s₂₃
+  obtain ⟨pau, s₂₄, lp, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at lp; injection lp with hpauE hs₂₄; subst s₂₄
+  obtain ⟨nM8, s₂₅, ln, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at ln; injection ln with hnM8E hs₂₅; subst s₂₅
+  obtain ⟨_, s₂₆, r9, h⟩ := bind_ok_elim h; have ⟨hPN, hs₂₆⟩ := require_ok_elim r9; subst s₂₆
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hPN
+  obtain ⟨_, s₂₇, r10, h⟩ := bind_ok_elim h; have ⟨_, hs₂₇⟩ := require_ok_elim r10; subst s₂₇
+  obtain ⟨bSp, s₂₈, l1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l1; injection l1 with hbSpE hs₂₈; subst s₂₈
+  obtain ⟨rSp, s₂₉, l2, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l2; injection l2 with hrSpE hs₂₉; subst s₂₉
+  obtain ⟨mSk, s₃₀, l3, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l3; injection l3 with hmSkE hs₃₀; subst s₃₀
+  obtain ⟨_, s₃₁, l4, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l4; cases l4
+  obtain ⟨cMu, s₃₂, l5, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l5; injection l5 with hcMuE hs₃₂; subst s₃₂
+  obtain ⟨mUt, s₃₃, l6, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l6; injection l6 with hmUtE hs₃₃; subst s₃₃
+  obtain ⟨cBe, s₃₄, l7, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at l7; injection l7 with hcBeE hs₃₄; subst s₃₄
+  obtain ⟨_, s₃₅, l8, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at l8; cases l8
+  obtain ⟨_, s₃₆, l9, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at l9; cases l9
+  obtain ⟨_, s₃₇, l10, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at l10; cases l10
+  obtain ⟨_, s₃₈, l11, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at l11; cases l11
+  obtain ⟨_, s₃₉, l12, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at l12; cases l12
+  obtain ⟨_, s₄₀, r11, _⟩ := bind_ok_elim h; have ⟨hPar, _⟩ := require_ok_elim r11
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hPar
+  have hmg0 : s.readU32 (AccountView.dataPtr ctx) = 0 := by
+    have h0 := beq_iff_eq.mp hmgB
+    rw [← hmgE] at h0; simpa [UInt64.add_zero] using h0
+  refine ⟨n, ctx, ix, pid, hp, hN6.1, hN6.2, ?_, hmg0, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB
+  · rw [hpauE]; exact hPN.1.1
+  · rw [hnM8E]; exact hPN.1.2
+  · rw [hnM8E]; exact hPN.2
+  · rw [hbSpE]; exact hPar.1.1.1.1.1.1.1.1.1.1.1.1.1.1
+  · rw [hrSpE, hbSpE]; exact hPar.1.1.1.1.1.1.1.1.1.1.1.1.1.2
+  · rw [hcBeE, hbSpE]; exact hPar.1.1.1.1.1.1.1.1.1.1.1.2
+  · rw [hmSkE, hcBeE, hbSpE, hrSpE]; exact hPar.1.1.1.1.1.1.1.1.1.2
+  · rw [hcMuE]; exact hPar.1.1.1.2
+  · rw [hcMuE]; exact hPar.1.1.2
+  · rw [hmUtE]; exact hPar.1.2
+  · rw [hmUtE]; exact hPar.2
 
 /-- **OracleAmmMatcher Multi-Market Allowlist Lookup Soundness (`oracleAmm_findMarketSlot_sound`)**:
     Directly on `SvmState.mem`, `OracleAmmMatcher.findAmmMarketSlotLoop d mid idx count`
@@ -1140,382 +1099,6 @@ theorem oracleAmm_quote_pins_allowed_market_and_bound_pfl
   · rw [hpLenE]; exact beq_iff_eq.mp hpLenB
   · rw [hpMagE]; exact beq_iff_eq.mp hpMagB
 
-set_option maxHeartbeats 800000 in
-/-- **OracleAmmMatcher Multi-Market Immutable Feed, Program Pin, Allowlist & EV+ Non-Negative Round-Trip Proof
-    (`oracleAmm_update_preserves_immutable_feed_and_market`)**:
-    Directly on compiled multi-market EV+ `OracleAmmMatcher.handleUpdateOracleAmm` (`SvmState.mem`,
-    `1,744 B`, covering BOTH global-only AND per-slot `maxInvQty`/`maxFillQty` updates):
-    1. The owner can NEVER alter `allowedCount` (201), ANY of `allowedMarkets[0..7]` (208..271),
-       the pinned `percolatorProg` (304..335), OR ANY slot's immutable feed/fee/correlation metadata
-       `(feedType, flags, corrGroup, tradeFeeBps, maxFeedAge, maxConfBps, feedAccount, feedOwner, feedId)`
-       across all 8 market slots (`336 + j*176 + k` for `k < 8 ∨ 24 ≤ k < 136`)!
-    2. The updated quoting & EV+ parameters ALWAYS satisfy BOTH
-       `crossBetaBps ≤ baseSpreadBps` AND `maxSkewBps + crossBetaBps ≤ baseSpreadBps + reduceSpreadBps`
-       (ruling out flat-price round-trip vault drain across ALL `1..8` markets even under max cross-hedge discount!). -/
-theorem oracleAmm_update_preserves_immutable_feed_and_market
-    (input : Ptr) (s s' : SvmState)
-    (h : OracleAmmMatcher.handleUpdateOracleAmm input s = .ok () s') :
-    ∃ ctx owner ix pid,
-      parseStrict2 input PErr.aliasedAccounts s = .ok (ctx, owner, ix, pid) s ∧
-      let d := AccountView.dataPtr ctx
-      (d.toNat + OracleAmmMatcher.AmmOff.size.toNat < 2 ^ 64 →
-        s'.mem (d + OracleAmmMatcher.AmmOff.allowedCount) = s.mem (d + OracleAmmMatcher.AmmOff.allowedCount) ∧
-        (∀ off : UInt64, 208 ≤ off.toNat → off.toNat < 272 → s'.mem (d + off) = s.mem (d + off)) ∧
-        (∀ off : UInt64, 304 ≤ off.toNat → off.toNat < 336 → s'.mem (d + off) = s.mem (d + off)) ∧
-        (∀ (j : Nat) (k : UInt64), j < 8 → (k.toNat < 8 ∨ (24 ≤ k.toNat ∧ k.toNat < 136)) →
-          s'.mem (d + (336 + (j * 176).toUInt64 + k)) = s.mem (d + (336 + (j * 176).toUInt64 + k))) ∧
-        (s'.readU16 (d + OracleAmmMatcher.AmmOff.crossBetaBps)).toUInt64 ≤
-          s'.readU64 (d + OracleAmmMatcher.AmmOff.baseSpreadBps) ∧
-        s'.readU64 (d + OracleAmmMatcher.AmmOff.maxSkewBps) +
-          (s'.readU16 (d + OracleAmmMatcher.AmmOff.crossBetaBps)).toUInt64 ≤
-          s'.readU64 (d + OracleAmmMatcher.AmmOff.baseSpreadBps) +
-          s'.readU64 (d + OracleAmmMatcher.AmmOff.reduceSpreadBps)) := by
-  unfold OracleAmmMatcher.handleUpdateOracleAmm at h
-  obtain ⟨⟨ctx, owner, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
-  have ⟨hs₁, _, _⟩ := parseStrict2_sound input PErr.aliasedAccounts s s₁ ctx owner ix pid hp
-  subst s₁; dsimp only at h1
-  obtain ⟨_, s₂, r0, h2⟩ := bind_ok_elim h1; have ⟨_, hs₂⟩ := require_ok_elim r0; subst s₂
-  obtain ⟨sg, s₃, hsg, h3⟩ := bind_ok_elim h2; unfold AccountView.isSigner rawLoadU8 at hsg; cases hsg
-  obtain ⟨_, s₄, r1, h4⟩ := bind_ok_elim h3; have ⟨_, hs₄⟩ := require_ok_elim r1; subst s₄
-  obtain ⟨wr, s₅, hwr, h5⟩ := bind_ok_elim h4; unfold AccountView.isWritable rawLoadU8 at hwr; cases hwr
-  obtain ⟨_, s₆, r2, h6⟩ := bind_ok_elim h5; have ⟨_, hs₆⟩ := require_ok_elim r2; subst s₆
-  obtain ⟨eqO, s₇, heqO, h7⟩ := bind_ok_elim h6; have hs₇ := pubkeyEq_preserves_ext _ _ _ _ _ heqO; subst s₇
-  obtain ⟨_, s₈, r3, h8⟩ := bind_ok_elim h7; have ⟨_, hs₈⟩ := require_ok_elim r3; subst s₈
-  obtain ⟨dl, s₉, hdl, h9⟩ := bind_ok_elim h8; unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl
-  obtain ⟨_, s₁₀, r4, h10⟩ := bind_ok_elim h9; have ⟨_, hs₁₀⟩ := require_ok_elim r4; subst s₁₀
-  obtain ⟨mg, s₁₁, hmg, h11⟩ := bind_ok_elim h10; unfold loadU32 rawLoadU32 at hmg; cases hmg
-  obtain ⟨_, s₁₂, r5, h12⟩ := bind_ok_elim h11; have ⟨_, hs₁₂⟩ := require_ok_elim r5; subst s₁₂
-  obtain ⟨iz, s₁₃, hiz, h13⟩ := bind_ok_elim h12
-  have hs₁₃ : s₁₃ = s := by
-    unfold OracleAmmMatcher.ammOwnerIsZero loadU64 rawLoadU64 at hiz
-    dsimp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure] at hiz; cases hiz; rfl
-  subst s₁₃
-  obtain ⟨_, s₁₄, r6, h14⟩ := bind_ok_elim h13; have ⟨_, hs₁₄⟩ := require_ok_elim r6; subst s₁₄
-  obtain ⟨eqA, s₁₅, heqA, h15⟩ := bind_ok_elim h14; have hs₁₅ := pubkeyEq_preserves_ext _ _ _ _ _ heqA; subst s₁₅
-  obtain ⟨_, s₁₆, r7, h16⟩ := bind_ok_elim h15; have ⟨_, hs₁₆⟩ := require_ok_elim r7; subst s₁₆
-  obtain ⟨p, s₁₇, hp1, h17⟩ := bind_ok_elim h16; unfold loadU8 rawLoadU8 at hp1; injection hp1 with _ hs₁₇; subst s₁₇
-  obtain ⟨slotIdx8, s₁₈, hsIdx, h18⟩ := bind_ok_elim h17; unfold loadU8 rawLoadU8 at hsIdx; injection hsIdx with _ hs₁₈; subst hs₁₈
-  obtain ⟨updFlag, s₁₉, huf, h19⟩ := bind_ok_elim h18; unfold loadU8 rawLoadU8 at huf; injection huf with _ hs₁₉; subst hs₁₉
-  obtain ⟨v1, s₂₀, hv1, h20⟩ := bind_ok_elim h19; unfold loadU64 rawLoadU64 at hv1; injection hv1 with _ hs₂₀; subst s₂₀
-  obtain ⟨v2, s₂₁, hv2, h21⟩ := bind_ok_elim h20; unfold loadU64 rawLoadU64 at hv2; injection hv2 with _ hs₂₁; subst s₂₁
-  obtain ⟨v3, s₂₂, hv3, h22⟩ := bind_ok_elim h21; unfold loadU64 rawLoadU64 at hv3; injection hv3 with _ hs₂₂; subst s₂₂
-  obtain ⟨v4, s₂₃, hv4, h23⟩ := bind_ok_elim h22; unfold loadU64 rawLoadU64 at hv4; injection hv4 with _ hs₂₃; subst s₂₃
-  obtain ⟨v5, s₂₄, hv5, h24⟩ := bind_ok_elim h23; unfold loadU64 rawLoadU64 at hv5; injection hv5 with _ hs₂₄; subst s₂₄
-  obtain ⟨v6, s₂₅, hv6, h25⟩ := bind_ok_elim h24; unfold loadU64 rawLoadU64 at hv6; injection hv6 with _ hs₂₅; subst s₂₅
-  obtain ⟨c1, s₂₆, hc1, h26⟩ := bind_ok_elim h25; unfold loadU16 rawLoadU16 at hc1; injection hc1 with _ hs₂₆; subst s₂₆
-  obtain ⟨c2, s₂₇, hc2, h27⟩ := bind_ok_elim h26; unfold loadU16 rawLoadU16 at hc2; injection hc2 with _ hs₂₇; subst s₂₇
-  obtain ⟨c3, s₂₈, hc3, h28⟩ := bind_ok_elim h27; unfold loadU16 rawLoadU16 at hc3; injection hc3 with _ hs₂₈; subst s₂₈
-  obtain ⟨c4, s₂₉, hc4, h29⟩ := bind_ok_elim h28; unfold loadU16 rawLoadU16 at hc4; injection hc4 with _ hs₂₉; subst s₂₉
-  obtain ⟨c5, s₃₀, hc5, h30⟩ := bind_ok_elim h29; unfold loadU16 rawLoadU16 at hc5; injection hc5 with _ hs₃₀; subst s₃₀
-  obtain ⟨c6, s₃₁, hc6, h31⟩ := bind_ok_elim h30; unfold loadU16 rawLoadU16 at hc6; injection hc6 with _ hs₃₁; subst s₃₁
-  obtain ⟨_, s₃₂, rp2, h32⟩ := bind_ok_elim h31; have ⟨hSkewGuard, hs₃₂⟩ := require_ok_elim rp2; subst s₃₂
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hSkewGuard
-  let tailWrite (st : SvmState) : SvmState :=
-    ((((((((((((st.writeU8 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.paused) p).writeU16
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.crossBetaBps) c1).writeU16
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.toxicFlowMaxBps) c2).writeU16
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.basisSurchargeBps) c3).writeU64
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) v1).writeU64
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) v2).writeU64
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) v3).writeU64
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.impactBps) v4).writeU64
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.confMultBps) v5).writeU64
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxUtilBps) v6).writeU16
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.quadImpactBps) c4).writeU16
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.volMultBps) c5).writeU16
-      (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.ewmaDecaySlots) c6
-  have hMidEx : ∃ sMid : SvmState,
-      (∀ o : UInt64, (AccountView.dataPtr ctx).toNat + 1744 < 2 ^ 64 → o.toNat < 1744 →
-        (o.toNat < 336 ∨ ∃ j k : Nat, j < 8 ∧ (k < 8 ∨ (24 ≤ k ∧ k < 136)) ∧ o.toNat = 336 + j * 176 + k) →
-        sMid.mem (AccountView.dataPtr ctx + o) = s.mem (AccountView.dataPtr ctx + o)) ∧
-      s' = tailWrite sMid := by
-    by_cases hufB : (updFlag != 0) = true
-    · simp only [hufB, ↓reduceIte] at h32
-      obtain ⟨_, t1, rt1, hb1⟩ := bind_ok_elim h32; have ⟨_, ht1⟩ := require_ok_elim rt1; subst t1
-      obtain ⟨cnt8, t2, hcnt, hb2⟩ := bind_ok_elim hb1; unfold loadU8 rawLoadU8 at hcnt; injection hcnt with _ ht2; subst t2
-      obtain ⟨_, t3, rt3, hb3⟩ := bind_ok_elim hb2; have ⟨hSlotB, ht3⟩ := require_ok_elim rt3; subst t3
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hSlotB
-      obtain ⟨ni, t4, hni, hb4⟩ := bind_ok_elim hb3; unfold loadU64 rawLoadU64 at hni; injection hni with _ ht4; subst t4
-      obtain ⟨nf, t5, hnf, hb5⟩ := bind_ok_elim hb4; unfold loadU64 rawLoadU64 at hnf; injection hnf with _ ht5; subst t5
-      obtain ⟨_, t6, rt6, hb6⟩ := bind_ok_elim hb5; have ⟨_, ht6⟩ := require_ok_elim rt6; subst t6
-      obtain ⟨_, t7, hs7, hb7⟩ := bind_ok_elim hb6; unfold storeU64 rawStoreU64 at hs7; injection hs7 with _ ht7; subst t7
-      obtain ⟨_, t8, hs8, hb8⟩ := bind_ok_elim hb7; unfold storeU64 rawStoreU64 at hs8; injection hs8 with _ ht8; subst t8
-      unfold storeU8 rawStoreU8 storeU16 rawStoreU16 storeU64 rawStoreU64 at hb8; dsimp only [Bind.bind, SolanaM.bind] at hb8; cases hb8
-      refine ⟨_, fun o hdN ho hImm => ?_, rfl⟩
-      have hSiLt : slotIdx8.toUInt64.toNat < 8 := by
-        have h1 := UInt64.lt_iff_toNat_lt.mp hSlotB.1
-        have h2 := UInt64.le_iff_toNat_le.mp hSlotB.2
-        have h8 : MAX_LEGS.toNat = 8 := rfl; omega
-      let baseOff : UInt64 := OracleAmmMatcher.AmmOff.slotsBase + slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride
-      have hBaseN : baseOff.toNat = 336 + slotIdx8.toUInt64.toNat * 176 := by
-        have h336 : OracleAmmMatcher.AmmOff.slotsBase.toNat = 336 := rfl
-        have h176 : OracleAmmMatcher.AmmOff.slotStride.toNat = 176 := rfl
-        have hm : (slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride).toNat = slotIdx8.toUInt64.toNat * 176 := by
-          rw [UInt64.toNat_mul, h176, Nat.mod_eq_of_lt (by omega)]
-        change (OracleAmmMatcher.AmmOff.slotsBase + slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride).toNat = _
-        rw [UInt64.toNat_add, h336, hm, Nat.mod_eq_of_lt (by omega)]
-      have hAssoc1 : AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.slotsBase +
-          slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride + OracleAmmMatcher.AmmSlotOff.maxInvQty =
-          AccountView.dataPtr ctx + (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty) := by
-        dsimp [baseOff]; bv_decide
-      have hAssoc2 : AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.slotsBase +
-          slotIdx8.toUInt64 * OracleAmmMatcher.AmmOff.slotStride + OracleAmmMatcher.AmmSlotOff.maxFillQty =
-          AccountView.dataPtr ctx + (baseOff + OracleAmmMatcher.AmmSlotOff.maxFillQty) := by
-        dsimp [baseOff]; bv_decide
-      have hO1N : (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty).toNat = baseOff.toNat + 8 := by
-        have h8 : OracleAmmMatcher.AmmSlotOff.maxInvQty.toNat = 8 := rfl
-        rw [UInt64.toNat_add, h8, Nat.mod_eq_of_lt (by omega)]
-      have hO2N : (baseOff + OracleAmmMatcher.AmmSlotOff.maxFillQty).toNat = baseOff.toNat + 16 := by
-        have h16 : OracleAmmMatcher.AmmSlotOff.maxFillQty.toNat = 16 := rfl
-        rw [UInt64.toNat_add, h16, Nat.mod_eq_of_lt (by omega)]
-      have hW8Loc : ∀ (st : SvmState) (o1 : UInt64) (v : UInt64),
-          o1.toNat + 8 ≤ 1744 → (o.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o.toNat) →
-          (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o) = st.mem (AccountView.dataPtr ctx + o) := by
-        intro st o1 v ho1 hdisj
-        have ha1 : (AccountView.dataPtr ctx + o1).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat := by
-          rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-        have ha2 : (AccountView.dataPtr ctx + o).toNat = (AccountView.dataPtr ctx).toNat + o.toNat := by
-          rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-        have ha18 : (AccountView.dataPtr ctx + o1 + 8).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat + 8 := by
-          have h8 : (8 : UInt64).toNat = 8 := rfl
-          rw [UInt64.toNat_add, ha1, h8, Nat.mod_eq_of_lt (by omega)]
-        have hout : AccountView.dataPtr ctx + o < AccountView.dataPtr ctx + o1 ∨
-            AccountView.dataPtr ctx + o1 + 8 ≤ AccountView.dataPtr ctx + o :=
-          hdisj.elim
-            (fun h1 => Or.inl (UInt64.lt_iff_toNat_lt.mpr (by rw [ha1, ha2]; omega)))
-            (fun h2 => Or.inr (UInt64.le_iff_toNat_le.mpr (by rw [ha18, ha2]; omega)))
-        have ha1Le : AccountView.dataPtr ctx + o1 ≤ 0xFFFFFFFFFFFFFFF7 :=
-          UInt64.le_iff_toNat_le.mpr (by change (AccountView.dataPtr ctx + o1).toNat ≤ 18446744073709551607; rw [ha1]; omega)
-        exact SvmState.mem_writeU64_outside st (AccountView.dataPtr ctx + o1) (AccountView.dataPtr ctx + o) v ha1Le hout
-      have hDisj1 : o.toNat < (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty).toNat ∨
-                    (baseOff + OracleAmmMatcher.AmmSlotOff.maxInvQty).toNat + 8 ≤ o.toNat := by
-        rcases hImm with hlt | ⟨j, k, hj, hk, hoeq⟩
-        · left; omega
-        · by_cases hjeq : j = slotIdx8.toUInt64.toNat
-          · subst hjeq; omega
-          · rcases Nat.lt_or_gt_of_ne hjeq with hlt | hgt
-            · left; omega
-            · right; omega
-      have hDisj2 : o.toNat < (baseOff + OracleAmmMatcher.AmmSlotOff.maxFillQty).toNat ∨
-                    (baseOff + OracleAmmMatcher.AmmSlotOff.maxFillQty).toNat + 8 ≤ o.toNat := by
-        rcases hImm with hlt | ⟨j, k, hj, hk, hoeq⟩
-        · left; omega
-        · by_cases hjeq : j = slotIdx8.toUInt64.toNat
-          · subst hjeq; omega
-          · rcases Nat.lt_or_gt_of_ne hjeq with hlt | hgt
-            · left; omega
-            · right; omega
-      rw [hAssoc1, hAssoc2, hW8Loc _ _ nf (by omega) hDisj2, hW8Loc _ _ ni (by omega) hDisj1]
-    · simp only [hufB, Bool.false_eq_true, ↓reduceIte] at h32
-      unfold storeU8 rawStoreU8 storeU16 rawStoreU16 storeU64 rawStoreU64 at h32; dsimp only [Bind.bind, SolanaM.bind] at h32; cases h32
-      exact ⟨s, fun _ _ _ _ => rfl, rfl⟩
-  obtain ⟨sMid, hMidPresRaw, hs'Eq⟩ := hMidEx
-  subst hs'Eq
-  refine ⟨ctx, owner, ix, pid, hp, fun hd => ?_⟩
-  have h1744 : OracleAmmMatcher.AmmOff.size.toNat = 1744 := rfl
-  have hdN : (AccountView.dataPtr ctx).toNat + 1744 < 2 ^ 64 := by simpa [h1744] using hd
-  have hMidPres : ∀ o : UInt64, o.toNat < 1744 →
-      (o.toNat < 336 ∨ ∃ j k : Nat, j < 8 ∧ (k < 8 ∨ (24 ≤ k ∧ k < 136)) ∧ o.toNat = 336 + j * 176 + k) →
-      sMid.mem (AccountView.dataPtr ctx + o) = s.mem (AccountView.dataPtr ctx + o) :=
-    fun o ho hImm => hMidPresRaw o hdN ho hImm
-  have hW8 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
-      o1.toNat + 8 ≤ 1744 → o2.toNat < 1744 → (o2.toNat < o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
-      (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) = st.mem (AccountView.dataPtr ctx + o2) := by
-    intro st o1 o2 v ho1 ho2 hdisj
-    have ha1 : (AccountView.dataPtr ctx + o1).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat := by
-      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-    have ha2 : (AccountView.dataPtr ctx + o2).toNat = (AccountView.dataPtr ctx).toNat + o2.toNat := by
-      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-    have ha18 : (AccountView.dataPtr ctx + o1 + 8).toNat = (AccountView.dataPtr ctx).toNat + o1.toNat + 8 := by
-      have h8 : (8 : UInt64).toNat = 8 := rfl
-      rw [UInt64.toNat_add, ha1, h8, Nat.mod_eq_of_lt (by omega)]
-    have hout : AccountView.dataPtr ctx + o2 < AccountView.dataPtr ctx + o1 ∨
-        AccountView.dataPtr ctx + o1 + 8 ≤ AccountView.dataPtr ctx + o2 :=
-      hdisj.elim
-        (fun h1 => Or.inl (UInt64.lt_iff_toNat_lt.mpr (by rw [ha1, ha2]; omega)))
-        (fun h2 => Or.inr (UInt64.le_iff_toNat_le.mpr (by rw [ha18, ha2]; omega)))
-    have ha1Le : AccountView.dataPtr ctx + o1 ≤ 0xFFFFFFFFFFFFFFF7 :=
-      UInt64.le_iff_toNat_le.mpr (by change (AccountView.dataPtr ctx + o1).toNat ≤ 18446744073709551607; rw [ha1]; omega)
-    exact SvmState.mem_writeU64_outside st (AccountView.dataPtr ctx + o1) (AccountView.dataPtr ctx + o2) v ha1Le hout
-  have hB8 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt8),
-      o1.toNat < 1744 → o2.toNat < 1744 → o1.toNat ≠ o2.toNat →
-      (st.writeU8 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) = st.mem (AccountView.dataPtr ctx + o2) := by
-    intro st o1 o2 v ho1 ho2 hne
-    have hneq : AccountView.dataPtr ctx + o2 ≠ AccountView.dataPtr ctx + o1 := fun heq => by
-      have h := congrArg UInt64.toNat heq
-      rw [UInt64.toNat_add, UInt64.toNat_add, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at h; omega
-    unfold SvmState.writeU8; simp [beq_eq_false_iff_ne.mpr hneq]
-  have hW16 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt16),
-      o1.toNat + 2 ≤ 1744 → o2.toNat < 1744 → (o2.toNat < o1.toNat ∨ o1.toNat + 2 ≤ o2.toNat) →
-      (st.writeU16 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) = st.mem (AccountView.dataPtr ctx + o2) := by
-    intro st o1 o2 v ho1 ho2 hdisj
-    have hAs : AccountView.dataPtr ctx + o1 + 1 = AccountView.dataPtr ctx + (o1 + 1) := by bv_decide
-    have h1N : (o1 + 1).toNat = o1.toNat + 1 := by
-      have h1 : (1 : UInt64).toNat = 1 := rfl
-      rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
-    unfold SvmState.writeU16
-    rw [hAs, hB8 _ (o1 + 1) o2 _ (by omega) ho2 (by omega), hB8 _ o1 o2 _ (by omega) ho2 (by omega)]
-  have hTailMem : ∀ o : UInt64,
-      o.toNat < 1744 → (o.toNat = 201 ∨ (208 ≤ o.toNat ∧ o.toNat < 272) ∨ 304 ≤ o.toNat) →
-      (tailWrite sMid).mem (AccountView.dataPtr ctx + o) = sMid.mem (AccountView.dataPtr ctx + o) := by
-    intro o ho hR
-    dsimp only [tailWrite]
-    rw [hW16 _ _ o c6 (by decide) ho (by change o.toNat < 300 ∨ 300 + 2 ≤ o.toNat; omega),
-        hW16 _ _ o c5 (by decide) ho (by change o.toNat < 298 ∨ 298 + 2 ≤ o.toNat; omega),
-        hW16 _ _ o c4 (by decide) ho (by change o.toNat < 296 ∨ 296 + 2 ≤ o.toNat; omega),
-        hW8  _ _ o v6 (by decide) ho (by change o.toNat < 288 ∨ 288 + 8 ≤ o.toNat; omega),
-        hW8  _ _ o v5 (by decide) ho (by change o.toNat < 280 ∨ 280 + 8 ≤ o.toNat; omega),
-        hW8  _ _ o v4 (by decide) ho (by change o.toNat < 272 ∨ 272 + 8 ≤ o.toNat; omega),
-        hW8  _ _ o v3 (by decide) ho (by change o.toNat < 192 ∨ 192 + 8 ≤ o.toNat; omega),
-        hW8  _ _ o v2 (by decide) ho (by change o.toNat < 184 ∨ 184 + 8 ≤ o.toNat; omega),
-        hW8  _ _ o v1 (by decide) ho (by change o.toNat < 176 ∨ 176 + 8 ≤ o.toNat; omega),
-        hW16 _ _ o c3 (by decide) ho (by change o.toNat < 206 ∨ 206 + 2 ≤ o.toNat; omega),
-        hW16 _ _ o c2 (by decide) ho (by change o.toNat < 204 ∨ 204 + 2 ≤ o.toNat; omega),
-        hW16 _ _ o c1 (by decide) ho (by change o.toNat < 202 ∨ 202 + 2 ≤ o.toNat; omega),
-        hB8  _ _ o p  (by decide) ho (by change 200 ≠ o.toNat; omega)]
-  have hReadDisj64 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
-      o1.toNat + 8 ≤ 1744 → o2.toNat + 8 ≤ 1744 →
-      (o2.toNat + 8 ≤ o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
-      (st.writeU64 (AccountView.dataPtr ctx + o1) v).readU64 (AccountView.dataPtr ctx + o2) =
-        st.readU64 (AccountView.dataPtr ctx + o2) := by
-    intro st o1 o2 v ho1 ho2 hdisj
-    have hReadC : ∀ (k : UInt64), k.toNat < 8 →
-        (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2 + k) =
-          st.mem (AccountView.dataPtr ctx + o2 + k) := by
-      intro k hk
-      have hAs : AccountView.dataPtr ctx + o2 + k = AccountView.dataPtr ctx + (o2 + k) := by bv_decide
-      have hkN : (o2 + k).toNat = o2.toNat + k.toNat := by rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-      rw [hAs]; exact hW8 st o1 (o2 + k) v ho1 (by omega) (by omega)
-    have hEq0 : (st.writeU64 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) =
-        st.mem (AccountView.dataPtr ctx + o2) := by
-      simpa [show AccountView.dataPtr ctx + o2 + 0 = AccountView.dataPtr ctx + o2 by bv_decide] using hReadC 0 (by decide)
-    have h4 : ∀ k : UInt64, k.toNat < 4 → AccountView.dataPtr ctx + o2 + 4 + k = AccountView.dataPtr ctx + o2 + (4 + k) :=
-      fun k _ => by bv_decide
-    unfold SvmState.readU64 SvmState.readU32
-    rw [h4 1 (by decide), h4 2 (by decide), h4 3 (by decide)]
-    rw [show (4 : UInt64) + 1 = 5 by decide, show (4 : UInt64) + 2 = 6 by decide, show (4 : UInt64) + 3 = 7 by decide]
-    rw [hEq0, hReadC 1 (by decide), hReadC 2 (by decide), hReadC 3 (by decide),
-        hReadC 4 (by decide), hReadC 5 (by decide), hReadC 6 (by decide), hReadC 7 (by decide)]
-  have hRead64Disj16 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt16),
-      o1.toNat + 2 ≤ 1744 → o2.toNat + 8 ≤ 1744 →
-      (o2.toNat + 8 ≤ o1.toNat ∨ o1.toNat + 2 ≤ o2.toNat) →
-      (st.writeU16 (AccountView.dataPtr ctx + o1) v).readU64 (AccountView.dataPtr ctx + o2) =
-        st.readU64 (AccountView.dataPtr ctx + o2) := by
-    intro st o1 o2 v ho1 ho2 hdisj
-    have hReadC : ∀ (k : UInt64), k.toNat < 8 →
-        (st.writeU16 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2 + k) =
-          st.mem (AccountView.dataPtr ctx + o2 + k) := by
-      intro k hk
-      have hAs : AccountView.dataPtr ctx + o2 + k = AccountView.dataPtr ctx + (o2 + k) := by bv_decide
-      have hkN : (o2 + k).toNat = o2.toNat + k.toNat := by rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-      rw [hAs]; exact hW16 st o1 (o2 + k) v ho1 (by omega) (by omega)
-    have hEq0 : (st.writeU16 (AccountView.dataPtr ctx + o1) v).mem (AccountView.dataPtr ctx + o2) =
-        st.mem (AccountView.dataPtr ctx + o2) := by
-      simpa [show AccountView.dataPtr ctx + o2 + 0 = AccountView.dataPtr ctx + o2 by bv_decide] using hReadC 0 (by decide)
-    have h4 : ∀ k : UInt64, k.toNat < 4 → AccountView.dataPtr ctx + o2 + 4 + k = AccountView.dataPtr ctx + o2 + (4 + k) :=
-      fun k _ => by bv_decide
-    unfold SvmState.readU64 SvmState.readU32
-    rw [h4 1 (by decide), h4 2 (by decide), h4 3 (by decide)]
-    rw [show (4 : UInt64) + 1 = 5 by decide, show (4 : UInt64) + 2 = 6 by decide, show (4 : UInt64) + 3 = 7 by decide]
-    rw [hEq0, hReadC 1 (by decide), hReadC 2 (by decide), hReadC 3 (by decide),
-        hReadC 4 (by decide), hReadC 5 (by decide), hReadC 6 (by decide), hReadC 7 (by decide)]
-  have hRead16Disj64 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt64),
-      o1.toNat + 8 ≤ 1744 → o2.toNat + 2 ≤ 1744 →
-      (o2.toNat + 2 ≤ o1.toNat ∨ o1.toNat + 8 ≤ o2.toNat) →
-      (st.writeU64 (AccountView.dataPtr ctx + o1) v).readU16 (AccountView.dataPtr ctx + o2) =
-        st.readU16 (AccountView.dataPtr ctx + o2) := by
-    intro st o1 o2 v ho1 ho2 hdisj
-    have hAs : AccountView.dataPtr ctx + o2 + 1 = AccountView.dataPtr ctx + (o2 + 1) := by bv_decide
-    have h1N : (o2 + 1).toNat = o2.toNat + 1 := by
-      have h1 : (1 : UInt64).toNat = 1 := rfl
-      rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
-    unfold SvmState.readU16
-    rw [hAs, hW8 st o1 o2 v ho1 (by omega) (by omega), hW8 st o1 (o2 + 1) v ho1 (by omega) (by omega)]
-  have hRead16Disj16 : ∀ (st : SvmState) (o1 o2 : UInt64) (v : UInt16),
-      o1.toNat + 2 ≤ 1744 → o2.toNat + 2 ≤ 1744 →
-      (o2.toNat + 2 ≤ o1.toNat ∨ o1.toNat + 2 ≤ o2.toNat) →
-      (st.writeU16 (AccountView.dataPtr ctx + o1) v).readU16 (AccountView.dataPtr ctx + o2) =
-        st.readU16 (AccountView.dataPtr ctx + o2) := by
-    intro st o1 o2 v ho1 ho2 hdisj
-    have hAs : AccountView.dataPtr ctx + o2 + 1 = AccountView.dataPtr ctx + (o2 + 1) := by bv_decide
-    have h1N : (o2 + 1).toNat = o2.toNat + 1 := by
-      have h1 : (1 : UInt64).toNat = 1 := rfl
-      rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
-    unfold SvmState.readU16
-    rw [hAs, hW16 st o1 o2 v ho1 (by omega) (by omega), hW16 st o1 (o2 + 1) v ho1 (by omega) (by omega)]
-  have hRead16Same : ∀ (st : SvmState) (a : UInt64) (v : UInt16),
-      (st.writeU16 a v).readU16 a = v := by
-    intro st a v
-    unfold SvmState.readU16 SvmState.writeU16 SvmState.writeU8
-    have hne : (a == a + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-    simp only [beq_self_eq_true, ↓reduceIte, hne, Bool.false_eq_true]
-    bv_decide
-  have hV3 : (tailWrite sMid).readU64 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.maxSkewBps) = v3 := by
-    dsimp only [tailWrite]
-    rw [hRead64Disj16 _ _ _ c6 (by decide) (by decide) (Or.inl (by decide)),
-        hRead64Disj16 _ _ _ c5 (by decide) (by decide) (Or.inl (by decide)),
-        hRead64Disj16 _ _ _ c4 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
-        SvmState.readU64_writeU64_same]
-  have hV2 : (tailWrite sMid).readU64 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.reduceSpreadBps) = v2 := by
-    dsimp only [tailWrite]
-    rw [hRead64Disj16 _ _ _ c6 (by decide) (by decide) (Or.inl (by decide)),
-        hRead64Disj16 _ _ _ c5 (by decide) (by decide) (Or.inl (by decide)),
-        hRead64Disj16 _ _ _ c4 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v3 (by decide) (by decide) (Or.inl (by decide)),
-        SvmState.readU64_writeU64_same]
-  have hV1 : (tailWrite sMid).readU64 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.baseSpreadBps) = v1 := by
-    dsimp only [tailWrite]
-    rw [hRead64Disj16 _ _ _ c6 (by decide) (by decide) (Or.inl (by decide)),
-        hRead64Disj16 _ _ _ c5 (by decide) (by decide) (Or.inl (by decide)),
-        hRead64Disj16 _ _ _ c4 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v3 (by decide) (by decide) (Or.inl (by decide)),
-        hReadDisj64   _ _ _ v2 (by decide) (by decide) (Or.inl (by decide)),
-        SvmState.readU64_writeU64_same]
-  have hC1 : (tailWrite sMid).readU16 (AccountView.dataPtr ctx + OracleAmmMatcher.AmmOff.crossBetaBps) = c1 := by
-    dsimp only [tailWrite]
-    rw [hRead16Disj16 _ _ _ c6 (by decide) (by decide) (Or.inl (by decide)),
-        hRead16Disj16 _ _ _ c5 (by decide) (by decide) (Or.inl (by decide)),
-        hRead16Disj16 _ _ _ c4 (by decide) (by decide) (Or.inl (by decide)),
-        hRead16Disj64 _ _ _ v6 (by decide) (by decide) (Or.inl (by decide)),
-        hRead16Disj64 _ _ _ v5 (by decide) (by decide) (Or.inl (by decide)),
-        hRead16Disj64 _ _ _ v4 (by decide) (by decide) (Or.inl (by decide)),
-        hRead16Disj64 _ _ _ v3 (by decide) (by decide) (Or.inr (by decide)),
-        hRead16Disj64 _ _ _ v2 (by decide) (by decide) (Or.inr (by decide)),
-        hRead16Disj64 _ _ _ v1 (by decide) (by decide) (Or.inr (by decide)),
-        hRead16Disj16 _ _ _ c3 (by decide) (by decide) (Or.inl (by decide)),
-        hRead16Disj16 _ _ _ c2 (by decide) (by decide) (Or.inl (by decide)),
-        hRead16Same]
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [hTailMem OracleAmmMatcher.AmmOff.allowedCount (by decide) (Or.inl rfl),
-        hMidPres OracleAmmMatcher.AmmOff.allowedCount (by decide) (Or.inl (by decide))]
-  · intro off hlo hhi
-    rw [hTailMem off (by omega) (Or.inr (Or.inl ⟨hlo, hhi⟩)),
-        hMidPres off (by omega) (Or.inl (by omega))]
-  · intro off hlo hhi
-    rw [hTailMem off (by omega) (Or.inr (Or.inr (by omega))),
-        hMidPres off (by omega) (Or.inl (by omega))]
-  · intro j k hj hk
-    have hOffN : (336 + (j * 176).toUInt64 + k).toNat = 336 + j * 176 + k.toNat := by
-      have hjN : (j * 176).toUInt64.toNat = j * 176 := by
-        change (j * 176) % 2 ^ 64 = j * 176; exact Nat.mod_eq_of_lt (by omega)
-      have h336 : (336 : UInt64).toNat = 336 := rfl
-      have h1 : (336 + (j * 176).toUInt64).toNat = 336 + j * 176 := by
-        rw [UInt64.toNat_add, h336, hjN, Nat.mod_eq_of_lt (by omega)]
-      rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
-    rw [hTailMem _ (by omega) (Or.inr (Or.inr (by omega))),
-        hMidPres _ (by omega) (Or.inr ⟨j, k.toNat, hj, hk, hOffN⟩)]
-  · rw [hC1, hV1]; exact hSkewGuard.1.1.1.1.1.1.1.1.1.2
-  · rw [hV3, hC1, hV1, hV2]; exact hSkewGuard.1.1.1.1.1.1.1.2
-
 /-- Helper: `PercolatorVault.requireNonDup` preserves `SvmState`. -/
 private theorem pv_requireNonDup_preserves (a : AccountView) (s s' : SvmState)
     (h : PercolatorVault.requireNonDup a s = .ok () s') : s' = s := by
@@ -1553,7 +1136,7 @@ private theorem pv_nextCursor_preserves (a r : AccountView) (s s' : SvmState)
     (`pvVault_deposit_enforces_symmetric_nav_and_auth`)**:
     Directly on compiled `PercolatorVault.handleDepositVault` (`SvmState.mem`), EVERY succeeding
     vault deposit proves:
-    1. `depositor` signed (`isSigner depositor ≠ 0`), `vault.paused == 0`, `amount > 0`,
+    1. `depositor` signed (`isSigner depositor ≠ 0`), `amount > 0` (deposits are NEVER pausable!),
     2. `navDep = totCap` (`Σ posPnl == 0` — blocking `#121` newcomer overcharge on unsettled `posPnl`!). -/
 theorem pvVault_deposit_enforces_symmetric_nav_and_auth
     (input : Ptr) (s s' : SvmState)
@@ -1564,7 +1147,6 @@ theorem pvVault_deposit_enforces_symmetric_nav_and_auth
       parseIxOnly input s = .ok (n, vault, ix, pid) s ∧
       n ≥ 10 ∧ ix.len ≥ 9 ∧
       s.readU8 (depositor + ABI.accIsSignerOffset) ≠ 0 ∧
-      s.readU8 (AccountView.dataPtr vault + PercolatorVault.PvOff.paused) = 0 ∧
       s.readU64 (ix.ptr + 1) > 0 ∧
       PercolatorVault.getClockSlot s = .ok curSlot sClk ∧
       (∃ mCtx sCtx, PercolatorVault.loadFreshPvNav (AccountView.dataPtr vault) vaultPfl percProg mCtx curSlot sCtx = .ok (totCap, navDep) sNav) ∧
@@ -1600,8 +1182,6 @@ theorem pvVault_deposit_enforces_symmetric_nav_and_auth
   obtain ⟨_, u5, hu5, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu5; cases hu5
   obtain ⟨_, u6, hu6, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu6; subst u6
   obtain ⟨_, u7, hu7, h⟩ := bind_ok_elim h; have := pv_checkPvVault_preserves _ _ _ _ hu7; subst u7
-  obtain ⟨pau, u8, hu8, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hu8; injection hu8 with hpauE hu8s; subst u8
-  obtain ⟨_, u9, hu9, h⟩ := bind_ok_elim h; have ⟨hpauB, _⟩ := require_ok_elim hu9; subst u9
   obtain ⟨_, u10, hu10, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu10; subst u10
   obtain ⟨_, u11, hu11, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu11; subst u11
   obtain ⟨_, u12, hu12, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu12; subst u12
@@ -1634,9 +1214,8 @@ theorem pvVault_deposit_enforces_symmetric_nav_and_auth
       exact ⟨sNav, totCap, navDep, ⟨mCtx, sCtx, hNav⟩, beq_iff_eq.mp (require_ok_elim hSym).1⟩
   obtain ⟨sNav, totCap, navDep, hNavEx, hSymEq⟩ := hAfterMkt
   refine ⟨n, vault, ix, pid, depositor, vaultPfl, percProg, curSlot, sClk, sNav, totCap, navDep,
-    hp, hNlen.1, hNlen.2, ?_, ?_, ?_, hClk, hNavEx, hSymEq⟩
+    hp, hNlen.1, hNlen.2, ?_, ?_, hClk, hNavEx, hSymEq⟩
   · rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB
-  · rw [← hpauE] at hpauB; exact beq_iff_eq.mp hpauB
   · rw [← hamtE] at hamtB; exact of_decide_eq_true hamtB
 
 /-- **PercolatorVault Direct `SvmState.mem` Withdraw Auth, Lockup & Share-Bound Proof
@@ -1670,7 +1249,9 @@ theorem pvVault_withdraw_enforces_owner_sig_lockup_and_shares
       sNav.readU64 (ix.ptr + 1) > 0 ∧
       sNav.readU64 (ix.ptr + 1) ≤ sNav.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.shares) ∧
       sNav.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.shares) ≤
-        sNav.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.totalShares) := by
+        sNav.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.totalShares) ∧
+      PercolatorVault.DEAD_PV_SHARES ≤
+        sNav.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.totalShares) - sNav.readU64 (ix.ptr + 1) := by
   have hPkWords : ∀ (a b : Ptr) (st : SvmState),
       pubkeyEq a b st = .ok true st →
       st.readU64 a = st.readU64 b ∧ st.readU64 (a + 8) = st.readU64 (b + 8) ∧
@@ -1762,7 +1343,9 @@ theorem pvVault_withdraw_enforces_owner_sig_lockup_and_shares
       sNav.readU64 (ix.ptr + 1) > 0 ∧
       sNav.readU64 (ix.ptr + 1) ≤ sNav.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.shares) ∧
       sNav.readU64 (AccountView.dataPtr receipt + PercolatorVault.PvRecOff.shares) ≤
-        sNav.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.totalShares) := by
+        sNav.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.totalShares) ∧
+      PercolatorVault.DEAD_PV_SHARES ≤
+        sNav.readU64 (AccountView.dataPtr vault + PercolatorVault.PvOff.totalShares) - sNav.readU64 (ix.ptr + 1) := by
     split at h
     · obtain ⟨_, _, _, h⟩ := bind_ok_elim h
       obtain ⟨_, _, _, h⟩ := bind_ok_elim h
@@ -1777,7 +1360,7 @@ theorem pvVault_withdraw_enforces_owner_sig_lockup_and_shares
       obtain ⟨_, _, hy4, _⟩ := bind_ok_elim h; have ⟨hShB, _⟩ := require_ok_elim hy4
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hShB
       rw [← hburnE, ← hcurE, ← htotE] at hShB
-      exact ⟨sNav, hShB.1.1, hShB.1.2, hShB.2⟩
+      exact ⟨sNav, hShB.1.1.1, hShB.1.1.2, hShB.1.2, hShB.2⟩
     · obtain ⟨_, _, _, h⟩ := bind_ok_elim h
       obtain ⟨_, _, _, h⟩ := bind_ok_elim h
       obtain ⟨_, _, _, h⟩ := bind_ok_elim h
@@ -1791,12 +1374,770 @@ theorem pvVault_withdraw_enforces_owner_sig_lockup_and_shares
       obtain ⟨_, _, hy4, _⟩ := bind_ok_elim h; have ⟨hShB, _⟩ := require_ok_elim hy4
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hShB
       rw [← hburnE, ← hcurE, ← htotE] at hShB
-      exact ⟨sNav, hShB.1.1, hShB.1.2, hShB.2⟩
-  obtain ⟨sNav, hSh1, hSh2, hSh3⟩ := hAfterMkt
+      exact ⟨sNav, hShB.1.1.1, hShB.1.1.2, hShB.1.2, hShB.2⟩
+  obtain ⟨sNav, hSh1, hSh2, hSh3, hSh4⟩ := hAfterMkt
   refine ⟨n, vault, ix, pid, receipt, owner, curSlot, unlockSlot, sClk, sNav, hp, hNlen.1, hNlen.2,
-    ?_, ?_, hOwnWords, hClk, ?_, of_decide_eq_true hLockB, hSh1, hSh2, hSh3⟩
+    ?_, ?_, hOwnWords, hClk, ?_, of_decide_eq_true hLockB, hSh1, hSh2, hSh3, hSh4⟩
   · rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB
   · rw [← hrmE] at hrmB; exact beq_iff_eq.mp hrmB
   · rw [hldE, hlkE]; exact hw3
+
+/-! ### 8. Bounty 5 & Gaps 2–4: Zero-Key External Dispatch, One-Shot Vault Binding,
+    EV+-Gated & IM-Capped Liquidation Vaults, and Token-2022 TLV Filtering (Pure Kernel Lean!) -/
+
+/-- Helper: `PercolatorVault.pvPubkeyIsZero` preserves `SvmState` and checks all 4 words == 0. -/
+private theorem pv_pubkeyIsZero_sound (p : Ptr) (r : Bool) (s s' : SvmState)
+    (h : PercolatorVault.pvPubkeyIsZero p s = .ok r s') :
+    s' = s ∧
+    (r = true ↔
+      s.readU64 (p + 0) = 0 ∧ s.readU64 (p + 8) = 0 ∧
+      s.readU64 (p + 16) = 0 ∧ s.readU64 (p + 24) = 0) := by
+  unfold PercolatorVault.pvPubkeyIsZero loadU64 rawLoadU64 at h
+  simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure] at h
+  cases h
+  refine ⟨rfl, ?_⟩
+  simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
+
+/-- Helper: `PercolatorVault.checkAmmNoCustomFeedLoop` preserves `SvmState` and guarantees EVERY
+    slot `i ≤ k < mcCount` has `feedType ≠ FEED_CUSTOM` and `maxConfBps ≤ 500`! -/
+theorem pvVault_checkAmmNoCustomFeedLoop_sound
+    (mcData : Ptr) (i mcCount : UInt64) (s s' : SvmState)
+    (h : PercolatorVault.checkAmmNoCustomFeedLoop mcData i mcCount s = .ok () s') :
+    s' = s ∧
+    ∀ k : UInt64, i ≤ k → k < mcCount →
+      let sPtr := mcData + OracleAmmMatcher.AmmOff.slotsBase + k * OracleAmmMatcher.AmmOff.slotStride
+      s.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.feedType) ≠ OracleAdapter.FEED_CUSTOM ∧
+      s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxConfBps) ≤ 500 := by
+  induction hn : mcCount.toNat - i.toNat generalizing i with
+  | zero =>
+    have hge : ¬ (i < mcCount) := fun hlt => by
+      have := UInt64.lt_iff_toNat_lt.mp hlt; omega
+    unfold PercolatorVault.checkAmmNoCustomFeedLoop at h
+    simp only [hge, ↓reduceDIte, Pure.pure, SolanaM.pure] at h
+    cases h
+    refine ⟨rfl, fun k hik hkm => ?_⟩
+    have := UInt64.le_iff_toNat_le.mp hik; have := UInt64.lt_iff_toNat_lt.mp hkm; omega
+  | succ m ih =>
+    have hlt : i < mcCount := UInt64.lt_iff_toNat_lt.mpr (by omega)
+    unfold PercolatorVault.checkAmmNoCustomFeedLoop at h
+    simp only [hlt, ↓reduceDIte] at h
+    obtain ⟨ft, s1, hft, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hft; injection hft with hftE hs1; subst s1
+    obtain ⟨mc, s2, hmc, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hmc; injection hmc with hmcE hs2; subst s2
+    obtain ⟨_, s3, hr, h⟩ := bind_ok_elim h; have ⟨hrB, hs3⟩ := require_ok_elim hr; subst s3
+    simp only [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq] at hrB
+    have h1 : (1 : UInt64).toNat = 1 := rfl
+    have hltN : i.toNat < mcCount.toNat := UInt64.lt_iff_toNat_lt.mp hlt
+    have hAdd : (i + 1).toNat = i.toNat + 1 := u64_add_toNat_lt i 1 (by have := mcCount.toNat_lt; omega)
+    have ⟨hs', hRest⟩ := ih (i + 1) h (by rw [hAdd]; omega)
+    refine ⟨hs', fun k hik hkm => ?_⟩
+    by_cases heq : k = i
+    · subst heq; dsimp only; rw [hftE, hmcE]; exact hrB
+    · have hikN : i.toNat ≤ k.toNat := UInt64.le_iff_toNat_le.mp hik
+      have hneN : k.toNat ≠ i.toNat := fun he => heq (UInt64.toNat_inj.mp he)
+      have hge1 : i + 1 ≤ k := UInt64.le_iff_toNat_le.mpr (by rw [hAdd]; omega)
+      exact hRest k hge1 hkm
+
+/-- **Gap 3 / Bounty 5 + Issue #13 Proof #1 (`pvVault_initVault_enforces_signer_and_zero_unused`)**:
+    Directly on `PercolatorVault.handleInitVault` (`SvmState.mem`), EVERY succeeding vault init proves:
+    1. `vault` signed (`isSigner vault ≠ 0`, closing 2-tx mempool front-running hijack!) and `vault.magic == 0`,
+    2. `1 ≤ allowedCount ≤ 8`, `lockupSlots ≤ MAX_PV_LOCKUP`, `minDeposit ≥ MIN_FIRST_PV_DEPOSIT`,
+    3. Issue #13 Bug 1 fix: `vaultAuthPda` is NOT a top-level signer (`isSigner vaultAuthPda = 0`) AND
+       `PercolatorVault.verifyPvAuthPda vault vaultAuthPda pdaBump progId` succeeded (`sysSha256` PDA match)! -/
+theorem pvVault_initVault_enforces_signer_and_zero_unused
+    (input : Ptr) (s s' : SvmState)
+    (h : PercolatorVault.handleInitVault input s = .ok () s') :
+    ∃ vault payer dex vaultPfl vaultAuthPda vaultFeeTok percProg allowedMatcherProg ix pid sPda,
+      parseStrict8 input PErr.aliasedAccounts s =
+        .ok (vault, payer, dex, vaultPfl, vaultAuthPda, vaultFeeTok, percProg, allowedMatcherProg, ix, pid) s ∧
+      ix.len ≥ 36 ∧
+      s.readU8 (vault + ABI.accIsSignerOffset) ≠ 0 ∧
+      s.readU32 (AccountView.dataPtr vault) = 0 ∧
+      1 ≤ (s.readU8 (ix.ptr + 2)).toUInt64 ∧ (s.readU8 (ix.ptr + 2)).toUInt64 ≤ MAX_LEGS ∧
+      s.readU64 (ix.ptr + 4) ≤ PercolatorVault.MAX_PV_LOCKUP ∧
+      s.readU64 (ix.ptr + 20) ≥ PercolatorVault.MIN_FIRST_PV_DEPOSIT ∧
+      s.readU8 (vaultAuthPda + ABI.accIsSignerOffset) = 0 ∧
+      PercolatorVault.verifyPvAuthPda vault vaultAuthPda (s.readU8 (ix.ptr + 1)) pid s = .ok () sPda ∧
+      sPda.readU8 (allowedMatcherProg + ABI.accIsExecutableOffset) ≠ 0 := by
+  unfold PercolatorVault.handleInitVault at h
+  obtain ⟨⟨vault, payer, dex, vaultPfl, vaultAuthPda, vaultFeeTok, percProg, allowedMatcherProg, ix, pid⟩, s1, hp, h⟩ := bind_ok_elim h
+  have ⟨hs1, _, _, _, _, _, _, _, _, _⟩ := parseStrict8_sound input PErr.aliasedAccounts s s1 _ _ _ _ _ _ _ _ _ _ hp
+  subst s1; dsimp only at h
+  obtain ⟨_, s2, r0, h⟩ := bind_ok_elim h; have ⟨hix, hs2⟩ := require_ok_elim r0; subst s2
+  obtain ⟨sg, s3, hsg, h⟩ := bind_ok_elim h; unfold AccountView.isSigner rawLoadU8 at hsg; injection hsg with hsgE hs3; subst s3
+  obtain ⟨_, s4, r1, h⟩ := bind_ok_elim h; have ⟨hsgB, hs4⟩ := require_ok_elim r1; subst s4
+  obtain ⟨_, s5, hwr, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hwr; cases hwr
+  obtain ⟨_, s6, r2, h⟩ := bind_ok_elim h; have ⟨_, hs6⟩ := require_ok_elim r2; subst s6
+  obtain ⟨_, s7, ho, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ ho; subst s7
+  obtain ⟨_, s8, r3, h⟩ := bind_ok_elim h; have ⟨_, hs8⟩ := require_ok_elim r3; subst s8
+  obtain ⟨_, s9, hdl, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl
+  obtain ⟨_, s10, r4, h⟩ := bind_ok_elim h; have ⟨_, hs10⟩ := require_ok_elim r4; subst s10
+  obtain ⟨mg, s11, hmg, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hmg; injection hmg with hmgE hs11; subst s11
+  obtain ⟨_, s12, r5, h⟩ := bind_ok_elim h; have ⟨hmgB, hs12⟩ := require_ok_elim r5; subst s12
+  obtain ⟨pb, s35, l1, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at l1; injection l1 with hpbE hs35; subst s35
+  obtain ⟨nAl8, s36, l2, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at l2; injection l2 with hnAlE hs36; subst s36
+  obtain ⟨lk, s37, l3, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l3; injection l3 with hlkE hs37; subst s37
+  obtain ⟨_, s38, l4, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l4; cases l4
+  obtain ⟨md, s39, l5, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at l5; injection l5 with hmdE hs39; subst s39
+  obtain ⟨_, s40, r16, h⟩ := bind_ok_elim h; have ⟨hAlB, hs40⟩ := require_ok_elim r16; subst s40
+  obtain ⟨_, s41, r17, h⟩ := bind_ok_elim h; have ⟨hLkB, hs41⟩ := require_ok_elim r17; subst s41
+  obtain ⟨_, sPda, hPda, h⟩ := bind_ok_elim h
+  have hPdaNotSig : s.readU8 (vaultAuthPda + ABI.accIsSignerOffset) = 0 := by
+    have hp := hPda
+    unfold PercolatorVault.verifyPvAuthPda at hp
+    obtain ⟨asg, sa, hsa, hp⟩ := bind_ok_elim hp; unfold AccountView.isSigner rawLoadU8 at hsa; injection hsa with hasgE _; subst sa
+    obtain ⟨_, sb, hrb, _⟩ := bind_ok_elim hp; have ⟨hrbB, _⟩ := require_ok_elim hrb
+    rw [← hasgE] at hrbB
+    simpa [Bool.not_eq_true', bne_eq_false_iff_eq] using hrbB
+  obtain ⟨ex, s13, hex, h⟩ := bind_ok_elim h; unfold AccountView.isExecutable rawLoadU8 at hex; injection hex with hexE hs13; subst s13
+  obtain ⟨_, _, r6, _⟩ := bind_ok_elim h; have ⟨hexB, _⟩ := require_ok_elim r6
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hAlB hLkB
+  have hmg0 : s.readU32 (AccountView.dataPtr vault) = 0 := by
+    have h0 := beq_iff_eq.mp hmgB; rw [← hmgE] at h0; simpa [UInt64.add_zero] using h0
+  refine ⟨vault, payer, dex, vaultPfl, vaultAuthPda, vaultFeeTok, percProg, allowedMatcherProg, ix, pid, sPda,
+    hp, of_decide_eq_true hix, ?_, hmg0, ?_, ?_, ?_, ?_, hPdaNotSig, by rw [hpbE]; exact hPda, ?_⟩
+  · rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB
+  · rw [hnAlE]; exact hAlB.1.1
+  · rw [hnAlE]; exact hAlB.1.2
+  · rw [hlkE]; exact hLkB.1
+  · rw [hmdE]; exact hLkB.2
+  · rw [← hexE] at hexB; exact bne_iff_ne.mp hexB
+
+/-- **Gap 3 / Bounty 5 Proof #2 (`pvVault_setVaultMatcher_one_shot_oracle_amm_only`)**:
+    Directly on `PercolatorVault.handleSetVaultMatcher` (`SvmState.mem`), EVERY succeeding binding proves:
+    1. `n ≥ 6` (revocation impossible!), `isSigner vault ≠ 0`,
+    2. `vaultPfl.matcherCtx == 0` (all 4 words = 32 B zero — STRICTLY ONE-SHOT, NEVER swappable!),
+    3. `mc.dataLen == OracleAmmMatcher.AmmOff.size` (`1,744 B` ONLY — rejects `272 B` mutable `PropAMM`!),
+    4. EVERY slot `k < mcCount` has `feedType ≠ FEED_CUSTOM` and `maxConfBps ≤ 500`,
+    5. `baseSpreadBps ≥ 1 ∧ confMultBps ≥ 10_000 ∧ 1 ≤ maxUtilBps ≤ 20_000`!
+    (`AmmOff.unused32B` is NOT read — permanently inert across all post-init opcodes!) -/
+theorem pvVault_setVaultMatcher_one_shot_oracle_amm_only
+    (input : Ptr) (s s' : SvmState)
+    (h : PercolatorVault.handleSetVaultMatcher input s = .ok () s') :
+    ∃ (n : UInt64) (vault _payer vaultPfl _vaultAuthPda _percProg mc : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr),
+      parseIxOnly input s = .ok (n, vault, ix, pid) s ∧
+      n ≥ 6 ∧
+      s.readU8 (vault + ABI.accIsSignerOffset) ≠ 0 ∧
+      -- Strictly one-shot: `vaultPfl.matcherCtx` MUST be all-zeros before binding!
+      s.readU64 (AccountView.dataPtr vaultPfl + PflOff.matcherCtx + 0) = 0 ∧
+      s.readU64 (AccountView.dataPtr vaultPfl + PflOff.matcherCtx + 8) = 0 ∧
+      s.readU64 (AccountView.dataPtr vaultPfl + PflOff.matcherCtx + 16) = 0 ∧
+      s.readU64 (AccountView.dataPtr vaultPfl + PflOff.matcherCtx + 24) = 0 ∧
+      -- Strictly `1,744 B` `OracleAmmCtx` ONLY (rejects `272 B` `PropAMM`!) with `percolatorProg == vault.percProg`:
+      s.readU64 (mc + ABI.accDataLenOffset) = OracleAmmMatcher.AmmOff.size ∧
+      s.readU32 (AccountView.dataPtr mc + 0) = MAGIC_MRET ∧
+      pubkeyEq (AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.percolatorProg)
+        (AccountView.dataPtr vault + PercolatorVault.PvOff.percProg) s = .ok true s ∧
+      -- Zero `FEED_CUSTOM` & bounded `maxConfBps ≤ 500` across ALL allowlisted slots:
+      (∀ k : UInt64, k < (s.readU8 (AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.allowedCount)).toUInt64 →
+        let sPtr := AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.slotsBase + k * OracleAmmMatcher.AmmOff.slotStride
+        s.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.feedType) ≠ OracleAdapter.FEED_CUSTOM ∧
+        s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxConfBps) ≤ 500) ∧
+      -- Safe immutable quoting bounds:
+      s.readU64 (AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.baseSpreadBps) ≥ 1 ∧
+      s.readU64 (AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.confMultBps) ≥ 10_000 ∧
+      1 ≤ s.readU64 (AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.maxUtilBps) ∧
+      s.readU64 (AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.maxUtilBps) ≤ 20_000 := by
+  unfold PercolatorVault.handleSetVaultMatcher at h
+  obtain ⟨⟨n, vault, ix, pid⟩, s0, hp, h⟩ := bind_ok_elim h
+  have ⟨hs0, _, _⟩ := parseIxOnly_preserves_state input s s0 _ hp; subst s0; dsimp only at h
+  obtain ⟨_, s1, r0, h⟩ := bind_ok_elim h; have ⟨hn6, hs1⟩ := require_ok_elim r0; subst s1
+  obtain ⟨payer, s2, c1, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c1; subst s2
+  obtain ⟨vaultPfl, s3, c2, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c2; subst s3
+  obtain ⟨vaultAuthPda, s4, c3, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c3; subst s4
+  obtain ⟨percProg, s5, c4, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c4; subst s5
+  obtain ⟨mc, s6, c5, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c5; subst s6
+  obtain ⟨_, t1, ht1, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht1; subst t1
+  obtain ⟨_, t2, ht2, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht2; subst t2
+  obtain ⟨_, t3, ht3, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht3; subst t3
+  obtain ⟨_, t4, ht4, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht4; subst t4
+  obtain ⟨_, t5, ht5, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht5; subst t5
+  obtain ⟨_, t6, ht6, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht6; subst t6
+  obtain ⟨sg, u1, hu1, h⟩ := bind_ok_elim h; unfold AccountView.isSigner rawLoadU8 at hu1; injection hu1 with hsgE hs_u1; subst u1
+  obtain ⟨_, u2, hu2, h⟩ := bind_ok_elim h; have ⟨hsgB, _⟩ := require_ok_elim hu2; subst u2
+  obtain ⟨_, u3, hu3, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu3; cases hu3
+  obtain ⟨_, u4, hu4, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu4; subst u4
+  obtain ⟨_, u5, hu5, h⟩ := bind_ok_elim h; have := pv_checkPvVault_preserves _ _ _ _ hu5; subst u5
+  obtain ⟨_, u6, hu6, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu6; subst u6
+  obtain ⟨_, u7, hu7, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu7; subst u7
+  obtain ⟨_, u8, hu8, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu8; subst u8
+  obtain ⟨_, u9, hu9, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu9; subst u9
+  obtain ⟨_, u10, hu10, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu10; subst u10
+  obtain ⟨_, u11, hu11, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu11; subst u11
+  obtain ⟨_, u12, hu12, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hu12; cases hu12
+  obtain ⟨_, u13, hu13, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu13; subst u13
+  obtain ⟨_, u14, hu14, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hu14; cases hu14
+  obtain ⟨_, u15, hu15, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu15; subst u15
+  obtain ⟨zPfl, u16, hu16, h⟩ := bind_ok_elim h; have ⟨hs16, hzPfl⟩ := pv_pubkeyIsZero_sound _ _ _ _ hu16; subst u16
+  obtain ⟨_, u17, hu17, h⟩ := bind_ok_elim h; have ⟨hzPflB, _⟩ := require_ok_elim hu17; subst u17
+  have hPflZero := hzPfl.mp hzPflB
+  obtain ⟨_, u18, hu18, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu18; subst u18
+  obtain ⟨_, u19, hu19, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu19; subst u19
+  obtain ⟨mcLen, u20, hu20, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hu20; injection hu20 with hmcLenE _; subst u20
+  obtain ⟨_, u21, hu21, h⟩ := bind_ok_elim h; have ⟨hmcLenB, _⟩ := require_ok_elim hu21; subst u21
+  obtain ⟨mcMag, u22, hu22, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hu22; injection hu22 with hmcMagE _; subst u22
+  obtain ⟨_, u23, hu23, h⟩ := bind_ok_elim h; have ⟨hmcMagB, _⟩ := require_ok_elim hu23; subst u23
+  obtain ⟨mcProgEq, u23a, hu23a, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu23a; subst u23a
+  obtain ⟨_, u23b, hu23b, h⟩ := bind_ok_elim h; have ⟨hmcProgT, _⟩ := require_ok_elim hu23b; subst u23b
+  rw [hmcProgT] at hu23a
+  obtain ⟨mcC8, u24, hu24, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hu24; injection hu24 with hmcCE _; subst u24
+  obtain ⟨vC8, u25, hu25, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hu25; cases hu25
+  obtain ⟨_, u26, hu26, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu26; subst u26
+  obtain ⟨_, u27, hu27, h⟩ := bind_ok_elim h
+  have hs27 : u27 = s := (pv_checkSubsetMarkets_sound _ _ _ _ _ _ _ hu27).1; subst u27
+  obtain ⟨_, u30, hu30, h⟩ := bind_ok_elim h
+  have ⟨hs30, hNoCustom⟩ := pvVault_checkAmmNoCustomFeedLoop_sound _ _ _ _ _ hu30; subst u30
+  obtain ⟨bSp, u31, hu31, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hu31; injection hu31 with hbSpE _; subst u31
+  obtain ⟨cMu, u32, hu32, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hu32; injection hu32 with hcMuE _; subst u32
+  obtain ⟨mUt, u33, hu33, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hu33; injection hu33 with hmUtE _; subst u33
+  obtain ⟨_, u34, hu34, _⟩ := bind_ok_elim h; have ⟨hSafeB, _⟩ := require_ok_elim hu34
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hSafeB
+  refine ⟨n, vault, payer, vaultPfl, vaultAuthPda, percProg, mc, ix, pid, hp, of_decide_eq_true hn6,
+    ?_, hPflZero.1, hPflZero.2.1, hPflZero.2.2.1, hPflZero.2.2.2,
+    ?_, ?_, hu23a,
+    fun k hk => hNoCustom k UInt64.zero_le (by rw [← hmcCE]; exact hk),
+    ?_, ?_, ?_, ?_⟩
+  · rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB
+  · rw [← hmcLenE] at hmcLenB; exact beq_iff_eq.mp hmcLenB
+  · rw [← hmcMagE] at hmcMagB; exact beq_iff_eq.mp hmcMagB
+  · rw [hbSpE]; exact hSafeB.1.1.1
+  · rw [hcMuE]; exact hSafeB.1.1.2
+  · rw [hmUtE]; exact hSafeB.1.2
+  · rw [hmUtE]; exact hSafeB.2
+
+set_option maxHeartbeats 400000 in
+/-- **Gap 3 / Bounty 5 Proof #3 (`pvVault_takeoverLiquidate_enforces_reduce_only_ev_and_im_cap`)**:
+    Directly on compiled `PercolatorVault.handleVaultTakeoverLiquidate` (`SvmState.mem`), EVERY
+    succeeding permissionless liquidation takeover proves ALL 4 Bounty-5 invariants:
+    1. **Strict on-chain AMM vs Liq Vault Separation**: `ammCtx.paused == 1` (AMM vaults with
+       `paused == 0` can NEVER execute `VaultTakeoverLiquidate`!),
+    2. **Same-slot Freshness & Decentralized Feed**: `mkt.lastOracleSlot == curSlot` AND `feedType ≠ FEED_CUSTOM`,
+    3. **Live-Spot EV+ Guard**: `|feedP - markP| ≤ maxGap` where `mulDiv64 markP (liqFeeBps >>> 1) BPS_DEN = maxGap`
+       (blocks lagging-mark crash dumps!),
+    4. **Post-Takeover `≤ 20%` IM Cap**: `postIm ≤ postEq / 5` (i.e. `totalIm * 5 ≤ capital + totalLockedMm`,
+       guaranteeing `≤ 2×` leverage & `≥ 80%` always-free equity!). -/
+theorem pvVault_takeoverLiquidate_enforces_reduce_only_ev_and_im_cap
+    (input : Ptr) (s s' : SvmState)
+    (h : PercolatorVault.handleVaultTakeoverLiquidate input s = .ok () s') :
+    ∃ (n : UInt64) (vault ammCtx _dex mkt _victimPfl vaultPfl _feedAcc : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr)
+      (curSlot curTs : UInt64) (sClk : SvmState) (mSlot feedP _feedC : UInt64) (sFeed : SvmState) (maxGap : UInt64) (sGap : SvmState),
+      parseIxOnly input s = .ok (n, vault, ix, pid) s ∧
+      n ≥ 13 ∧ ix.len ≥ 9 ∧
+      pubkeyEq (AccountView.dataPtr ammCtx + OracleAmmMatcher.AmmOff.percolatorProg)
+        (AccountView.dataPtr vault + PercolatorVault.PvOff.percProg) s = .ok true s ∧
+      s.readU8 (AccountView.dataPtr ammCtx + OracleAmmMatcher.AmmOff.paused) = 1 ∧
+      OracleAdapter.getClockSlotAndTs s = .ok (curSlot, curTs) sClk ∧
+      sClk.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) = curSlot ∧
+      (let sPtr := AccountView.dataPtr ammCtx + OracleAmmMatcher.AmmOff.slotsBase +
+                   mSlot * OracleAmmMatcher.AmmOff.slotStride
+       sClk.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.feedType) ≠ OracleAdapter.FEED_CUSTOM) ∧
+      (let markP := sFeed.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)
+       let liqFeeBps := sFeed.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps)
+       let gap := if feedP ≥ markP then feedP - markP else markP - feedP
+       Math.mulDiv64 markP (liqFeeBps >>> 1) BPS_DEN sFeed = .ok maxGap sGap ∧
+       gap ≤ maxGap) ∧
+      (let fData := AccountView.dataPtr vaultPfl
+       let postCap := s'.readU64 (fData + PflOff.capital)
+       let postLock := s'.readU64 (fData + PflOff.totalLockedMm)
+       let postIm := s'.readU64 (fData + PflOff.totalIm)
+       ∃ postEq,
+         checkedAdd64 postCap postLock s' = .ok postEq s' ∧
+         postIm ≤ postEq / 5) := by
+  unfold PercolatorVault.handleVaultTakeoverLiquidate at h
+  obtain ⟨⟨n, vault, ix, pid⟩, s0, hp, h⟩ := bind_ok_elim h
+  have ⟨hs0, _, _⟩ := parseIxOnly_preserves_state input s s0 _ hp; subst s0; dsimp only at h
+  obtain ⟨_, s1, r0, h⟩ := bind_ok_elim h; have ⟨hN13, hs1⟩ := require_ok_elim r0; subst s1
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hN13
+  obtain ⟨ammCtx, s2, c1, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c1; subst s2
+  obtain ⟨dex, s3, c2, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c2; subst s3
+  obtain ⟨mkt, s4, c3, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c3; subst s4
+  obtain ⟨victimPfl, s5, c4, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c4; subst s5
+  obtain ⟨vaultFeeTok, s6, c5, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c5; subst s6
+  obtain ⟨mint, s7, c6, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c6; subst s7
+  obtain ⟨dexVault, s8, c7, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c7; subst s8
+  obtain ⟨tokProg, s9, c8, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c8; subst s9
+  obtain ⟨vaultPfl, s10, c9, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c9; subst s10
+  obtain ⟨vaultAuthPda, s11, c10, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c10; subst s11
+  obtain ⟨percProg, s12, c11, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c11; subst s12
+  obtain ⟨feedAcc, s13, c12, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c12; subst s13
+  obtain ⟨_, t1, ht1, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht1; subst t1
+  obtain ⟨_, t2, ht2, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht2; subst t2
+  obtain ⟨_, t3, ht3, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht3; subst t3
+  obtain ⟨_, t4, ht4, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht4; subst t4
+  obtain ⟨_, t5, ht5, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht5; subst t5
+  obtain ⟨_, t6, ht6, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht6; subst t6
+  obtain ⟨_, t7, ht7, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht7; subst t7
+  obtain ⟨_, t8, ht8, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht8; subst t8
+  obtain ⟨_, t9, ht9, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht9; subst t9
+  obtain ⟨_, t10, ht10, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht10; subst t10
+  obtain ⟨_, t11, ht11, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht11; subst t11
+  obtain ⟨_, t12, ht12, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht12; subst t12
+  obtain ⟨_, t13, ht13, h⟩ := bind_ok_elim h; have := pv_requireNonDup_preserves _ _ _ ht13; subst t13
+  obtain ⟨_, u0, hu0, h⟩ := bind_ok_elim h; have := pv_checkPvVault_preserves _ _ _ _ hu0; subst u0
+  obtain ⟨_, u1, hu1, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu1; subst u1
+  obtain ⟨_, u2, hu2, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu2; subst u2
+  obtain ⟨_, u3, hu3, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu3; subst u3
+  obtain ⟨_, u4, hu4, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu4; subst u4
+  obtain ⟨_, u5, hu5, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu5; subst u5
+  obtain ⟨_, u6, hu6, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu6; subst u6
+  obtain ⟨_, u7, hu7, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu7; subst u7
+  obtain ⟨_, u8, hu8, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu8; subst u8
+  obtain ⟨_, u9, hu9, h⟩ := bind_ok_elim h; have := pv_checkSplTokenProg_preserves _ _ _ hu9; subst u9
+  obtain ⟨_, u10, hu10, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu10; subst u10
+  obtain ⟨_, u11, hu11, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu11; subst u11
+  obtain ⟨_, u12, hu12, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hu12; cases hu12
+  obtain ⟨_, u13, hu13, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu13; subst u13
+  obtain ⟨_, u14, hu14, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hu14; cases hu14
+  obtain ⟨_, u15, hu15, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu15; subst u15
+  obtain ⟨_, u16, hu16, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu16; subst u16
+  obtain ⟨_, u17, hu17, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu17; subst u17
+  obtain ⟨_, u18, hu18, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu18; subst u18
+  obtain ⟨_, u19, hu19, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu19; subst u19
+  obtain ⟨_, u20, hu20, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hu20; cases hu20
+  obtain ⟨_, u21, hu21, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu21; subst u21
+  obtain ⟨_, u22, hu22, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hu22; cases hu22
+  obtain ⟨_, u23, hu23, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu23; subst u23
+  obtain ⟨ammProgEq, u23a, hu23a, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu23a; subst u23a
+  obtain ⟨_, u23b, hu23b, h⟩ := bind_ok_elim h; have ⟨hAmmProgT, _⟩ := require_ok_elim hu23b; subst u23b
+  rw [hAmmProgT] at hu23a
+  obtain ⟨pau, u24, hu24, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hu24; injection hu24 with hpauE _; subst u24
+  obtain ⟨_, u25, hu25, h⟩ := bind_ok_elim h; have ⟨hpauB, _⟩ := require_ok_elim hu25; subst u25
+  obtain ⟨_, u26, hu26, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu26; subst u26
+  obtain ⟨_, u27, hu27, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu27; subst u27
+  obtain ⟨_, u28, hu28, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hu28; cases hu28
+  obtain ⟨_, u29, hu29, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu29; subst u29
+  obtain ⟨_, u30, hu30, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hu30; cases hu30
+  obtain ⟨_, u31, hu31, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu31; subst u31
+  obtain ⟨mid, u32, hu32, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hu32; cases hu32
+  obtain ⟨vC8, u33, hu33, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hu33; cases hu33
+  obtain ⟨_, u34, hu34, h⟩ := bind_ok_elim h
+  have hs34 : u34 = s := (pv_checkMarketAllowed_sound _ _ _ _ _ _ hu34).1; subst u34
+  obtain ⟨⟨curSlot, curTs⟩, sClk, hClk, h⟩ := bind_ok_elim h; dsimp only at h
+  obtain ⟨lastSl, w1, hw1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hw1; injection hw1 with hlastE _; subst w1
+  obtain ⟨_, w2, hw2, h⟩ := bind_ok_elim h; have ⟨hlastB, _⟩ := require_ok_elim hw2; subst w2
+  obtain ⟨nAl8, w3, hw3, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hw3; cases hw3
+  obtain ⟨_, w4, hw4, h⟩ := bind_ok_elim h; have ⟨hAlB, _⟩ := require_ok_elim hw4; subst w4
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hAlB
+  obtain ⟨mSlot, w5, hw5, h⟩ := bind_ok_elim h
+  have hs5 : w5 = sClk := (oracleAmm_findMarketSlot_sound _ _ _ _ _ _ _ hAlB.2 hw5).1; subst w5
+  obtain ⟨_, w6, hw6, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw6; subst w6
+  obtain ⟨ft, w7, hw7, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hw7; injection hw7 with hftE _; subst w7
+  obtain ⟨_, w8, hw8, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hw8; cases hw8
+  obtain ⟨_, w9, hw9, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hw9; cases hw9
+  obtain ⟨_, w10, hw10, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hw10; cases hw10
+  obtain ⟨_, w11, hw11, h⟩ := bind_ok_elim h; have ⟨hftB, _⟩ := require_ok_elim hw11; subst w11
+  obtain ⟨⟨feedP, feedC⟩, sFeed0, hParse, h⟩ := bind_ok_elim h; dsimp only at h
+  obtain ⟨maxC, sFeed, hy1, h⟩ := bind_ok_elim h
+  obtain ⟨_, y2, hy2, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hy2; subst y2
+  obtain ⟨markP, y3, hy3, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hy3; injection hy3 with hmpE _; subst y3
+  obtain ⟨liqFee, y4, hy4, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hy4; injection hy4 with hlfE _; subst y4
+  obtain ⟨maxGap, sGap, hMaxGap, h⟩ := bind_ok_elim h
+  obtain ⟨_, y5, hy5, h⟩ := bind_ok_elim h; have ⟨hGapB, _⟩ := require_ok_elim hy5; subst y5
+  -- Tail: advance past reqQty, bump, preFee, accs9 setup, cpiTakeoverLiquidateSigned, optional fee sweep -> final IM cap check!
+  have hTailIm :
+      let fData := AccountView.dataPtr vaultPfl
+      let postCap := s'.readU64 (fData + PflOff.capital)
+      let postLock := s'.readU64 (fData + PflOff.totalLockedMm)
+      let postIm := s'.readU64 (fData + PflOff.totalIm)
+      ∃ postEq,
+        checkedAdd64 postCap postLock s' = .ok postEq s' ∧
+        postIm ≤ postEq / 5 := by
+    have hImCheck : ∀ st,
+        (do
+          let postCap ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.capital
+          let postLock ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.totalLockedMm
+          let postIm ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.totalIm
+          let postEq ← checkedAdd64 postCap postLock
+          SolanaM.require (postIm <= postEq / 5) PercolatorVault.VErr.imCapExceeded) st = .ok () s' →
+        ∃ postEq,
+          checkedAdd64 (s'.readU64 (AccountView.dataPtr vaultPfl + PflOff.capital))
+            (s'.readU64 (AccountView.dataPtr vaultPfl + PflOff.totalLockedMm)) s' = .ok postEq s' ∧
+          s'.readU64 (AccountView.dataPtr vaultPfl + PflOff.totalIm) ≤ postEq / 5 := by
+      intro st hIm
+      obtain ⟨postCap, z1, hz1, hIm⟩ := bind_ok_elim hIm; unfold loadU64 rawLoadU64 at hz1; injection hz1 with hpcE _; subst z1
+      obtain ⟨postLock, z2, hz2, hIm⟩ := bind_ok_elim hIm; unfold loadU64 rawLoadU64 at hz2; injection hz2 with hplE _; subst z2
+      obtain ⟨postIm, z3, hz3, hIm⟩ := bind_ok_elim hIm; unfold loadU64 rawLoadU64 at hz3; injection hz3 with hpiE _; subst z3
+      obtain ⟨postEq, z4, hz4, hIm⟩ := bind_ok_elim hIm
+      have hz4s : z4 = st := by
+        unfold checkedAdd64 at hz4
+        obtain ⟨_, za, ha, hb⟩ := bind_ok_elim hz4
+        have ⟨_, hsa⟩ := require_ok_elim ha; subst za
+        simp only [Pure.pure, SolanaM.pure] at hb; injection hb with _ hzs; exact hzs.symm
+      subst z4
+      have ⟨hImB, hsEq⟩ := require_ok_elim hIm
+      subst hsEq
+      exact ⟨postEq, by rw [hpcE, hplE]; exact hz4, by rw [hpiE]; exact of_decide_eq_true hImB⟩
+    have hAfterTrail : ∀ st (preFee : UInt64) (bmp : UInt8),
+        (do
+          let postFee ← loadU64 (AccountView.dataPtr vaultFeeTok) 64
+          if postFee > preFee then do
+            let accs7 ← stackAlloc 56
+            storeU64 accs7 0 dex
+            storeU64 accs7 8 vaultPfl
+            storeU64 accs7 16 vaultAuthPda
+            storeU64 accs7 24 vaultFeeTok
+            storeU64 accs7 32 mint
+            storeU64 accs7 40 dexVault
+            storeU64 accs7 48 tokProg
+            PercolatorVault.cpiVaultTransfer7 percProg accs7 IxOp.depositCollateral (postFee - preFee)
+              (AccountView.keyPtr vault) bmp 1
+            let postCap ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.capital
+            let postLock ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.totalLockedMm
+            let postIm ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.totalIm
+            let postEq ← checkedAdd64 postCap postLock
+            SolanaM.require (postIm <= postEq / 5) PercolatorVault.VErr.imCapExceeded
+          else do
+            let postCap ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.capital
+            let postLock ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.totalLockedMm
+            let postIm ← loadU64 (AccountView.dataPtr vaultPfl) PflOff.totalIm
+            let postEq ← checkedAdd64 postCap postLock
+            SolanaM.require (postIm <= postEq / 5) PercolatorVault.VErr.imCapExceeded) st = .ok () s' →
+        ∃ postEq,
+          checkedAdd64 (s'.readU64 (AccountView.dataPtr vaultPfl + PflOff.capital))
+            (s'.readU64 (AccountView.dataPtr vaultPfl + PflOff.totalLockedMm)) s' = .ok postEq s' ∧
+          s'.readU64 (AccountView.dataPtr vaultPfl + PflOff.totalIm) ≤ postEq / 5 := by
+      intro st preFee bmp hPost
+      obtain ⟨postFee, _, _, hPost⟩ := bind_ok_elim hPost
+      by_cases hpf : postFee > preFee
+      · simp only [hpf, ↓reduceIte] at hPost
+        obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost
+        obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost; obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost
+        obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost; obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost
+        obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost; obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost
+        obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost; obtain ⟨_, _, _, hPost⟩ := bind_ok_elim hPost
+        exact hImCheck _ hPost
+      · simp only [hpf, ↓reduceIte] at hPost
+        exact hImCheck _ hPost
+    obtain ⟨_, _, _, h⟩ := bind_ok_elim h -- reqQty
+    obtain ⟨bump, _, hbmp, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hbmp; injection hbmp with hbmpE _; subst hbmpE
+    obtain ⟨preFee, _, _, h⟩ := bind_ok_elim h -- preFee
+    obtain ⟨_, _, _, h⟩ := bind_ok_elim h -- accs9
+    obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+    obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+    obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨_, _, _, h⟩ := bind_ok_elim h; obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+    by_cases hnt : n - 13 > 0
+    · simp only [hnt, ↓reduceIte] at h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      exact hAfterTrail _ preFee _ h
+    · simp only [hnt, ↓reduceIte] at h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      obtain ⟨_, _, _, h⟩ := bind_ok_elim h
+      exact hAfterTrail _ preFee _ h
+  refine ⟨n, vault, ammCtx, dex, mkt, victimPfl, vaultPfl, feedAcc, ix, pid,
+    curSlot, curTs, sClk, mSlot, feedP, feedC, sFeed, maxGap, sGap,
+    hp, hN13.1, hN13.2, hu23a, ?_, hClk, ?_, ?_, ?_, hTailIm⟩
+  · rw [← hpauE] at hpauB; exact beq_iff_eq.mp hpauB
+  · rw [← hlastE] at hlastB; exact beq_iff_eq.mp hlastB
+  · rw [← hftE] at hftB; exact bne_iff_ne.mp hftB
+  · dsimp only; rw [hmpE, hlfE]
+    exact ⟨hMaxGap, of_decide_eq_true hGapB⟩
+
+/-- **Gap 4 / Bounty 5 Proof #1 (`rewardModule_tlv_rejects_hostile_extensions`)**:
+    Directly on `RewardModule.checkToken2022MintTlvLoop` (`SvmState.mem`), if the current TLV entry
+    at `off` (`off + 4 ≤ mintLen`) has `extType ∈ {6, 12, 14}` (`DefaultAccountState`,
+    `PermanentDelegate`, or `TransferHook`), `checkToken2022MintTlvLoop` unconditionally FAILS! -/
+theorem rewardModule_tlv_rejects_hostile_extensions
+    (tmData : Ptr) (off mintLen : UInt64) (s s' : SvmState)
+    (hLen : off + 4 ≤ mintLen)
+    (hHostile : s.readU16 (tmData + off) = 6 ∨ s.readU16 (tmData + off) = 12 ∨ s.readU16 (tmData + off) = 14) :
+    RewardModule.checkToken2022MintTlvLoop tmData off mintLen s ≠ .ok () s' := by
+  intro h
+  unfold RewardModule.checkToken2022MintTlvLoop at h
+  simp only [hLen, ↓reduceDIte] at h
+  obtain ⟨et, s1, het, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at het; injection het with hetE _; subst s1
+  obtain ⟨el, s2, hel, h⟩ := bind_ok_elim h; unfold loadU16 rawLoadU16 at hel; cases hel
+  have hNe0 : (et == 0) = false := by
+    rw [beq_eq_false_iff_ne]; rw [← hetE]
+    rcases hHostile with h6 | h12 | h14
+    · rw [h6]; decide
+    · rw [h12]; decide
+    · rw [h14]; decide
+  simp only [hNe0, Bool.false_eq_true, ↓reduceIte] at h
+  obtain ⟨_, _, hr, _⟩ := bind_ok_elim h
+  have ⟨hrB, _⟩ := require_ok_elim hr
+  simp only [Bool.and_eq_true, bne_iff_ne] at hrB
+  rw [← hetE] at hrB
+  rcases hHostile with h6 | h12 | h14
+  · exact hrB.1.1 h6
+  · exact hrB.1.2 h12
+  · exact hrB.2 h14
+
+/-- **Gap 4 / Bounty 5 Proof #2 (`rewardModule_initReward_enforces_cfg_signer_and_t22_tlv`)**:
+    Directly on `RewardModule.handleInitReward` (`SvmState.mem`), EVERY succeeding `InitReward` proves:
+    `n ≥ 12`, `ix.len ≥ 28`, `cfg` signed (`isSigner cfg ≠ 0`, closing 2-tx mempool front-running
+    hijack!), and `cfg.magic == 0` (fresh account).
+    (Hostile Token-2022 TLV rejection is proved separately in `rewardModule_tlv_rejects_hostile_extensions` above.) -/
+theorem rewardModule_initReward_enforces_cfg_signer_and_t22_tlv
+    (input : Ptr) (s s' : SvmState)
+    (h : RewardModule.handleInitReward input s = .ok () s') :
+    ∃ n cfg ix pid,
+      parseIxOnly input s = .ok (n, cfg, ix, pid) s ∧
+      n ≥ 12 ∧ ix.len ≥ 28 ∧
+      s.readU8 (cfg + ABI.accIsSignerOffset) ≠ 0 ∧
+      s.readU32 (AccountView.dataPtr cfg) = 0 := by
+  have hNd : ∀ a s0 s1, RewardModule.requireNonDup a s0 = .ok () s1 → s1 = s0 := by
+    intro a s0 s1 hr; unfold RewardModule.requireNonDup AccountView.requireNonDup rawLoadU8 at hr
+    obtain ⟨_, sa, ha, hb⟩ := bind_ok_elim hr; cases ha; exact (require_ok_elim hb).2
+  unfold RewardModule.handleInitReward at h
+  obtain ⟨⟨n, cfg, ix, pid⟩, s0, hp, h⟩ := bind_ok_elim h
+  have ⟨hs0, _, _⟩ := parseIxOnly_preserves_state input s s0 _ hp; subst s0; dsimp only at h
+  obtain ⟨_, s1, r0, h⟩ := bind_ok_elim h; have ⟨hN12, _⟩ := require_ok_elim r0; subst s1
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hN12
+  obtain ⟨_, s2, c1, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c1; subst s2
+  obtain ⟨_, s3, c2, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c2; subst s3
+  obtain ⟨_, s4, c3, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c3; subst s4
+  obtain ⟨_, s5, c4, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c4; subst s5
+  obtain ⟨_, s6, c5, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c5; subst s6
+  obtain ⟨_, s7, c6, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c6; subst s7
+  obtain ⟨_, s8, c7, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c7; subst s8
+  obtain ⟨_, s9, c8, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c8; subst s9
+  obtain ⟨_, s10, c9, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c9; subst s10
+  obtain ⟨_, s11, c10, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c10; subst s11
+  obtain ⟨_, s12, c11, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c11; subst s12
+  obtain ⟨_, t1, ht1, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht1; subst t1
+  obtain ⟨_, t2, ht2, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht2; subst t2
+  obtain ⟨_, t3, ht3, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht3; subst t3
+  obtain ⟨_, t4, ht4, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht4; subst t4
+  obtain ⟨_, t5, ht5, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht5; subst t5
+  obtain ⟨_, t6, ht6, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht6; subst t6
+  obtain ⟨_, t7, ht7, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht7; subst t7
+  obtain ⟨_, t8, ht8, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht8; subst t8
+  obtain ⟨sg, u1, hu1, h⟩ := bind_ok_elim h; unfold AccountView.isSigner rawLoadU8 at hu1; injection hu1 with hsgE _; subst u1
+  obtain ⟨_, u2, hu2, h⟩ := bind_ok_elim h; have ⟨hsgB, _⟩ := require_ok_elim hu2; subst u2
+  obtain ⟨_, u3, hu3, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu3; cases hu3
+  obtain ⟨_, u4, hu4, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu4; subst u4
+  obtain ⟨_, u5, hu5, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu5; subst u5
+  obtain ⟨_, u6, hu6, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu6; subst u6
+  obtain ⟨_, u7, hu7, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hu7; cases hu7
+  obtain ⟨_, u8, hu8, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu8; subst u8
+  obtain ⟨mg, u9, hu9, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hu9; injection hu9 with hmgE _; subst u9
+  obtain ⟨_, u10, hu10, _⟩ := bind_ok_elim h; have ⟨hmgB, _⟩ := require_ok_elim hu10
+  have hmg0 : s.readU32 (AccountView.dataPtr cfg) = 0 := by
+    have h0 := beq_iff_eq.mp hmgB; rw [← hmgE] at h0; simpa [UInt64.add_zero] using h0
+  exact ⟨n, cfg, ix, pid, hp, hN12.1, hN12.2, by rw [← hsgE] at hsgB; exact bne_iff_ne.mp hsgB, hmg0⟩
+
+/-- **Audit Fix A6 (`rewardModule_submitBid_fresh_receipt_requires_signer`)**:
+    Directly on `RewardModule.handleSubmitBid` (`SvmState.mem`), whenever a fresh `BidReceipt`
+    (`magic == 0`) is initialized, `bidReceipt` MUST be a transaction signer (`isSigner bidReceipt ≠ 0`),
+    preventing mempool front-running hijack of pre-allocated `BidReceipt` accounts! -/
+theorem rewardModule_submitBid_fresh_receipt_requires_signer
+    (input : Ptr) (s s' : SvmState)
+    (h : RewardModule.handleSubmitBid input s = .ok () s') :
+    ∃ (n : UInt64) (cfg _epochAcc bidReceipt bidder : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr) (sClk : SvmState),
+      parseIxOnly input s = .ok (n, cfg, ix, pid) s ∧
+      n ≥ 8 ∧ ix.len ≥ 9 ∧
+      s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0 ∧
+      (sClk.readU32 (AccountView.dataPtr bidReceipt) = 0 →
+        sClk.readU8 (bidReceipt + ABI.accIsSignerOffset) ≠ 0) := by
+  have hNd : ∀ a s0 s1, RewardModule.requireNonDup a s0 = .ok () s1 → s1 = s0 := by
+    intro a s0 s1 hr; unfold RewardModule.requireNonDup AccountView.requireNonDup rawLoadU8 at hr
+    obtain ⟨_, sa, ha, hb⟩ := bind_ok_elim hr; cases ha; exact (require_ok_elim hb).2
+  have hChkCfg : ∀ a p s0 s1, RewardModule.checkRewardCfg a p s0 = .ok () s1 → s1 = s0 := by
+    intro a p s0 s1 hr; unfold RewardModule.checkRewardCfg at hr
+    obtain ⟨_, s2, h2, hr⟩ := bind_ok_elim hr; have := pubkeyEq_preserves_ext _ _ _ _ _ h2; subst s2
+    obtain ⟨_, s3, h3, hr⟩ := bind_ok_elim hr; have ⟨_, _⟩ := require_ok_elim h3; subst s3
+    obtain ⟨_, s4, h4, hr⟩ := bind_ok_elim hr; unfold AccountView.dataLen rawLoadU64 at h4; cases h4
+    obtain ⟨_, s5, h5, hr⟩ := bind_ok_elim hr; have ⟨_, _⟩ := require_ok_elim h5; subst s5
+    obtain ⟨_, s6, h6, hr⟩ := bind_ok_elim hr; unfold loadU32 rawLoadU32 at h6; cases h6
+    exact (require_ok_elim hr).2
+  have hChkEp : ∀ e c p s0 s1, RewardModule.checkEpochAcc e c p s0 = .ok () s1 → s1 = s0 := by
+    intro e c p s0 s1 hr; unfold RewardModule.checkEpochAcc at hr
+    obtain ⟨_, s2, h2, hr⟩ := bind_ok_elim hr; have := pubkeyEq_preserves_ext _ _ _ _ _ h2; subst s2
+    obtain ⟨_, s3, h3, hr⟩ := bind_ok_elim hr; have ⟨_, _⟩ := require_ok_elim h3; subst s3
+    obtain ⟨_, s4, h4, hr⟩ := bind_ok_elim hr; unfold AccountView.dataLen rawLoadU64 at h4; cases h4
+    obtain ⟨_, s5, h5, hr⟩ := bind_ok_elim hr; have ⟨_, _⟩ := require_ok_elim h5; subst s5
+    obtain ⟨_, s6, h6, hr⟩ := bind_ok_elim hr; unfold loadU32 rawLoadU32 at h6; cases h6
+    obtain ⟨_, s7, h7, hr⟩ := bind_ok_elim hr; have ⟨_, _⟩ := require_ok_elim h7; subst s7
+    obtain ⟨_, s8, h8, hr⟩ := bind_ok_elim hr; have := pubkeyEq_preserves_ext _ _ _ _ _ h8; subst s8
+    exact (require_ok_elim hr).2
+  unfold RewardModule.handleSubmitBid at h
+  obtain ⟨⟨n, cfg, ix, pid⟩, s0, hp, h⟩ := bind_ok_elim h
+  have ⟨hs0, _, _⟩ := parseIxOnly_preserves_state input s s0 _ hp; subst s0; dsimp only at h
+  obtain ⟨_, s1, r0, h⟩ := bind_ok_elim h; have ⟨hN8, _⟩ := require_ok_elim r0; subst s1
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hN8
+  obtain ⟨epochAcc, s2, c1, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c1; subst s2
+  obtain ⟨bidReceipt, s3, c2, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c2; subst s3
+  obtain ⟨bidder, s4, c3, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c3; subst s4
+  obtain ⟨_, s5, c4, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c4; subst s5
+  obtain ⟨_, s6, c5, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c5; subst s6
+  obtain ⟨_, s7, c6, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c6; subst s7
+  obtain ⟨_, s8, c7, h⟩ := bind_ok_elim h; have := pv_nextCursor_preserves _ _ _ _ c7; subst s8
+  obtain ⟨_, t1, ht1, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht1; subst t1
+  obtain ⟨_, t2, ht2, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht2; subst t2
+  obtain ⟨_, t3, ht3, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht3; subst t3
+  obtain ⟨_, t4, ht4, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht4; subst t4
+  obtain ⟨_, t5, ht5, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht5; subst t5
+  obtain ⟨_, t6, ht6, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht6; subst t6
+  obtain ⟨_, t7, ht7, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht7; subst t7
+  obtain ⟨_, t8, ht8, h⟩ := bind_ok_elim h; have := hNd _ _ _ ht8; subst t8
+  obtain ⟨bsg, u1, hu1, h⟩ := bind_ok_elim h; unfold AccountView.isSigner rawLoadU8 at hu1; injection hu1 with hbsgE _; subst u1
+  obtain ⟨_, u2, hu2, h⟩ := bind_ok_elim h; have ⟨hbsgB, _⟩ := require_ok_elim hu2; subst u2
+  obtain ⟨_, u3, hu3, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu3; cases hu3
+  obtain ⟨_, u4, hu4, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu4; subst u4
+  obtain ⟨_, u5, hu5, h⟩ := bind_ok_elim h; unfold AccountView.isWritable rawLoadU8 at hu5; cases hu5
+  obtain ⟨_, u6, hu6, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu6; subst u6
+  obtain ⟨_, u7, hu7, h⟩ := bind_ok_elim h; have := hChkCfg _ _ _ _ hu7; subst u7
+  obtain ⟨_, u8, hu8, h⟩ := bind_ok_elim h; have := hChkEp _ _ _ _ _ hu8; subst u8
+  obtain ⟨_, u9, hu9, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hu9; cases hu9
+  obtain ⟨_, u10, hu10, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu10; subst u10
+  obtain ⟨_, u11, hu11, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hu11; subst u11
+  obtain ⟨_, u12, hu12, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu12; subst u12
+  obtain ⟨_, u13, hu13, h⟩ := bind_ok_elim h; unfold loadU8 rawLoadU8 at hu13; cases hu13
+  obtain ⟨_, u14, hu14, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hu14; subst u14
+  obtain ⟨_, sClk, _, h⟩ := bind_ok_elim h -- getSlot
+  obtain ⟨_, w1, hw1, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hw1; cases hw1
+  obtain ⟨_, w2, hw2, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw2; subst w2
+  obtain ⟨_, w3, hw3, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hw3; subst w3
+  obtain ⟨_, w4, hw4, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw4; subst w4
+  obtain ⟨_, w5, hw5, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hw5; subst w5
+  obtain ⟨_, w6, hw6, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw6; subst w6
+  obtain ⟨_, w7, hw7, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hw7; subst w7
+  obtain ⟨_, w8, hw8, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw8; subst w8
+  obtain ⟨_, w9, hw9, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hw9; subst w9
+  obtain ⟨_, w10, hw10, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw10; subst w10
+  obtain ⟨_, w11, hw11, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hw11; cases hw11
+  obtain ⟨_, w12, hw12, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw12; subst w12
+  obtain ⟨_, w13, hw13, h⟩ := bind_ok_elim h; have := pubkeyEq_preserves_ext _ _ _ _ _ hw13; subst w13
+  obtain ⟨_, w14, hw14, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw14; subst w14
+  obtain ⟨_, w15, hw15, h⟩ := bind_ok_elim h; unfold AccountView.dataLen rawLoadU64 at hw15; cases hw15
+  obtain ⟨_, w16, hw16, h⟩ := bind_ok_elim h; have ⟨_, _⟩ := require_ok_elim hw16; subst w16
+  obtain ⟨_, w17, hw17, h⟩ := bind_ok_elim h; unfold loadU64 rawLoadU64 at hw17; cases hw17
+  obtain ⟨rMagic, w18, hw18, h⟩ := bind_ok_elim h; unfold loadU32 rawLoadU32 at hw18; injection hw18 with hrmE _; subst w18
+  refine ⟨n, cfg, epochAcc, bidReceipt, bidder, ix, pid, sClk, hp, hN8.1, hN8.2,
+    by rw [← hbsgE] at hbsgB; exact bne_iff_ne.mp hbsgB, fun hZero => ?_⟩
+  have hrm0 : rMagic = 0 := by rw [← hrmE]; simpa [RewardModule.BidOff.magic, UInt64.add_zero] using hZero
+  subst hrm0
+  simp only [beq_self_eq_true, ↓reduceIte] at h
+  obtain ⟨bsg, y1, hy1, h⟩ := bind_ok_elim h; unfold AccountView.isSigner at hy1
+  obtain ⟨rsg, y1a, hy1a, hy1b⟩ := bind_ok_elim hy1; unfold rawLoadU8 at hy1a; injection hy1a with hrsgE _; subst y1a
+  simp only [Pure.pure, SolanaM.pure] at hy1b; injection hy1b with ebsg _; subst y1
+  obtain ⟨_, _, hy2, _⟩ := bind_ok_elim h; have ⟨hrsgB, _⟩ := require_ok_elim hy2
+  rw [← ebsg, ← hrsgE] at hrsgB; exact bne_iff_ne.mp hrsgB
+
+/-- **BOUNTY 5 MASTER THEOREM (`bounty5_dumb_operator_isolation_only_lvr`)**:
+    Pure kernel Lean (`[propext, Classical.choice, Quot.sound]` ONLY — ZERO `bv_decide`, ZERO `sorry`!):
+    Across ALL 5 shared programs (`Program`, `OracleAdapter`, `OracleAmmMatcher`, `PercolatorVault`,
+    `RewardModule`), ZERO persistent operator/admin/owner/strategist/pause keys exist after initialization:
+    1. **Core `Program`**: `handleUpdateCreateFee` & `handleUpdateMarketAuth` unconditionally fail `PErr.unauthorized`.
+    2. **`OracleAdapter`**: `handleInitEwma`, `handlePushEwmaMark` & `handleBurnAdmin` unconditionally fail `PErr.unauthorized`;
+       `handleInitAdapter` requires `isSigner adp` (birth-only EWMA/Hybrid-AH, zero post-init keypair backdoor!).
+    3. **`OracleAmmMatcher`**: `handleUpdateOracleAmm` & `handleBurnAmmOwner` unconditionally fail `PErr.unauthorized`;
+       `handleInitOracleAmm` requires `isSigner ctx` and enforces safe immutable EV+ quoting bounds (`baseSpread ≥ 1`,
+       `confMult ∈ [10_000, 50_000]`, `maxUtil ∈ [1, 20_000]`).
+    4. **`PercolatorVault`**: `handleInitVault` requires `isSigner vault`, `!(isSigner vaultAuthPda)` & `verifyPvAuthPda`;
+       `handleSetVaultMatcher` is STRICTLY ONE-SHOT (`vaultPfl.matcherCtx == 0`, `n ≥ 6`, `1,744 B` `OracleAmmCtx` ONLY,
+       `ammCtx.percolatorProg == vault.percProg`, zero `FEED_CUSTOM`, `maxConfBps ≤ 500`);
+       deposits & withdrawals are NEVER pausable; `handleVaultTakeoverLiquidate` is 100% permissionless, enforces
+       `ammCtx.percolatorProg == vault.percProg`, `ammCtx.paused == 1`, same-slot freshness, decentralized feed,
+       live-spot EV+ guard (`gap ≤ maxGap`), and post-takeover `≤ 20%` IM cap (`postIm ≤ postEq / 5`).
+    5. **`RewardModule`**: `handleInitReward` requires `isSigner cfg`, fresh `BidReceipt` init in `handleSubmitBid`
+       requires `isSigner bidReceipt`, and `checkToken2022MintTlvLoop` rejects hostile Token-2022 extensions
+       `DefaultAccountState (6)`, `PermanentDelegate (12)`, `TransferHook (14)`! -/
+theorem bounty5_dumb_operator_isolation_only_lvr :
+    -- 1. Core zero-admin dead ops:
+    (∀ input s, Program.handleUpdateCreateFee input s = .err PErr.unauthorized s) ∧
+    (∀ input s, Program.handleUpdateMarketAuth input s = .err PErr.unauthorized s) ∧
+    -- 2. OracleAdapter zero-admin/zero-post-init dead ops + mempool-safe init:
+    (∀ input s, OracleAdapter.handleInitEwma input s = .err PErr.unauthorized s) ∧
+    (∀ input s, OracleAdapter.handlePushEwmaMark input s = .err PErr.unauthorized s) ∧
+    (∀ input s, OracleAdapter.handleBurnAdmin input s = .err PErr.unauthorized s) ∧
+    (∀ input s s', OracleAdapter.handleInitAdapter input s = .ok () s' →
+      ∃ n adp ix pid, parseIxOnly input s = .ok (n, adp, ix, pid) s ∧
+        s.readU8 (adp + ABI.accIsSignerOffset) ≠ 0 ∧ s.readU32 (AccountView.dataPtr adp) = 0) ∧
+    -- 3. OracleAmmMatcher zero-owner dead ops + mempool-safe init + safe EV+ bounds:
+    (∀ input s, OracleAmmMatcher.handleUpdateOracleAmm input s = .err PErr.unauthorized s) ∧
+    (∀ input s, OracleAmmMatcher.handleBurnAmmOwner input s = .err PErr.unauthorized s) ∧
+    (∀ input s s', OracleAmmMatcher.handleInitOracleAmm input s = .ok () s' →
+      ∃ n ctx ix pid, parseIxOnly input s = .ok (n, ctx, ix, pid) s ∧
+        s.readU8 (ctx + ABI.accIsSignerOffset) ≠ 0 ∧
+        s.readU64 (ix.ptr + 4) ≥ 1 ∧
+        10_000 ≤ s.readU64 (ix.ptr + 36) ∧ s.readU64 (ix.ptr + 36) ≤ 50_000 ∧
+        1 ≤ s.readU64 (ix.ptr + 44) ∧ s.readU64 (ix.ptr + 44) ≤ 20_000) ∧
+    -- 4. PercolatorVault zero-strategist/zero-pause + PDA-verified init + one-shot 1744B OracleAmmCtx + EV+/IM-capped Liq Vault:
+    (∀ input s s', PercolatorVault.handleInitVault input s = .ok () s' →
+      ∃ vault payer dex vaultPfl vaultAuthPda vaultFeeTok percProg allowedMatcherProg ix pid sPda,
+        parseStrict8 input PErr.aliasedAccounts s =
+          .ok (vault, payer, dex, vaultPfl, vaultAuthPda, vaultFeeTok, percProg, allowedMatcherProg, ix, pid) s ∧
+        s.readU8 (vault + ABI.accIsSignerOffset) ≠ 0 ∧
+        s.readU8 (vaultAuthPda + ABI.accIsSignerOffset) = 0 ∧
+        PercolatorVault.verifyPvAuthPda vault vaultAuthPda (s.readU8 (ix.ptr + 1)) pid s = .ok () sPda) ∧
+    (∀ input s s', PercolatorVault.handleSetVaultMatcher input s = .ok () s' →
+      ∃ (n : UInt64) (vault vaultPfl mc : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr),
+        parseIxOnly input s = .ok (n, vault, ix, pid) s ∧ n ≥ 6 ∧
+        s.readU8 (vault + ABI.accIsSignerOffset) ≠ 0 ∧
+        s.readU64 (AccountView.dataPtr vaultPfl + PflOff.matcherCtx + 0) = 0 ∧
+        s.readU64 (AccountView.dataPtr vaultPfl + PflOff.matcherCtx + 8) = 0 ∧
+        s.readU64 (AccountView.dataPtr vaultPfl + PflOff.matcherCtx + 16) = 0 ∧
+        s.readU64 (AccountView.dataPtr vaultPfl + PflOff.matcherCtx + 24) = 0 ∧
+        s.readU64 (mc + ABI.accDataLenOffset) = OracleAmmMatcher.AmmOff.size ∧
+        pubkeyEq (AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.percolatorProg)
+          (AccountView.dataPtr vault + PercolatorVault.PvOff.percProg) s = .ok true s) ∧
+    (∀ input s s', PercolatorVault.handleVaultTakeoverLiquidate input s = .ok () s' →
+      ∃ (n : UInt64) (vault ammCtx mkt vaultPfl : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr)
+        (curSlot curTs : UInt64) (sClk : SvmState) (feedP : UInt64) (sFeed : SvmState) (maxGap : UInt64) (sGap : SvmState),
+        parseIxOnly input s = .ok (n, vault, ix, pid) s ∧
+        pubkeyEq (AccountView.dataPtr ammCtx + OracleAmmMatcher.AmmOff.percolatorProg)
+          (AccountView.dataPtr vault + PercolatorVault.PvOff.percProg) s = .ok true s ∧
+        s.readU8 (AccountView.dataPtr ammCtx + OracleAmmMatcher.AmmOff.paused) = 1 ∧
+        OracleAdapter.getClockSlotAndTs s = .ok (curSlot, curTs) sClk ∧
+        sClk.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) = curSlot ∧
+        (let markP := sFeed.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)
+         let liqFeeBps := sFeed.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps)
+         let gap := if feedP ≥ markP then feedP - markP else markP - feedP
+         Math.mulDiv64 markP (liqFeeBps >>> 1) BPS_DEN sFeed = .ok maxGap sGap ∧ gap ≤ maxGap) ∧
+        (let fData := AccountView.dataPtr vaultPfl
+         ∃ postEq,
+           checkedAdd64 (s'.readU64 (fData + PflOff.capital)) (s'.readU64 (fData + PflOff.totalLockedMm)) s' = .ok postEq s' ∧
+           s'.readU64 (fData + PflOff.totalIm) ≤ postEq / 5)) ∧
+    -- 5. RewardModule mempool-safe init + fresh BidReceipt signer + Token-2022 hostile-extension rejection:
+    (∀ input s s', RewardModule.handleInitReward input s = .ok () s' →
+      ∃ n cfg ix pid, parseIxOnly input s = .ok (n, cfg, ix, pid) s ∧
+        s.readU8 (cfg + ABI.accIsSignerOffset) ≠ 0 ∧ s.readU32 (AccountView.dataPtr cfg) = 0) ∧
+    (∀ input s s', RewardModule.handleSubmitBid input s = .ok () s' →
+      ∃ n cfg bidReceipt bidder ix pid sClk,
+        parseIxOnly input s = .ok (n, cfg, ix, pid) s ∧
+        s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0 ∧
+        (SvmState.readU32 sClk (AccountView.dataPtr bidReceipt) = 0 →
+          SvmState.readU8 sClk (bidReceipt + ABI.accIsSignerOffset) ≠ 0)) ∧
+    (∀ tmData off mintLen s s', off + 4 ≤ mintLen →
+      (s.readU16 (tmData + off) = 6 ∨ s.readU16 (tmData + off) = 12 ∨ s.readU16 (tmData + off) = 14) →
+      RewardModule.checkToken2022MintTlvLoop tmData off mintLen s ≠ .ok () s') :=
+  ⟨fun _ _ => rfl,
+   fun _ _ => rfl,
+   oracle_initEwma_always_unauthorized,
+   oracle_pushEwmaMark_always_unauthorized,
+   oracle_burnAdmin_always_unauthorized,
+   fun input s s' h =>
+     let ⟨n, adp, ix, pid, hp, _, _, hsg, hmg, _, _, _⟩ := oracle_initAdapter_requires_adp_signer input s s' h
+     ⟨n, adp, ix, pid, hp, hsg, hmg⟩,
+   oracleAmm_update_always_unauthorized,
+   oracleAmm_burnOwner_always_unauthorized,
+   fun input s s' h =>
+     let ⟨n, ctx, ix, pid, hp, _, _, hsg, _, _, _, _, hb, _, _, _, hcm1, hcm2, hmu1, hmu2⟩ :=
+       oracleAmm_init_enforces_ctx_signer_and_safe_params input s s' h
+     ⟨n, ctx, ix, pid, hp, hsg, hb, hcm1, hcm2, hmu1, hmu2⟩,
+   fun input s s' h =>
+     let ⟨v, p, d, vp, va, vf, pp, am, ix, pid, sPda, hp, _, hsg, _, _, _, _, _, hns, hpda, _⟩ :=
+       pvVault_initVault_enforces_signer_and_zero_unused input s s' h
+     ⟨v, p, d, vp, va, vf, pp, am, ix, pid, sPda, hp, hsg, hns, hpda⟩,
+   fun input s s' h =>
+     let ⟨n, v, _, vp, _, _, mc, ix, pid, hp, hn6, hsg, z0, z1, z2, z3, hlen, _, hprog, _⟩ :=
+       pvVault_setVaultMatcher_one_shot_oracle_amm_only input s s' h
+     ⟨n, v, vp, mc, ix, pid, hp, hn6, hsg, z0, z1, z2, z3, hlen, hprog⟩,
+   fun input s s' h =>
+     let ⟨n, v, ac, _, m, _, vp, _, ix, pid, cs, ct, sClk, _, fp, _, sFeed, mg, sGap,
+          hp, _, _, hprog, hpau, hclk, hsl, _, hev, him⟩ :=
+       pvVault_takeoverLiquidate_enforces_reduce_only_ev_and_im_cap input s s' h
+     ⟨n, v, ac, m, vp, ix, pid, cs, ct, sClk, fp, sFeed, mg, sGap,
+      hp, hprog, hpau, hclk, hsl, hev, him⟩,
+   fun input s s' h =>
+     let ⟨n, cfg, ix, pid, hp, _, _, hsg, hmg⟩ :=
+       rewardModule_initReward_enforces_cfg_signer_and_t22_tlv input s s' h
+     ⟨n, cfg, ix, pid, hp, hsg, hmg⟩,
+   fun input s s' h =>
+     let ⟨n, cfg, _, br, bid, ix, pid, sClk, hp, _, _, hbsg, hrf⟩ :=
+       rewardModule_submitBid_fresh_receipt_requires_signer input s s' h
+     ⟨n, cfg, br, bid, ix, pid, sClk, hp, hbsg, hrf⟩,
+   rewardModule_tlv_rejects_hostile_extensions⟩
 
 end Percolator.ExternalProofs

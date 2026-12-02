@@ -1471,77 +1471,9 @@ theorem handleSetPortfolioMatcher_bind_progress (input : Ptr) (s : SvmState)
   obtain ⟨s', hcp, _, _, _⟩ := pubkeyCopy_ok (AccountView.dataPtr pfl + PflOff.matcherCtx) (AccountView.keyPtr mc) s
   exact ⟨s', hcp⟩
 
-/-- **UX Forward-Progress #7 (`handleStartWindDown`, Op 14 — Admin AND Permissionless Stale-Oracle Recovery)**:
-    Proves BOTH paths succeed constructively:
-    - Admin caller immediately transitions `Active → WindDown` (`windDownSlot := curSlot`),
-    - Any permissionless caller transitions `Active → WindDown` whenever `curSlot - lastOracleSlot > maxStaleness`! -/
-theorem handleStartWindDown_admin_progress (input : Ptr) (s : SvmState)
-    (mkt caller : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
-    (hp   : parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, caller, ix, progId) s)
-    (hSig : s.readU8 (caller + ABI.accIsSignerOffset) ≠ 0)
-    (hWrM : s.readU8 (mkt + ABI.accIsWritableOffset) ≠ 0)
-    (hOwnM : pubkeyBytesEq s (AccountView.ownerPtr mkt) progId)
-    (hLenM : s.readU64 (mkt + ABI.accDataLenOffset) = MktOff.size)
-    (hMagM : s.readU32 (AccountView.dataPtr mkt) = MAGIC_MARKET)
-    (hAct  : s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE)
-    (hAdmNz : ¬ pubkeyBytesZero s (AccountView.dataPtr mkt + MktOff.marketAdmin))
-    (hAdmEq : pubkeyBytesEq s (AccountView.keyPtr caller) (AccountView.dataPtr mkt + MktOff.marketAdmin))
-    (hmV : regionValid (AccountView.dataPtr mkt) MktOff.size)
-    (hcV : regionValid (AccountView.keyPtr caller) 32)
-    (hmSt : s.stackSp ≤ AccountView.dataPtr mkt)
-    (hcSt : s.stackSp ≤ AccountView.keyPtr caller)
-    (hspLo : 40 < s.stackSp.toNat)
-    (hspHi : s.stackSp.toNat ≤ 0xFFFFFFFFFFFFFFD7) :
-    ∃ s', handleStartWindDown input s = .ok () s' := by
-  unfold handleStartWindDown
-  apply bind_exists_ok hp
-  apply bind_exists_ok (requireSigner_ok caller s hSig)
-  apply bind_exists_ok (requireWritable_ok mkt s hWrM)
-  apply bind_exists_ok (checkOwnedMagic_ok mkt progId MktOff.size MAGIC_MARKET s hOwnM hLenM hMagM)
-  apply bind_exists_ok (a := STATUS_ACTIVE) (s1 := s) (by unfold loadU8 rawLoadU8; rw [hAct])
-  apply bind_exists_ok (require_ok_of_true true PErr.invalidStatus s rfl)
-  obtain ⟨s1, hClk, _, _, _, hMem1⟩ := getClockSlot_ok s hspLo hspHi
-  apply bind_exists_ok hClk
-  have hMktOn : memEqOn s1 s (AccountView.dataPtr mkt) MktOff.size :=
-    memEqOn_of_memEqAbove hMem1 (UInt64.le_iff_toNat_le.mp hmSt)
-  have hCalOn : memEqOn s1 s (AccountView.keyPtr caller) 32 :=
-    memEqOn_of_memEqAbove hMem1 (UInt64.le_iff_toNat_le.mp hcSt)
-  have hAdmNz1 : ¬ pubkeyBytesZero s1 (AccountView.dataPtr mkt + MktOff.marketAdmin) := by
-    intro hz; apply hAdmNz
-    have r0 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin) (by decide)
-    have r1 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 8) (by decide)
-    have r2 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 16) (by decide)
-    have r3 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 24) (by decide)
-    have a1 : AccountView.dataPtr mkt + MktOff.marketAdmin + 8 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 8) := by bv_decide
-    have a2 : AccountView.dataPtr mkt + MktOff.marketAdmin + 16 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 16) := by bv_decide
-    have a3 : AccountView.dataPtr mkt + MktOff.marketAdmin + 24 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 24) := by bv_decide
-    unfold pubkeyBytesZero at hz ⊢
-    rw [a1, a2, a3] at hz ⊢
-    exact ⟨r0.symm.trans hz.1, r1.symm.trans hz.2.1, r2.symm.trans hz.2.2.1, r3.symm.trans hz.2.2.2⟩
-  have hAdmEq1 : pubkeyBytesEq s1 (AccountView.keyPtr caller) (AccountView.dataPtr mkt + MktOff.marketAdmin) := by
-    have c0 : AccountView.keyPtr caller + 0 = AccountView.keyPtr caller := by bv_decide
-    have k0 := readU64_of_memEqOn hCalOn hcV (off := 0) (by decide); rw [c0] at k0
-    have k1 := readU64_of_memEqOn hCalOn hcV (off := 8) (by decide)
-    have k2 := readU64_of_memEqOn hCalOn hcV (off := 16) (by decide)
-    have k3 := readU64_of_memEqOn hCalOn hcV (off := 24) (by decide)
-    have r0 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin) (by decide)
-    have r1 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 8) (by decide)
-    have r2 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 16) (by decide)
-    have r3 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 24) (by decide)
-    have a1 : AccountView.dataPtr mkt + MktOff.marketAdmin + 8 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 8) := by bv_decide
-    have a2 : AccountView.dataPtr mkt + MktOff.marketAdmin + 16 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 16) := by bv_decide
-    have a3 : AccountView.dataPtr mkt + MktOff.marketAdmin + 24 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 24) := by bv_decide
-    unfold pubkeyBytesEq at hAdmEq ⊢
-    rw [a1, a2, a3] at hAdmEq ⊢
-    exact ⟨k0.trans (hAdmEq.1.trans r0.symm), k1.trans (hAdmEq.2.1.trans r1.symm),
-           k2.trans (hAdmEq.2.2.1.trans r2.symm), k3.trans (hAdmEq.2.2.2.trans r3.symm)⟩
-  apply bind_exists_ok (pubkeyIsZero_ok_of_nonzero _ s1 hAdmNz1)
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  apply bind_exists_ok (pubkeyEq_ok_of_eq _ _ s1 hAdmEq1)
-  simp only [Bool.not_true]
-  apply bind_exists_ok (storeU8_ok (AccountView.dataPtr mkt) MktOff.status STATUS_WINDDOWN s1)
-  exact ⟨_, storeU64_ok (AccountView.dataPtr mkt) MktOff.windDownSlot s.slot _⟩
-
+/-- **UX Forward-Progress #7 (`handleStartWindDown`, Op 14 — 100% Permissionless Stale-Oracle Recovery)**:
+    Any permissionless caller constructively transitions `Active → WindDown` (`windDownSlot := curSlot`)
+    whenever `curSlot - lastOracleSlot > maxStaleness` (ZERO `marketAdmin` early-winddown bypass!). -/
 theorem handleStartWindDown_stale_progress (input : Ptr) (s : SvmState)
     (mkt caller : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
     (hp   : parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, caller, ix, progId) s)
@@ -1551,7 +1483,6 @@ theorem handleStartWindDown_stale_progress (input : Ptr) (s : SvmState)
     (hLenM : s.readU64 (mkt + ABI.accDataLenOffset) = MktOff.size)
     (hMagM : s.readU32 (AccountView.dataPtr mkt) = MAGIC_MARKET)
     (hAct  : s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE)
-    (hAdmZero : pubkeyBytesZero s (AccountView.dataPtr mkt + MktOff.marketAdmin))
     (hSlotGe : s.slot ≥ s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot))
     (hStale  : s.slot - s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) >
                s.readU64 (AccountView.dataPtr mkt + MktOff.maxStaleness))
@@ -1571,21 +1502,6 @@ theorem handleStartWindDown_stale_progress (input : Ptr) (s : SvmState)
   apply bind_exists_ok hClk
   have hMktOn : memEqOn s1 s (AccountView.dataPtr mkt) MktOff.size :=
     memEqOn_of_memEqAbove hMem1 (UInt64.le_iff_toNat_le.mp hmSt)
-  have hAdmZ1 : pubkeyBytesZero s1 (AccountView.dataPtr mkt + MktOff.marketAdmin) := by
-    have r0 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin) (by decide)
-    have r1 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 8) (by decide)
-    have r2 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 16) (by decide)
-    have r3 := readU64_of_memEqOn hMktOn hmV (off := MktOff.marketAdmin + 24) (by decide)
-    have a1 : AccountView.dataPtr mkt + MktOff.marketAdmin + 8 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 8) := by bv_decide
-    have a2 : AccountView.dataPtr mkt + MktOff.marketAdmin + 16 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 16) := by bv_decide
-    have a3 : AccountView.dataPtr mkt + MktOff.marketAdmin + 24 = AccountView.dataPtr mkt + (MktOff.marketAdmin + 24) := by bv_decide
-    unfold pubkeyBytesZero at hAdmZero ⊢
-    rw [a1, a2, a3] at hAdmZero ⊢
-    exact ⟨r0.trans hAdmZero.1, r1.trans hAdmZero.2.1, r2.trans hAdmZero.2.2.1, r3.trans hAdmZero.2.2.2⟩
-  apply bind_exists_ok (pubkeyIsZero_ok_of_zero _ s1 hAdmZ1)
-  simp only [↓reduceIte]
-  apply bind_exists_ok (a := false) (s1 := s1) rfl
-  simp only [Bool.not_false, ↓reduceIte]
   have hLast1 := readU64_of_memEqOn hMktOn hmV (off := MktOff.lastOracleSlot) (by decide)
   have hMax1  := readU64_of_memEqOn hMktOn hmV (off := MktOff.maxStaleness) (by decide)
   apply bind_exists_ok (a := s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot)) (s1 := s1)
@@ -1597,56 +1513,11 @@ theorem handleStartWindDown_stale_progress (input : Ptr) (s : SvmState)
   apply bind_exists_ok (storeU8_ok (AccountView.dataPtr mkt) MktOff.status STATUS_WINDDOWN s1)
   exact ⟨_, storeU64_ok (AccountView.dataPtr mkt) MktOff.windDownSlot s.slot _⟩
 
-/-- **UX Forward-Progress #8 (`handleUpdateMarketAuth`, Op 3 — Permanent Admin Burn to `0`)**:
-    A market admin can constructively burn `marketAdmin` to all zeros (`n = 2`, `role = 0`). -/
-theorem handleUpdateMarketAuth_burn_progress (input : Ptr) (s : SvmState)
-    (mkt admin : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
-    (hp   : parseIxOnly input s = .ok (2, mkt, ix, progId) s)
-    (hNxt : AccountView.nextCursor mkt s = .ok admin s)
-    (hNdM : s.readU8 mkt = ABI.nonDupMarker)
-    (hNdA : s.readU8 admin = ABI.nonDupMarker)
-    (hSig : s.readU8 (admin + ABI.accIsSignerOffset) ≠ 0)
-    (hWrM : s.readU8 (mkt + ABI.accIsWritableOffset) ≠ 0)
-    (hOwnM : pubkeyBytesEq s (AccountView.ownerPtr mkt) progId)
-    (hLenM : s.readU64 (mkt + ABI.accDataLenOffset) = MktOff.size)
-    (hMagM : s.readU32 (AccountView.dataPtr mkt) = MAGIC_MARKET)
-    (hStNe : s.readU8 (AccountView.dataPtr mkt + MktOff.status) ≠ STATUS_TOMBSTONED)
-    (hAdmNz : ¬ pubkeyBytesZero s (AccountView.dataPtr mkt + MktOff.marketAdmin))
-    (hAdmEq : pubkeyBytesEq s (AccountView.keyPtr admin) (AccountView.dataPtr mkt + MktOff.marketAdmin))
-    (hRole0 : ix.len < 2 ∨ s.readU8 (ix.ptr + 1) = 0) :
-    ∃ s', handleUpdateMarketAuth input s = .ok () s' := by
-  unfold handleUpdateMarketAuth
-  apply bind_exists_ok hp
-  apply bind_exists_ok (require_ok_of_true true Err.notEnoughAccountKeys s rfl)
-  apply bind_exists_ok hNxt
-  apply bind_exists_ok (requireNonDup_ok mkt s hNdM)
-  apply bind_exists_ok (requireNonDup_ok admin s hNdA)
-  apply bind_exists_ok (requireSigner_ok admin s hSig)
-  apply bind_exists_ok (requireWritable_ok mkt s hWrM)
-  apply bind_exists_ok (checkOwnedMagic_ok mkt progId MktOff.size MAGIC_MARKET s hOwnM hLenM hMagM)
-  apply bind_exists_ok (loadU8_ok (AccountView.dataPtr mkt) MktOff.status s)
-  apply bind_exists_ok (require_ok_of_true _ _ s (bne_iff_ne.mpr hStNe))
-  apply bind_exists_ok (pubkeyIsZero_ok_of_nonzero _ s hAdmNz)
-  apply bind_exists_ok (require_ok_of_true true PErr.unauthorized s rfl)
-  apply bind_exists_ok (requireKeyEq_ok _ _ _ s hAdmEq)
-  have hge3 : ¬ ((2 : UInt64) ≥ 3) := by decide
-  by_cases hge2 : ix.len ≥ 2
-  · simp only [hge2, ↓reduceIte]
-    rcases hRole0 with hlt | h0
-    · exact absurd hge2 (by intro h; have := UInt64.le_iff_toNat_le.mp h; have := UInt64.lt_iff_toNat_lt.mp hlt; omega)
-    · apply bind_exists_ok (a := 0) (s1 := s) (by unfold loadU8 rawLoadU8; rw [h0])
-      simp only [beq_self_eq_true, ↓reduceIte, hge3]
-      apply bind_exists_ok (storeU64_ok (AccountView.dataPtr mkt) (MktOff.marketAdmin + 0) 0 s)
-      apply bind_exists_ok (storeU64_ok (AccountView.dataPtr mkt) (MktOff.marketAdmin + 8) 0 _)
-      apply bind_exists_ok (storeU64_ok (AccountView.dataPtr mkt) (MktOff.marketAdmin + 16) 0 _)
-      exact ⟨_, storeU64_ok (AccountView.dataPtr mkt) (MktOff.marketAdmin + 24) 0 _⟩
-  · simp only [hge2, ↓reduceIte]
-    apply bind_exists_ok (a := 0) (s1 := s) rfl
-    simp only [beq_self_eq_true, ↓reduceIte, hge3]
-    apply bind_exists_ok (storeU64_ok (AccountView.dataPtr mkt) (MktOff.marketAdmin + 0) 0 s)
-    apply bind_exists_ok (storeU64_ok (AccountView.dataPtr mkt) (MktOff.marketAdmin + 8) 0 _)
-    apply bind_exists_ok (storeU64_ok (AccountView.dataPtr mkt) (MktOff.marketAdmin + 16) 0 _)
-    exact ⟨_, storeU64_ok (AccountView.dataPtr mkt) (MktOff.marketAdmin + 24) 0 _⟩
+/-- **Adminless Market Invariant #8 (`handleUpdateMarketAuth`, Op 3 — Permanently Disabled)**:
+    Because `MktOff.unused32B` is ALWAYS `0` for ALL markets, `handleUpdateMarketAuth`
+    UNCONDITIONALLY rejects with `PErr.unauthorized` and leaves `SvmState` 100% unchanged! -/
+theorem handleUpdateMarketAuth_always_unauthorized (input : Ptr) (s : SvmState) :
+    handleUpdateMarketAuth input s = .err PErr.unauthorized s := rfl
 
 /-- **UX Forward-Progress #9 (`handleCloseAccount`, Op 19 — Empty Portfolio Rent Reclaim)**:
     Any owner of an empty portfolio (`capital = totalLockedMm = legCount = totalMm = totalIm = 0`)
@@ -1843,16 +1714,16 @@ theorem dispatch_routes_to_op (input : Ptr) (s : SvmState)
 
 /-- **TOP-LEVEL `Program.dispatch` UX FORWARD-PROGRESS MASTER THEOREM**:
     For any well-formed transaction input (`parseIxOnly input s = .ok (n, a0, ix, pid) s ∧ ix.len ≥ 1`),
-    whenever the opcode byte `s.readU8 ix.ptr` selects any of the core user UX flows
-    (`Op 3` burn admin, `Op 5` init portfolio, `Op 6` deposit collateral, `Op 7` withdraw collateral,
-    `Op 9` withdraw insurance empty OR active-OI `#117`, `Op 14` admin OR permissionless stale
+    whenever the opcode byte `s.readU8 ix.ptr` selects any of the 7 live core user UX flows
+    (`Op 5` init portfolio, `Op 6` deposit collateral, `Op 7` withdraw collateral,
+    `Op 9` withdraw insurance empty OR active-OI `#117`, `Op 14` permissionless stale
     wind-down, `Op 19` close empty portfolio, `Op 22` unbind/bind matcher) AND its handler succeeds,
-    the compiled top-level **`Percolator.Program.dispatch input s`** constructively returns `.ok () s'`! -/
+    the compiled top-level **`Percolator.Program.dispatch input s`** constructively returns `.ok () s'`!
+    (Dead admin op `Op 3` is permanently disabled by `handleUpdateMarketAuth_always_unauthorized`.) -/
 theorem program_dispatch_ux_progress_master (input : Ptr) (s : SvmState)
     (n : UInt64) (a0 : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr)
     (hp : parseIxOnly input s = .ok (n, a0, ix, pid) s)
     (hl : ix.len ≥ 1) :
-    (s.readU8 ix.ptr = 3  → (∃ s', handleUpdateMarketAuth input s = .ok () s')    → ∃ s', Program.dispatch input s = .ok () s') ∧
     (s.readU8 ix.ptr = 5  → (∃ s', handleInitPortfolio input s = .ok () s')       → ∃ s', Program.dispatch input s = .ok () s') ∧
     (s.readU8 ix.ptr = 6  → (∃ s', handleDepositCollateral input s = .ok () s')   → ∃ s', Program.dispatch input s = .ok () s') ∧
     (s.readU8 ix.ptr = 7  → (∃ s', handleWithdrawCollateral input s = .ok () s')  → ∃ s', Program.dispatch input s = .ok () s') ∧
@@ -1862,7 +1733,7 @@ theorem program_dispatch_ux_progress_master (input : Ptr) (s : SvmState)
     (s.readU8 ix.ptr = 22 → (∃ s', handleSetPortfolioMatcher input s = .ok () s') → ∃ s', Program.dispatch input s = .ok () s') := by
   have hd := dispatch_routes_to_op input s n a0 ix pid hp hl
   dsimp only at hd
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
   · intro hop ⟨s', hs'⟩
     refine ⟨s', ?_⟩
     rw [hd, hop]
@@ -2035,7 +1906,7 @@ theorem ev_plus_amm_and_core_ux_liveness_master
         rcases hx with rfl | rfl <;> assumption)
     hLev hMm hIm
   simp only [List.sum_cons, List.sum_nil, Nat.add_zero] at hUtil
-  refine ⟨⟨hProg.2.2.2.1, hProg.2.2.2.2.1, hProg.2.2.1, hProg.2.2.2.2.2.2.2⟩,
+  refine ⟨⟨hProg.2.2.1, hProg.2.2.2.1, hProg.2.1, hProg.2.2.2.2.2.2⟩,
           ⟨hTox0, hDust0⟩,
           ⟨by omega, ⟨by omega, by omega⟩, ⟨by omega, by omega⟩⟩,
           hRed,

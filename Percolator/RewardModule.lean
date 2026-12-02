@@ -378,6 +378,32 @@ def checkEpochAcc (ep : AccountView) (cfg : AccountView) (progId : Ptr) : Solana
   SolanaM.require ((← loadU32 (AccountView.dataPtr ep) EpochOff.magic) == MAGIC_EPOCH) PErr.invalidMagic
   SolanaM.require (← pubkeyEq (AccountView.dataPtr ep + EpochOff.cfg) (AccountView.keyPtr cfg)) RErr.epochMismatch
 
+/-- Validate Token-2022 mint TLV extensions starting at byte `off` (`166` after 165B padding + `AccountType::Mint=1`).
+    Rejects hostile extensions that could freeze, confiscate, or hook `targetEscrow` / `burnSinkTok`:
+      - `DefaultAccountState = 6`
+      - `PermanentDelegate = 12`
+      - `TransferHook = 14`
+    while permitting benign extensions (`TransferFeeConfig = 1`, `MetadataPointer = 18`, `TokenMetadata = 19`). -/
+def checkToken2022MintTlvLoop (tmData : Ptr) (off mintLen : UInt64) : SolanaM Unit := do
+  if h : off + 4 <= mintLen then
+    let extType ← loadU16 tmData off
+    let extLen  ← loadU16 tmData (off + 2)
+    if extType == 0 then
+      return ()
+    SolanaM.require (extType != 6 && extType != 12 && extType != 14) RErr.mintMismatch
+    let nextOff := off + 4 + extLen.toUInt64
+    if _hnext : off < nextOff ∧ nextOff <= mintLen then
+      checkToken2022MintTlvLoop tmData nextOff mintLen
+    else
+      SolanaM.fail RErr.mintMismatch
+  else
+    return ()
+termination_by (mintLen.toNat - off.toNat)
+decreasing_by
+  have hgt : off.toNat < (off + 4 + extLen.toUInt64).toNat := UInt64.lt_iff_toNat_lt.mp _hnext.1
+  have hle : (off + 4 + extLen.toUInt64).toNat ≤ mintLen.toNat := UInt64.le_iff_toNat_le.mp _hnext.2
+  omega
+
 def checkInitializedTokAcc (tokAcc tokProg mint ownerKeyPtr : AccountView) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr tokAcc) (AccountView.keyPtr tokProg)) RErr.vaultMismatch
   SolanaM.require ((← AccountView.dataLen tokAcc) >= 165) RErr.vaultMismatch
@@ -502,7 +528,7 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
   requireNonDup cfg; requireNonDup mktAdmin; requireNonDup percProg; requireNonDup dex
   requireNonDup mkt; requireNonDup rewAuthPda; requireNonDup quoteVault
   requireNonDup targetEscrow
-  SolanaM.require (← AccountView.isSigner mktAdmin) Err.missingRequiredSignature
+  SolanaM.require (← AccountView.isSigner cfg) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable cfg) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr cfg) progId) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen cfg) == RewOff.size) Err.invalidAccountData
@@ -526,14 +552,21 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
   if tProgDup == ABI.nonDupMarker then
     checkTokenOr2022Prog effTargetTokProg
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr quoteMint) (AccountView.keyPtr quoteTokProg)) RErr.mintMismatch
-  SolanaM.require ((← AccountView.dataLen quoteMint) >= 82) Err.invalidAccountData
+  SolanaM.require ((← AccountView.dataLen quoteMint) == 82) Err.invalidAccountData
   let quoteDec ← loadU8 (AccountView.dataPtr quoteMint) 44
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr effTargetMint) (AccountView.keyPtr effTargetTokProg)) RErr.mintMismatch
-  SolanaM.require ((← AccountView.dataLen effTargetMint) >= 82) Err.invalidAccountData
+  let targetMintLen ← AccountView.dataLen effTargetMint
+  SolanaM.require (targetMintLen >= 82) Err.invalidAccountData
+  -- Reject dangerous Token-2022 TLV extensions (`DefaultAccountState=6`, `PermanentDelegate=12`, `TransferHook=14`)!
+  if targetMintLen > 82 then
+    SolanaM.require (targetMintLen >= 166) Err.invalidAccountData
+    let tmData := AccountView.dataPtr effTargetMint
+    SolanaM.require ((← loadU8 tmData 165) == 1) RErr.mintMismatch
+    checkToken2022MintTlvLoop tmData 166 targetMintLen
   let targetDec ← loadU8 (AccountView.dataPtr effTargetMint) 44
 
-  -- Validate genuine `percolator` Dex & Market owned by `percProg`, signed by `mkt.marketAdmin`,
-  -- and pinned `mkt.rewardRecipient == rewAuthPda`!
+  -- Validate genuine `percolator` Dex & Market owned by `percProg`,
+  -- and pinned `mkt.rewardRecipient == rewAuthPda` (markets are adminless: `marketAdmin == 0`)!
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr dex) (AccountView.keyPtr percProg)) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen dex) == DexOff.size) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr dex) DexOff.magic) == MAGIC_DEX) PErr.invalidMagic
@@ -544,7 +577,6 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
   let mData := AccountView.dataPtr mkt
   SolanaM.require (← pubkeyEq (AccountView.keyPtr dex) (mData + MktOff.dex)) RErr.dexMismatch
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (dData + DexOff.quoteMint)) RErr.mintMismatch
-  SolanaM.require (← pubkeyEq (AccountView.keyPtr mktAdmin) (mData + MktOff.marketAdmin)) PErr.unauthorized
   SolanaM.require (← pubkeyEq (AccountView.keyPtr rewAuthPda) (mData + MktOff.rewardRecipient)) RErr.recipientBad
 
   -- Verify dedicated empty PDA-owned quoteVault & targetEscrow (and disallow aliasing!)
@@ -751,6 +783,7 @@ def handleSubmitBid (input : Ptr) : SolanaM Unit := do
   let epId ← loadU64 eData EpochOff.epochId
   let rMagic ← loadU32 rData BidOff.magic
   if rMagic == 0 then
+    SolanaM.require (← AccountView.isSigner bidReceipt) Err.missingRequiredSignature
     zeroWords rData 0 (BidOff.size >>> 3)
     storeU32 rData BidOff.magic MAGIC_BID
     pubkeyCopy (rData + BidOff.cfg) (AccountView.keyPtr cfg)

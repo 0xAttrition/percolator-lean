@@ -490,26 +490,28 @@ theorem pv_initVault_abi_sound (input : Ptr) (s s' : SvmState)
 
 theorem pv_setMatcher_abi_sound (input : Ptr) (s s' : SvmState)
     (h : PercolatorVault.handleSetVaultMatcher input s = .ok () s') :
-    ∃ vault strategist vaultPfl vaultAuthPda percProg,
-      s.readU64 input ≥ 5 ∧
-      s.mem vault = ABI.nonDupMarker ∧ s.mem strategist = ABI.nonDupMarker ∧
+    ∃ vault payer vaultPfl vaultAuthPda percProg matcherCtx,
+      s.readU64 input ≥ 6 ∧
+      s.mem vault = ABI.nonDupMarker ∧ s.mem payer = ABI.nonDupMarker ∧
       s.mem vaultPfl = ABI.nonDupMarker ∧ s.mem vaultAuthPda = ABI.nonDupMarker ∧
-      s.mem percProg = ABI.nonDupMarker := by
+      s.mem percProg = ABI.nonDupMarker ∧ s.mem matcherCtx = ABI.nonDupMarker := by
   unfold PercolatorVault.handleSetVaultMatcher at h
   obtain ⟨⟨n, vault, ix, pid⟩, s₁, hp, h1⟩ := bind_ok_elim h
   have ⟨hs₁, hn, _⟩ := parseIxOnly_preserves_state input s s₁ _ hp; subst s₁; dsimp only at hn h1
   obtain ⟨_, s₂, hreq, h2⟩ := bind_ok_elim h1
-  have ⟨hn5, hs₂⟩ := require_ok_elim hreq; subst s₂
-  obtain ⟨strat, s₃, hc1, h3⟩ := bind_ok_elim h2; rw [AccountView.nextCursor_exact] at hc1; injection hc1 with _ hs₃; subst s₃
+  have ⟨hn6, hs₂⟩ := require_ok_elim hreq; subst s₂
+  obtain ⟨payer, s₃, hc1, h3⟩ := bind_ok_elim h2; rw [AccountView.nextCursor_exact] at hc1; injection hc1 with _ hs₃; subst s₃
   obtain ⟨vaultPfl, s₄, hc2, h4⟩ := bind_ok_elim h3; rw [AccountView.nextCursor_exact] at hc2; injection hc2 with _ hs₄; subst s₄
   obtain ⟨vaultAuth, s₅, hc3, h5⟩ := bind_ok_elim h4; rw [AccountView.nextCursor_exact] at hc3; injection hc3 with _ hs₅; subst s₅
   obtain ⟨perc, s₆, hc4, h6⟩ := bind_ok_elim h5; rw [AccountView.nextCursor_exact] at hc4; injection hc4 with _ hs₆; subst s₆
-  obtain ⟨_, s₇, hm0, h7⟩ := bind_ok_elim h6; have ⟨m0, hs₇⟩ := (pv_requireNonDup_ok_iff _ _ _).mp hm0; subst s₇
+  obtain ⟨mc, s₆b, hc5, h6b⟩ := bind_ok_elim h6; rw [AccountView.nextCursor_exact] at hc5; injection hc5 with _ hs₆b; subst s₆b
+  obtain ⟨_, s₇, hm0, h7⟩ := bind_ok_elim h6b; have ⟨m0, hs₇⟩ := (pv_requireNonDup_ok_iff _ _ _).mp hm0; subst s₇
   obtain ⟨_, s₈, hm1, h8⟩ := bind_ok_elim h7; have ⟨m1, hs₈⟩ := (pv_requireNonDup_ok_iff _ _ _).mp hm1; subst s₈
   obtain ⟨_, s₉, hm2, h9⟩ := bind_ok_elim h8; have ⟨m2, hs₉⟩ := (pv_requireNonDup_ok_iff _ _ _).mp hm2; subst s₉
   obtain ⟨_, s₁₀, hm3, h10⟩ := bind_ok_elim h9; have ⟨m3, hs₁₀⟩ := (pv_requireNonDup_ok_iff _ _ _).mp hm3; subst s₁₀
-  obtain ⟨_, s₁₁, hm4, _⟩ := bind_ok_elim h10; have ⟨m4, hs₁₁⟩ := (pv_requireNonDup_ok_iff _ _ _).mp hm4; subst s₁₁
-  exact ⟨vault, strat, vaultPfl, vaultAuth, perc, by rw [← hn]; exact of_decide_eq_true hn5, m0, m1, m2, m3, m4⟩
+  obtain ⟨_, s₁₁, hm4, h11⟩ := bind_ok_elim h10; have ⟨m4, hs₁₁⟩ := (pv_requireNonDup_ok_iff _ _ _).mp hm4; subst s₁₁
+  obtain ⟨_, s₁₂, hm5, _⟩ := bind_ok_elim h11; have ⟨m5, hs₁₂⟩ := (pv_requireNonDup_ok_iff _ _ _).mp hm5; subst s₁₂
+  exact ⟨vault, payer, vaultPfl, vaultAuth, perc, mc, by rw [← hn]; exact of_decide_eq_true hn6, m0, m1, m2, m3, m4, m5⟩
 
 theorem oracle_crank_abi_sound (input : Ptr) (s s' : SvmState)
     (h : OracleAdapter.handleCrank input s = .ok () s') :

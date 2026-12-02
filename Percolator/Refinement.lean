@@ -4495,11 +4495,11 @@ theorem virtBidsCeil_pos_on_mem
   have hpos : 1 ≤ (totalPot.toNat * resRate.toNat + 1_000_000 - 1) / 1_000_000 := by omega
   exact ⟨by omega, hmem⟩
 
-/-- **Refinement #27 (`tradeCore` 5-Bucket Fee Split Preserves `dexStockExact` on `SvmState.mem`)**:
-    Directly on `SvmState.mem`, `Program.tradeCore`'s fee-split sequence (`totalCapital -= fee2`,
-    `rewFee = floor(fee2 * rewBps / 10000)`, `insFee = fee2 - rewFee`, crediting `MktOff.insurance`
-    / `DexOff.totalInsurance` and `MktOff.rewardAccrued` / `DexOff.totalRewards`) preserves
-    5-bucket `dexStockExact` (`C + I + R + S + F = V`) bit-for-bit for EVERY `rewBps ≤ 10000`! -/
+/-- **Refinement #27 (`Program.creditTradeFee` Preserves Exact 5-Bucket `dexStockExact` on `SvmState.mem`)**:
+    Directly on the real executable `Program.creditTradeFee` (covering BOTH `fundingCfg != 0`
+    routing `remFee` to `DexOff.totalSurplus` AND `fundingCfg == 0` routing `remFee` to
+    `m.insurance` / `DexOff.totalInsurance`, plus `rewFee` to `m.rewardAccrued` / `DexOff.totalRewards`),
+    proves exact 5-bucket DEX stock conservation on `SvmState.mem`. -/
 theorem tradeFeeSplitCore_preserves_stock
     (dData mData : Ptr) (fee2 : UInt64) (s s' : SvmState)
     (hsp : 8 ≤ s.stackSp.toNat)
@@ -4509,18 +4509,9 @@ theorem tradeFeeSplitCore_preserves_stock
     (hdAbove : s.stackSp ≤ dData)
     (hBps : (s.readU64 (mData + MktOff.rewardBps)).toNat ≤ 10_000)
     (hStock : dexStockExact s dData)
-    (h : (do
-        subU64At dData DexOff.totalCapital fee2
-        let rewBps ← loadU64 mData MktOff.rewardBps
-        let rewFee ← if rewBps == 0 then pure 0 else mulDiv64 fee2 rewBps BPS_DEN
-        let insFee := fee2 - rewFee
-        if insFee > 0 then
-          addU64At mData MktOff.insurance      insFee
-          addU64At dData DexOff.totalInsurance insFee
-        if rewFee > 0 then
-          addU64At mData MktOff.rewardAccrued  rewFee
-          addU64At dData DexOff.totalRewards   rewFee) s = .ok () s') :
+    (h : Program.creditTradeFee dData mData fee2 s = .ok () s') :
     dexStockExact s' dData := by
+  unfold Program.creditTradeFee at h
   have hd208 : dData.toNat + 208 < 2 ^ 64 := hdV
   have hm400 : mData.toNat + 416 < 2 ^ 64 := hmV
   have hDM' : dData.toNat + 208 ≤ mData.toNat ∨ mData.toNat + 416 ≤ dData.toNat := hDM
@@ -4557,19 +4548,17 @@ theorem tradeFeeSplitCore_preserves_stock
   have hBps1 : (s1.readU64 (mData + MktOff.rewardBps)).toNat ≤ 10_000 := by rw [hrewBpsEq]; exact hBps
   have hTail : ∀ (rewFee : UInt64) (s2 : SvmState),
       rewFee.toNat ≤ fee2.toNat → memEqAbove s2 s1 s.stackSp →
-      (let insFee := fee2 - rewFee
-       (if insFee > 0 then do
-          addU64At mData MktOff.insurance      insFee
-          let __r ← addU64At dData DexOff.totalInsurance insFee
-          if rewFee > 0 then do
-            addU64At mData MktOff.rewardAccrued rewFee
-            addU64At dData DexOff.totalRewards  rewFee
-          else pure PUnit.unit
-        else
-          if rewFee > 0 then do
-            addU64At mData MktOff.rewardAccrued rewFee
-            addU64At dData DexOff.totalRewards  rewFee
-          else pure PUnit.unit) s2 = .ok () s') →
+      (let remFee := fee2 - rewFee
+       (do
+         if remFee > 0 then
+           if (← loadU64 mData MktOff.fundingCfg) != 0 then
+             addU64At dData DexOff.totalSurplus remFee
+           else
+             addU64At mData MktOff.insurance      remFee
+             addU64At dData DexOff.totalInsurance remFee
+         if rewFee > 0 then
+           addU64At mData MktOff.rewardAccrued  rewFee
+           addU64At dData DexOff.totalRewards   rewFee) s2 = .ok () s') →
       dexStockExact s' dData := by
     intro rewFee s2 hrewLe hmem21 hrest
     have hDread2 : ∀ o : UInt64, o.toNat + 8 ≤ 208 → s2.readU64 (dData + o) = s1.readU64 (dData + o) := by
@@ -4577,9 +4566,9 @@ theorem tradeFeeSplitCore_preserves_stock
       have ha := u64_add_toNat_of_lt dData o (by omega)
       have hleSp := UInt64.le_iff_toNat_le.mp hdAbove
       exact readU64_of_memEqAbove hmem21 (UInt64.le_iff_toNat_le.mpr (by omega)) (by omega)
-    let insFee := fee2 - rewFee
-    have hinsAdd : insFee.toNat + rewFee.toNat = fee2.toNat := by
-      dsimp only [insFee]; rw [u64_sub_toNat_of_le fee2 rewFee hrewLe]; omega
+    let remFee := fee2 - rewFee
+    have hremAdd : remFee.toNat + rewFee.toNat = fee2.toNat := by
+      dsimp only [remFee]; rw [u64_sub_toNat_of_le fee2 rewFee hrewLe]; omega
     have hS2 :
         (s2.readU64 (dData + DexOff.totalCapital)).toNat +
         (s2.readU64 (dData + DexOff.totalInsurance)).toNat +
@@ -4632,26 +4621,43 @@ theorem tradeFeeSplitCore_preserves_stock
         have hr0 : rewFee.toNat = 0 := Nat.eq_zero_of_le_zero (UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hr))
         unfold dexStockExact; omega
     dsimp only at hrest
-    by_cases hi : insFee > 0
+    by_cases hi : remFee > 0
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hi)] at hrest
-      obtain ⟨_, s2a, haM, hrest⟩ := bind_ok_elim hrest
-      obtain ⟨_, s3, haD, hrewStep⟩ := bind_ok_elim hrest
-      have ⟨_, hs2a⟩ := addU64At_ok_spec _ _ _ _ _ haM
-      have ⟨hltI, hs3⟩ := addU64At_ok_spec _ _ _ _ _ haD
-      have ⟨eV, eC, eI, eR, eS, eF⟩ := hMoutD s2 MktOff.insurance (s2.readU64 (mData + MktOff.insurance) + (fee2 - rewFee)) (by decide)
-      apply hRewStep s3 _ hrewStep
-      subst hs2a; subst hs3
-      rw [SvmState.readU64_writeU64_same, u64_add_toNat_of_lt _ _ hltI,
-          hDout _ DexOff.totalInsurance DexOff.totalCapital _ (by decide) (by decide) (by decide),
-          hDout _ DexOff.totalInsurance DexOff.totalResidual _ (by decide) (by decide) (by decide),
-          hDout _ DexOff.totalInsurance DexOff.totalSurplus _ (by decide) (by decide) (by decide),
-          hDout _ DexOff.totalInsurance DexOff.totalRewards _ (by decide) (by decide) (by decide),
-          hDout _ DexOff.totalInsurance DexOff.vaultBalance _ (by decide) (by decide) (by decide),
-          eV, eC, eI, eR, eS, eF]
-      dsimp only [insFee] at hinsAdd
-      omega
+      obtain ⟨fcfg, s2f, hldF, hrest⟩ := bind_ok_elim hrest
+      unfold loadU64 rawLoadU64 at hldF; cases hldF
+      by_cases hfc : (s2.readU64 (mData + MktOff.fundingCfg) != 0) = true
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true hfc)] at hrest
+        obtain ⟨_, s3, haS, hRewAct⟩ := bind_ok_elim hrest
+        have ⟨hltS, hs3⟩ := addU64At_ok_spec _ _ _ _ _ haS
+        apply hRewStep s3 _ hRewAct
+        subst hs3
+        rw [SvmState.readU64_writeU64_same, u64_add_toNat_of_lt _ _ hltS,
+            hDout _ DexOff.totalSurplus DexOff.totalCapital _ (by decide) (by decide) (by decide),
+            hDout _ DexOff.totalSurplus DexOff.totalInsurance _ (by decide) (by decide) (by decide),
+            hDout _ DexOff.totalSurplus DexOff.totalResidual _ (by decide) (by decide) (by decide),
+            hDout _ DexOff.totalSurplus DexOff.totalRewards _ (by decide) (by decide) (by decide),
+            hDout _ DexOff.totalSurplus DexOff.vaultBalance _ (by decide) (by decide) (by decide)]
+        dsimp only [remFee] at hremAdd
+        omega
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false hfc)] at hrest
+        obtain ⟨_, s2a, haM, hrest⟩ := bind_ok_elim hrest
+        obtain ⟨_, s3, haD, hRewAct⟩ := bind_ok_elim hrest
+        have ⟨_, hs2a⟩ := addU64At_ok_spec _ _ _ _ _ haM
+        have ⟨hltI, hs3⟩ := addU64At_ok_spec _ _ _ _ _ haD
+        have ⟨eV, eC, eI, eR, eS, eF⟩ := hMoutD s2 MktOff.insurance (s2.readU64 (mData + MktOff.insurance) + (fee2 - rewFee)) (by decide)
+        apply hRewStep s3 _ hRewAct
+        subst hs2a; subst hs3
+        rw [SvmState.readU64_writeU64_same, u64_add_toNat_of_lt _ _ hltI,
+            hDout _ DexOff.totalInsurance DexOff.totalCapital _ (by decide) (by decide) (by decide),
+            hDout _ DexOff.totalInsurance DexOff.totalResidual _ (by decide) (by decide) (by decide),
+            hDout _ DexOff.totalInsurance DexOff.totalSurplus _ (by decide) (by decide) (by decide),
+            hDout _ DexOff.totalInsurance DexOff.totalRewards _ (by decide) (by decide) (by decide),
+            hDout _ DexOff.totalInsurance DexOff.vaultBalance _ (by decide) (by decide) (by decide),
+            eV, eC, eI, eR, eS, eF]
+        dsimp only [remFee] at hremAdd
+        omega
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hi)] at hrest
-      have hi0 : insFee.toNat = 0 := Nat.eq_zero_of_le_zero (UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hi))
+      have hi0 : remFee.toNat = 0 := Nat.eq_zero_of_le_zero (UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hi))
       exact hRewStep s2 (by omega) hrest
   dsimp only at h
   by_cases hbz : (s1.readU64 (mData + MktOff.rewardBps) == 0) = true
@@ -4759,18 +4765,18 @@ theorem legCloseCapCore_refines_spec
   · rw [ite_eq_right_of_eq_false _ _ (eq_false hlt)]
     have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hlt); omega
 
-/-- **Refinement #30 (`PercolatorVault` Share Minting Core Refines `PercolatorVault.pvMintSharesNat`)**:
-    Directly on `SvmState.mem`, the exact share-minting branch of `PercolatorVault.handleDepositVault`
-    (locking any pre-existing direct donation behind dead shares when `totSh == 0`, and pricing
-    subsequent deposits at optimistic `navDep = capital + Σ posPnl`) computes exact
-    `PercolatorVault.pvMintSharesNat`! -/
+/-- **Refinement #30 (`PercolatorVault` Share-Minting Core Helper Refines `PercolatorVault.pvMintSharesNat`)**:
+    Helper-level arithmetic refinement on `SvmState.mem` for the share-minting branch of
+    `PercolatorVault.handleDepositVault` (permanently locking `navDep + DEAD_PV_SHARES` unowned
+    dead shares when `totSh == 0`, and pricing subsequent deposits at `navDep`).
+    (Full-handler signer/account/CPI validation is proved separately in `ExternalProofs.lean`.) -/
 theorem pvMintCore_refines_spec
     (amount totSh navDep minDep mintSh newTotSh : UInt64) (s s' : SvmState)
     (hsp : 8 ≤ s.stackSp.toNat)
     (h : (if totSh == 0 then do
-        SolanaM.require (amount >= minDep) PErr.invalidParams
+        SolanaM.require (amount >= minDep && amount > PercolatorVault.DEAD_PV_SHARES) PErr.invalidParams
         let tot ← checkedAdd64 navDep amount
-        pure (amount, tot)
+        pure (amount - PercolatorVault.DEAD_PV_SHARES, tot)
       else do
         SolanaM.require (navDep > 0) PErr.nonzeroState
         let m ← mulDiv64 amount totSh navDep
@@ -4787,13 +4793,17 @@ theorem pvMintCore_refines_spec
     rw [ite_eq_left_of_eq_true _ _ (eq_true htzNat)]
     obtain ⟨_, s1, hreq, h1⟩ := bind_ok_elim h
     unfold SolanaM.require at hreq
-    by_cases hm : decide (amount ≥ minDep) = true
+    by_cases hm : (decide (amount ≥ minDep) && decide (amount > PercolatorVault.DEAD_PV_SHARES)) = true
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hm)] at hreq
       dsimp only [SolanaM.pure] at hreq; cases hreq
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hm
+      have hgtD : PercolatorVault.DEAD_PV_SHARES.toNat < amount.toNat := UInt64.lt_iff_toNat_lt.mp hm.2
       obtain ⟨tot, s2, hadd, h2⟩ := bind_ok_elim h1
       have ⟨_, _, htotNat, hs2⟩ := checkedAdd64_ok_spec _ _ _ _ _ hadd; subst s2
       dsimp only [Pure.pure, SolanaM.pure] at h2; cases h2
-      exact ⟨by simp [htotNat], memEqAbove_refl s s.stackSp⟩
+      have hsubNat : (amount - PercolatorVault.DEAD_PV_SHARES).toNat = amount.toNat - PercolatorVault.DEAD_PV_SHARES.toNat :=
+        u64_sub_toNat_of_le _ _ (Nat.le_of_lt hgtD)
+      exact ⟨by simp [hsubNat, htotNat], memEqAbove_refl s s.stackSp⟩
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hm)] at hreq; dsimp only [SolanaM.fail] at hreq; cases hreq
   · rw [ite_eq_right_of_eq_false _ _ (eq_false hz)] at h
     have htne : totSh.toNat ≠ 0 := by
@@ -4823,9 +4833,10 @@ theorem pvMintCore_refines_spec
       · rw [ite_eq_right_of_eq_false _ _ (eq_false hmp)] at hreq2; dsimp only [SolanaM.fail] at hreq2; cases hreq2
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hnp)] at hreq1; dsimp only [SolanaM.fail] at hreq1; cases hreq1
 
-/-- **Refinement #31 (`PercolatorVault` Share Redemption Core Refines `PercolatorVault.pvWithdrawPayoutNat`)**:
-    Directly on `SvmState.mem`, the exact redemption calculation of `PercolatorVault.handleWithdrawVault`
-    (`if cap == 0 then 0 else mulDiv64 burnSh cap totSh`) computes exact `PercolatorVault.pvWithdrawPayoutNat`! -/
+/-- **Refinement #31 (`PercolatorVault` Share-Redemption Core Helper Refines `PercolatorVault.pvWithdrawPayoutNat`)**:
+    Helper-level arithmetic refinement on `SvmState.mem` for the redemption formula in
+    `PercolatorVault.handleWithdrawVault` (`if cap == 0 then 0 else mulDiv64 burnSh cap totSh`).
+    (Full-handler signer/lockup/dead-share-floor/CPI validation is proved in `ExternalProofs.lean`.) -/
 theorem pvWithdrawCore_refines_spec
     (burnSh cap totSh payout : UInt64) (s s' : SvmState)
     (hsp : 8 ≤ s.stackSp.toNat)

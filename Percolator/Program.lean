@@ -742,7 +742,8 @@ def handleInitDex (input : Ptr) : SolanaM Unit := do
   storeU8  dData DexOff.vaultBump vaultBump
   storeU8  dData DexOff.decimals decimals
   storeU8  dData DexOff.allowFreeze allowFreeze
-  pubkeyCopy (dData + DexOff.admin)     (AccountView.keyPtr admin)
+  -- `DexOff.unused32B` is ALWAYS left permanently all-zeros (`0`) from `zeroWordsLoop`:
+  -- the entire core `percolator.so` DEX is 100% adminless from birth (zero ABI change!).
   pubkeyCopy (dData + DexOff.quoteMint) (AccountView.keyPtr mint)
   pubkeyCopy (dData + DexOff.vaultPda)  (AccountView.keyPtr vaultPda)
   pubkeyCopy (dData + DexOff.feeVault)  (AccountView.keyPtr feeVault)
@@ -750,41 +751,32 @@ def handleInitDex (input : Ptr) : SolanaM Unit := do
   storeU64 dData DexOff.nextPortfolioId 1
   storeU64 dData DexOff.createFee createFee
 
-def handleUpdateCreateFee (input : Ptr) : SolanaM Unit := do
-  let (n, dex, ix, progId) ← parseIxOnly input
-  SolanaM.require (n >= 2) Err.notEnoughAccountKeys
-  SolanaM.require (ix.len >= 9) Err.invalidInstructionData
-  let admin ← AccountView.nextCursor dex
-  requireNonDup dex; requireNonDup admin
-  requireSigner admin; requireWritable dex
-  checkOwnedMagic dex progId DexOff.size MAGIC_DEX
-  let dData := AccountView.dataPtr dex
-  requireKeyEq (AccountView.keyPtr admin) (dData + DexOff.admin) PErr.unauthorized
-  let newFee ← loadU64 ix.ptr 1
-  SolanaM.require (newFee <= MAX_CREATE_FEE) PErr.invalidParams
-  storeU64 dData DexOff.createFee newFee
-  if n >= 3 then
-    let newAdmin ← AccountView.nextCursor admin
-    let effNewAdmin ← AccountView.resolveDup newAdmin 1 admin PErr.aliasedAccounts
-    SolanaM.require (!(← pubkeyIsZero (AccountView.keyPtr effNewAdmin))) PErr.invalidParams
-    pubkeyCopy (dData + DexOff.admin) (AccountView.keyPtr effNewAdmin)
+/-- Op 1 (`UpdateCreateFee` — permanently disabled, 100% adminless DEX!):
+    Because `DexOff.unused32B` is ALWAYS `0`, `createFee` is 100% immutable from `InitDex` so
+    nobody can EVER spike `createFee` to censor permissionless market creation. Kept at
+    opcode `1` in `dispatch` so opcode numbers `0..23` remain 100% ABI-compatible! -/
+def handleUpdateCreateFee (_input : Ptr) : SolanaM Unit :=
+  SolanaM.fail PErr.unauthorized
 
 /-- Validate immutable packed `fundingCfg` (`0` = disabled; non-zero = built-in Percolator funding):
     - bits `0..15`:  `baseInterestE6` (`100` = `+0.01% / 8h`, must be `<= maxFundBps * 100`),
     - bits `16..31`: `deadbandE6` (`500` = `±0.05%`, must be `<= MAX_FUND_DEADBAND_E6`),
     - bits `32..47`: `maxFund8hBps` (`1..MAX_FUND_8H_BPS`, e.g. `100` = `±1% / 8h`),
     - bits `48..63`: `premDecaySlots` (`>= 1`, e.g. `1440` ≈ 10 min).
-    Enforces negative-EV wash-manipulation guard against the full `tradeFeeBps * SLOTS_PER_8H`
-    (allowing 100% buy-and-burn `rewardBps = 10_000` at competitive 2–2.5 bps fees, since reward
-    fees are burned via competitive buy-and-burn auctions while any remainder goes to `DexOff.totalSurplus`). -/
-@[inline] def checkFundingCfg (fundingCfg tradeFeeBps maxMoveBps : UInt64) : SolanaM Unit := do
+    Enforces negative-EV coalition wash-manipulation guard strictly against the IRRECOVERABLE
+    fee budget `irrecFeeBps = tradeFeeBps - floor(tradeFeeBps * rewardBps / BPS_DEN)`
+    (excluding `rewardBps` that a coalition controlling `rewardRecipient` could rebate; any
+    remaining fee routes permanently to `DexOff.totalSurplus`). -/
+@[inline] def checkFundingCfg (fundingCfg tradeFeeBps maxMoveBps rewardBps : UInt64) : SolanaM Unit := do
   if fundingCfg != 0 then
-    let baseIntE6  := fundingCfg &&& 0xFFFF
-    let deadbandE6 := (fundingCfg >>> 16) &&& 0xFFFF
-    let maxFundBps := (fundingCfg >>> 32) &&& 0xFFFF
-    let decaySlots := (fundingCfg >>> 48) &&& 0xFFFF
-    let feeBudget  := tradeFeeBps * SLOTS_PER_8H
-    SolanaM.require (tradeFeeBps > 0 && maxFundBps >= 1 && maxFundBps <= MAX_FUND_8H_BPS &&
+    let baseIntE6   := fundingCfg &&& 0xFFFF
+    let deadbandE6  := (fundingCfg >>> 16) &&& 0xFFFF
+    let maxFundBps  := (fundingCfg >>> 32) &&& 0xFFFF
+    let decaySlots  := (fundingCfg >>> 48) &&& 0xFFFF
+    let rewShare    := (tradeFeeBps * rewardBps) / BPS_DEN
+    let irrecFeeBps := if tradeFeeBps > rewShare then tradeFeeBps - rewShare else 0
+    let feeBudget   := irrecFeeBps * SLOTS_PER_8H
+    SolanaM.require (irrecFeeBps > 0 && maxFundBps >= 1 && maxFundBps <= MAX_FUND_8H_BPS &&
                      decaySlots >= 1 && baseIntE6 <= maxFundBps * 100 &&
                      deadbandE6 <= MAX_FUND_DEADBAND_E6 &&
                      maxFundBps * decaySlots <= feeBudget &&
@@ -931,7 +923,7 @@ def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← checkedAdd64 k5MoveBps liqAtP5) <= mmBps &&
                    (← checkedAdd64 mmBps maxMoveBps) <= imBps) PErr.invalidParams
   SolanaM.require (tradeFeeBps <= 1000 && maxOi > 0 && maxOi <= MAX_OI) PErr.invalidParams
-  checkFundingCfg fundingCfg tradeFeeBps maxMoveBps
+  checkFundingCfg fundingCfg tradeFeeBps maxMoveBps rewardBps
   let initNot ← mulDiv64Ceil maxOi initPrice POS_SCALE
   SolanaM.require (initNot <= MAX_MKT_NOTIONAL) PErr.invalidParams
 
@@ -953,7 +945,8 @@ def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   storeU64 mData MktOff.marketId mid
   pubkeyCopy (mData + MktOff.dex)         (AccountView.keyPtr dex)
   pubkeyCopy (mData + MktOff.oracleAuth)  (AccountView.keyPtr oracleAuth)
-  pubkeyCopy (mData + MktOff.marketAdmin) (AccountView.keyPtr creator)
+  -- `MktOff.unused32B` is ALWAYS left permanently all-zeros (`0`) from `zeroWordsLoop`:
+  -- EVERY market is born 100% adminless (zero market admin rug, zero oracle rotation, zero ABI change!).
   storeU64 mData MktOff.markPrice initPrice
   storeU64 mData MktOff.lastOracleSlot (← getClockSlot)
   storeU64 mData MktOff.exitWindow exitWindow
@@ -976,35 +969,12 @@ def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   storeU64 mData MktOff.fundingCfg fundingCfg
   storeU64 mData MktOff.premiumEwma PREM_ZERO
 
-/-- Burn (`n == 2` or zero key) or transfer `marketAdmin` (`role == 0`), or rotate `oracleAuth` (`role == 1`). -/
-def handleUpdateMarketAuth (input : Ptr) : SolanaM Unit := do
-  let (n, mkt, ix, progId) ← parseIxOnly input
-  SolanaM.require (n >= 2) Err.notEnoughAccountKeys
-  let admin ← AccountView.nextCursor mkt
-  requireNonDup mkt; requireNonDup admin
-  requireSigner admin; requireWritable mkt
-  checkOwnedMagic mkt progId MktOff.size MAGIC_MARKET
-  let mData := AccountView.dataPtr mkt
-  SolanaM.require ((← loadU8 mData MktOff.status) != STATUS_TOMBSTONED) PErr.invalidStatus
-  SolanaM.require (!(← pubkeyIsZero (mData + MktOff.marketAdmin))) PErr.unauthorized
-  requireKeyEq (AccountView.keyPtr admin) (mData + MktOff.marketAdmin) PErr.unauthorized
-  let role ← if ix.len >= 2 then loadU8 ix.ptr 1 else pure 0
-  if role == 0 then
-    if n >= 3 then
-      let newAdmin ← AccountView.nextCursor admin
-      let effNewAdmin ← AccountView.resolveDup newAdmin 1 admin PErr.aliasedAccounts
-      pubkeyCopy (mData + MktOff.marketAdmin) (AccountView.keyPtr effNewAdmin)
-    else
-      storeU64 mData (MktOff.marketAdmin + 0)  0
-      storeU64 mData (MktOff.marketAdmin + 8)  0
-      storeU64 mData (MktOff.marketAdmin + 16) 0
-      storeU64 mData (MktOff.marketAdmin + 24) 0
-  else
-    SolanaM.require (n >= 3) Err.notEnoughAccountKeys
-    let newOracle ← AccountView.nextCursor admin
-    let effNewOracle ← AccountView.resolveDup newOracle 1 admin PErr.aliasedAccounts
-    SolanaM.require (!(← pubkeyIsZero (AccountView.keyPtr effNewOracle))) PErr.invalidParams
-    pubkeyCopy (mData + MktOff.oracleAuth) (AccountView.keyPtr effNewOracle)
+/-- Op 3 (`UpdateMarketAuth` — permanently disabled, 100% adminless markets!):
+    Because `MktOff.unused32B` is ALWAYS `0` for ALL markets, ZERO market admin operations
+    (no admin transfer, no `oracleAuth` rotation!) can EVER succeed. Kept at opcode `3` in
+    `dispatch` so opcode numbers `0..23` remain 100% ABI-compatible! -/
+def handleUpdateMarketAuth (_input : Ptr) : SolanaM Unit :=
+  SolanaM.fail PErr.unauthorized
 
 def handleUpdateOracle (input : Ptr) : SolanaM Unit := do
   let (mkt, oracleAuth, ix, progId) ← parseStrict2 input PErr.aliasedAccounts
@@ -1833,6 +1803,7 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   requireNonDup mint; requireNonDup vaultPda; requireNonDup tokProg
 
   let mode   ← loadOptU8  ix.ptr ix.len 1
+  SolanaM.require (mode <= 1) PErr.invalidParams
   let reqQty ← loadOptU64 ix.ptr ix.len 2
 
   requireWritable dex; requireWritable mkt; requireWritable pfl
@@ -2068,15 +2039,12 @@ def handleStartWindDown (input : Ptr) : SolanaM Unit := do
   let mData := AccountView.dataPtr mkt
   SolanaM.require ((← loadU8 mData MktOff.status) == STATUS_ACTIVE) PErr.invalidStatus
 
-  let curSlot ← getClockSlot
-  let isAdmin ← do
-    if (← pubkeyIsZero (mData + MktOff.marketAdmin)) then pure false
-    else pubkeyEq (AccountView.keyPtr caller) (mData + MktOff.marketAdmin)
-  if !isAdmin then
-    let lastSlot ← loadU64 mData MktOff.lastOracleSlot
-    let maxStale ← loadU64 mData MktOff.maxStaleness
-    let age := if curSlot >= lastSlot then curSlot - lastSlot else 0
-    SolanaM.require (age > maxStale) PErr.oracleNotStale
+  -- 100% permissionless stale-oracle wind-down (ZERO marketAdmin early-winddown bypass!):
+  let curSlot  ← getClockSlot
+  let lastSlot ← loadU64 mData MktOff.lastOracleSlot
+  let maxStale ← loadU64 mData MktOff.maxStaleness
+  let age := if curSlot >= lastSlot then curSlot - lastSlot else 0
+  SolanaM.require (age > maxStale) PErr.oracleNotStale
 
   storeU8  mData MktOff.status STATUS_WINDDOWN
   storeU64 mData MktOff.windDownSlot curSlot
@@ -2269,8 +2237,6 @@ def handleCloseAccount (input : Ptr) : SolanaM Unit := do
     else if magic == MAGIC_MARKET then do
       SolanaM.require (dlen == MktOff.size) Err.invalidAccountData
       SolanaM.require ((← loadU8 data MktOff.status) == STATUS_TOMBSTONED) PErr.invalidStatus
-      if !(← pubkeyIsZero (data + MktOff.marketAdmin)) then
-        requireKeyEq (AccountView.keyPtr authority) (data + MktOff.marketAdmin) PErr.unauthorized
       pure (MktOff.size >>> 3)
     else
       SolanaM.fail PErr.invalidMagic
@@ -2282,17 +2248,16 @@ def handleCloseAccount (input : Ptr) : SolanaM Unit := do
   AccountView.setLamports dest (← checkedAdd64 destLam accLam)
   AccountView.setLamports acc 0
 
-/-- Sweep protocol-owned surplus (`DexOff.totalSurplus`, `S`) ONLY from `DexVault` → `DexOff.feeVault`
-    for downstream external reward distribution (airdrops, buybacks, treasury).
-    User capital (`C`), insurance (`I`), and realized pools (`R`) are 100% untouchable,
-    and `V == C + I + R + S` holds bit-for-bit (`V -= sweepAmt`, `S -= sweepAmt`)! -/
+/-- Permissionlessly sweep protocol-owned surplus (`DexOff.totalSurplus`, `S`) ONLY from
+    `DexVault` → immutable `DexOff.feeVault` for downstream external reward distribution.
+    User capital (`C`), insurance (`I`), realized pools (`R`), and market rewards (`F`) are
+    100% untouchable, and `V == C + I + R + S + F` holds bit-for-bit (`V -= sweepAmt`, `S -= sweepAmt`)! -/
 def handleSweepSurplus (input : Ptr) : SolanaM Unit := do
-  let (dex, admin, mint, vaultPda, feeVaultTok, tokProg, ix, progId) ← parseStrict6 input PErr.aliasedAccounts
+  let (dex, caller, mint, vaultPda, feeVaultTok, tokProg, ix, progId) ← parseStrict6 input PErr.aliasedAccounts
   SolanaM.require (ix.len >= 9) Err.invalidInstructionData
-  requireSigner admin; requireWritable dex; requireWritable vaultPda; requireWritable feeVaultTok
+  requireSigner caller; requireWritable dex; requireWritable vaultPda; requireWritable feeVaultTok
   checkOwnedMagic dex progId DexOff.size MAGIC_DEX
   let dData := AccountView.dataPtr dex
-  requireKeyEq (AccountView.keyPtr admin) (dData + DexOff.admin) PErr.unauthorized
   checkDexVaultAndMint dData mint vaultPda tokProg
   requireKeyEq (AccountView.keyPtr feeVaultTok) (dData + DexOff.feeVault) PErr.vaultMismatch
   requireKeyNe (AccountView.keyPtr feeVaultTok) (dData + DexOff.vaultPda) PErr.aliasedAccounts
@@ -2465,8 +2430,11 @@ def prepMatcherOffersLoop (curMkt ctxBuf : Ptr) (i : UInt64) : SolanaM Ptr := do
       let rOff := reqBuf + 32 + i * 48
       let curSlot  ← loadU64 ctxBuf 48
       let rampSlot ← loadU64 mData MktOff.lastRampSlot
+      let adlL     ← loadU64 mData MktOff.adlLong
+      let adlS     ← loadU64 mData MktOff.adlShort
       let isRamping : UInt8 :=
-        if rampSlot != 0 && curSlot >= rampSlot && (curSlot - rampSlot) <= RAMP_FRONT_COOLDOWN then 1 else 0
+        if (rampSlot != 0 && curSlot >= rampSlot && (curSlot - rampSlot) <= RAMP_FRONT_COOLDOWN) ||
+           adlL < ADL_ONE || adlS < ADL_ONE then 1 else 0
       storeU8  rOff 0  mode
       storeU8  rOff 1  takerIsLong
       storeU8  rOff 2  isRamping

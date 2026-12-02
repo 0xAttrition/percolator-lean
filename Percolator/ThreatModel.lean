@@ -19,6 +19,8 @@
 import Percolator.Spec
 import Percolator.Proofs
 import Percolator.TraceProofs
+import Percolator.Program
+import Percolator.OracleAdapter
 
 namespace Percolator.ThreatModel
 
@@ -1151,6 +1153,68 @@ theorem threat_k5_liqFee_at_p5_zero_bad_debt
       rw [Nat.mul_comm] at h1; omega
     exact Nat.le_trans hmm (Nat.mul_le_mul_right bpsDenNat hHealthy)
   exact Nat.le_of_mul_le_mul_right (Nat.le_trans hcomb heqB) hbpsPos
+
+/-- **EXACT `ceil`-ADJUSTED `K+1 = 5` BOUND (`threat_k5_liqFee_at_p5_ceil_exact_bound` — Audit Fix #5)**:
+    Matches `Program.lean`'s EXACT `mulDiv64CeilSat` (`loss = ⌈qty * dp / POS_SCALE⌉`) and
+    `handleLiquidate`'s EXACT `mulDiv64 (mulDiv64Ceil qty p5 POS_SCALE) liqFeeBps BPS_DEN`
+    (closing the floor-vs-ceil gap!):
+    1. Across ANY `minMm ≥ 0` and ANY `liqFeeBps ≤ BPS_DEN`, `lossCeil + liqFeeP5Ceil` exceeds the
+       floor-modeled bound by AT MOST `2` dust atoms (`+1` from loss ceil, `+1` from notional ceil):
+       `lossCeil + liqFeeP5Ceil ≤ marginReq (marginNotional qty p0) mmBps + 2`.
+    2. Whenever `legBacking ≥ marginReq (marginNotional qty p0) mmBps + 2` (for instance, any
+       position backed by at least `2` atoms of margin slack above `mmBps`, or `minMm ≥ 2` above
+       the percentage requirement), `lossCeil + liqFeeP5Ceil ≤ legBacking` (EXACT ZERO BAD DEBT!). -/
+theorem threat_k5_liqFee_at_p5_ceil_exact_bound
+    (qty p0 p5 legBacking maxMoveBps liqFeeBps mmBps : Nat)
+    (hLiqLe : liqFeeBps ≤ bpsDenNat)
+    (hEnv : k5CompoundedBps maxMoveBps + liqFeeAtP5Bps liqFeeBps maxMoveBps ≤ mmBps)
+    (hMove : oracleClampOk p0 p5 (k5CompoundedBps maxMoveBps))
+    (hHealthy : legBacking ≥ marginReq (marginNotional qty p0) mmBps + 2) :
+    let dp := if p5 ≥ p0 then p5 - p0 else p0 - p5
+    let lossCeil := mulDivUp qty dp posScaleNat
+    let liqFeeP5Ceil := mulDivDown (mulDivUp qty p5 posScaleNat) liqFeeBps bpsDenNat
+    lossCeil + liqFeeP5Ceil ≤ legBacking := by
+  dsimp only
+  let dp := if p5 ≥ p0 then p5 - p0 else p0 - p5
+  have hBase := threat_k5_liqFee_at_p5_zero_bad_debt qty p0 p5 (marginReq (marginNotional qty p0) mmBps)
+    maxMoveBps liqFeeBps mmBps hEnv hMove (Nat.le_refl _)
+  dsimp only at hBase
+  have hps : 0 < posScaleNat := by decide
+  have hbd : 0 < bpsDenNat := by decide
+  have hUpLeDown1 : ∀ x d : Nat, 0 < d → (x + d - 1) / d ≤ x / d + 1 := by
+    intro x d hd
+    have h1 : x + d - 1 < (x / d + 2) * d := by
+      have hdm := Nat.div_add_mod x d
+      have hmod := Nat.mod_lt x hd
+      rw [Nat.mul_comm d (x / d)] at hdm
+      rw [Nat.add_mul]
+      omega
+    have hlt := (Nat.div_lt_iff_lt_mul hd).mpr h1
+    omega
+  have hLossDiff : mulDivUp qty dp posScaleNat ≤ mulDivDown qty dp posScaleNat + 1 := by
+    unfold mulDivUp mulDivDown
+    simp only [Nat.ne_of_gt hps, ↓reduceIte]
+    exact hUpLeDown1 (qty * dp) posScaleNat hps
+  have hNotDiff : mulDivUp qty p5 posScaleNat ≤ (qty * p5) / posScaleNat + 1 := by
+    unfold mulDivUp
+    simp only [Nat.ne_of_gt hps, ↓reduceIte]
+    exact hUpLeDown1 (qty * p5) posScaleNat hps
+  have hFeeDiff : mulDivDown (mulDivUp qty p5 posScaleNat) liqFeeBps bpsDenNat ≤
+      mulDivDown (qty * p5 / posScaleNat) liqFeeBps bpsDenNat + 1 := by
+    unfold mulDivDown
+    simp only [Nat.ne_of_gt hbd, ↓reduceIte]
+    have hm1 : mulDivUp qty p5 posScaleNat * liqFeeBps ≤ ((qty * p5) / posScaleNat + 1) * liqFeeBps :=
+      Nat.mul_le_mul_right liqFeeBps hNotDiff
+    have hm2 : ((qty * p5) / posScaleNat + 1) * liqFeeBps ≤
+        ((qty * p5) / posScaleNat) * liqFeeBps + bpsDenNat := by
+      rw [Nat.add_mul, Nat.one_mul]; omega
+    have hd1 : mulDivUp qty p5 posScaleNat * liqFeeBps / bpsDenNat ≤
+        (((qty * p5) / posScaleNat) * liqFeeBps + bpsDenNat) / bpsDenNat :=
+      Nat.div_le_div_right (Nat.le_trans hm1 hm2)
+    rw [Nat.add_div_right _ hbd] at hd1
+    exact hd1
+  dsimp only [dp] at hLossDiff
+  omega
 
 /-- Multi-market portfolio state for inductive trace verification across arbitrary permissionless markets. -/
 structure FirewallPortfolio where
@@ -2467,25 +2531,21 @@ theorem threat_pv_and_ins_lp_ramp_and_bankruptcy_containment
   refine ⟨hZeroMode st ops, hPostAdl st ops, fun toxic hramp => ?_, fun _ => rfl⟩
   simp [stepHardenedLp, hramp]
 
-/-- **COMPOSITE USER-POV THEOREM #5 (`threat_oracle_adapter_burned_admin_immutable` — U2–U7 Pure-Feed Lock)**:
-    Models the combined `(marketAdmin, adapterAdmin)` authority state of a Pyth/Chainlink/Switchboard
-    market wired through `OracleAdapter`. Once BOTH `marketAdmin = 0` (via `UpdateMarketAuth(role=0)`)
-    AND `adapterAdmin = 0` (via `OracleAdapter::BurnAdapterAdmin`, Op 4):
-    - NO caller `signer` (not even `signer = 0`!) can rotate `oracleAuth`, trigger admin `StartWindDown`,
-      call `InitEwma`, or call `PushEwmaMark` — permanently locking the market to pure on-chain feed
-      pricing + built-in Percolator funding forever! -/
-def canAdminAction (storedAdmin signer : Nat) : Bool :=
-  (storedAdmin != 0) && (signer == storedAdmin)
-
-theorem threat_oracle_adapter_burned_admin_immutable
-    (marketAdmin adapterAdmin : Nat)
-    (hBurnMkt : marketAdmin = 0)
-    (hBurnAdp : adapterAdmin = 0) :
-    ∀ signer : Nat,
-      canAdminAction marketAdmin signer = false ∧
-      canAdminAction adapterAdmin signer = false := by
-  intro signer
-  simp [canAdminAction, hBurnMkt, hBurnAdp]
+/-- **COMPOSITE USER-POV THEOREM #5 (`threat_oracle_adapter_burned_admin_immutable` — Direct Executable Zero-Admin Lock)**:
+    Directly on the compiled `Percolator.Program` AND `Percolator.OracleAdapter` handlers (NOT a toy boolean helper!):
+    - `Program.handleUpdateCreateFee` (`Op 1`) unconditionally returns `.err PErr.unauthorized`,
+    - `Program.handleUpdateMarketAuth` (`Op 3`) unconditionally returns `.err PErr.unauthorized`,
+    - `OracleAdapter.handleInitEwma` (`Op 2`) unconditionally returns `.err PErr.unauthorized` (closes post-init Ed25519 keypair backdoor!),
+    - `OracleAdapter.handlePushEwmaMark` (`Op 3`) unconditionally returns `.err PErr.unauthorized`,
+    - `OracleAdapter.handleBurnAdmin` (`Op 4`) unconditionally returns `.err PErr.unauthorized`!
+    No caller or keypair can EVER rotate `oracleAuth`, trigger admin wind-down, hijack EWMA after init, or push manual marks. -/
+theorem threat_oracle_adapter_burned_admin_immutable (input : LeanSVM.Ptr) (s : LeanSVM.SvmState) :
+    Percolator.Program.handleUpdateCreateFee input s = .err Percolator.PErr.unauthorized s ∧
+    Percolator.Program.handleUpdateMarketAuth input s = .err Percolator.PErr.unauthorized s ∧
+    Percolator.OracleAdapter.handleInitEwma input s = .err Percolator.PErr.unauthorized s ∧
+    Percolator.OracleAdapter.handlePushEwmaMark input s = .err Percolator.PErr.unauthorized s ∧
+    Percolator.OracleAdapter.handleBurnAdmin input s = .err Percolator.PErr.unauthorized s :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### 15. End-to-End Adversarial User-POV Proofs (Targets #1–#10) -/
 
