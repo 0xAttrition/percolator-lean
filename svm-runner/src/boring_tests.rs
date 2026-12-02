@@ -4978,12 +4978,20 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
     let taker2 = e.create_trader(20_000 * POS_SCALE, 5_000 * POS_SCALE);
 
     // 2a. Worst-of-Two Lag Shield: live feed jumps to $100.60 (±$0.10 conf) while Market markPrice = $100.00!
-    //     Arb bot tries to buy at limit $100.50 -> AMM quotes >= $100.60 + $0.20 + 15bps -> REJECTED Custom(130)!
+    //     With Issue #14 Finding 1 fail-closed fix, `ask = $100.80 + edgeBps > markHi ($101.00)` rejects
+    //     immediately inside CPI with `Custom(604)` (`AErr.oracleDiverged`) instead of clamping to `$101.00`!
+    //     And for a smaller jump ($100.40 ± $0.10 -> `ask ≈ $100.85 <= $101.00`), taker limit `$100.50` rejects `Custom(130)`!
     write_feed(&mut e.svm, 100_600_000, 100_000, e.slot);
     send_err_custom(
         &mut e.svm,
         ix_trade_with_matcher(e.prog_id, e.dex, m_amm, taker1.pfl, taker1.kp.pubkey(), pfl_b, amm_prog, amm_ctx, Some(feed_acc), 0, true, 5 * POS_SCALE, 100_500_000),
-        &e.payer, &[&e.payer, &taker1.kp], 130, "OracleAmm worst-of-two lag shield blocks stale-mark arb",
+        &e.payer, &[&e.payer, &taker1.kp], 604, "OracleAmm lag shield + Issue #14 fail-closed rejects truncated ask (604)",
+    );
+    write_feed(&mut e.svm, 100_400_000, 100_000, e.slot);
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, m_amm, taker1.pfl, taker1.kp.pubkey(), pfl_b, amm_prog, amm_ctx, Some(feed_acc), 0, true, 5 * POS_SCALE, 100_500_000),
+        &e.payer, &[&e.payer, &taker1.kp], 130, "OracleAmm worst-of-two lag shield blocks stale-mark arb via taker limit (130)",
     );
 
     // 2b. Reset feed to $100.00 ± $0.05 -> Taker1 goes Long 10 BTC (AMM goes Short 10 BTC, earns positive spread!),
@@ -7145,7 +7153,7 @@ pub fn test_40_issue13_and_full_audit_regressions(
         qd[32] = 0; qd[33] = 1; qd[34] = 0;
         qd[40..48].copy_from_slice(&m_ewma_mid.to_le_bytes());
         qd[48..56].copy_from_slice(&POS_SCALE.to_le_bytes());
-        qd[64..72].copy_from_slice(&(102 * POS_SCALE).to_le_bytes());
+        qd[64..72].copy_from_slice(&(110 * POS_SCALE).to_le_bytes());
         qd[72..80].copy_from_slice(&1000u64.to_le_bytes());
         Instruction {
             program_id: amm_prog,
@@ -7723,7 +7731,155 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_39_bounty5_dumb_operator_isolation(elf, matcher_elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf);
     test_40_issue13_and_full_audit_regressions(elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf);
     test_41_ewma_oracle_after_hours_and_terminal_resolution(elf, ewma_oracle_elf);
-    println!("[PASS] Suite 12: 41 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault, Bounty 5 Operator Isolation, Issue #13, Full Audit & Zero-Key EwmaOracle LiteSVM Tests!");
+    test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(elf, adapter_elf, oracle_amm_elf);
+    println!("[PASS] Suite 12: 42 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault, Bounty 5 Operator Isolation, Issue #13/#14, Full Audit & Zero-Key EwmaOracle LiteSVM Tests!");
+}
+
+/// 42. Issue #14 Finding 1 Regression: Non-reducing `OracleAmmMatcher` quotes MUST fail closed
+///     with `AErr.oracleDiverged` (604) whenever `refP <= markHi < ask` (buy) or
+///     `bid < markLo <= refP` (sell) instead of silently clamping to `markHi`/`markLo` and
+///     stripping `edgeBps` (`baseSpread`, `skew`, `imp`, `volPad`, `toxicPad`, `basisPad`, `mktFeeBps`)!
+pub fn test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(
+    elf: &[u8],
+    adapter_elf: &[u8],
+    oracle_amm_elf: &[u8],
+) {
+    let mut e = BoringEnv::new(elf);
+    let adp_prog = Address::new_unique();
+    let amm_prog = Address::new_unique();
+    e.svm.add_program(adp_prog, adapter_elf).expect("load oracle_adapter.so");
+    e.svm.add_program(amm_prog, oracle_amm_elf).expect("load oracle_amm_matcher.so");
+
+    // Custom oracle feed starting at $100.00 ± $0.00; market `maxMoveBps = 75` (`markHi = $100.75`, `markLo = $99.25`),
+    // `tradeFeeBps = 10` (10 bps fee-on-top!).
+    let feed_owner = Address::new_unique();
+    let feed_acc = create_prog_acc(&mut e.svm, &feed_owner, 32);
+    let write_feed = |svm: &mut LiteSVM, price: u64, conf: u64, slot: u64| {
+        let mut acc = svm.get_account(&feed_acc).unwrap();
+        acc.data[0..4].copy_from_slice(&0x44454546u32.to_le_bytes()); // "FEED"
+        acc.data[8..16].copy_from_slice(&price.to_le_bytes());
+        acc.data[16..24].copy_from_slice(&conf.to_le_bytes());
+        acc.data[24..32].copy_from_slice(&slot.to_le_bytes());
+        svm.set_account(feed_acc, acc).unwrap();
+    };
+    write_feed(&mut e.svm, 100 * POS_SCALE, 0, e.slot);
+
+    let adp_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, 352);
+    let adp_acc = adp_kp.pubkey();
+    let (orac_pda, orac_bump) = Address::find_program_address(&[b"orac", adp_acc.as_ref()], &adp_prog);
+    let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    let ctok = create_tok_acc(&mut e.svm, &e.mint, &e.admin.pubkey(), 0);
+    // `tradeFeeBps = 10`, `maxMoveBps = 75`
+    send_ok(&mut e.svm, ix_create_market(e.prog_id, e.dex, mkt, e.mint, orac_pda, e.admin.pubkey(), ctok, e.fee_vault, 100 * POS_SCALE, 20, 500, 0, 1000, 500, 100, 10, 75, 2500, 1_000_000 * POS_SCALE), &e.payer, &[&e.payer, &e.admin]);
+    e.markets.push(mkt);
+    let mid = read_u64(&e.svm, &mkt, 8);
+    let mut adp_ix = vec![0u8; 28];
+    adp_ix[0] = 0; adp_ix[1] = orac_bump; adp_ix[2] = 0; // FEED_CUSTOM
+    adp_ix[4..12].copy_from_slice(&20u64.to_le_bytes());
+    adp_ix[12..20].copy_from_slice(&500u64.to_le_bytes());
+    send_ok(&mut e.svm, Instruction { program_id: adp_prog, accounts: vec![
+        AccountMeta::new(adp_acc, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+        AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(mkt, false),
+        AccountMeta::new_readonly(feed_acc, false),
+    ], data: adp_ix }, &e.payer, &[&e.payer, &adp_kp]);
+
+    let lp = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let taker = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    let amm_ctx = amm_ctx_kp.pubkey();
+    // `baseSpreadBps = 20`, `reduceSpreadBps = 5`, `maxSkewBps = 20`, `impactBps = 10` (+ `mktFeeBps = 10` -> edgeBps >= 30 bps)
+    send_ok(
+        &mut e.svm,
+        ix_init_oracle_amm(
+            amm_prog, amm_ctx, lp.kp.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+            0, 0, mid, 20, 5, 20, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
+        ),
+        &e.payer, &[&e.payer, &amm_ctx_kp],
+    );
+    send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, lp.pfl, lp.kp.pubkey(), Some(amm_ctx)), &e.payer, &[&e.payer, &lp.kp]);
+
+    // Case 1 (Buy): Spot rises to $100.60 (`refP = $100.60 <= markHi = $100.75`),
+    // while `edgeBps >= 30 bps` pushes `ask >= $100.90 > markHi = $100.75`.
+    // Old buggy code clamped `ask` down to `$100.75` (stripping spread + fee-on-top!);
+    // Fixed code MUST reject with Custom(604) (`AErr.oracleDiverged`)!
+    write_feed(&mut e.svm, 100_600_000, 0, e.slot);
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, true, 1 * POS_SCALE, 101 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp], 604,
+        "Issue #14 Finding 1: Buy with refP <= markHi < ask MUST reject Custom(604) instead of stripping edgeBps",
+    );
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (0, 0), "AMM must remain flat after rejected buy");
+
+    // Case 2 (Sell): Spot drops to $99.40 (`refP = $99.40 >= markLo = $99.25`),
+    // while `edgeBps >= 30 bps` pushes `bid <= $99.10 < markLo = $99.25`.
+    // Fixed code MUST reject with Custom(604) (`AErr.oracleDiverged`)!
+    write_feed(&mut e.svm, 99_400_000, 0, e.slot);
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, false, 1 * POS_SCALE, 99 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp], 604,
+        "Issue #14 Finding 1: Sell with bid < markLo <= refP MUST reject Custom(604) instead of stripping edgeBps",
+    );
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (0, 0), "AMM must remain flat after rejected sell");
+
+    // Case 3 (Hardened Sell Underflow Guard — beyond reporter's partial fix!):
+    // Fresh AMM with `baseSpreadBps = 5_000`, `impactBps = 5_000` (so `edgeBps = 10_010 >= 10_000` => `dlt >= refP`)
+    // and Sell quote with `markLo = 1` (`maxMoveBps = 10_000`):
+    // reporter's partial `bid >= markLo` check (on `if refP > dlt then refP - dlt else 1`) would STILL pass at `bid = 1`,
+    // whereas our hardened clean-room fix (`refP > dlt`) strictly rejects with `Custom(604)` (`AErr.oracleDiverged`)!
+    {
+        let lp_hi = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+        let amm_hi_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+        let amm_hi = amm_hi_kp.pubkey();
+        send_ok(
+            &mut e.svm,
+            ix_init_oracle_amm(
+                amm_prog, amm_hi, lp_hi.kp.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+                0, 0, mid, 5_000, 5, 0, 5_000, 10_000, 10 * POS_SCALE, 10 * POS_SCALE, 10_000, 20, 500, None,
+            ),
+            &e.payer, &[&e.payer, &amm_hi_kp],
+        );
+        send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, lp_hi.pfl, lp_hi.kp.pubkey(), Some(amm_hi)), &e.payer, &[&e.payer, &lp_hi.kp]);
+        write_feed(&mut e.svm, 100 * POS_SCALE, 0, e.slot);
+        let mut qd = vec![0u8; 80];
+        qd[0] = 2; qd[1] = 1;
+        qd[24..32].copy_from_slice(&99u64.to_le_bytes());
+        qd[32] = 0; qd[33] = 0; qd[34] = 0; // isBuying = 0 (Sell!)
+        qd[40..48].copy_from_slice(&mid.to_le_bytes());
+        qd[48..56].copy_from_slice(&(10 * POS_SCALE).to_le_bytes()); // full impact -> edgeBps >= 10_010!
+        qd[64..72].copy_from_slice(&(100 * POS_SCALE).to_le_bytes());
+        qd[72..80].copy_from_slice(&10_000u64.to_le_bytes()); // markLo = 1!
+        send_err_custom(
+            &mut e.svm,
+            Instruction {
+                program_id: amm_prog,
+                accounts: vec![
+                    AccountMeta::new(amm_hi, false),
+                    AccountMeta::new_readonly(feed_acc, false),
+                    AccountMeta::new_readonly(lp_hi.pfl, false),
+                ],
+                data: qd,
+            },
+            &e.payer, &[&e.payer], 604,
+            "Issue #14 hardened clean-room fix: Sell with dlt >= refP & markLo = 1 MUST reject Custom(604) instead of flooring bid = 1",
+        );
+    }
+
+    // Case 4 (Healthy / non-diverged): Spot at $100.00 -> `ask = $100.30 <= $100.75`, fills cleanly with FULL edge + fee-on-top!
+    write_feed(&mut e.svm, 100 * POS_SCALE, 0, e.slot);
+    let lp_cap_before = pfl_total_capital(&e.svm, &lp.pfl);
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, true, 1 * POS_SCALE, 101 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp],
+    );
+    let lp_cap_after = pfl_total_capital(&e.svm, &lp.pfl);
+    // Taker paid >= 30 bps spread to LP (>= $0.30) while LP paid 10 bps open fee ($0.10) -> LP net gain >= $0.20!
+    assert!(lp_cap_after > lp_cap_before + 150_000, "Healthy AMM fill must preserve full edge + fee-on-top!");
+
+    e.check("t42-issue14-oracle-amm-fail-closed");
+    println!("       [t42] Issue #14 Finding 1 Regression PASSED: Buy (refP<=markHi<ask) & Sell (bid<markLo<=refP) reject Custom(604); healthy fill preserves full edgeBps!");
 }
 
 #[cfg(test)]
@@ -7792,4 +7948,5 @@ mod tests {
     #[test] fn boring_39_bounty5_dumb_operator_isolation() { let (e, m, _, adp, pv, rew, oamm, _) = load_elfs(); test_39_bounty5_dumb_operator_isolation(&e, &m, &adp, &pv, &rew, &oamm); }
     #[test] fn boring_40_issue13_and_full_audit_regressions() { let (e, _, _, adp, pv, rew, oamm, _) = load_elfs(); test_40_issue13_and_full_audit_regressions(&e, &adp, &pv, &rew, &oamm); }
     #[test] fn boring_41_ewma_oracle_after_hours_and_terminal_resolution() { let (e, _, _, _, _, _, _, ewo) = load_elfs(); test_41_ewma_oracle_after_hours_and_terminal_resolution(&e, &ewo); }
+    #[test] fn boring_42_issue14_oracle_amm_non_reducing_clamp_fail_closed() { let (e, _, _, adp, _, _, oamm, _) = load_elfs(); test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(&e, &adp, &oamm); }
 }
