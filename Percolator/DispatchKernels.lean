@@ -15,7 +15,7 @@ import Percolator.DispatchCore
 
 namespace Percolator.UserSecurity
 
-open LeanSVM
+open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe getClockSlot
 open LeanSVM.Input
 open LeanSVM.Math
 open LeanSVM.CPI

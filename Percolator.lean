@@ -14,9 +14,6 @@ import Percolator.Refinement
 import Percolator.AbiProofs
 import Percolator.HandlerProofs
 import Percolator.ExternalProofs
-import Percolator.BountyProofs
-import Percolator.Round4DispatchProofs
-import Percolator.LivenessProofs
 import Percolator.RefinementBridge
 import Percolator.UnusedFieldProofs
 import Percolator.EwmaOracle
@@ -26,5 +23,15 @@ import Percolator.DispatchKernels
 import Percolator.DispatchOps0to11
 import Percolator.DispatchOps12to23
 import Percolator.UserSecurityWorld
-import Percolator.UserSecurityLoF
-import Percolator.UserSecurityLiveness
+import Percolator.Verify.Assumptions
+import Percolator.Verify.T1Conservation
+import Percolator.Verify.T2OutflowAuth
+import Percolator.Verify.T3NonSigner
+import Percolator.Verify.T4Fronting
+import Percolator.Verify.T5OracleAuth
+import Percolator.Verify.T6ShareMath
+import Percolator.Verify.T7BlackoutAndT8AmmEdge
+import Percolator.Verify.T9RewardModule
+import Percolator.Verify.T10Rounding
+import Percolator.Verify.Liveness
+import Percolator.Verify.Composition

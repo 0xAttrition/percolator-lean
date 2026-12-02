@@ -39,7 +39,7 @@ import Percolator.DispatchOps12to23
 
 namespace Percolator.UserSecurity
 
-open LeanSVM
+open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe getClockSlot
 open LeanSVM.Input
 open LeanSVM.Math
 open LeanSVM.CPI
@@ -697,11 +697,11 @@ theorem worldInv_addrNoWrap {w : World} (hInv : WorldInv w) : WorldAddrNoWrap w 
     SECTION 3: SLOT GEOMETRY, LIST-SUM & SHARED `WorldInv` LIFT HELPERS
     =========================================================================== -/
 
-private theorem validAccBuf_le_cap {a cap sz : UInt64}
+theorem validAccBuf_le_cap {a cap sz : UInt64}
     (h : ValidAccBuf a cap) (hle : sz.toNat ≤ cap.toNat) : ValidAccBuf a sz :=
   ⟨h.1, by have := h.2; omega⟩
 
-private theorem slot_disj_data {a b capA capB szA szB : UInt64}
+theorem slot_disj_data {a b capA capB szA szB : UInt64}
     (hA : ValidAccBuf a capA) (hB : ValidAccBuf b capB)
     (hDisj : spansDisjoint a (88 + capA) b (88 + capB))
     (hleA : szA.toNat ≤ capA.toNat) (hleB : szB.toNat ≤ capB.toNat) :
@@ -901,7 +901,7 @@ private theorem data_not_in_lamports {a b capA capB szA x : UInt64}
 
 /-! ### 3.1 `parse*` & `resolveDup` Reachability Helpers -/
 
-private theorem resolveDup_eq_or {raw orig res : AccountView} {idx : UInt8} {err : UInt64} {s : SvmState}
+theorem resolveDup_eq_or {raw orig res : AccountView} {idx : UInt8} {err : UInt64} {s : SvmState}
     (h : AccountView.resolveDup raw idx orig err s = .ok res s) :
     res = raw ∨ res = orig :=
   (resolveDup_ok_pure h).2
@@ -940,7 +940,7 @@ private theorem skipAccounts_step {acc next after : Ptr} {n : UInt64} {s : SvmSt
   skipAccounts_cons (by rw [u64_sub_toNat_noWrap' n k (by omega)]; omega) hStep
     (by rw [u64_sub_step n k hk]; exact hRest)
 
-private theorem parse1_reach {input : UInt64} {a0 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parse1_reach {input : UInt64} {a0 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parse1 input s = .ok (a0, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧ AccInTx n a0 s a0 := by
   unfold parse1 numAccounts at h
@@ -960,7 +960,7 @@ private theorem accNonDup_pure {acc : AccountView} {err : UInt64} {s s' : SvmSta
     (h : AccountView.requireNonDup acc err s = .ok () s') : s' = s :=
   ((AccountView.requireNonDup_ok_iff acc err s s').mp h).2
 
-private theorem parseStrict1_reach {input err : UInt64} {a0 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parseStrict1_reach {input err : UInt64} {a0 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parseStrict1 input err s = .ok (a0, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧ AccInTx n a0 s a0 := by
   unfold parseStrict1 at h
@@ -969,7 +969,7 @@ private theorem parseStrict1_reach {input err : UInt64} {a0 : AccountView} {ix :
   injection k2 with hEq hs1; subst s1; rcases hEq with ⟨rfl, rfl, rfl⟩
   exact parse1_reach h1
 
-private theorem parse2_reach {input : UInt64} {a0 a1 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parse2_reach {input : UInt64} {a0 a1 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parse2 input s = .ok (a0, a1, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccountView.nextCursor a0 s = .ok a1 s ∧
@@ -988,7 +988,7 @@ private theorem parse2_reach {input : UInt64} {a0 a1 : AccountView} {ix : LeanSV
   have hP := parseIxOnly_of_skip hnEq.symm hSk0; rw [← hixL] at hP
   exact ⟨n, hP, h3, ⟨0, by omega, .zero⟩, ⟨1, by omega, .next .zero h3⟩⟩
 
-private theorem parseStrict2_reach {input err : UInt64} {a0 a1 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parseStrict2_reach {input err : UInt64} {a0 a1 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parseStrict2 input err s = .ok (a0, a1, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccountView.nextCursor a0 s = .ok a1 s ∧
@@ -1000,7 +1000,7 @@ private theorem parseStrict2_reach {input err : UInt64} {a0 a1 : AccountView} {i
   injection k3 with hEq hs1; subst s1; rcases hEq with ⟨rfl, rfl, rfl, rfl⟩
   exact parse2_reach h1
 
-private theorem parse3_reach {input : UInt64} {a0 a1 a2 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parse3_reach {input : UInt64} {a0 a1 a2 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parse3 input s = .ok (a0, a1, a2, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccountView.nextCursor a0 s = .ok a1 s ∧
@@ -1022,7 +1022,7 @@ private theorem parse3_reach {input : UInt64} {a0 a1 a2 : AccountView} {ix : Lea
   have hP := parseIxOnly_of_skip hnEq.symm hSk0; rw [← hixL] at hP
   exact ⟨n, hP, h3, h4, ⟨0, by omega, .zero⟩, ⟨1, by omega, .next .zero h3⟩, ⟨2, by omega, .next (.next .zero h3) h4⟩⟩
 
-private theorem parseStrict3_reach {input err : UInt64} {a0 a1 a2 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parseStrict3_reach {input err : UInt64} {a0 a1 a2 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parseStrict3 input err s = .ok (a0, a1, a2, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccountView.nextCursor a0 s = .ok a1 s ∧
@@ -1036,7 +1036,7 @@ private theorem parseStrict3_reach {input err : UInt64} {a0 a1 a2 : AccountView}
   injection k4 with hEq hs1; subst s1; rcases hEq with ⟨rfl, rfl, rfl, rfl, rfl⟩
   exact parse3_reach h1
 
-private theorem parse4_reach {input : UInt64} {a0 a1 a2 a3 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parse4_reach {input : UInt64} {a0 a1 a2 a3 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parse4 input s = .ok (a0, a1, a2, a3, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccInTx n a0 s a0 ∧ AccInTx n a0 s a1 ∧ AccInTx n a0 s a2 ∧ AccInTx n a0 s a3 := by
@@ -1059,7 +1059,7 @@ private theorem parse4_reach {input : UInt64} {a0 a1 a2 a3 : AccountView} {ix : 
   exact ⟨n, hP, ⟨0, by omega, .zero⟩, ⟨1, by omega, .next .zero h3⟩,
     ⟨2, by omega, .next (.next .zero h3) h4⟩, ⟨3, by omega, .next (.next (.next .zero h3) h4) h5⟩⟩
 
-private theorem parseStrict4_reach {input err : UInt64} {a0 a1 a2 a3 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parseStrict4_reach {input err : UInt64} {a0 a1 a2 a3 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parseStrict4 input err s = .ok (a0, a1, a2, a3, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccInTx n a0 s a0 ∧ AccInTx n a0 s a1 ∧ AccInTx n a0 s a2 ∧ AccInTx n a0 s a3 := by
@@ -1072,7 +1072,7 @@ private theorem parseStrict4_reach {input err : UInt64} {a0 a1 a2 a3 : AccountVi
   injection k5 with hEq hs1; subst s1; rcases hEq with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   exact parse4_reach h1
 
-private theorem parse6_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parse6_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parse6 input s = .ok (a0, a1, a2, a3, a4, a5, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccInTx n a0 s a0 ∧ AccInTx n a0 s a1 ∧ AccInTx n a0 s a2 ∧
@@ -1104,7 +1104,7 @@ private theorem parse6_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 : AccountView} 
   exact ⟨n, hP, ⟨0, by omega, .zero⟩, ⟨1, by omega, r1⟩, ⟨2, by omega, r2⟩,
     ⟨3, by omega, r3⟩, ⟨4, by omega, r4⟩, ⟨5, by omega, .next r4 h7⟩⟩
 
-private theorem parseStrict6_reach {input err : UInt64} {a0 a1 a2 a3 a4 a5 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parseStrict6_reach {input err : UInt64} {a0 a1 a2 a3 a4 a5 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parseStrict6 input err s = .ok (a0, a1, a2, a3, a4, a5, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccInTx n a0 s a0 ∧ AccInTx n a0 s a1 ∧ AccInTx n a0 s a2 ∧
@@ -1120,7 +1120,7 @@ private theorem parseStrict6_reach {input err : UInt64} {a0 a1 a2 a3 a4 a5 : Acc
   injection k7 with hEq hs1; subst s1; rcases hEq with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   exact parse6_reach h1
 
-private theorem parse7_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 a6 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parse7_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 a6 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parse7 input s = .ok (a0, a1, a2, a3, a4, a5, a6, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccInTx n a0 s a0 ∧ AccInTx n a0 s a1 ∧ AccInTx n a0 s a2 ∧
@@ -1155,7 +1155,7 @@ private theorem parse7_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 a6 : AccountVie
   exact ⟨n, hP, ⟨0, by omega, .zero⟩, ⟨1, by omega, r1⟩, ⟨2, by omega, r2⟩,
     ⟨3, by omega, r3⟩, ⟨4, by omega, r4⟩, ⟨5, by omega, r5⟩, ⟨6, by omega, .next r5 h8⟩⟩
 
-private theorem parseStrict7_reach {input err : UInt64} {a0 a1 a2 a3 a4 a5 a6 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parseStrict7_reach {input err : UInt64} {a0 a1 a2 a3 a4 a5 a6 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parseStrict7 input err s = .ok (a0, a1, a2, a3, a4, a5, a6, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccInTx n a0 s a0 ∧ AccInTx n a0 s a1 ∧ AccInTx n a0 s a2 ∧
@@ -1172,7 +1172,7 @@ private theorem parseStrict7_reach {input err : UInt64} {a0 a1 a2 a3 a4 a5 a6 : 
   injection k8 with hEq hs1; subst s1; rcases hEq with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   exact parse7_reach h1
 
-private theorem parse8_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 a6 a7 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parse8_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 a6 a7 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parse8 input s = .ok (a0, a1, a2, a3, a4, a5, a6, a7, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccountView.nextCursor a0 s = .ok a1 s ∧
@@ -1211,7 +1211,7 @@ private theorem parse8_reach {input : UInt64} {a0 a1 a2 a3 a4 a5 a6 a7 : Account
   exact ⟨n, hP, h3, ⟨0, by omega, .zero⟩, ⟨1, by omega, r1⟩, ⟨2, by omega, r2⟩, ⟨3, by omega, r3⟩,
     ⟨4, by omega, r4⟩, ⟨5, by omega, r5⟩, ⟨6, by omega, r6⟩, ⟨7, by omega, .next r6 h9⟩⟩
 
-private theorem parseStrict8_reach {input err : UInt64} {a0 a1 a2 a3 a4 a5 a6 a7 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
+theorem parseStrict8_reach {input err : UInt64} {a0 a1 a2 a3 a4 a5 a6 a7 : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {s : SvmState}
     (h : parseStrict8 input err s = .ok (a0, a1, a2, a3, a4, a5, a6, a7, ix, progId) s) :
     ∃ n, parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       AccInTx n a0 s a0 ∧ AccInTx n a0 s a1 ∧ AccInTx n a0 s a2 ∧ AccInTx n a0 s a3 ∧
@@ -2740,7 +2740,7 @@ private theorem worldInv_of_disj_mem {w w' : World}
 
 /-- Any account slot's 88-byte header `[a, a+88)` is disjoint from any account slot's data
     `[dataPtr b, dataPtr b + sz)` (EVEN when `a = b`!). -/
-private theorem hdrDisj_of_slot {w : World} (hInv : WorldInv w) {a b sz : UInt64}
+theorem hdrDisj_of_slot {w : World} (hInv : WorldInv w) {a b sz : UInt64}
     (haS : w.isAcctSlot a) (hbS : w.isAcctSlot b) (hbLe : sz.toNat ≤ (w.slotCap b).toNat) :
     HdrDisj a (AccountView.dataPtr b) sz := by
   have hA := hInv.acctSlotValid a haS; have hB := hInv.acctSlotValid b hbS
@@ -2766,7 +2766,7 @@ private theorem hdr_not_in_slot_data {w : World} (hInv : WorldInv w) {a b sz : U
   · subst heq; exact hdr_not_in_own_data (hInv.acctSlotValid a ha) hCap hx
   · exact hdr_not_in_other_data (hInv.acctSlotValid a ha) (hInv.acctSlotValid b hb) (hInv.acctSlotDisj a b ha hb heq) hCap hx
 
-private theorem slot_disj_key_data {w : World} (hInv : WorldInv w) {a b sz : UInt64}
+theorem slot_disj_key_data {w : World} (hInv : WorldInv w) {a b sz : UInt64}
     (haS : w.isAcctSlot a) (hbS : w.isAcctSlot b) (hbLe : sz.toNat ≤ (w.slotCap b).toNat) :
     spansDisjoint (AccountView.keyPtr a) 32 (AccountView.dataPtr b) sz := by
   have hH := hdrDisj_of_slot hInv haS hbS hbLe
@@ -2778,7 +2778,7 @@ private theorem slot_disj_key_data {w : World} (hInv : WorldInv w) {a b sz : UIn
   · exact Or.inr (by omega)
 
 /-- Any account slot's data is disjoint from any slot's `lamports` (`b + 72..80`, EVEN when `a = b`!). -/
-private theorem slot_disj_data_lam {w : World} (hInv : WorldInv w) {a b sz : UInt64}
+theorem slot_disj_data_lam {w : World} (hInv : WorldInv w) {a b sz : UInt64}
     (haS : w.isAcctSlot a) (hbS : w.isAcctSlot b) (haLe : sz.toNat ≤ (w.slotCap a).toNat) :
     spansDisjoint (AccountView.dataPtr a) sz (b + ABI.accLamportsOffset) 8 := by
   have hH := hdrDisj_of_slot hInv hbS haS haLe
@@ -2789,14 +2789,14 @@ private theorem slot_disj_data_lam {w : World} (hInv : WorldInv w) {a b sz : UIn
   · exact Or.inr (by omega)
   · exact Or.inl (by omega)
 
-private theorem splTokAcc_cap {w : World} (hInv : WorldInv w) {a : AccountView}
+theorem splTokAcc_cap {w : World} (hInv : WorldInv w) {a : AccountView}
     (haS : w.isAcctSlot a) (hTok : SplTokAcc w.svm a) :
     SPL_TOKEN_SIZE.toNat ≤ (w.slotCap a).toNat ∧ ValidAccBuf a SPL_TOKEN_SIZE := by
   have hLe : SPL_TOKEN_SIZE.toNat ≤ (w.slotCap a).toNat := by
     have := hInv.acctSlotLenLe a haS; rw [hTok.2] at this; exact this
   exact ⟨hLe, validAccBuf_le_cap (hInv.acctSlotValid a haS) hLe⟩
 
-private theorem splTokAcc_ne_perc {w : World} (hInv : WorldInv w) {a b : AccountView}
+theorem splTokAcc_ne_perc {w : World} (hInv : WorldInv w) {a b : AccountView}
     (hTok : SplTokAcc w.svm a) (hOwn : readPubkey w.svm (AccountView.ownerPtr b) = w.percProg) :
     a ≠ b :=
   ptr_ne_of_owner (by rw [hTok.1, hOwn]; exact hInv.percProgNeSpl.symm)
@@ -3436,7 +3436,7 @@ private theorem worldInv_of_sameDex_inPlace {w w' : World} (hInv : WorldInv w)
       rw [readU64_eq_of_memEqRange w'.svm w.svm rfl rfl hEqA hAD.2.2 (by decide)]
       exact hInv.allMktRewBpsLe acc hS hO hL hM'
 
-private theorem validLayout1_of_slots {w : World} (hInv : WorldInv w) {dex mkt pfl : AccountView}
+theorem validLayout1_of_slots {w : World} (hInv : WorldInv w) {dex mkt pfl : AccountView}
     (hDS : w.isAcctSlot dex) (hDC : DexOff.size.toNat ≤ (w.slotCap dex).toNat)
     (hMS : w.isAcctSlot mkt) (hMC : MktOff.size.toNat ≤ (w.slotCap mkt).toNat)
     (hPS : w.isAcctSlot pfl) (hPC : PflOff.size.toNat ≤ (w.slotCap pfl).toNat)
@@ -3451,7 +3451,7 @@ private theorem validLayout1_of_slots {w : World} (hInv : WorldInv w) {dex mkt p
     slot_disj_data hDB hPB (hInv.acctSlotDisj dex pfl hDS hPS hDP) hDC hPC,
     slot_disj_data hMB hPB (hInv.acctSlotDisj mkt pfl hMS hPS hMP) hMC hPC⟩
 
-private theorem validLayout2_of_slots {w : World} (hInv : WorldInv w) {dex mkt p1 p2 : AccountView}
+theorem validLayout2_of_slots {w : World} (hInv : WorldInv w) {dex mkt p1 p2 : AccountView}
     (hDS : w.isAcctSlot dex) (hDC : DexOff.size.toNat ≤ (w.slotCap dex).toNat)
     (hMS : w.isAcctSlot mkt) (hMC : MktOff.size.toNat ≤ (w.slotCap mkt).toNat)
     (hP1S : w.isAcctSlot p1) (hP1C : PflOff.size.toNat ≤ (w.slotCap p1).toNat)
@@ -7771,7 +7771,7 @@ theorem genesisWorld_nontrivial_trace_witness :
       have hAddr : GEN_OWNER_ALICE_BASE + ((0 + ABI.accStrideRoundAdd) &&& ABI.align8Mask) = GEN_IX_LEN_PTR := by decide
       rw [hAddr]
     have hSk0 : skipAccounts GEN_IX_LEN_PTR 0 genesisSvm = .ok GEN_IX_LEN_PTR genesisSvm := by
-      rw [skipAccounts]; simp; rfl
+      rw [skipAccounts]; simp
     have hSk1 : skipAccounts GEN_OWNER_ALICE_BASE 1 genesisSvm = .ok GEN_IX_LEN_PTR genesisSvm :=
       skipAccounts_cons (by decide) hNc2 hSk0
     have hSk2 : skipAccounts GEN_PFL_ALICE_BASE 2 genesisSvm = .ok GEN_IX_LEN_PTR genesisSvm :=

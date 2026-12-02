@@ -24,7 +24,7 @@ import Percolator.PercolatorVault
 
 namespace Percolator.Refinement
 
-open LeanSVM
+open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe getClockSlot
 open LeanSVM.Math
 open Percolator
 open Percolator.Spec
