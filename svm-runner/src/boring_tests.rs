@@ -7212,7 +7212,476 @@ pub fn test_40_issue13_and_full_audit_regressions(
     println!("       [t40] Issue #13 + Full Audit Regressions PASSED: EOA vaultAuthPda blocked (102), #13 donation PoC defeated by 1_000 dead shares, ewmaMaxDevBps outlier clamp active, spoofed ammCtx.percolatorProg blocked (503), ceiling Hawkes decay immune to dt=1 stripping, fresh BidReceipt signer enforced!");
 }
 
-pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8]) {
+// =========================================================================
+// TEST 41: ZERO-KEY STANDALONE `Percolator.EwmaOracle` (`ewma_oracle.so`, `--certify`)
+//   1. Birth safety & zero-key guards:
+//      - Unsigned `cfg` rejected (MissingRequiredSignature),
+//      - Signed attacker EOA as `ewoPda` rejected (Custom 705 `EErr.badPda`),
+//      - Forged non-PDA `ewoPda` rejected (Custom 705 `EErr.badPda`),
+//      - Unsafe `markHorizonSlots` violating EV<=0 fee budget rejected (Custom 704 `EErr.badFeeBudget`),
+//      - Unknown opcode `op = 3` rejected (Custom 123 `PErr.invalidInstruction`, zero admin ops).
+//   2. `MODE_AFTER_HOURS (0)` with real Pyth `PriceUpdateV2` live feed:
+//      - Live Pyth drives `markPrice`, `Op 2 TriggerSettle` unconditionally rejected (706),
+//      - Pyth goes stale / wide-conf -> trades push `mkt.premiumEwma` -> `EwmaOracle` smoothly nudges
+//        `ewmaPrice` & `mkt.markPrice` inside `maxMoveBps`,
+//      - Wash-trading attacker burns > 2x irrecoverable fees into `Dex.totalSurplus` vs max combined
+//        funding + EWMA mark gain (strictly EV <= 0!),
+//      - Pyth resumes fresh & tight-conf -> smoothly re-converges to live Pyth!
+//   3. `MODE_TERMINAL (1)` feed-agnostic terminal resolution:
+//      - Market A (Pyth `PriceUpdateV2`, `$1.50 -> $2.00` YES): pre-expiry `TriggerSettle` rejected (702),
+//        pre-expiry `postedSlot < expirySlot` rejected (702), out-of-bounds `$3.00` rejected (703),
+//        post-expiry `$2.00` latches `settledPrice` (`LIVE -> SETTLING`), duplicate `TriggerSettle` rejected (701),
+//        clamp-safe monotonic `SETTLING` cranks ignore stale live feed until `STATE_TERMINATED (2)`,
+//        further `Crank` fails (700), warp `maxStaleness + 1` -> permissionless `StartWindDown` ->
+//        `ForceClosePair` -> `ResolveMarket` -> `ClaimResolved` -> exact `$2.00` winner payout!
+//      - Market B (Chainlink OCR2 `Transmissions`, `$1.50 -> $1.00` NO): full downward terminal
+//        convergence & permissionless wind-down proving feed-agnosticism!
+// =========================================================================
+pub fn test_41_ewma_oracle_after_hours_and_terminal_resolution(elf: &[u8], ewma_oracle_elf: &[u8]) {
+    const EWO_SIZE: usize = 368;
+    const MODE_AFTER_HOURS: u8 = 0;
+    const MODE_TERMINAL: u8 = 1;
+    const STATE_LIVE: u8 = 0;
+    const STATE_SETTLING: u8 = 1;
+    const STATE_TERMINATED: u8 = 2;
+
+    let mut e = BoringEnv::new(elf);
+    let ewo_prog = Address::new_unique();
+    e.svm.add_program(ewo_prog, ewma_oracle_elf).unwrap();
+
+    let pyth_prog_id = Address::from_str_const("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
+    let cl_prog_id = Address::from_str_const("HEvSKofvBgfaexv23kMabbYqxasxU3mQ4ibBMEmJWHny");
+    let make_pyth = |fid: [u8; 32], price_e6: u64, conf_e6: u64, ts: i64, slot: u64| -> Vec<u8> {
+        let mut d = vec![0u8; 133];
+        d[0..8].copy_from_slice(&[34, 241, 35, 99, 157, 126, 244, 205]);
+        d[40] = 1;
+        d[41..73].copy_from_slice(&fid);
+        d[73..81].copy_from_slice(&(price_e6 as i64).to_le_bytes());
+        d[81..89].copy_from_slice(&conf_e6.to_le_bytes());
+        d[89..93].copy_from_slice(&(-6i32).to_le_bytes());
+        d[93..101].copy_from_slice(&ts.to_le_bytes());
+        d[125..133].copy_from_slice(&slot.to_le_bytes());
+        d
+    };
+    let make_chainlink = |decimals: u8, slot: u64, answer: i128| -> Vec<u8> {
+        let live_len = 4u32;
+        let live_cur = 1u32;
+        let mut d = vec![0u8; 200 + (live_len as usize) * 48];
+        d[0..8].copy_from_slice(&[96, 179, 69, 66, 128, 129, 73, 117]);
+        d[8] = 2;
+        d[138] = decimals;
+        d[143..147].copy_from_slice(&7u32.to_le_bytes());
+        d[148..152].copy_from_slice(&live_len.to_le_bytes());
+        d[152..156].copy_from_slice(&live_cur.to_le_bytes());
+        let idx = ((live_cur + live_len - 1) % live_len) as usize;
+        let off = 200 + idx * 48;
+        d[off..off + 8].copy_from_slice(&slot.to_le_bytes());
+        d[off + 16..off + 32].copy_from_slice(&answer.to_le_bytes());
+        d
+    };
+
+    let perc_prog = e.prog_id;
+    let build_init_ewo = |cfg: Address, pda: Address, mkt: Address, live_feed: Address, settle_feed: Option<Address>,
+                          bump: u8, mode: u8, feed_kind: u8, settle_kind: u8,
+                          max_age: u64, max_conf: u64, mark_horizon: u64, expiry_slot: u64,
+                          min_settle: u64, max_settle: u64, settle_age: u64, settle_conf: u64,
+                          live_fid: Option<[u8; 32]>, settle_fid: Option<[u8; 32]>| -> Instruction {
+        let len = if settle_fid.is_some() { 136 } else if live_fid.is_some() { 104 } else { 72 };
+        let mut data = vec![0u8; len];
+        data[0] = 0;
+        data[1] = bump;
+        data[2] = mode;
+        data[3] = feed_kind;
+        data[4] = settle_kind;
+        data[8..16].copy_from_slice(&max_age.to_le_bytes());
+        data[16..24].copy_from_slice(&max_conf.to_le_bytes());
+        data[24..32].copy_from_slice(&mark_horizon.to_le_bytes());
+        data[32..40].copy_from_slice(&expiry_slot.to_le_bytes());
+        data[40..48].copy_from_slice(&min_settle.to_le_bytes());
+        data[48..56].copy_from_slice(&max_settle.to_le_bytes());
+        data[56..64].copy_from_slice(&settle_age.to_le_bytes());
+        data[64..72].copy_from_slice(&settle_conf.to_le_bytes());
+        if let Some(fid) = live_fid { data[72..104].copy_from_slice(&fid); }
+        if let Some(sfid) = settle_fid { data[104..136].copy_from_slice(&sfid); }
+        let mut accounts = vec![
+            AccountMeta::new(cfg, true),
+            AccountMeta::new_readonly(pda, false),
+            AccountMeta::new_readonly(perc_prog, false),
+            AccountMeta::new_readonly(mkt, false),
+            AccountMeta::new_readonly(live_feed, false),
+        ];
+        if let Some(sf) = settle_feed {
+            accounts.push(AccountMeta::new_readonly(sf, false));
+        }
+        Instruction { program_id: ewo_prog, accounts, data }
+    };
+    let build_crank_ewo = |cfg: Address, mkt: Address, live_feed: Address, pda: Address| -> Instruction {
+        Instruction {
+            program_id: ewo_prog,
+            accounts: vec![
+                AccountMeta::new(cfg, false),
+                AccountMeta::new(mkt, false),
+                AccountMeta::new_readonly(live_feed, false),
+                AccountMeta::new_readonly(pda, false),
+                AccountMeta::new_readonly(perc_prog, false),
+            ],
+            data: vec![1],
+        }
+    };
+    let build_trigger_settle = |cfg: Address, mkt: Address, settle_feed: Address| -> Instruction {
+        Instruction {
+            program_id: ewo_prog,
+            accounts: vec![
+                AccountMeta::new(cfg, false),
+                AccountMeta::new_readonly(mkt, false),
+                AccountMeta::new_readonly(settle_feed, false),
+                AccountMeta::new_readonly(perc_prog, false),
+            ],
+            data: vec![2],
+        }
+    };
+
+    e.advance_slot(100);
+    let mut clk: Clock = e.svm.get_sysvar();
+    clk.unix_timestamp = 1_750_000_000;
+    e.svm.set_sysvar(&clk);
+
+    // =========================================================================
+    // PART 1 & 2: BIRTH SAFETY + `MODE_AFTER_HOURS (0)` WITH PYTH `PriceUpdateV2`
+    //   Params: tradeFeeBps = 10 (irrecFeeBps = 10), maxMoveBps = 80, maxFundBps = 50,
+    //           decaySlots = 1800, markHorizonSlots = 72_000 ->
+    //           LHS = 2 * 80 * 1800 * 144_000 = 41.472B <= RHS = 10 * 72_000 * 72_000 = 51.84B (EV <= 0!)
+    // =========================================================================
+    let ctok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+    let cfg_ah_kp = create_prog_acc_kp(&mut e.svm, &ewo_prog, EWO_SIZE);
+    let cfg_ah = cfg_ah_kp.pubkey();
+    let (pda_ah, bump_ah) = Address::find_program_address(&[b"ewo", cfg_ah.as_ref()], &ewo_prog);
+    let m_ah = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    let fund_cfg_ah = pack_funding_cfg(100, 500, 50, 1800);
+    send_ok(
+        &mut e.svm,
+        ix_create_market(
+            e.prog_id, e.dex, m_ah, e.mint, pda_ah, e.payer.pubkey(), ctok, e.fee_vault,
+            100 * POS_SCALE, 10, 100, fund_cfg_ah, 1000, 500, 50, 10, 80, 2500, 10_000 * POS_SCALE,
+        ),
+        &e.payer, &[&e.payer],
+    );
+    e.markets.push(m_ah);
+
+    let fid_ah = [0xAAu8; 32];
+    let pyth_ah = create_prog_acc(&mut e.svm, &pyth_prog_id, 133);
+    e.svm.set_account(pyth_ah, Account {
+        lamports: 10_000_000,
+        data: make_pyth(fid_ah, 100 * POS_SCALE, 50_000, clk.unix_timestamp, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+
+    // 1a. Signed attacker EOA as `ewoPda` -> REJECTED (Custom 705 `EErr.badPda`)!
+    let atk_eoa = Keypair::new();
+    let mut eoa_ix = build_init_ewo(
+        cfg_ah, atk_eoa.pubkey(), m_ah, pyth_ah, None, 255, MODE_AFTER_HOURS, 1, 1,
+        60, 500, 72_000, 0, 0, 0, 0, 0, Some(fid_ah), None,
+    );
+    eoa_ix.accounts[1].is_signer = true;
+    send_err_custom(&mut e.svm, eoa_ix, &e.payer, &[&e.payer, &cfg_ah_kp, &atk_eoa], 705,
+        "EwmaOracle Init MUST reject signed EOA as ewoPda (705)!");
+
+    // 1b. Forged non-PDA pubkey -> REJECTED (Custom 705)!
+    send_err_custom(
+        &mut e.svm,
+        build_init_ewo(cfg_ah, Address::new_unique(), m_ah, pyth_ah, None, bump_ah, MODE_AFTER_HOURS, 1, 1,
+            60, 500, 72_000, 0, 0, 0, 0, 0, Some(fid_ah), None),
+        &e.payer, &[&e.payer, &cfg_ah_kp], 705,
+        "EwmaOracle Init MUST reject forged non-PDA ewoPda via SHA-256 (705)!",
+    );
+
+    // 1c. Unsafe `markHorizonSlots = 3_600` violating EV<=0 fee budget -> REJECTED (Custom 704)!
+    send_err_custom(
+        &mut e.svm,
+        build_init_ewo(cfg_ah, pda_ah, m_ah, pyth_ah, None, bump_ah, MODE_AFTER_HOURS, 1, 1,
+            60, 500, 3_600, 0, 0, 0, 0, 0, Some(fid_ah), None),
+        &e.payer, &[&e.payer, &cfg_ah_kp], 704,
+        "EwmaOracle Init MUST reject unsafe markHorizonSlots violating EV<=0 fee budget (704)!",
+    );
+
+    // 1d. Valid birth-checked `MODE_AFTER_HOURS` init SUCCEEDS!
+    send_ok(
+        &mut e.svm,
+        build_init_ewo(cfg_ah, pda_ah, m_ah, pyth_ah, None, bump_ah, MODE_AFTER_HOURS, 1, 1,
+            60, 500, 72_000, 0, 0, 0, 0, 0, Some(fid_ah), None),
+        &e.payer, &[&e.payer, &cfg_ah_kp],
+    );
+
+    // 1e. Unknown opcode `op = 3` -> REJECTED (Custom 123, zero admin ops)!
+    send_err_custom(
+        &mut e.svm,
+        Instruction { program_id: ewo_prog, accounts: vec![AccountMeta::new(cfg_ah, false)], data: vec![3] },
+        &e.payer, &[&e.payer], 123,
+        "EwmaOracle MUST reject op=3 (zero admin ops, 123)!",
+    );
+
+    // 2a. `TriggerSettle` in `MODE_AFTER_HOURS` -> UNCONDITIONALLY REJECTED (Custom 706)!
+    send_err_custom(
+        &mut e.svm,
+        build_trigger_settle(cfg_ah, m_ah, pyth_ah),
+        &e.payer, &[&e.payer], 706,
+        "MODE_AFTER_HOURS MUST unconditionally reject TriggerSettle (706)!",
+    );
+
+    // 2b. Live Pyth active ($100 -> $100.50): Crank tracks Pyth cleanly!
+    e.advance_slot(2); clk = e.svm.get_sysvar(); clk.unix_timestamp += 1; e.svm.set_sysvar(&clk);
+    e.svm.set_account(pyth_ah, Account {
+        lamports: 10_000_000,
+        data: make_pyth(fid_ah, 100_500_000, 50_000, clk.unix_timestamp, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    send_ok(&mut e.svm, build_crank_ewo(cfg_ah, m_ah, pyth_ah, pda_ah), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &m_ah, 112), 100_500_000, "Live Pyth crank moved markPrice to $100.50");
+
+    // 2c. Pyth goes stale (after-hours!): open 100-unit Long/Short, wash above mark to push `premiumEwma`!
+    let long_ah = e.create_trader(5_000 * POS_SCALE, 5_000 * POS_SCALE);
+    let short_ah = e.create_trader(5_000 * POS_SCALE, 5_000 * POS_SCALE);
+    let wash_b = e.create_trader(5_000 * POS_SCALE, 5_000 * POS_SCALE);
+    let surplus_before = read_u64(&e.svm, &e.dex, 192);
+    // Open 100 units at $100.50
+    e.trade_ext(m_ah, &long_ah, &short_ah, 0, 100 * POS_SCALE, 100_500_000);
+    // Wash 50 units via mode=2 handoff at +0.8% ($101.304) to push `premiumEwma` upward!
+    for _ in 0..4 {
+        e.trade_ext(m_ah, &long_ah, &wash_b, 2, 25 * POS_SCALE, 101_304_000);
+        e.trade_ext(m_ah, &wash_b, &long_ah, 2, 25 * POS_SCALE, 101_304_000);
+    }
+    let surplus_after_wash = read_u64(&e.svm, &e.dex, 192);
+    let irrec_fees_burned = surplus_after_wash - surplus_before;
+    assert!(irrec_fees_burned > 0, "Irrecoverable fees burned into Dex.totalSurplus");
+
+    // Warp 90s so Pyth becomes stale (> 60s maxFeedAge) while slot stays within market staleness (< 100 slots)
+    let mark_before_ah = read_u64(&e.svm, &m_ah, 112);
+    let mut total_mark_drift = 0u64;
+    for _ in 0..5 {
+        e.advance_slot(15);
+        clk = e.svm.get_sysvar();
+        clk.unix_timestamp += 120; // Pyth strictly stale!
+        e.svm.set_sysvar(&clk);
+        let prev_m = read_u64(&e.svm, &m_ah, 112);
+        send_ok(&mut e.svm, build_crank_ewo(cfg_ah, m_ah, pyth_ah, pda_ah), &e.payer, &[&e.payer]);
+        let next_m = read_u64(&e.svm, &m_ah, 112);
+        assert!(next_m >= prev_m, "After-hours positive premiumEwma nudged mark upward monotonically");
+        total_mark_drift += next_m - prev_m;
+    }
+    let mark_after_ah = read_u64(&e.svm, &m_ah, 112);
+    assert!(mark_after_ah > mark_before_ah, "After-hours EWMA smoothly nudged markPrice ({} -> {})!", mark_before_ah, mark_after_ah);
+    // Verify EV<=0: irrecoverable fees burned into Dex.totalSurplus > 2x mark+funding gain on 100-unit position!
+    let max_mark_gain_100 = (total_mark_drift as u128 * 100u128) as u64;
+    assert!(irrec_fees_burned > 2 * max_mark_gain_100,
+        "EV<=0 verified live: irrec_fees_burned={} > 2 * mark_gain={}!", irrec_fees_burned, 2 * max_mark_gain_100);
+
+    // 2d. Pyth resumes fresh & tight-conf at $101.00 -> smooth clamp-safe re-convergence!
+    e.advance_slot(2); clk = e.svm.get_sysvar(); clk.unix_timestamp += 1; e.svm.set_sysvar(&clk);
+    e.svm.set_account(pyth_ah, Account {
+        lamports: 10_000_000,
+        data: make_pyth(fid_ah, 101 * POS_SCALE, 50_000, clk.unix_timestamp, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    send_ok(&mut e.svm, build_crank_ewo(cfg_ah, m_ah, pyth_ah, pda_ah), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &m_ah, 112), 101 * POS_SCALE, "Pyth resumed -> markPrice re-converged smoothly to $101.00!");
+    assert_eq!(read_u8(&e.svm, &cfg_ah, 4), STATE_LIVE, "MODE_AFTER_HOURS stays STATE_LIVE forever!");
+
+    // =========================================================================
+    // PART 3A: `MODE_TERMINAL (1)` — PYTH `PriceUpdateV2` BINARY PREDICTION MARKET (`$1.50 -> $2.00` YES)
+    // =========================================================================
+    let cfg_yes_kp = create_prog_acc_kp(&mut e.svm, &ewo_prog, EWO_SIZE);
+    let cfg_yes = cfg_yes_kp.pubkey();
+    let (pda_yes, bump_yes) = Address::find_program_address(&[b"ewo", cfg_yes.as_ref()], &ewo_prog);
+    let m_yes = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    // High MM/IM prediction market (im=5000, mm=4500, liq=50, tradeFee=25, maxMove=500 -> k5=2500+300=2800, liqP5=64, 2864<=4500)
+    // fundingCfg: decay=1800, maxFund=50, irrecFee=25 -> LHS = 2*500*1800*144k = 259.2B, use markHorizon=500_000:
+    // LHS = 2*500*1800*572_000 = 1.0296T > RHS = 25*72_000*500_000 = 900B; use decay=1000, markHorizon=500_000:
+    // LHS = 2*500*1000*572_000 = 572B <= RHS = 25*72_000*500_000 = 900B!
+    let fund_cfg_pm = pack_funding_cfg(0, 500, 50, 1000);
+    let expiry_yes = e.slot + 40;
+    send_ok(
+        &mut e.svm,
+        ix_create_market(
+            e.prog_id, e.dex, m_yes, e.mint, pda_yes, e.payer.pubkey(), ctok, e.fee_vault,
+            1_500_000, 10, 50, fund_cfg_pm, 5000, 4500, 50, 25, 500, 2500, 10_000 * POS_SCALE,
+        ),
+        &e.payer, &[&e.payer],
+    );
+    e.markets.push(m_yes);
+
+    let fid_yes = [0xBBu8; 32];
+    let pyth_yes = create_prog_acc(&mut e.svm, &pyth_prog_id, 133);
+    e.svm.set_account(pyth_yes, Account {
+        lamports: 10_000_000,
+        data: make_pyth(fid_yes, 1_500_000, 1_000, clk.unix_timestamp, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    send_ok(
+        &mut e.svm,
+        build_init_ewo(
+            cfg_yes, pda_yes, m_yes, pyth_yes, None, bump_yes, MODE_TERMINAL, 1, 1,
+            60, 500, 500_000, expiry_yes, 1_000_000, 2_000_000, 60, 500, Some(fid_yes), Some(fid_yes),
+        ),
+        &e.payer, &[&e.payer, &cfg_yes_kp],
+    );
+
+    // Open Alice Long 100 units & Bob Short 100 units at $1.50!
+    let alice = e.create_trader(500 * POS_SCALE, 500 * POS_SCALE);
+    let bob = e.create_trader(500 * POS_SCALE, 500 * POS_SCALE);
+    e.trade_ext(m_yes, &alice, &bob, 0, 100 * POS_SCALE, 1_500_000);
+    let alice_cap_pre = read_u64(&e.svm, &alice.pfl, 88) + read_u64(&e.svm, &alice.pfl, 16);
+
+    // Pre-expiry `TriggerSettle` -> REJECTED (Custom 702 `EErr.notExpired`)!
+    send_err_custom(&mut e.svm, build_trigger_settle(cfg_yes, m_yes, pyth_yes), &e.payer, &[&e.payer], 702,
+        "Pre-expiry TriggerSettle MUST fail (702)!");
+
+    // Advance to `expiry_yes`, keeping stale `postedSlot < expiry_yes` -> STILL REJECTED (702)!
+    let pre_exp_slot = e.slot;
+    e.advance_slot(42);
+    clk = e.svm.get_sysvar(); clk.unix_timestamp += 10; e.svm.set_sysvar(&clk);
+    e.svm.set_account(pyth_yes, Account {
+        lamports: 10_000_000,
+        data: make_pyth(fid_yes, 2_000_000, 1_000, clk.unix_timestamp, pre_exp_slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    send_err_custom(&mut e.svm, build_trigger_settle(cfg_yes, m_yes, pyth_yes), &e.payer, &[&e.payer], 702,
+        "TriggerSettle MUST reject pre-expiry postedSlot < expirySlot (702)!");
+
+    // Out-of-bounds settle price `$3.00 > maxSettlePrice ($2.00)` -> REJECTED (Custom 703)!
+    e.svm.set_account(pyth_yes, Account {
+        lamports: 10_000_000,
+        data: make_pyth(fid_yes, 3_000_000, 1_000, clk.unix_timestamp, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    send_err_custom(&mut e.svm, build_trigger_settle(cfg_yes, m_yes, pyth_yes), &e.payer, &[&e.payer], 703,
+        "TriggerSettle MUST reject out-of-bounds settlePrice $3.00 > $2.00 (703)!");
+
+    // Final Pyth outcome `$2.00` published at `postedSlot >= expiry_yes` -> latches `STATE_SETTLING (1)`!
+    e.svm.set_account(pyth_yes, Account {
+        lamports: 10_000_000,
+        data: make_pyth(fid_yes, 2_000_000, 1_000, clk.unix_timestamp, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    send_ok(&mut e.svm, build_trigger_settle(cfg_yes, m_yes, pyth_yes), &e.payer, &[&e.payer]);
+    assert_eq!(read_u8(&e.svm, &cfg_yes, 4), STATE_SETTLING, "Transitioned LIVE -> SETTLING");
+    assert_eq!(read_u64(&e.svm, &cfg_yes, 344), 2_000_000, "Latched settledPrice = $2.00");
+
+    // Duplicate `TriggerSettle` -> REJECTED (Custom 701, settledPrice immutable)!
+    send_err_custom(&mut e.svm, build_trigger_settle(cfg_yes, m_yes, pyth_yes), &e.payer, &[&e.payer], 701,
+        "Second TriggerSettle MUST fail (701) — settledPrice immutable!");
+
+    // Corrupt live Pyth feed to stale $1.00 during `SETTLING`: Crank MUST ignore it & converge monotonically to $2.00!
+    e.svm.set_account(pyth_yes, Account {
+        lamports: 10_000_000,
+        data: make_pyth(fid_yes, 1_000_000, 999_000, clk.unix_timestamp - 999, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    let mut cranks_yes = 0u32;
+    while read_u8(&e.svm, &cfg_yes, 4) == STATE_SETTLING {
+        let prev_p = read_u64(&e.svm, &m_yes, 112);
+        e.advance_slot(2);
+        send_ok(&mut e.svm, build_crank_ewo(cfg_yes, m_yes, pyth_yes, pda_yes), &e.payer, &[&e.payer]);
+        let next_p = read_u64(&e.svm, &m_yes, 112);
+        assert!(next_p > prev_p && next_p <= 2_000_000, "Monotonic clamp-safe convergence ({} -> {})", prev_p, next_p);
+        cranks_yes += 1;
+        assert!(cranks_yes < 30, "Converged in bounded cranks");
+    }
+    assert_eq!(read_u8(&e.svm, &cfg_yes, 4), STATE_TERMINATED, "Reached STATE_TERMINATED!");
+    assert_eq!(read_u64(&e.svm, &m_yes, 112), 2_000_000, "Final markPrice == $2.00!");
+
+    // Further `Crank` after `STATE_TERMINATED` -> UNCONDITIONALLY REJECTED (Custom 700)!
+    e.advance_slot(2);
+    send_err_custom(&mut e.svm, build_crank_ewo(cfg_yes, m_yes, pyth_yes, pda_yes), &e.payer, &[&e.payer], 700,
+        "Crank in STATE_TERMINATED MUST unconditionally fail (700)!");
+
+    // Warp `maxStaleness + 1` (51 slots) -> permissionless `StartWindDown` -> `ForceClosePair` -> `ResolveMarket` -> `ClaimResolved`!
+    e.advance_slot(52);
+    send_ok(&mut e.svm, ix_start_wind_down(e.prog_id, m_yes, e.payer.pubkey()), &e.payer, &[&e.payer]);
+    e.advance_slot(11); // past exitWindow (10)
+    send_ok(&mut e.svm, ix_force_close_pair(e.prog_id, e.dex, m_yes, alice.pfl, bob.pfl), &e.payer, &[&e.payer]);
+    send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m_yes), &e.payer, &[&e.payer]);
+    send_ok(&mut e.svm, ix_claim_resolved(e.prog_id, e.dex, m_yes, alice.pfl), &e.payer, &[&e.payer]);
+    let alice_cap_post = read_u64(&e.svm, &alice.pfl, 88) + read_u64(&e.svm, &alice.pfl, 16);
+    assert!(alice_cap_post >= alice_cap_pre + 49_000_000 && alice_cap_post <= alice_cap_pre + 50_000_000,
+        "Alice YES winner won ~$50 ($1.50 -> $2.00 on 100 units): pre={} post={}", alice_cap_pre, alice_cap_post);
+
+    // =========================================================================
+    // PART 3B: `MODE_TERMINAL (1)` — CHAINLINK OCR2 BINARY MARKET (`$1.50 -> $1.00` NO — FEED-AGNOSTIC!)
+    // =========================================================================
+    let cfg_no_kp = create_prog_acc_kp(&mut e.svm, &ewo_prog, EWO_SIZE);
+    let cfg_no = cfg_no_kp.pubkey();
+    let (pda_no, bump_no) = Address::find_program_address(&[b"ewo", cfg_no.as_ref()], &ewo_prog);
+    let m_no = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    let expiry_no = e.slot + 10;
+    send_ok(
+        &mut e.svm,
+        ix_create_market(
+            e.prog_id, e.dex, m_no, e.mint, pda_no, e.payer.pubkey(), ctok, e.fee_vault,
+            1_500_000, 10, 50, fund_cfg_pm, 5000, 4500, 50, 25, 500, 2500, 10_000 * POS_SCALE,
+        ),
+        &e.payer, &[&e.payer],
+    );
+    e.markets.push(m_no);
+
+    let cl_no = create_prog_acc(&mut e.svm, &cl_prog_id, 200 + 4 * 48);
+    e.svm.set_account(cl_no, Account {
+        lamports: 10_000_000,
+        data: make_chainlink(8, e.slot, 150_000_000i128), // $1.50 @ 8 decimals
+        owner: cl_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    send_ok(
+        &mut e.svm,
+        build_init_ewo(
+            cfg_no, pda_no, m_no, cl_no, None, bump_no, MODE_TERMINAL, 2, 2,
+            60, 500, 500_000, expiry_no, 1_000_000, 2_000_000, 60, 500, None, None,
+        ),
+        &e.payer, &[&e.payer, &cfg_no_kp],
+    );
+    let carol = e.create_trader(500 * POS_SCALE, 500 * POS_SCALE);
+    let dave = e.create_trader(500 * POS_SCALE, 500 * POS_SCALE);
+    e.trade_ext(m_no, &carol, &dave, 0, 100 * POS_SCALE, 1_500_000);
+    let dave_cap_pre = read_u64(&e.svm, &dave.pfl, 88) + read_u64(&e.svm, &dave.pfl, 16);
+
+    // Finalize Chainlink OCR2 at `$1.00` (100_000_000 @ 8 decimals) post-expiry!
+    e.advance_slot(12);
+    e.svm.set_account(cl_no, Account {
+        lamports: 10_000_000,
+        data: make_chainlink(8, e.slot, 100_000_000i128),
+        owner: cl_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    send_ok(&mut e.svm, build_trigger_settle(cfg_no, m_no, cl_no), &e.payer, &[&e.payer]);
+    assert_eq!(read_u8(&e.svm, &cfg_no, 4), STATE_SETTLING);
+    assert_eq!(read_u64(&e.svm, &cfg_no, 344), 1_000_000);
+    let mut cranks_no = 0u32;
+    while read_u8(&e.svm, &cfg_no, 4) == STATE_SETTLING {
+        let prev_p = read_u64(&e.svm, &m_no, 112);
+        e.advance_slot(2);
+        send_ok(&mut e.svm, build_crank_ewo(cfg_no, m_no, cl_no, pda_no), &e.payer, &[&e.payer]);
+        let next_p = read_u64(&e.svm, &m_no, 112);
+        assert!(next_p < prev_p && next_p >= 1_000_000, "Downward clamp-safe convergence ({} -> {})", prev_p, next_p);
+        cranks_no += 1;
+        assert!(cranks_no < 30);
+    }
+    assert_eq!(read_u8(&e.svm, &cfg_no, 4), STATE_TERMINATED);
+    assert_eq!(read_u64(&e.svm, &m_no, 112), 1_000_000);
+    e.advance_slot(2);
+    send_err_custom(&mut e.svm, build_crank_ewo(cfg_no, m_no, cl_no, pda_no), &e.payer, &[&e.payer], 700,
+        "Chainlink terminal Crank in STATE_TERMINATED MUST fail (700)!");
+    e.advance_slot(52);
+    send_ok(&mut e.svm, ix_start_wind_down(e.prog_id, m_no, e.payer.pubkey()), &e.payer, &[&e.payer]);
+    e.advance_slot(11);
+    send_ok(&mut e.svm, ix_force_close_pair(e.prog_id, e.dex, m_no, carol.pfl, dave.pfl), &e.payer, &[&e.payer]);
+    send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m_no), &e.payer, &[&e.payer]);
+    let dave_cap_post = read_u64(&e.svm, &dave.pfl, 88) + read_u64(&e.svm, &dave.pfl, 16);
+    assert!(dave_cap_post >= dave_cap_pre + 49_000_000 && dave_cap_post <= dave_cap_pre + 50_000_000,
+        "Dave NO short winner won ~$50 ($1.50 -> $1.00 on 100 units): pre={} post={}", dave_cap_pre, dave_cap_post);
+
+    e.check("t41-ewma-oracle-after-hours-and-terminal-resolution");
+    println!("       [t41] Zero-Key EwmaOracle PASSED: birth PDA/EV<=0 guards (705/704), MODE_AFTER_HOURS Pyth stale takeover (drift=+{}, fees={} > 2x gain, resume=$101, TriggerSettle blocked 706), MODE_TERMINAL Pyth $1.50->$2.00 ({} cranks) & Chainlink $1.50->$1.00 ({} cranks) -> TERMINATED(700) -> permissionless WindDown/Resolve!",
+        total_mark_drift, irrec_fees_burned, cranks_yes, cranks_no);
+}
+
+pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8], ewma_oracle_elf: &[u8]) {
     test_boring_deposit_withdraw_roundtrip(elf);
     test_boring_simple_long_short_profit_and_loss(elf);
     test_boring_scale_in_and_partial_closes(elf);
@@ -7253,14 +7722,15 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_38_issue126_mode1_spread_im_strip_blocked(elf);
     test_39_bounty5_dumb_operator_isolation(elf, matcher_elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf);
     test_40_issue13_and_full_audit_regressions(elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf);
-    println!("[PASS] Suite 12: 40 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault, Bounty 5 Operator Isolation, Issue #13 & Full Audit Regression LiteSVM Tests!");
+    test_41_ewma_oracle_after_hours_and_terminal_resolution(elf, ewma_oracle_elf);
+    println!("[PASS] Suite 12: 41 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault, Bounty 5 Operator Isolation, Issue #13, Full Audit & Zero-Key EwmaOracle LiteSVM Tests!");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn load_elfs() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    fn load_elfs() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let elf = std::fs::read(root.join("build/percolator.so"))
             .expect("build/percolator.so missing — run ./scripts/build-and-test.sh first");
@@ -7276,47 +7746,50 @@ mod tests {
             .expect("build/reward_module.so missing — run ./scripts/build-and-test.sh first");
         let oracle_amm_elf = std::fs::read(root.join("build/oracle_amm_matcher.so"))
             .expect("build/oracle_amm_matcher.so missing — run ./scripts/build-and-test.sh first");
-        (elf, matcher_elf, limit_matcher_elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf)
+        let ewma_oracle_elf = std::fs::read(root.join("build/ewma_oracle.so"))
+            .expect("build/ewma_oracle.so missing — run ./scripts/build-and-test.sh first");
+        (elf, matcher_elf, limit_matcher_elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf, ewma_oracle_elf)
     }
 
-    #[test] fn boring_01_deposit_withdraw_roundtrip() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_deposit_withdraw_roundtrip(&e); }
-    #[test] fn boring_02_simple_long_short_pnl() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_simple_long_short_profit_and_loss(&e); }
-    #[test] fn boring_03_scale_in_and_partial_closes() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_scale_in_and_partial_closes(&e); }
-    #[test] fn boring_04_position_flip_long_to_short() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_position_flip_long_to_short(&e); }
-    #[test] fn boring_05_exec_price_bid_ask_spread() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_exec_price_bid_ask_spread(&e); }
-    #[test] fn boring_06_funding_rate_both_directions() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_funding_rate_longs_pay_shorts_and_reverse(&e); }
-    #[test] fn boring_07_exit_orders_permutations() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_exit_orders_permutations(&e); }
-    #[test] fn boring_08_partial_and_full_liquidation() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_partial_and_full_liquidation_normal(&e); }
-    #[test] fn boring_09_liquidation_takeover_vault_style() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_liquidation_takeover_vault_style(&e); }
-    #[test] fn boring_10_cross_margin_offset_and_profit_reuse() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_cross_margin_btc_eth_offset_and_profit_reuse(&e); }
-    #[test] fn boring_11_withdraw_margin_checks_and_freshness() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_withdraw_margin_checks_and_freshness(&e); }
-    #[test] fn boring_12_matcher_amm_single_signer_fills() { let (e, m, _, _, _, _, _) = load_elfs(); test_boring_matcher_amm_single_signer_fills(&e, &m); }
-    #[test] fn boring_13_insurance_lp_deposit_yield_withdraw() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_insurance_lp_deposit_fee_yield_withdraw(&e); }
-    #[test] fn boring_14_market_winddown_exit_and_tombstone() { let (e, _, _, _, _, _, _) = load_elfs(); test_boring_market_winddown_exit_orders_and_tombstone(&e); }
-    #[test] fn boring_15_security_revival_and_dirty_init_regressions() { let (e, _, _, _, _, _, _) = load_elfs(); test_security_revival_and_dirty_init_regressions(&e); }
-    #[test] fn boring_16_audited_security_regressions() { let (e, m, _, _, _, _, _) = load_elfs(); test_audited_security_regressions(&e, &m); }
-    #[test] fn boring_17_ins_fronting_lp_nav_sweep_and_freeze_flag() { let (e, _, _, _, _, _, _) = load_elfs(); test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(&e); }
-    #[test] fn boring_18_mode4_netting_flip_and_adversarial_edge_cases() { let (e, _, _, _, _, _, _) = load_elfs(); test_18_mode4_netting_flip_and_adversarial_edge_cases(&e); }
-    #[test] fn boring_19_flash_arb_crossing_limit_order_matchers() { let (e, _, lm, _, _, _, _) = load_elfs(); test_19_flash_arb_crossing_limit_order_matchers(&e, &lm); }
-    #[test] fn boring_20_pr8_bankrupt_settlement_blocked_regression() { let (e, m, _, _, _, _, _) = load_elfs(); test_20_pr8_bankrupt_settlement_blocked_regression(&e, &m); }
-    #[test] fn boring_21_issue107_partial_liq_post_fee_solvency() { let (e, _, _, _, _, _, _) = load_elfs(); test_21_issue107_partial_liq_post_fee_solvency(&e); }
-    #[test] fn boring_22_issue110_self_made_market_overflow_dos_blocked() { let (e, _, _, _, _, _, _) = load_elfs(); test_22_issue110_self_made_market_overflow_dos_blocked(&e); }
-    #[test] fn boring_23_pr9_mode1_qty_bounded_by_leg_cap() { let (e, _, _, _, _, _, _) = load_elfs(); test_23_pr9_mode1_qty_bounded_by_leg_cap(&e); }
-    #[test] fn boring_24_issue113_windowed_ins_draw_and_5slot_censorship() { let (e, _, _, _, _, _, _) = load_elfs(); test_24_issue113_windowed_ins_draw_and_5slot_censorship(&e); }
-    #[test] fn boring_25_network_outage_reprice_exit_snap_and_zero_ins_drain() { let (e, _, lm, adp, _, _, _) = load_elfs(); test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(&e, &lm, &adp); }
-    #[test] fn boring_26_percolator_product_ux_outage_matrix() { let (e, m, _, adp, pv, _, oamm) = load_elfs(); test_26_percolator_product_ux_outage_matrix(&e, &m, &adp, &pv, &oamm); }
-    #[test] fn boring_27_builtin_percolator_funding_and_wash_attack_immunity() { let (e, _, _, adp, _, _, _) = load_elfs(); test_27_builtin_percolator_funding_and_wash_attack_immunity(&e, &adp); }
-    #[test] fn boring_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit() { let (e, m, lm, adp, pv, rew, oamm) = load_elfs(); test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(&e, &m, &lm, &adp, &pv, &rew, &oamm); }
-    #[test] fn boring_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault() { let (e, _, _, adp, pv, _, oamm) = load_elfs(); test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(&e, &adp, &pv, &oamm); }
-    #[test] fn boring_30_user_pov_adversarial_counterexamples() { let (e, _, lm, _, _, _, _) = load_elfs(); test_30_user_pov_adversarial_counterexamples(&e, &lm); }
-    #[test] fn boring_31_oracle_amm_lof_hardening() { let (e, _, _, adp, _, _, oamm) = load_elfs(); test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(&e, &adp, &oamm); }
-    #[test] fn boring_32_issue117_active_oi_insurance_withdraw_liveness() { let (e, _, _, _, _, _, _) = load_elfs(); test_32_issue117_active_oi_insurance_withdraw_liveness(&e); }
-    #[test] fn boring_33_issue121_pv_symmetric_nav_no_newcomer_loss() { let (e, _, _, adp, pv, _, oamm) = load_elfs(); test_33_issue121_pv_symmetric_nav_no_newcomer_loss(&e, &adp, &pv, &oamm); }
-    #[test] fn boring_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants() { let (e, _, _, adp, pv, _, oamm) = load_elfs(); test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(&e, &adp, &pv, &oamm); }
-    #[test] fn boring_35_ev_plus_glft_cross_beta_vpin_and_quad_impact() { let (e, _, _, adp, pv, _, oamm) = load_elfs(); test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(&e, &adp, &pv, &oamm); }
-    #[test] fn boring_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked() { let (e, _, _, _, _, _, _) = load_elfs(); test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(&e); }
-    #[test] fn boring_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev() { let (e, _, _, _, _, _, _) = load_elfs(); test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(&e); }
-    #[test] fn boring_38_issue126_mode1_spread_im_strip_blocked() { let (e, _, _, _, _, _, _) = load_elfs(); test_38_issue126_mode1_spread_im_strip_blocked(&e); }
-    #[test] fn boring_39_bounty5_dumb_operator_isolation() { let (e, m, _, adp, pv, rew, oamm) = load_elfs(); test_39_bounty5_dumb_operator_isolation(&e, &m, &adp, &pv, &rew, &oamm); }
-    #[test] fn boring_40_issue13_and_full_audit_regressions() { let (e, _, _, adp, pv, rew, oamm) = load_elfs(); test_40_issue13_and_full_audit_regressions(&e, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_01_deposit_withdraw_roundtrip() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_deposit_withdraw_roundtrip(&e); }
+    #[test] fn boring_02_simple_long_short_pnl() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_simple_long_short_profit_and_loss(&e); }
+    #[test] fn boring_03_scale_in_and_partial_closes() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_scale_in_and_partial_closes(&e); }
+    #[test] fn boring_04_position_flip_long_to_short() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_position_flip_long_to_short(&e); }
+    #[test] fn boring_05_exec_price_bid_ask_spread() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_exec_price_bid_ask_spread(&e); }
+    #[test] fn boring_06_funding_rate_both_directions() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_funding_rate_longs_pay_shorts_and_reverse(&e); }
+    #[test] fn boring_07_exit_orders_permutations() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_exit_orders_permutations(&e); }
+    #[test] fn boring_08_partial_and_full_liquidation() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_partial_and_full_liquidation_normal(&e); }
+    #[test] fn boring_09_liquidation_takeover_vault_style() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_liquidation_takeover_vault_style(&e); }
+    #[test] fn boring_10_cross_margin_offset_and_profit_reuse() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_cross_margin_btc_eth_offset_and_profit_reuse(&e); }
+    #[test] fn boring_11_withdraw_margin_checks_and_freshness() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_withdraw_margin_checks_and_freshness(&e); }
+    #[test] fn boring_12_matcher_amm_single_signer_fills() { let (e, m, _, _, _, _, _, _) = load_elfs(); test_boring_matcher_amm_single_signer_fills(&e, &m); }
+    #[test] fn boring_13_insurance_lp_deposit_yield_withdraw() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_insurance_lp_deposit_fee_yield_withdraw(&e); }
+    #[test] fn boring_14_market_winddown_exit_and_tombstone() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_market_winddown_exit_orders_and_tombstone(&e); }
+    #[test] fn boring_15_security_revival_and_dirty_init_regressions() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_security_revival_and_dirty_init_regressions(&e); }
+    #[test] fn boring_16_audited_security_regressions() { let (e, m, _, _, _, _, _, _) = load_elfs(); test_audited_security_regressions(&e, &m); }
+    #[test] fn boring_17_ins_fronting_lp_nav_sweep_and_freeze_flag() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(&e); }
+    #[test] fn boring_18_mode4_netting_flip_and_adversarial_edge_cases() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_18_mode4_netting_flip_and_adversarial_edge_cases(&e); }
+    #[test] fn boring_19_flash_arb_crossing_limit_order_matchers() { let (e, _, lm, _, _, _, _, _) = load_elfs(); test_19_flash_arb_crossing_limit_order_matchers(&e, &lm); }
+    #[test] fn boring_20_pr8_bankrupt_settlement_blocked_regression() { let (e, m, _, _, _, _, _, _) = load_elfs(); test_20_pr8_bankrupt_settlement_blocked_regression(&e, &m); }
+    #[test] fn boring_21_issue107_partial_liq_post_fee_solvency() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_21_issue107_partial_liq_post_fee_solvency(&e); }
+    #[test] fn boring_22_issue110_self_made_market_overflow_dos_blocked() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_22_issue110_self_made_market_overflow_dos_blocked(&e); }
+    #[test] fn boring_23_pr9_mode1_qty_bounded_by_leg_cap() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_23_pr9_mode1_qty_bounded_by_leg_cap(&e); }
+    #[test] fn boring_24_issue113_windowed_ins_draw_and_5slot_censorship() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_24_issue113_windowed_ins_draw_and_5slot_censorship(&e); }
+    #[test] fn boring_25_network_outage_reprice_exit_snap_and_zero_ins_drain() { let (e, _, lm, adp, _, _, _, _) = load_elfs(); test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(&e, &lm, &adp); }
+    #[test] fn boring_26_percolator_product_ux_outage_matrix() { let (e, m, _, adp, pv, _, oamm, _) = load_elfs(); test_26_percolator_product_ux_outage_matrix(&e, &m, &adp, &pv, &oamm); }
+    #[test] fn boring_27_builtin_percolator_funding_and_wash_attack_immunity() { let (e, _, _, adp, _, _, _, _) = load_elfs(); test_27_builtin_percolator_funding_and_wash_attack_immunity(&e, &adp); }
+    #[test] fn boring_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit() { let (e, m, lm, adp, pv, rew, oamm, _) = load_elfs(); test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(&e, &m, &lm, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault() { let (e, _, _, adp, pv, _, oamm, _) = load_elfs(); test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(&e, &adp, &pv, &oamm); }
+    #[test] fn boring_30_user_pov_adversarial_counterexamples() { let (e, _, lm, _, _, _, _, _) = load_elfs(); test_30_user_pov_adversarial_counterexamples(&e, &lm); }
+    #[test] fn boring_31_oracle_amm_lof_hardening() { let (e, _, _, adp, _, _, oamm, _) = load_elfs(); test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(&e, &adp, &oamm); }
+    #[test] fn boring_32_issue117_active_oi_insurance_withdraw_liveness() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_32_issue117_active_oi_insurance_withdraw_liveness(&e); }
+    #[test] fn boring_33_issue121_pv_symmetric_nav_no_newcomer_loss() { let (e, _, _, adp, pv, _, oamm, _) = load_elfs(); test_33_issue121_pv_symmetric_nav_no_newcomer_loss(&e, &adp, &pv, &oamm); }
+    #[test] fn boring_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants() { let (e, _, _, adp, pv, _, oamm, _) = load_elfs(); test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(&e, &adp, &pv, &oamm); }
+    #[test] fn boring_35_ev_plus_glft_cross_beta_vpin_and_quad_impact() { let (e, _, _, adp, pv, _, oamm, _) = load_elfs(); test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(&e, &adp, &pv, &oamm); }
+    #[test] fn boring_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(&e); }
+    #[test] fn boring_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(&e); }
+    #[test] fn boring_38_issue126_mode1_spread_im_strip_blocked() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_38_issue126_mode1_spread_im_strip_blocked(&e); }
+    #[test] fn boring_39_bounty5_dumb_operator_isolation() { let (e, m, _, adp, pv, rew, oamm, _) = load_elfs(); test_39_bounty5_dumb_operator_isolation(&e, &m, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_40_issue13_and_full_audit_regressions() { let (e, _, _, adp, pv, rew, oamm, _) = load_elfs(); test_40_issue13_and_full_audit_regressions(&e, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_41_ewma_oracle_after_hours_and_terminal_resolution() { let (e, _, _, _, _, _, _, ewo) = load_elfs(); test_41_ewma_oracle_after_hours_and_terminal_resolution(&e, &ewo); }
 }

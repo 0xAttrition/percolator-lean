@@ -3642,7 +3642,13 @@ fn main() {
     let oracle_amm_elf = std::fs::read(&oracle_amm_path)
         .unwrap_or_else(|e| panic!("Failed to read {}: {}", oracle_amm_path, e));
     assert_sbpf_v3_elf(&oracle_amm_path, &oracle_amm_elf);
-    boring_tests::run_all_boring_tests(&elf, &matcher_elf, &limit_matcher_elf, &adapter_elf, &pv_elf, &reward_elf, &oracle_amm_elf);
+    let ewma_oracle_path = std::env::args()
+        .nth(9)
+        .unwrap_or_else(|| "build/ewma_oracle.so".to_string());
+    let ewma_oracle_elf = std::fs::read(&ewma_oracle_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", ewma_oracle_path, e));
+    assert_sbpf_v3_elf(&ewma_oracle_path, &ewma_oracle_elf);
+    boring_tests::run_all_boring_tests(&elf, &matcher_elf, &limit_matcher_elf, &adapter_elf, &pv_elf, &reward_elf, &oracle_amm_elf, &ewma_oracle_elf);
 
     // =========================================================================
     // SUITE 13: Gavel-Style `xy = k` Virtual-Reserve X-Minute Uniform-Price Batch
