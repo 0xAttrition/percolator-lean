@@ -383,8 +383,6 @@ theorem compiled_applyExecSpread_signed_cost_bound
     unfold spansDisjoint; rcases hLSDisj with d1 | d2
     · exact Or.inl (by omega)
     · exact Or.inr (by omega)
-  have hClamp := (compiled_applyExecSpread_capital_pure mData fLData fSData qty execPrice clampSpread s s'
-    hSp hLAbove hSAbove hLNw hSNw hLSDisj hExec).1
   unfold Program.applyExecSpread at hExec
   by_cases he0 : (execPrice == 0) = true
   · simp only [he0, ↓reduceIte, Pure.pure, SolanaM.pure] at hExec
@@ -506,38 +504,28 @@ theorem compiled_applyExecSpread_signed_cost_bound
         · simp only [hsp0, ↓reduceIte, Pure.pure, SolanaM.pure] at h3
           injection h3 with _ hs'; subst s'
           rw [hS2ReadL, hS2ReadS]; exact ⟨by omega, by omega⟩
-      have hBounds :
-          (s.readU64 (fLData + PflOff.capital)).toNat ≤
-            (s'.readU64 (fLData + PflOff.capital)).toNat +
-            ceilDivNat (qty.toNat * (if execPrice.toNat > markP.toNat then execPrice.toNat - markP.toNat else 0)) POS_SCALE.toNat ∧
-          (s.readU64 (fSData + PflOff.capital)).toNat ≤
-            (s'.readU64 (fSData + PflOff.capital)).toNat +
-            ceilDivNat (qty.toNat * (if execPrice.toNat ≠ 0 ∧ markP.toNat > execPrice.toNat then markP.toNat - execPrice.toNat else 0)) POS_SCALE.toNat := by
-        cases clampSpread with
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at h1
-          exact hAfter s (by omega) (Nat.le_refl _) (fun _ _ => rfl) h1
-        | true =>
-          simp only [↓reduceIte] at h1
-          obtain ⟨mmb, c1, lmm, r1⟩ := bind_ok_elim h1; have ⟨_, _⟩ := loadU64_ok_pure lmm; subst c1
-          obtain ⟨ms, c2, hmd, r2⟩ := bind_ok_elim r1
-          obtain ⟨_, c3, hreq, r3⟩ := bind_ok_elim r2; have ⟨_, _⟩ := require_ok_elim hreq; subst c3
-          have ⟨_, _, hSp1, hMem1⟩ := mulDiv64_ok_spec markP mmb BPS_DEN ms s c2 (by omega) hmd
-          have hSp1B : 8 ≤ c2.stackSp.toNat ∧ c2.stackSp.toNat ≤ s.stackSp.toNat := by
-            rcases hSp1 with heq | hsub
-            · rw [heq]; omega
-            · rw [hsub, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by have : (8 : UInt64).toNat = 8 := rfl; omega))]
-              have : (8 : UInt64).toNat = 8 := rfl; omega
-          exact hAfter c2 hSp1B.1 hSp1B.2 (fun x hx => hMem1 x (Or.inr (UInt64.le_iff_toNat_le.mpr hx))) r3
-      dsimp only
-      refine ⟨?_, by rw [← eM]; exact hBounds.1, by rw [← eM]; exact hBounds.2⟩
-      intro hc hne
-      have h1 := hClamp hc hne
-      by_cases hgt : execPrice.toNat > (s.readU64 (mData + MktOff.markPrice)).toNat
-      · have hgtU : execPrice > s.readU64 (mData + MktOff.markPrice) := UInt64.lt_iff_toNat_lt.mpr hgt
-        simp only [hgt, hgtU, ↓reduceIte] at h1 ⊢; exact h1
-      · have hngU : ¬ (execPrice > s.readU64 (mData + MktOff.markPrice)) := fun h => hgt (UInt64.lt_iff_toNat_lt.mp h)
-        simp only [hgt, hngU, ↓reduceIte] at h1 ⊢; exact h1
+      cases clampSpread with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at h1
+        have hBounds := hAfter s (by omega) (Nat.le_refl _) (fun _ _ => rfl) h1
+        dsimp only
+        exact ⟨fun hc => absurd hc (by decide), by rw [← eM]; exact hBounds.1, by rw [← eM]; exact hBounds.2⟩
+      | true =>
+        simp only [↓reduceIte] at h1
+        obtain ⟨mmb, c1, lmm, r1⟩ := bind_ok_elim h1; have ⟨emm, _⟩ := loadU64_ok_pure lmm; subst c1
+        obtain ⟨ms, c2, hmd, r2⟩ := bind_ok_elim r1
+        obtain ⟨_, c3, hreq, r3⟩ := bind_ok_elim r2; have ⟨hLeMs, _⟩ := require_ok_elim hreq; subst c3
+        have ⟨_, hMsVal, hSp1, hMem1⟩ := mulDiv64_ok_spec markP mmb BPS_DEN ms s c2 (by omega) hmd
+        have hSp1B : 8 ≤ c2.stackSp.toNat ∧ c2.stackSp.toNat ≤ s.stackSp.toNat := by
+          rcases hSp1 with heq | hsub
+          · rw [heq]; omega
+          · rw [hsub, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by have : (8 : UInt64).toNat = 8 := rfl; omega))]
+            have : (8 : UInt64).toNat = 8 := rfl; omega
+        have hBounds := hAfter c2 hSp1B.1 hSp1B.2 (fun x hx => hMem1 x (Or.inr (UInt64.le_iff_toNat_le.mpr hx))) r3
+        dsimp only
+        refine ⟨fun _ _ => ?_, by rw [← eM]; exact hBounds.1, by rw [← eM]; exact hBounds.2⟩
+        have hLeN : diffU.toNat ≤ ms.toNat := UInt64.le_iff_toNat_le.mp (of_decide_eq_true hLeMs)
+        rw [← eM, ← emm, ← hMsVal, ← hDiffNat]; exact hLeN
 
 /-- **THEOREM 2 (`signed_tx_bounded` — Active Signed User Loss & Position Bound Against Adversarial Matcher & Counterparty)**:
     When user `u` signs a `Trade` (`Op 11`) or `TradeWithMatcher` (`Op 23`) leg with limits `L`:
@@ -1030,7 +1018,7 @@ structure NonSigningUserStep (u : Pubkey) (pBase : Ptr)
   worldStep       : WorldStep w w'
   -- `u` did NOT sign this step (if `percTx` or `otherProgTx`)
   notSignedByU    : ∀ (signers : Pubkey → Prop) (input : Ptr),
-                      PercTxValid signers input w w' → ¬ signers u
+                      PercTxStep signers input w w' → ¬ signers u
   -- If `u` has zero exposure in `e.marketId` (`uSignedQty = 0 ∧ uPosPnl = 0`), then `u` cannot be
   -- liquidated and incurs ZERO rounding dust!
   zeroExposureOk  : e.uSignedQty = 0 → e.uPosPnl = 0 →
@@ -1218,11 +1206,11 @@ theorem lof_genesis_active_and_idle_witness :
     -- Concrete multi-step trace on `genesisWorld` where Alice doesn't sign preserves her $100 claim:
     ∃ w₃ : World,
       WorldTrace genesisWorld w₃ ∧
-      userClaimInt w₃ GEN_ALICE_BASE 0 ≥ userClaimInt genesisWorld GEN_ALICE_BASE 0 := by
+      userClaimInt w₃ GEN_PFL_ALICE_BASE 0 ≥ userClaimInt genesisWorld GEN_PFL_ALICE_BASE 0 := by
   refine ⟨by decide, by decide, rfl, rfl, ?_⟩
   let w1 : World := { genesisWorld with slot := 105, svm := { genesisWorld.svm with slot := 105 } }
   have hStep : WorldStep genesisWorld w1 := WorldStep.tick 105 (by decide)
-  have hEq := userClaimInt_tick_eq genesisWorld 105 GEN_ALICE_BASE 0
+  have hEq := userClaimInt_tick_eq genesisWorld 105 GEN_PFL_ALICE_BASE 0
   exact ⟨w1, .step hStep (.refl w1), by rw [hEq]; exact Int.le_refl _⟩
 
 end Percolator.UserSecurity

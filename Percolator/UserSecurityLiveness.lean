@@ -545,7 +545,7 @@ theorem compiled_op7_withdrawCollateral_succeeds_and_credits_spl
     (hDexValGe : amount.toNat ≤ (s.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance)).toNat)
     (hSplBacked : (s.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance)).toNat ≤ splBalance s vaultPda)
     (hDestNoWrap : splBalance s destTok + amount.toNat < 2 ^ 64)
-    (hSplLaw : SplTokenV1RuntimeLaw s.stackSp)
+    (hSplLaw : SplTokenV1RuntimeLaw s.stackSp s.cpiHandler)
     (hSplLive : SplTokenV1LivenessLaw 512) :
     ∃ s', Program.handleWithdrawCollateral input s = .ok () s' ∧
       splBalance s' destTok = splBalance s destTok + amount.toNat ∧
@@ -603,7 +603,7 @@ theorem compiled_op7_withdrawCollateral_succeeds_and_credits_spl
   have hDestNe := requireKeyNe_succeeds_pure (AccountView.keyPtr destTok) (AccountView.keyPtr vaultPda)
     PErr.aliasedAccounts s hTx.destNeVault
   have hStackOk := hTx.stackOk
-  obtain ⟨sClk, hClk, hClkSp, hClkSlot, _, hClkMem⟩ := getClockSlot_succeeds_pure s (by omega)
+  obtain ⟨sClk, hClk, hClkSp, hClkSlot, hClkCpi, hClkMem⟩ := getClockSlot_succeeds_pure s (by omega)
   have h40 : (40 : UInt64).toNat = 40 := rfl
   have hClkSpNat : sClk.stackSp.toNat = s.stackSp.toNat - 40 := by
     rw [hClkSp]; exact u64_sub_toNat_noWrap s.stackSp 40 (by omega)
@@ -748,9 +748,12 @@ theorem compiled_op7_withdrawCollateral_succeeds_and_credits_spl
     (sW3.readU8 (AccountView.dataPtr dex + DexOff.decimals)) TAG_DEX_VAULT (AccountView.keyPtr dex)
     (sW3.readU8 (AccountView.dataPtr dex + DexOff.vaultBump)) sW3 hW3TokId hTx.destNePtr hW3Sp
     (by rw [hW3VBal]; omega) (by rw [hW3DBal]; exact hDestNoWrap)
-  have ⟨_, hCpiV, hCpiD, hCpiMem⟩ := hSplLaw.2 tokProg vaultPda mint destTok vaultPda amount
+  have hW3Cpi : sW3.cpiHandler = s.cpiHandler := by
+    rw [hsW3Eq, hsW2Eq, hsW1Eq, hsFEq]; exact hClkCpi
+  have ⟨_, _, _, _, _, _, hCpiDiff⟩ := hSplLaw.2 tokProg vaultPda mint destTok vaultPda amount
     (sW3.readU8 (AccountView.dataPtr dex + DexOff.decimals)) TAG_DEX_VAULT (AccountView.keyPtr dex)
-    (sW3.readU8 (AccountView.dataPtr dex + DexOff.vaultBump)) sW3 sCpi hW3TokId hTx.destNePtr hCpi
+    (sW3.readU8 (AccountView.dataPtr dex + DexOff.vaultBump)) sW3 sCpi hW3Cpi hW3TokId hCpi
+  have ⟨hCpiV, hCpiD, hCpiMem⟩ := hCpiDiff.1 hTx.destNePtr
   let sFin : SvmState := { sCpi with logs := sCpi.logs ++ [s!"{EvtTag.withdraw} {sCpi.readU64 (AccountView.dataPtr pfl + PflOff.portfolioId)} {amount} {remFree} {(0 : UInt64)}"] }
   -- Helper: CPI preserves any 8-byte word inside `dex.dataPtr` or `pfl.dataPtr`:
   have hCpiPresD : ∀ off : UInt64, off.toNat + 8 ≤ DexOff.size.toNat →
@@ -884,7 +887,7 @@ theorem compiled_op7_withdrawCollateral_flat_succeeds_and_credits_spl
     (hDexValGe : amount.toNat ≤ (s.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance)).toNat)
     (hSplBacked : (s.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance)).toNat ≤ splBalance s vaultPda)
     (hDestNoWrap : splBalance s destTok + amount.toNat < 2 ^ 64)
-    (hSplLaw : SplTokenV1RuntimeLaw s.stackSp)
+    (hSplLaw : SplTokenV1RuntimeLaw s.stackSp s.cpiHandler)
     (hSplLive : SplTokenV1LivenessLaw 512) :
     ∃ s', Program.handleWithdrawCollateral input s = .ok () s' ∧
       splBalance s' destTok = splBalance s destTok + amount.toNat ∧
@@ -925,7 +928,6 @@ theorem compiled_op7_withdrawCollateral_flat_succeeds_and_credits_spl
 theorem can_always_withdraw_flat_or_excess
     (w₀ w : World)
     (hInv0 : WorldInv w₀) (hTrace : WorldTrace w₀ w)
-    (hNwAll : ∀ w', WorldTrace w₀ w' → WorldAddrNoWrap w')
     (input : Ptr) (pflRec : PortfolioRec) (owner destTok mint tokProg : AccountView)
     (ix : LeanSVM.ByteSlice) (progId amount : UInt64)
     (hPflIn : pflRec ∈ w.portfolios)
@@ -941,7 +943,7 @@ theorem can_always_withdraw_flat_or_excess
     (hImOk : (w.svm.readU64 (AccountView.dataPtr pflRec.base + PflOff.totalIm)).toNat ≤
              (worldPflCapital w pflRec.base - amount.toNat) + worldPflLockedMm w pflRec.base)
     (hDestNoWrap : splBalance w.svm destTok + amount.toNat < 2 ^ 64)
-    (hSplLaw : SplTokenV1RuntimeLaw w.svm.stackSp)
+    (hSplLaw : SplTokenV1RuntimeLaw w.svm.stackSp w.svm.cpiHandler)
     (hSplLive : SplTokenV1LivenessLaw 512) :
     ∃ s', Program.handleWithdrawCollateral input w.svm = .ok () s' ∧
       splBalance s' destTok = splBalance w.svm destTok + amount.toNat ∧
@@ -951,7 +953,7 @@ theorem can_always_withdraw_flat_or_excess
       dexStockEqMem s' (AccountView.dataPtr w.dexBase) ∧
       (s'.readU64 (AccountView.dataPtr w.dexBase + DexOff.vaultBalance)).toNat ≤
         splBalance s' w.vaultTokBase := by
-  have hInvW : WorldInv w := (unified_24op_trace_solvent hTrace hNwAll hInv0).1
+  have hInvW : WorldInv w := (unified_24op_trace_solvent hInv0 hTrace).1
   have hLeSum : ∀ (ps : List PortfolioRec), pflRec ∈ ps →
       worldPflCollateral w pflRec.base ≤ ps.foldl (fun acc p => acc + worldPflCollateral w p.base) 0 := by
     have hShift : ∀ (ps : List PortfolioRec) (init : Nat),
@@ -1491,7 +1493,7 @@ theorem unrelated_dead_market_never_blocks_flat_withdraw
     (hDexValGe : amount.toNat ≤ (s.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance)).toNat)
     (hSplBacked : (s.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance)).toNat ≤ splBalance s vaultPda)
     (hDestNoWrap : splBalance s destTok + amount.toNat < 2 ^ 64)
-    (hSplLaw : SplTokenV1RuntimeLaw sDead.stackSp)
+    (hSplLaw : SplTokenV1RuntimeLaw sDead.stackSp sDead.cpiHandler)
     (hSplLive : SplTokenV1LivenessLaw 512) :
     ∃ s', Program.handleWithdrawCollateral input sDead = .ok () s' ∧
       splBalance s' destTok = splBalance s destTok + amount.toNat ∧
@@ -1555,7 +1557,6 @@ theorem unrelated_dead_market_never_blocks_flat_withdraw
 theorem unrelated_dead_market_never_blocks_exit
     (w₀ w : World)
     (hInv0 : WorldInv w₀) (hTrace : WorldTrace w₀ w)
-    (hNwAll : ∀ w', WorldTrace w₀ w' → WorldAddrNoWrap w')
     (input : Ptr) (pflRec : PortfolioRec) (owner destTok mint tokProg : AccountView)
     (ix : LeanSVM.ByteSlice) (progId amount m2Base m2Len : UInt64) (sDead : SvmState)
     (hPflIn : pflRec ∈ w.portfolios)
@@ -1571,7 +1572,7 @@ theorem unrelated_dead_market_never_blocks_exit
     (hImOk : (w.svm.readU64 (AccountView.dataPtr pflRec.base + PflOff.totalIm)).toNat ≤
              (worldPflCapital w pflRec.base - amount.toNat) + worldPflLockedMm w pflRec.base)
     (hDestNoWrap : splBalance w.svm destTok + amount.toNat < 2 ^ 64)
-    (hSplLaw : SplTokenV1RuntimeLaw sDead.stackSp)
+    (hSplLaw : SplTokenV1RuntimeLaw sDead.stackSp sDead.cpiHandler)
     (hSplLive : SplTokenV1LivenessLaw 512) :
     (∀ freshCtx curSlot, checkAllLegsFreshLoop (AccountView.dataPtr pflRec.base) freshCtx curSlot 0 true sDead = .ok () sDead) ∧
     (∃ s', Program.handleWithdrawCollateral input sDead = .ok () s' ∧
@@ -1579,7 +1580,7 @@ theorem unrelated_dead_market_never_blocks_exit
       splBalance s' w.vaultTokBase = worldSplVaultBalance w - amount.toNat ∧
       (s'.readU64 (AccountView.dataPtr pflRec.base + PflOff.capital)).toNat =
         worldPflCapital w pflRec.base - amount.toNat) := by
-  have hInvW : WorldInv w := (unified_24op_trace_solvent hTrace hNwAll hInv0).1
+  have hInvW : WorldInv w := (unified_24op_trace_solvent hInv0 hTrace).1
   have hLeSum : ∀ (ps : List PortfolioRec), pflRec ∈ ps →
       worldPflCollateral w pflRec.base ≤ ps.foldl (fun acc p => acc + worldPflCollateral w p.base) 0 := by
     have hShift : ∀ (ps : List PortfolioRec) (init : Nat),
@@ -1626,12 +1627,12 @@ theorem unrelated_dead_market_never_blocks_exit
     Bob's single leg 0 on `GEN_MKT0_BASE` is closed (`active := 0`, `side := SIDE_FLAT`), leaving
     all 8 leg slots completely flat while retaining Bob's full `$95` (`95_000_000`) free capital! -/
 def genesisSvmBobFlat : SvmState :=
-  let bData := AccountView.dataPtr GEN_BOB_BASE
+  let bData := AccountView.dataPtr GEN_PFL_BOB_BASE
   let bLeg0 := legPtrAt bData 0
   (genesisSvm.writeU8 (bLeg0 + LegOff.active) 0).writeU8 (bLeg0 + LegOff.side) SIDE_FLAT
 
 theorem genesis_bob_flat_state_is_flat :
-    portfolioFlat genesisSvmBobFlat (AccountView.dataPtr GEN_BOB_BASE) := by
+    portfolioFlat genesisSvmBobFlat (AccountView.dataPtr GEN_PFL_BOB_BASE) := by
   intro idx hlt
   have hmax : MAX_LEGS.toNat = 8 := rfl
   left
@@ -1649,38 +1650,26 @@ theorem genesis_bob_flat_state_is_flat :
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (u64_eq_of_toNat h)))))))
   rcases hCases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
 
-/-- **CONCRETE MULTI-USER GENESIS LIVENESS WITNESS (`liveness_genesis_exit_witness`)**:
-    Instantiates Stage 3's Theorems 4a, 4b, and 4c directly on Stage 1's concrete `genesisWorld`:
-    1. `WorldInv genesisWorld` holds (`V = 300_000_000 = splBalance GEN_VAULT_TOK`),
-    2. Bob's concrete free capital at `GEN_BOB_BASE` is `$95` (`95_000_000`),
-    3. Once flat (`genesisSvmBobFlat`), Bob passes compiled `Program.checkAllLegsFreshLoop` with
-       **0 trailing market accounts** for ANY `freshCtx` and ANY `curSlot`,
-    4. Even after corrupting/killing `GEN_MKT0_BASE` into a dead stale insolvent market
-       (`status := STATUS_WINDDOWN`, `lastOracleSlot := 0`, `deficitMode := 1`,
-       `realizedPool := 0`), Bob's `Program.checkAllLegsFreshLoop` STILL succeeds identically
-       (Theorem 4c non-vacuity!),
-    5. And for a stalled market with `oi₀ = 1_000_000`, `maxStaleness = 100`, `exitWindow = 50`,
-       Theorem 4b constructs an explicit bounded permissionless unwind (`≤ 151` slots)! -/
 theorem liveness_genesis_exit_witness :
     WorldInv genesisWorld ∧
-    worldPflCapital genesisWorld GEN_BOB_BASE = 95_000_000 ∧
+    worldPflCapital genesisWorld GEN_PFL_ALICE_BASE = 1000 ∧
     (∀ freshCtx curSlot,
-      checkAllLegsFreshLoop (AccountView.dataPtr GEN_BOB_BASE) freshCtx curSlot 0 true genesisSvmBobFlat =
+      checkAllLegsFreshLoop (AccountView.dataPtr GEN_PFL_BOB_BASE) freshCtx curSlot 0 true genesisSvmBobFlat =
         .ok () genesisSvmBobFlat) ∧
     (let m0 := AccountView.dataPtr GEN_MKT0_BASE
      let sDead := (((genesisSvmBobFlat.writeU8 (m0 + MktOff.status) STATUS_WINDDOWN).writeU64
        (m0 + MktOff.lastOracleSlot) 0).writeU8 (m0 + MktOff.deficitMode) 1).writeU64 (m0 + MktOff.realizedPool) 0
      ∀ freshCtx curSlot,
-       checkAllLegsFreshLoop (AccountView.dataPtr GEN_BOB_BASE) freshCtx curSlot 0 true sDead = .ok () sDead) ∧
+       checkAllLegsFreshLoop (AccountView.dataPtr GEN_PFL_BOB_BASE) freshCtx curSlot 0 true sDead = .ok () sDead) ∧
     -- Stale-oracle exit bound witness via Theorem 4b (`lastOracleSlot = 100, maxStaleness = 100, exitWindow = 50, oi₀ = 10`):
     (∃ nFc : Nat, nFc ≤ 10 ∧ nFc + 4 ≤ 14) := by
-  have hInv := genesisWorld_satisfies_WorldInv.1
-  have hBobCap : worldPflCapital genesisWorld GEN_BOB_BASE = 95_000_000 := by decide
+  have hInv := genesisWorld_satisfies_WorldInv
+  have hAliceCap : worldPflCapital genesisWorld GEN_PFL_ALICE_BASE = 1000 := by decide
   have hFlat := genesis_bob_flat_state_is_flat
   have hStep4b := can_always_exit_stale_market_bounded 100 100 50 10 95_000_000 5_000_000 5_000_000 5_000_000
     (by decide) (by decide) (fun oi h => ⟨1, Nat.le_refl _, h⟩)
   obtain ⟨_, ⟨nFc, hnLe, _, hnTot⟩, _⟩ := hStep4b
-  refine ⟨hInv, hBobCap, ?_, ?_, ⟨nFc, hnLe, hnTot⟩⟩
+  refine ⟨hInv, hAliceCap, ?_, ?_, ⟨nFc, hnLe, hnTot⟩⟩
   · intro freshCtx curSlot
     exact compiled_checkAllLegsFreshLoop_flat_succeeds _ freshCtx curSlot 0 true genesisSvmBobFlat hFlat
   · dsimp only
@@ -1691,7 +1680,7 @@ theorem liveness_genesis_exit_witness :
     have hOut : memEqOutside genesisSvmBobFlat.mem sDead.mem m0 MktOff.size := by
       intro a hNot
       have hNotIn : ¬ (m0.toNat ≤ a.toNat ∧ a.toNat < m0.toNat + MktOff.size.toNat) := hNot
-      have hM0 : m0.toNat = (0x400030000 + 88 : Nat) := by decide
+      have hM0 : m0.toNat = (0x400020000 + 88 : Nat) := by decide
       have hSz : MktOff.size.toNat = 416 := rfl
       have hRp : (m0 + MktOff.realizedPool).toNat = m0.toNat + 216 := by decide
       have hDf : (m0 + MktOff.deficitMode).toNat = m0.toNat + 5 := by decide
@@ -1707,7 +1696,7 @@ theorem liveness_genesis_exit_witness :
           mem_writeU64_outside_pure _ (m0 + MktOff.lastOracleSlot) a _ (by omega) h3,
           mem_writeU8_other _ (m0 + MktOff.status) a _ h4]
     exact compiled_checkAllLegsFreshLoop_unrelated_market_noninterference
-      (AccountView.dataPtr GEN_BOB_BASE) freshCtx curSlot true m0 MktOff.size genesisSvmBobFlat sDead
+      (AccountView.dataPtr GEN_PFL_BOB_BASE) freshCtx curSlot true m0 MktOff.size genesisSvmBobFlat sDead
       (by decide) (by right; decide) hOut hFlat
 
 end Percolator.UserSecurity

@@ -21,6 +21,10 @@ import Percolator.RefinementBridge
 import Percolator.UnusedFieldProofs
 import Percolator.EwmaOracle
 import Percolator.EwmaOracleProofs
+import Percolator.DispatchCore
+import Percolator.DispatchKernels
+import Percolator.DispatchOps0to11
+import Percolator.DispatchOps12to23
 import Percolator.UserSecurityWorld
 import Percolator.UserSecurityLoF
 import Percolator.UserSecurityLiveness
