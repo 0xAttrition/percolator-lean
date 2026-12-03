@@ -36,6 +36,7 @@
   ZERO `sorry`, ZERO `bv_decide`, ZERO `maxHeartbeats` bumps, ZERO warnings!
 -/
 import Percolator.Verify.Assumptions
+import Percolator.DispatchCore
 import Percolator.RewardModule
 
 namespace Percolator.Verify.T9
@@ -150,14 +151,129 @@ private theorem rew_checkEpochAcc_ok_iff (ep cfg : AccountView) (progId : Ptr) (
     refine (bind_ok_iff _ _ _ _ _).mpr ⟨true, s, (pubkeyEq_ok_iff _ _ _ _ _).mpr ⟨(decide_eq_true hC).symm, rfl⟩, ?_⟩
     exact (require_ok_iff _ _ _ _ _).mpr ⟨rfl, rfl⟩
 
-private theorem rew_checkTokenProg_pure (tokProg : AccountView) (s s' : SvmState)
-    (h : LeanSVM.CPI.checkTokenProg tokProg s = .ok () s') : s' = s := by
-  unfold LeanSVM.CPI.checkTokenProg at h
-  rcases (bind_ok_iff _ _ _ _ _).mp h with ⟨_, s1, h1, k1⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h1 with ⟨_, hs1⟩; subst s1
-  rcases (bind_ok_iff _ _ _ _ _).mp k1 with ⟨_, s2, h2, k2⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h2 with ⟨_, hs2⟩; subst s2
-  rcases (bind_ok_iff _ _ _ _ _).mp k2 with ⟨_, s3, h3, k3⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h3 with ⟨_, hs3⟩; subst s3
-  rcases (bind_ok_iff _ _ _ _ _).mp k3 with ⟨_, s4, h4, k4⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h4 with ⟨_, hs4⟩; subst s4
-  exact ((require_ok_iff _ _ _ _ _).mp k4).2
+private theorem rew_checkTokenProg_ok_iff (tokProg : AccountView) (s s' : SvmState) :
+    LeanSVM.CPI.checkTokenProg tokProg s = .ok () s' ↔
+      accKey s tokProg = splTokenProgId ∧ s' = s := by
+  unfold LeanSVM.CPI.checkTokenProg accKey readPubkey splTokenProgId
+  simp only [bind_ok_iff, loadU64_ok_iff, require_ok_iff, beq_iff_eq, Bool.and_eq_true]
+  constructor
+  · rintro ⟨_, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩,
+            ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, rfl⟩
+    rw [u64_add_0] at h0
+    exact ⟨by rw [h0, h1, h2, h3], rfl⟩
+  · rintro ⟨hEq, rfl⟩
+    injection hEq with h0 h1 h2 h3
+    exact ⟨_, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩,
+      ⟨⟨⟨by rw [u64_add_0, h0], h1⟩, h2⟩, h3⟩, rfl⟩
+
+private theorem rew_zeroWords_frame (base off nWords : UInt64) (s s' : SvmState)
+    (hNoWrap : base.toNat + off.toNat + nWords.toNat * 8 ≤ 2 ^ 64)
+    (h : LeanSVM.CPI.zeroWords base off nWords s = .ok () s') :
+    s'.stackSp = s.stackSp ∧
+    s'.cpiHandler = s.cpiHandler ∧
+    ∀ x : UInt64,
+      ¬ (base.toNat + off.toNat ≤ x.toNat ∧ x.toNat < base.toNat + off.toNat + nWords.toNat * 8) →
+      s'.mem x = s.mem x := by
+  unfold LeanSVM.CPI.zeroWords at h
+  by_cases hz : (nWords == 0) = true
+  · simp only [hz, ↓reduceDIte, pure_ok_iff] at h
+    rcases h with ⟨_, rfl⟩
+    exact ⟨rfl, rfl, fun _ _ => rfl⟩
+  · simp only [hz] at h
+    have hne : nWords.toNat ≠ 0 := fun h0 => hz (by
+      have : nWords = 0 := UInt64.toNat_inj.mp (by rw [h0]; rfl)
+      rw [this]; rfl)
+    rcases (bind_ok_iff _ _ _ _ _).mp h with ⟨_, s1, hStore, hRest⟩
+    rw [storeU64_ok_iff] at hStore; subst s1
+    have h1 : (1 : UInt64).toNat = 1 := rfl
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hSub : (nWords - 1).toNat = nWords.toNat - 1 := by
+      rw [u64_sub_toNat_noWrap (by omega), h1]
+    have hBaseOff : (base + off).toNat = base.toNat + off.toNat :=
+      u64_add_toNat_noWrap (by omega)
+    by_cases hOne : nWords.toNat = 1
+    · have hz1 : (nWords - 1 == 0) = true := by
+        have : nWords - 1 = 0 := UInt64.toNat_inj.mp (by rw [hSub, hOne]; rfl)
+        rw [this]; rfl
+      unfold LeanSVM.CPI.zeroWords at hRest
+      simp only [hz1, ↓reduceDIte, pure_ok_iff] at hRest
+      rcases hRest with ⟨_, rfl⟩
+      refine ⟨rfl, rfl, fun x hx => ?_⟩
+      exact mem_writeU64_outside_span s (base + off) x 0 (by omega) (by unfold inSpan; omega)
+    · have hOffAdd : (off + 8).toNat = off.toNat + 8 := by
+        rw [u64_add_toNat_noWrap (by omega), h8]
+      have ⟨hSp, hCpi, hMemRest⟩ := rew_zeroWords_frame base (off + 8) (nWords - 1)
+        (s.writeU64 (base + off) 0) s' (by omega) hRest
+      refine ⟨hSp, hCpi, fun x hx => ?_⟩
+      rw [hMemRest x (by omega)]
+      exact mem_writeU64_outside_span s (base + off) x 0 (by omega) (by unfold inSpan; omega)
+termination_by nWords.toNat
+decreasing_by
+  have hne : nWords.toNat ≠ 0 := fun h0 => hz (by
+    have : nWords = 0 := UInt64.toNat_inj.mp (by rw [h0]; rfl)
+    rw [this]; rfl)
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have _hSub : (nWords - 1).toNat = nWords.toNat - 1 := by
+    rw [u64_sub_toNat_noWrap (by omega), h1]
+  omega
+
+private theorem rew_acc_lamports_ok_iff (acc : AccountView) (r : UInt64) (s s' : SvmState) :
+    AccountView.lamports acc s = .ok r s' ↔
+      r = s.readU64 (acc + ABI.accLamportsOffset) ∧ s' = s := by
+  unfold AccountView.lamports; exact rawLoadU64_ok_iff _ _ _ _
+
+private theorem rew_acc_setLamports_ok_iff (acc v : UInt64) (s s' : SvmState) :
+    AccountView.setLamports acc v s = .ok () s' ↔
+      s' = s.writeU64 (acc + ABI.accLamportsOffset) v := by
+  unfold AccountView.setLamports rawStoreU64
+  constructor
+  · intro h; injection h with _ hs; exact hs.symm
+  · intro h; subst h; rfl
+
+private theorem rew_log64_ok_iff (a b c d e : UInt64) (s s' : SvmState) :
+    log64 a b c d e s = .ok () s' ↔
+      s' = { s with logs := s.logs ++ [s!"{a} {b} {c} {d} {e}"] } := by
+  unfold log64 sysLog64
+  constructor
+  · intro h; injection h with _ hs; exact hs.symm
+  · intro h; subst h; rfl
+
+/-- Clean Agave non-overlapping account-slot layout for `handleClaimQuote`'s 7 touched/checked accounts
+    (`cfg`, `epochAcc`, `bidReceipt`, `bidder`, `quoteVault`, `bidderQuoteTok`, `quoteTokProg`),
+    automatically satisfied by `ValidSerializedInput` / `serializeTx`! -/
+def ClaimQuoteLayoutOk (cfg ep rec bid qv bqt qtp : AccountView) : Prop :=
+  let slotOk (a sz : UInt64) : Prop :=
+    ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 + sz.toNat ≤ 2 ^ 64
+  let slotDisj (a sA b sB : UInt64) : Prop :=
+    a.toNat + 88 + sA.toNat ≤ b.toNat ∨ b.toNat + 88 + sB.toNat ≤ a.toNat
+  slotOk cfg RewOff.size ∧
+  slotOk ep EpochOff.size ∧
+  slotOk rec BidOff.size ∧
+  slotOk bid 0 ∧
+  slotOk qv SPL_TOKEN_SIZE ∧
+  slotOk bqt SPL_TOKEN_SIZE ∧
+  slotOk qtp 0 ∧
+  slotDisj cfg RewOff.size ep EpochOff.size ∧
+  slotDisj cfg RewOff.size rec BidOff.size ∧
+  slotDisj cfg RewOff.size bid 0 ∧
+  slotDisj cfg RewOff.size qv SPL_TOKEN_SIZE ∧
+  slotDisj cfg RewOff.size bqt SPL_TOKEN_SIZE ∧
+  slotDisj cfg RewOff.size qtp 0 ∧
+  slotDisj ep EpochOff.size rec BidOff.size ∧
+  slotDisj ep EpochOff.size bid 0 ∧
+  slotDisj ep EpochOff.size qv SPL_TOKEN_SIZE ∧
+  slotDisj ep EpochOff.size bqt SPL_TOKEN_SIZE ∧
+  slotDisj ep EpochOff.size qtp 0 ∧
+  slotDisj rec BidOff.size bid 0 ∧
+  slotDisj rec BidOff.size qv SPL_TOKEN_SIZE ∧
+  slotDisj rec BidOff.size bqt SPL_TOKEN_SIZE ∧
+  slotDisj rec BidOff.size qtp 0 ∧
+  slotDisj bid 0 qv SPL_TOKEN_SIZE ∧
+  slotDisj bid 0 bqt SPL_TOKEN_SIZE ∧
+  slotDisj bid 0 qtp 0 ∧
+  slotDisj qv SPL_TOKEN_SIZE bqt SPL_TOKEN_SIZE ∧
+  slotDisj qv SPL_TOKEN_SIZE qtp 0 ∧
+  slotDisj bqt SPL_TOKEN_SIZE qtp 0
 
 private theorem rew_getSlot_stack_frame (r : UInt64) (s s' : SvmState)
     (hSpLo : 40 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -187,11 +303,20 @@ private theorem rew_getSlot_stack_frame (r : UInt64) (s s' : SvmState)
     3. `percProg`, `dex`, `mkt`, `quoteMint`, `quoteVault` ALL pinned to `cfg`'s immutable keys! -/
 theorem startEpoch_requires_idle_and_pinned_accounts {input : Ptr} {s s' : SvmState}
     (h : RewardModule.handleStartEpoch input s = .ok () s') :
-    ∃ (n : UInt64) (cfg epochAcc dex mkt quoteMint quoteVault percProg : AccountView)
+    ∃ (n : UInt64)
+      (cfg epochAcc dex mkt rewAuthPda quoteMint dexVault quoteVault quoteTokProg percProg : AccountView)
       (ix : LeanSVM.ByteSlice) (progId : Ptr),
       parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
       10 ≤ n.toNat ∧
       AccountView.nextCursor cfg s = .ok epochAcc s ∧
+      AccountView.nextCursor epochAcc s = .ok dex s ∧
+      AccountView.nextCursor dex s = .ok mkt s ∧
+      AccountView.nextCursor mkt s = .ok rewAuthPda s ∧
+      AccountView.nextCursor rewAuthPda s = .ok quoteMint s ∧
+      AccountView.nextCursor quoteMint s = .ok dexVault s ∧
+      AccountView.nextCursor dexVault s = .ok quoteVault s ∧
+      AccountView.nextCursor quoteVault s = .ok quoteTokProg s ∧
+      AccountView.nextCursor quoteTokProg s = .ok percProg s ∧
       s.readU32 (AccountView.dataPtr cfg + RewOff.magic) = MAGIC_REWARD ∧
       s.readU32 (AccountView.dataPtr epochAcc + 0) = 0 ∧
       s.readU64 (AccountView.dataPtr cfg + RewOff.activeQuote) = 0 ∧
@@ -245,8 +370,9 @@ theorem startEpoch_requires_idle_and_pinned_accounts {input : Ptr} {s s' : SvmSt
   rcases (bind_ok_iff _ _ _ _ _).mp k40 with ⟨_, s41, h41, k41⟩; rcases (require_ok_iff _ _ _ _ _).mp h41 with ⟨hQM, hs41⟩; subst s41
   rcases (bind_ok_iff _ _ _ _ _).mp k41 with ⟨_, s42, h42, k42⟩; rcases (pubkeyEq_ok_iff _ _ _ _ _).mp h42 with ⟨rfl, hs42⟩; subst s42
   rcases (bind_ok_iff _ _ _ _ _).mp k42 with ⟨_, _, h43, _⟩; rcases (require_ok_iff _ _ _ _ _).mp h43 with ⟨hQV, _⟩
-  exact ⟨n, cfg, ep, dex, mkt, qm, qv, pp, ix, progId,
-    h0, UInt64.le_iff_toNat_le.mp (of_decide_eq_true hnB), h2, hCfgM,
+  exact ⟨n, cfg, ep, dex, mkt, pda, qm, dv, qv, qtp, pp, ix, progId,
+    h0, UInt64.le_iff_toNat_le.mp (of_decide_eq_true hnB),
+    h2, h3, h4, h5, h6, h7, h8, h9, h10, hCfgM,
     beq_iff_eq.mp hEp0, beq_iff_eq.mp hAQ0, of_decide_eq_true hPP, of_decide_eq_true hDX,
     of_decide_eq_true hMK, of_decide_eq_true hQM, of_decide_eq_true hQV⟩
 
@@ -398,28 +524,397 @@ theorem submitBid_authenticated_and_non_revivable {input : Ptr} {s s' : SvmState
     SECTION 4: OP 4 (`handleClaimQuote`) — AUTH, PRO-RATA CAP, & SINGLE-CLAIM
     =========================================================================== -/
 
-/-- **T9C (`claimQuote_authorized_prorata_and_once`)**:
-    Directly on compiled `RewardModule.handleClaimQuote`:
-    1. `bidder` signed (`s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0`),
-    2. `epochAcc.settled = 1` (ONLY settled epochs!),
-    3. `bidReceipt.magic = MAGIC_BID`, `bidReceipt.cfg = cfg.key`,
-       `bidReceipt.epochAcc = epochAcc.key`, `bidReceipt.bidder = bidder.key`,
-       `bidReceipt.epochId = epochAcc.epochId`,
-    4. `quoteVault.key = cfg.quoteVault`, `quoteMint.key = cfg.quoteMint`,
-       `quoteVault.key ≠ bidderQuoteTok.key`,
-    5. Exact pro-rata cap:
-       `payout = if bidAmt > 0 ∧ totBids > 0 then ⌊qPot * bidAmt / (totBids + virtBids)⌋ else 0`
-       and `payout ≤ qPot` (when `bidAmt ≤ totBids`)! -/
+/-- Isolated tail proof for `handleClaimQuote`: binds `payout` directly to the actual `s → s'`
+    post-state mutations on `bidReceipt.magic` (`MAGIC_CLOSED`), `epochAcc.claimedQuote`,
+    `cfg.pendingClaims`, `quoteVault.splBalance`, and `bidderQuoteTok.splBalance`! -/
+private theorem claimQuote_tail_spec
+    (cfg ep rec bid pda qv bqt qm qtp : AccountView)
+    (epId bidAmt payout : UInt64)
+    (s sPay s' : SvmState)
+    (hMemPay : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sPay.mem x = s.mem x)
+    (hCpiPay : sPay.cpiHandler = s.cpiHandler)
+    (hQvNe : accKey s qv ≠ accKey s bqt)
+    (hTokId : accKey s qtp = splTokenProgId)
+    (hSpl : UserSecurity.SplTokenV1RuntimeLaw UserSecurity.ACC_MEM_LO s.cpiHandler)
+    (hLay : ClaimQuoteLayoutOk cfg ep rec bid qv bqt qtp)
+    (hTail :
+      (do
+        LeanSVM.CPI.zeroWords (AccountView.dataPtr rec) 0 (BidOff.size >>> 3)
+        storeU32 (AccountView.dataPtr rec) BidOff.magic MAGIC_CLOSED
+        let recLam ← AccountView.lamports rec
+        let bidLam ← AccountView.lamports bid
+        AccountView.setLamports bid (← checkedAdd64 bidLam recLam)
+        AccountView.setLamports rec 0
+        if payout > 0 then
+          let newClaimed ← checkedAdd64 (← loadU64 (AccountView.dataPtr ep) EpochOff.claimedQuote) payout
+          let quotePaid  ← loadU64 (AccountView.dataPtr ep) EpochOff.quotePaid
+          SolanaM.require (newClaimed <= quotePaid) Err.arithmeticOverflow
+          storeU64 (AccountView.dataPtr ep) EpochOff.claimedQuote newClaimed
+          let newPend ← checkedSub64 (← loadU64 (AccountView.dataPtr cfg) RewOff.pendingClaims) payout Err.arithmeticOverflow
+          storeU64 (AccountView.dataPtr cfg) RewOff.pendingClaims newPend
+          let qDec ← loadU8 (AccountView.dataPtr cfg) RewOff.quoteDecimals
+          let bump ← loadU8 (AccountView.dataPtr cfg) RewOff.pdaBump
+          LeanSVM.CPI.tokenTransferCheckedSigned qtp qv qm bqt pda payout qDec
+            TAG_REW_AUTH (AccountView.keyPtr cfg) bump
+        log64 EVT_CLAIM_QUOTE epId bidAmt payout (← loadU64 (AccountView.dataPtr ep) EpochOff.claimedQuote)) sPay = .ok () s') :
+    let splOut   := (s.readU64 (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                    (s'.readU64 (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF)).toNat
+    let splIn    := (s'.readU64 (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                    (s.readU64 (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF)).toNat
+    let claimedΔ := (s'.readU64 (AccountView.dataPtr ep + EpochOff.claimedQuote)).toNat -
+                    (s.readU64 (AccountView.dataPtr ep + EpochOff.claimedQuote)).toNat
+    let pendingΔ := (s.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims)).toNat -
+                    (s'.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims)).toNat
+    s'.readU32 (AccountView.dataPtr rec + BidOff.magic) = MAGIC_CLOSED ∧
+    splOut = payout.toNat ∧
+    splIn  = payout.toNat ∧
+    claimedΔ = payout.toNat ∧
+    pendingΔ = payout.toNat := by
+  -- Extract ONLY slot bounds into main context (keep pairwise `∨` disjointness folded inside `hLay` so `omega` stays instant!)
+  have hCfgOk := hLay.1
+  have hEpOk  := hLay.2.1
+  have hRecOk := hLay.2.2.1
+  have hBidOk := hLay.2.2.2.1
+  have hQvOk  := hLay.2.2.2.2.1
+  have hBqtOk := hLay.2.2.2.2.2.1
+  have hQtpOk := hLay.2.2.2.2.2.2.1
+  have hAddNW : ∀ (base off : UInt64), base.toNat + off.toNat < 2 ^ 64 →
+      (base + off).toNat = base.toNat + off.toNat := fun base off hlt => by
+    rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt hlt
+  have h88 : (88 : UInt64).toNat = 88 := rfl
+  have h0n : (0 : UInt64).toNat = 0 := rfl
+  have h4n : (4 : UInt64).toNat = 4 := rfl
+  have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
+  have h8  : ABI.accKeyOffset.toNat = 8 := rfl
+  have h8n : (8 : UInt64).toNat = 8 := rfl
+  have h64 : SPL_TOKEN_AMOUNT_OFF.toNat = 64 := rfl
+  have hSplSz : SPL_TOKEN_SIZE.toNat = 165 := rfl
+  have hRewSz : RewOff.size.toNat = 400 := rfl
+  have hEpSz  : EpochOff.size.toNat = 104 := rfl
+  have hBidSz : BidOff.size.toNat = 120 := rfl
+  have hPendOff : RewOff.pendingClaims.toNat = 376 := rfl
+  have hClmOff  : EpochOff.claimedQuote.toNat = 96 := rfl
+  have hPaidOff : EpochOff.quotePaid.toNat = 72 := rfl
+  have hMagOff  : BidOff.magic.toNat = 0 := rfl
+  have hDP : ∀ a sz, 0 < sz → a.toNat + 88 + sz ≤ 2 ^ 64 →
+      (AccountView.dataPtr a).toNat = a.toNat + 88 := fun a sz hPos hHi => by
+    change (a + 88).toNat = a.toNat + 88; exact hAddNW a 88 (by omega)
+  have hDPCfg := hDP cfg RewOff.size.toNat (by omega) hCfgOk.2
+  have hDPEp  := hDP ep EpochOff.size.toNat (by omega) hEpOk.2
+  have hDPRec := hDP rec BidOff.size.toNat (by omega) hRecOk.2
+  have hDPQv  := hDP qv SPL_TOKEN_SIZE.toNat (by omega) hQvOk.2
+  have hDPBqt := hDP bqt SPL_TOKEN_SIZE.toNat (by omega) hBqtOk.2
+  have hLamBid : (bid + ABI.accLamportsOffset).toNat = bid.toNat + 72 :=
+    hAddNW bid ABI.accLamportsOffset (by omega)
+  have hLamRec : (rec + ABI.accLamportsOffset).toNat = rec.toNat + 72 :=
+    hAddNW rec ABI.accLamportsOffset (by omega)
+  have hKeyQtp : (AccountView.keyPtr qtp).toNat = qtp.toNat + 8 := by
+    change (qtp + 8).toNat = qtp.toNat + 8; exact hAddNW qtp 8 (by omega)
+  have hPClm  : (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat = ep.toNat + 88 + 96 := by
+    rw [hAddNW _ _ (by omega), hDPEp, hClmOff]
+  have hPPaid : (AccountView.dataPtr ep + EpochOff.quotePaid).toNat = ep.toNat + 88 + 72 := by
+    rw [hAddNW _ _ (by omega), hDPEp, hPaidOff]
+  have hPPend : (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat = cfg.toNat + 88 + 376 := by
+    rw [hAddNW _ _ (by omega), hDPCfg, hPendOff]
+  have hPQv   : (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF).toNat = qv.toNat + 88 + 64 := by
+    rw [hAddNW _ _ (by omega), hDPQv, h64]
+  have hPBqt  : (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF).toNat = bqt.toNat + 88 + 64 := by
+    rw [hAddNW _ _ (by omega), hDPBqt, h64]
+  have hPRecM : (AccountView.dataPtr rec + BidOff.magic).toNat = rec.toNat + 88 := by
+    rw [show BidOff.magic = 0 from rfl, UInt64.add_zero]; exact hDPRec
+  -- Peel `zeroWords`, `storeU32 MAGIC_CLOSED`, and the two `setLamports`!
+  rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨_, sZ, hZ, hTail⟩
+  have hNW15 : (BidOff.size >>> 3).toNat * 8 = 120 := by decide
+  have ⟨_, hCpiZ, hMemZ⟩ := rew_zeroWords_frame (AccountView.dataPtr rec) 0 (BidOff.size >>> 3)
+    sPay sZ (by change (AccountView.dataPtr rec).toNat + 0 + (BidOff.size >>> 3).toNat * 8 ≤ 2 ^ 64; omega) hZ
+  rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨_, sM, hM, hTail⟩
+  rw [storeU32_ok_iff] at hM; subst sM
+  rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨recLam, sL1, hL1, hTail⟩
+  rcases (rew_acc_lamports_ok_iff _ _ _ _).mp hL1 with ⟨_, hSL1⟩; subst sL1
+  rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨bidLam, sL2, hL2, hTail⟩
+  rcases (rew_acc_lamports_ok_iff _ _ _ _).mp hL2 with ⟨_, hSL2⟩; subst sL2
+  rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨newBidLam, sL3, hL3, hTail⟩
+  rcases (checkedAdd64_ok_iff _ _ _ _ _).mp hL3 with ⟨_, _, _, hSL3⟩; subst sL3
+  rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨_, sL4, hL4, hTail⟩
+  rw [rew_acc_setLamports_ok_iff] at hL4; subst sL4
+  rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨_, sL5, hL5, hTail⟩
+  rw [rew_acc_setLamports_ok_iff] at hL5; subst sL5
+  let sPre := ((sZ.writeU32 (AccountView.dataPtr rec + BidOff.magic) MAGIC_CLOSED).writeU64
+    (bid + ABI.accLamportsOffset) newBidLam).writeU64 (rec + ABI.accLamportsOffset) 0
+  have hPreCpi : sPre.cpiHandler = s.cpiHandler := by
+    change sZ.cpiHandler = s.cpiHandler; exact hCpiZ.trans hCpiPay
+  -- Helper: any byte `x ≥ ACC_MEM_LO` outside `rec`'s slot and `bid`'s lamports is unchanged from `s` to `sPre`!
+  have hPreMem : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
+      ¬ (rec.toNat ≤ x.toNat ∧ x.toNat < rec.toNat + 88 + 120) →
+      ¬ (bid.toNat ≤ x.toNat ∧ x.toNat < bid.toNat + 88) →
+      sPre.mem x = s.mem x := fun x hx hNotRec hNotBid => by
+    dsimp only [sPre]
+    rw [mem_writeU64_outside_span _ _ x 0 (by omega) (by unfold inSpan; omega),
+        mem_writeU64_outside_span _ _ x newBidLam (by omega) (by unfold inSpan; omega)]
+    have hNotM : ¬ inSpan (AccountView.dataPtr rec + BidOff.magic) 4 x := by
+      unfold inSpan; change ¬ (_ ∧ _); omega
+    rw [mem_writeU32_outside _ _ x MAGIC_CLOSED (by omega) hNotM]
+    have hZeq := hMemZ x (by change ¬ ((AccountView.dataPtr rec).toNat + 0 ≤ x.toNat ∧ _); omega)
+    exact hZeq.trans (hMemPay x hx)
+  -- And `sPre.readU32 (dataPtr rec + BidOff.magic) = MAGIC_CLOSED`!
+  have hPreMag : sPre.readU32 (AccountView.dataPtr rec + BidOff.magic) = MAGIC_CLOSED := by
+    have dRB := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    dsimp only [sPre]
+    have hR2 : ∀ x : UInt64, inSpan (AccountView.dataPtr rec + BidOff.magic) 4 x →
+        (((sZ.writeU32 (AccountView.dataPtr rec + BidOff.magic) MAGIC_CLOSED).writeU64
+          (bid + ABI.accLamportsOffset) newBidLam).writeU64 (rec + ABI.accLamportsOffset) 0).mem x =
+        (sZ.writeU32 (AccountView.dataPtr rec + BidOff.magic) MAGIC_CLOSED).mem x := fun x hx => by
+      unfold inSpan at hx; change _ ∧ x.toNat < _ + 4 at hx
+      rw [mem_writeU64_outside_span _ _ x 0 (by omega) (by unfold inSpan; omega),
+          mem_writeU64_outside_span _ _ x newBidLam (by omega) (by unfold inSpan; omega)]
+    have hEq := readU32_eq_of_memEqRange (s1 := sPre)
+      (s2 := sZ.writeU32 (AccountView.dataPtr rec + BidOff.magic) MAGIC_CLOSED)
+      (a := AccountView.dataPtr rec + BidOff.magic) (by omega) hR2
+    rw [hEq]
+    exact LeanSVM.Verify.readU32_writeU32_same sZ (AccountView.dataPtr rec + BidOff.magic) MAGIC_CLOSED
+  have hReadU64Pre : ∀ (a : UInt64), ACC_MEM_LO.toNat ≤ a.toNat → a.toNat + 8 ≤ 2 ^ 64 →
+      (a.toNat + 8 ≤ rec.toNat ∨ rec.toNat + 88 + 120 ≤ a.toNat) →
+      (a.toNat + 8 ≤ bid.toNat ∨ bid.toNat + 88 ≤ a.toNat) →
+      sPre.readU64 a = s.readU64 a := fun a haLo haHi hNR hNB =>
+    readU64_eq_of_memEqRange haHi fun x hx => by
+      unfold inSpan at hx; exact hPreMem x (by omega) (by omega) (by omega)
+  have hPreClm : sPre.readU64 (AccountView.dataPtr ep + EpochOff.claimedQuote) =
+      s.readU64 (AccountView.dataPtr ep + EpochOff.claimedQuote) := by
+    have dER := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    have dEB := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    exact hReadU64Pre _ (by omega) (by omega) (by omega) (by omega)
+  have hPrePaid : sPre.readU64 (AccountView.dataPtr ep + EpochOff.quotePaid) =
+      s.readU64 (AccountView.dataPtr ep + EpochOff.quotePaid) := by
+    have dER := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    have dEB := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    exact hReadU64Pre _ (by omega) (by omega) (by omega) (by omega)
+  have hPrePend : sPre.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims) =
+      s.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims) := by
+    have dCR := hLay.2.2.2.2.2.2.2.2.1
+    have dCB := hLay.2.2.2.2.2.2.2.2.2.1
+    exact hReadU64Pre _ (by omega) (by omega) (by omega) (by omega)
+  have hPreQv : sPre.readU64 (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF) =
+      s.readU64 (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF) := by
+    have dRQ := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    have dBQ := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    exact hReadU64Pre _ (by omega) (by omega) (by omega) (by omega)
+  have hPreBqt : sPre.readU64 (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF) =
+      s.readU64 (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF) := by
+    have dRBq := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    have dBBq := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    exact hReadU64Pre _ (by omega) (by omega) (by omega) (by omega)
+  -- Split on `payout > 0`!
+  by_cases hPayPos : payout > 0
+  · simp only [hPayPos, ↓reduceIte] at hTail
+    -- Peel `if payout > 0` body:
+    rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨clm0, st, h1, hIf⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h1 with ⟨hclm0, hst⟩; subst st
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨newClm, st, h2, hIf⟩; rcases (checkedAdd64_ok_iff _ _ _ _ _).mp h2 with ⟨_, _, hNewClmNat, hst⟩; subst st
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨qPaid, st, h3, hIf⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h3 with ⟨hqPaid, hst⟩; subst st
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨_, st, h4, hIf⟩; rcases (require_ok_iff _ _ _ _ _).mp h4 with ⟨hLePaidB, hst⟩; subst st
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨_, sW1, h5, hIf⟩; rw [storeU64_ok_iff] at h5; subst sW1
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨pend0, st, h6, hIf⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h6 with ⟨hpend0, hst⟩; subst st
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨newPend, st, h7, hIf⟩; rw [checkedSub64_ok_iff] at h7; rcases h7 with ⟨hPayLePend, _, hNewPendNat, hst⟩; subst st
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨_, sW2, h8, hIf⟩; rw [storeU64_ok_iff] at h8; subst sW2
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨qDec, st, h9, hIf⟩; rcases (loadU8_ok_iff _ _ _ _ _).mp h9 with ⟨_, hst⟩; subst st
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨bump, st, h10, hIf⟩; rcases (loadU8_ok_iff _ _ _ _ _).mp h10 with ⟨_, hst⟩; subst st
+    rcases (bind_ok_iff _ _ _ _ _).mp hIf with ⟨_, sPostIf, hCpi, hLog⟩
+    -- Peel `log64` (preserves all memory!)
+    rcases (bind_ok_iff _ _ _ _ _).mp hLog with ⟨_, sL, hLd, hLog⟩
+    rcases (loadU64_ok_iff _ _ _ _ _).mp hLd with ⟨_, hSL⟩; subst sL
+    rcases (rew_log64_ok_iff _ _ _ _ _ _ _).mp hLog with rfl
+    let sW := (sPre.writeU64 (AccountView.dataPtr ep + EpochOff.claimedQuote) newClm).writeU64
+      (AccountView.dataPtr cfg + RewOff.pendingClaims) newPend
+    have hTokW : UserSecurity.readPubkey sW (AccountView.keyPtr qtp) = UserSecurity.splTokenProgId := by
+      have dCT := hLay.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have dET := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have dRT := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have dBT := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hEq : ∀ k : UInt64, k.toNat + 8 ≤ 32 →
+          sW.readU64 (AccountView.keyPtr qtp + k) = s.readU64 (AccountView.keyPtr qtp + k) := fun k hk => by
+        have hkNW := hAddNW (AccountView.keyPtr qtp) k (by omega)
+        apply readU64_eq_of_memEqRange (by omega)
+        intro x hx; unfold inSpan at hx
+        dsimp only [sW]
+        rw [mem_writeU64_outside_span _ _ x newPend (by omega) (by unfold inSpan; omega),
+            mem_writeU64_outside_span _ _ x newClm (by omega) (by unfold inSpan; omega)]
+        exact hPreMem x (by omega) (by omega) (by omega)
+      have h0 := hEq 0 (by decide); have h8' := hEq 8 (by decide)
+      have h16 := hEq 16 (by decide); have h24 := hEq 24 (by decide)
+      simp only [UInt64.add_zero] at h0
+      have ht0 : s.readU64 (AccountView.keyPtr qtp) = CPI.TOKEN_PROG_W0 := congrArg Pubkey.w0 hTokId
+      have ht1 : s.readU64 (AccountView.keyPtr qtp + 8) = CPI.TOKEN_PROG_W1 := congrArg Pubkey.w1 hTokId
+      have ht2 : s.readU64 (AccountView.keyPtr qtp + 16) = CPI.TOKEN_PROG_W2 := congrArg Pubkey.w2 hTokId
+      have ht3 : s.readU64 (AccountView.keyPtr qtp + 24) = CPI.TOKEN_PROG_W3 := congrArg Pubkey.w3 hTokId
+      unfold UserSecurity.readPubkey UserSecurity.splTokenProgId
+      rw [h0, h8', h16, h24, ht0, ht1, ht2, ht3]; rfl
+    have hQvNePtr : qv ≠ bqt := fun heq => hQvNe (by rw [heq])
+    have hWCpi : sW.cpiHandler = s.cpiHandler := by
+      change sZ.cpiHandler = s.cpiHandler; exact hCpiZ.trans hCpiPay
+    have hSplStep := hSpl.2 qtp qv qm bqt pda payout qDec TAG_REW_AUTH (AccountView.keyPtr cfg) bump sW sPostIf
+      hWCpi hTokW hCpi
+    have ⟨hBalQv, hBalBqt, hCpiFrame⟩ := hSplStep.2.2.2.2.2.2.1 hQvNePtr
+    have hAccEq : UserSecurity.ACC_MEM_LO = ACC_MEM_LO := rfl
+    have hSplOffEq : UserSecurity.SPL_TOKEN_AMOUNT_OFF = SPL_TOKEN_AMOUNT_OFF := rfl
+    have hPend0Eq : pend0 = s.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims) := by
+      have dCE := hLay.2.2.2.2.2.2.2.1
+      have hDisj : (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat + 8 ≤ (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat ∨
+          (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat + 8 ≤ (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat := by
+        rcases dCE with h | h
+        · exact Or.inr (by omega)
+        · exact Or.inl (by omega)
+      rw [hpend0, readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) hDisj, hPrePend]
+    have hWQv : UserSecurity.splBalance sW qv = (s.readU64 (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF)).toNat := by
+      have dCQ := hLay.2.2.2.2.2.2.2.2.2.2.1
+      have dEQ := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hDCQ : (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat + 8 ≤ (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF).toNat ∨
+          (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF).toNat + 8 ≤ (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat := by
+        rcases dCQ with h | h
+        · exact Or.inl (by omega)
+        · exact Or.inr (by omega)
+      have hDEQ : (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat + 8 ≤ (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF).toNat ∨
+          (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF).toNat + 8 ≤ (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat := by
+        rcases dEQ with h | h
+        · exact Or.inl (by omega)
+        · exact Or.inr (by omega)
+      unfold UserSecurity.splBalance; rw [hSplOffEq]; dsimp only [sW]
+      rw [readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) hDCQ,
+          readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) hDEQ, hPreQv]
+    have hWBqt : UserSecurity.splBalance sW bqt = (s.readU64 (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF)).toNat := by
+      have dCBq := hLay.2.2.2.2.2.2.2.2.2.2.2.1
+      have dEBq := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hDCBq : (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat + 8 ≤ (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF).toNat ∨
+          (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF).toNat + 8 ≤ (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat := by
+        rcases dCBq with h | h
+        · exact Or.inl (by omega)
+        · exact Or.inr (by omega)
+      have hDEBq : (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat + 8 ≤ (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF).toNat ∨
+          (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF).toNat + 8 ≤ (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat := by
+        rcases dEBq with h | h
+        · exact Or.inl (by omega)
+        · exact Or.inr (by omega)
+      unfold UserSecurity.splBalance; rw [hSplOffEq]; dsimp only [sW]
+      rw [readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) hDCBq,
+          readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) hDEBq, hPreBqt]
+    have hPayLeQv : payout.toNat ≤ (s.readU64 (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF)).toNat := by
+      rw [← hWQv]; exact hSplStep.1
+    have hPostQv : (sPostIf.readU64 (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF)).toNat =
+        (s.readU64 (AccountView.dataPtr qv + SPL_TOKEN_AMOUNT_OFF)).toNat - payout.toNat := by
+      rw [← hWQv]; exact hBalQv
+    have hPostBqt : (sPostIf.readU64 (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF)).toNat =
+        (s.readU64 (AccountView.dataPtr bqt + SPL_TOKEN_AMOUNT_OFF)).toNat + payout.toNat := by
+      rw [← hWBqt]; exact hBalBqt
+    have hPostMag : sPostIf.readU32 (AccountView.dataPtr rec + BidOff.magic) = MAGIC_CLOSED := by
+      have dCR := hLay.2.2.2.2.2.2.2.2.1
+      have dER := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have dRQ := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have dRBq := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hEq := readU32_eq_of_memEqRange (s1 := sPostIf) (s2 := sW)
+        (a := AccountView.dataPtr rec + BidOff.magic) (by omega) fun x hx => by
+        unfold inSpan at hx; change _ ∧ x.toNat < _ + 4 at hx
+        exact hCpiFrame x (by rw [hAccEq]; omega)
+          (by unfold UserSecurity.inSpan; rw [hSplOffEq]; omega)
+          (by unfold UserSecurity.inSpan; rw [hSplOffEq]; omega)
+      rw [hEq]
+      have hWMag : sW.readU32 (AccountView.dataPtr rec + BidOff.magic) = sPre.readU32 (AccountView.dataPtr rec + BidOff.magic) := by
+        apply readU32_eq_of_memEqRange (by omega)
+        intro x hx; unfold inSpan at hx; change _ ∧ x.toNat < _ + 4 at hx
+        dsimp only [sW]
+        rw [mem_writeU64_outside_span _ _ x newPend (by omega) (by unfold inSpan; omega),
+            mem_writeU64_outside_span _ _ x newClm (by omega) (by unfold inSpan; omega)]
+      rw [hWMag, hPreMag]
+    have hPostClm : sPostIf.readU64 (AccountView.dataPtr ep + EpochOff.claimedQuote) = newClm := by
+      have dCE := hLay.2.2.2.2.2.2.2.1
+      have dEQ := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have dEBq := hLay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hDCE : (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat + 8 ≤ (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat ∨
+          (AccountView.dataPtr ep + EpochOff.claimedQuote).toNat + 8 ≤ (AccountView.dataPtr cfg + RewOff.pendingClaims).toNat := by
+        rcases dCE with h | h
+        · exact Or.inl (by omega)
+        · exact Or.inr (by omega)
+      have hEq := readU64_eq_of_memEqRange (s1 := sPostIf) (s2 := sW)
+        (a := AccountView.dataPtr ep + EpochOff.claimedQuote) (by omega) fun x hx => by
+        unfold inSpan at hx
+        exact hCpiFrame x (by rw [hAccEq]; omega)
+          (by unfold UserSecurity.inSpan; rw [hSplOffEq]; omega)
+          (by unfold UserSecurity.inSpan; rw [hSplOffEq]; omega)
+      rw [hEq]; dsimp only [sW]
+      rw [readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) hDCE,
+          SvmState.readU64_writeU64_same]
+    have hPostPend : sPostIf.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims) = newPend := by
+      have dCQ := hLay.2.2.2.2.2.2.2.2.2.2.1
+      have dCBq := hLay.2.2.2.2.2.2.2.2.2.2.2.1
+      have hEq := readU64_eq_of_memEqRange (s1 := sPostIf) (s2 := sW)
+        (a := AccountView.dataPtr cfg + RewOff.pendingClaims) (by omega) fun x hx => by
+        unfold inSpan at hx
+        exact hCpiFrame x (by rw [hAccEq]; omega)
+          (by unfold UserSecurity.inSpan; rw [hSplOffEq]; omega)
+          (by unfold UserSecurity.inSpan; rw [hSplOffEq]; omega)
+      rw [hEq]; dsimp only [sW]; exact SvmState.readU64_writeU64_same _ _ _
+    have hNewClmEq : newClm.toNat = (s.readU64 (AccountView.dataPtr ep + EpochOff.claimedQuote)).toNat + payout.toNat := by
+      rw [hNewClmNat, hclm0, hPreClm]
+    have hNewPendEq : newPend.toNat = (s.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims)).toNat - payout.toNat := by
+      rw [hNewPendNat, hPend0Eq]
+    have hPayLePendS : payout.toNat ≤ (s.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims)).toNat := by
+      rw [← hPend0Eq]; exact hPayLePend
+    have hRd32Log : ∀ (st : SvmState) (msg : String) (a : UInt64),
+        ({ st with logs := st.logs ++ [msg] }).readU32 a = st.readU32 a := fun _ _ _ => rfl
+    have hRd64Log : ∀ (st : SvmState) (msg : String) (a : UInt64),
+        ({ st with logs := st.logs ++ [msg] }).readU64 a = st.readU64 a := fun _ _ _ => rfl
+    exact ⟨(hRd32Log sPostIf _ _).trans hPostMag,
+      by rw [hRd64Log sPostIf _ _, hPostQv]; omega,
+      by rw [hRd64Log sPostIf _ _, hPostBqt]; omega,
+      by rw [hRd64Log sPostIf _ _, hPostClm, hNewClmEq]; omega,
+      by rw [hRd64Log sPostIf _ _, hPostPend, hNewPendEq]; omega⟩
+  · -- `payout = 0` branch: `if payout > 0` is a no-op!
+    have hPayZ : payout = 0 := by
+      apply UInt64.toNat_inj.mp
+      have : ¬ (0 < payout.toNat) := fun h => hPayPos (UInt64.lt_iff_toNat_lt.mpr h)
+      change payout.toNat = 0; omega
+    simp only [hPayPos, ↓reduceIte] at hTail
+    rcases (bind_ok_iff _ _ _ _ _).mp hTail with ⟨_, st, hLd, hLog⟩
+    rcases (loadU64_ok_iff _ _ _ _ _).mp hLd with ⟨_, hst⟩; subst st
+    rcases (rew_log64_ok_iff _ _ _ _ _ _ _).mp hLog with rfl
+    rw [hPayZ]
+    have hRd32Log : ∀ (st : SvmState) (msg : String) (a : UInt64),
+        ({ st with logs := st.logs ++ [msg] }).readU32 a = st.readU32 a := fun _ _ _ => rfl
+    have hRd64Log : ∀ (st : SvmState) (msg : String) (a : UInt64),
+        ({ st with logs := st.logs ++ [msg] }).readU64 a = st.readU64 a := fun _ _ _ => rfl
+    refine ⟨(hRd32Log sPre _ _).trans hPreMag, ?_, ?_, ?_, ?_⟩
+    · rw [hRd64Log sPre _ _, hPreQv, Nat.sub_self]; rfl
+    · rw [hRd64Log sPre _ _, hPreBqt, Nat.sub_self]; rfl
+    · rw [hRd64Log sPre _ _, hPreClm, Nat.sub_self]; rfl
+    · rw [hRd64Log sPre _ _, hPrePend, Nat.sub_self]; rfl
+
+/-- **T9C (`claimQuote_authorized_prorata_and_once` — Un-Vacuated `s → s'` Payout & Full 9-Account Binding)**:
+    Directly on compiled `RewardModule.handleClaimQuote` with ZERO free `payout` existential:
+    1. Complete 9-account `nextCursor` chain (`cfg → epochAcc → bidReceipt → bidder → rewAuthPda →
+       quoteVault → bidderQuoteTok → quoteMint → quoteTokProg`),
+    2. `bidder` signed (`s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0`),
+    3. `epochAcc.settled = 1`, `bidReceipt.magic = MAGIC_BID`, all pinned keys verified,
+       `quoteVault ≠ bidderQuoteTok`, `quoteTokProg = splTokenProgId`,
+    4. Under `SplTokenV1RuntimeLaw` + Agave `ClaimQuoteLayoutOk`:
+       - `bidReceipt.magic` in `s'` is permanently stamped `MAGIC_CLOSED` (`0x44414544`, "DEAD"),
+       - Actual SPL `quoteVault` debit `splOut` equals actual `bidderQuoteTok` credit `splIn`,
+         actual `epochAcc.claimedQuote` increment `claimedΔ`, AND actual `cfg.pendingClaims`
+         decrement `pendingΔ`,
+       - `splOut ≤ RewardModule.batchPayoutNat qPot bidAmt totBids virtBids`! -/
 theorem claimQuote_authorized_prorata_and_once {input : Ptr} {s s' : SvmState}
     (hSpLo : 8 ≤ s.stackSp.toNat)
+    (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : RewardModule.handleClaimQuote input s = .ok () s') :
-    ∃ (n : UInt64) (cfg epochAcc bidReceipt bidder quoteVault bidderQuoteTok quoteMint : AccountView)
-      (ix : LeanSVM.ByteSlice) (progId : Ptr) (payout : UInt64),
+    ∃ (n : UInt64)
+      (cfg epochAcc bidReceipt bidder rewAuthPda quoteVault bidderQuoteTok quoteMint quoteTokProg : AccountView)
+      (ix : LeanSVM.ByteSlice) (progId : Ptr),
       parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
       9 ≤ n.toNat ∧
       AccountView.nextCursor cfg s = .ok epochAcc s ∧
       AccountView.nextCursor epochAcc s = .ok bidReceipt s ∧
       AccountView.nextCursor bidReceipt s = .ok bidder s ∧
+      AccountView.nextCursor bidder s = .ok rewAuthPda s ∧
+      AccountView.nextCursor rewAuthPda s = .ok quoteVault s ∧
+      AccountView.nextCursor quoteVault s = .ok bidderQuoteTok s ∧
+      AccountView.nextCursor bidderQuoteTok s = .ok quoteMint s ∧
+      AccountView.nextCursor quoteMint s = .ok quoteTokProg s ∧
       s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0 ∧
       s.readU8 (AccountView.dataPtr epochAcc + EpochOff.settled) = 1 ∧
       s.readU32 (AccountView.dataPtr bidReceipt + BidOff.magic) = MAGIC_BID ∧
@@ -431,12 +926,26 @@ theorem claimQuote_authorized_prorata_and_once {input : Ptr} {s s' : SvmState}
       accKey s quoteVault = readPubkey s (AccountView.dataPtr cfg + RewOff.quoteVault) ∧
       accKey s quoteMint  = readPubkey s (AccountView.dataPtr cfg + RewOff.quoteMint) ∧
       accKey s quoteVault ≠ accKey s bidderQuoteTok ∧
-      payout.toNat ≤
-        RewardModule.batchPayoutNat
-          (s.readU64 (AccountView.dataPtr epochAcc + EpochOff.quotePot)).toNat
-          (s.readU64 (AccountView.dataPtr bidReceipt + BidOff.amount)).toNat
-          (s.readU64 (AccountView.dataPtr epochAcc + EpochOff.totalBids)).toNat
-          (s.readU64 (AccountView.dataPtr epochAcc + EpochOff.virtBids)).toNat := by
+      accKey s quoteTokProg = splTokenProgId ∧
+      (UserSecurity.SplTokenV1RuntimeLaw UserSecurity.ACC_MEM_LO s.cpiHandler →
+       ClaimQuoteLayoutOk cfg epochAcc bidReceipt bidder quoteVault bidderQuoteTok quoteTokProg →
+       let qPot     := (s.readU64 (AccountView.dataPtr epochAcc + EpochOff.quotePot)).toNat
+       let bidAmt   := (s.readU64 (AccountView.dataPtr bidReceipt + BidOff.amount)).toNat
+       let totBids  := (s.readU64 (AccountView.dataPtr epochAcc + EpochOff.totalBids)).toNat
+       let virtBids := (s.readU64 (AccountView.dataPtr epochAcc + EpochOff.virtBids)).toNat
+       let splOut   := (s.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                       (s'.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat
+       let splIn    := (s'.readU64 (AccountView.dataPtr bidderQuoteTok + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                       (s.readU64 (AccountView.dataPtr bidderQuoteTok + SPL_TOKEN_AMOUNT_OFF)).toNat
+       let claimedΔ := (s'.readU64 (AccountView.dataPtr epochAcc + EpochOff.claimedQuote)).toNat -
+                       (s.readU64 (AccountView.dataPtr epochAcc + EpochOff.claimedQuote)).toNat
+       let pendingΔ := (s.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims)).toNat -
+                       (s'.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims)).toNat
+       s'.readU32 (AccountView.dataPtr bidReceipt + BidOff.magic) = MAGIC_CLOSED ∧
+       splOut = splIn ∧
+       splOut = claimedΔ ∧
+       splOut = pendingΔ ∧
+       splOut ≤ RewardModule.batchPayoutNat qPot bidAmt totBids virtBids) := by
   unfold RewardModule.handleClaimQuote at h
   rcases (bind_ok_iff _ _ _ _ _).mp h with ⟨⟨n, cfg, ix, progId⟩, s0, h0, k0⟩; have hs0 := PureM.parseIxOnly input _ _ _ h0; subst s0
   rcases (bind_ok_iff _ _ _ _ _).mp k0 with ⟨_, s1, h1, k1⟩; rcases (require_ok_iff _ _ _ _ _).mp h1 with ⟨hnB, hs1⟩; subst s1
@@ -485,7 +994,7 @@ theorem claimQuote_authorized_prorata_and_once {input : Ptr} {s s' : SvmState}
   rcases (bind_ok_iff _ _ _ _ _).mp k43 with ⟨_, s44, h44, k44⟩; rcases (require_ok_iff _ _ _ _ _).mp h44 with ⟨hREp, hs44⟩; subst s44
   rcases (bind_ok_iff _ _ _ _ _).mp k44 with ⟨_, s45, h45, k45⟩; rcases (pubkeyEq_ok_iff _ _ _ _ _).mp h45 with ⟨rfl, hs45⟩; subst s45
   rcases (bind_ok_iff _ _ _ _ _).mp k45 with ⟨_, s46, h46, k46⟩; rcases (require_ok_iff _ _ _ _ _).mp h46 with ⟨hRBid, hs46⟩; subst s46
-  rcases (bind_ok_iff _ _ _ _ _).mp k46 with ⟨_, s47, h47, k47⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h47 with ⟨rfl, hs47⟩; subst s47
+  rcases (bind_ok_iff _ _ _ _ _).mp k46 with ⟨epId, s47, h47, k47⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h47 with ⟨rfl, hs47⟩; subst s47
   rcases (bind_ok_iff _ _ _ _ _).mp k47 with ⟨_, s48, h48, k48⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h48 with ⟨rfl, hs48⟩; subst s48
   rcases (bind_ok_iff _ _ _ _ _).mp k48 with ⟨_, s49, h49, k49⟩; rcases (require_ok_iff _ _ _ _ _).mp h49 with ⟨hREpId, hs49⟩; subst s49
   rcases (bind_ok_iff _ _ _ _ _).mp k49 with ⟨_, s50, h50, k50⟩; rcases (pubkeyEq_ok_iff _ _ _ _ _).mp h50 with ⟨rfl, hs50⟩; subst s50
@@ -494,7 +1003,7 @@ theorem claimQuote_authorized_prorata_and_once {input : Ptr} {s s' : SvmState}
   rcases (bind_ok_iff _ _ _ _ _).mp k52 with ⟨_, s53, h53, k53⟩; rcases (require_ok_iff _ _ _ _ _).mp h53 with ⟨hQmEq, hs53⟩; subst s53
   rcases (bind_ok_iff _ _ _ _ _).mp k53 with ⟨_, s54, h54, k54⟩; rcases (pubkeyEq_ok_iff _ _ _ _ _).mp h54 with ⟨rfl, hs54⟩; subst s54
   rcases (bind_ok_iff _ _ _ _ _).mp k54 with ⟨_, s55, h55, k55⟩; rcases (require_ok_iff _ _ _ _ _).mp h55 with ⟨hQvNeB, hs55⟩; subst s55
-  rcases (bind_ok_iff _ _ _ _ _).mp k55 with ⟨_, s56, h56, k56⟩; have hs56 := rew_checkTokenProg_pure qtp s s56 h56; subst s56
+  rcases (bind_ok_iff _ _ _ _ _).mp k55 with ⟨_, s56, h56, k56⟩; rcases (rew_checkTokenProg_ok_iff _ _ _).mp h56 with ⟨hTokId, hs56⟩; subst s56
   rcases (bind_ok_iff _ _ _ _ _).mp k56 with ⟨qPot, s57, h57, k57⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h57 with ⟨hqPot, hs57⟩; subst hqPot; subst s57
   rcases (bind_ok_iff _ _ _ _ _).mp k57 with ⟨vBids, s58, h58, k58⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h58 with ⟨hvBids, hs58⟩; subst hvBids; subst s58
   rcases (bind_ok_iff _ _ _ _ _).mp k58 with ⟨tBids, s59, h59, k59⟩; rcases (loadU64_ok_iff _ _ _ _ _).mp h59 with ⟨htBids, hs59⟩; subst htBids; subst s59
@@ -504,33 +1013,71 @@ theorem claimQuote_authorized_prorata_and_once {input : Ptr} {s s' : SvmState}
     have hne : readPubkey s (AccountView.keyPtr qv) ≠ readPubkey s (AccountView.keyPtr bqt) := by
       simpa using hQvNeB
     exact hne heq
-  by_cases hPos : (decide (s.readU64 (AccountView.dataPtr rec + BidOff.amount) > 0) &&
-                   decide (s.readU64 (AccountView.dataPtr ep + EpochOff.totalBids) > 0)) = true
-  · simp only [hPos, ↓reduceIte] at k60
-    rcases Bool.and_eq_true _ _ |>.mp hPos with ⟨hbPos, htPos⟩
-    have hbPosN : 0 < (s.readU64 (AccountView.dataPtr rec + BidOff.amount)).toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hbPos)
-    have htPosN : 0 < (s.readU64 (AccountView.dataPtr ep + EpochOff.totalBids)).toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true htPos)
-    rcases (bind_ok_iff _ _ _ _ _).mp k60 with ⟨denom, a1, ha1, ka1⟩
-    rcases (checkedAdd64_ok_iff _ _ _ _ _).mp ha1 with ⟨_, _, hDenNat, ha1e⟩; subst a1
-    rcases (bind_ok_iff _ _ _ _ _).mp ka1 with ⟨pay, a2, ha2, _⟩
-    have ⟨_, hPayEq, _, _⟩ := Math.mulDiv64_ok_spec _ _ _ _ _ _ hSpLo ha2
-    refine ⟨n, cfg, ep, rec, bid, qv, bqt, qm, ix, progId, pay,
-      h0, UInt64.le_iff_toNat_le.mp (of_decide_eq_true hnB), h2, h3, h4,
-      bne_iff_ne.mp hBidSig, beq_iff_eq.mp hSet1, beq_iff_eq.mp hRecMag,
-      of_decide_eq_true hRCfg, of_decide_eq_true hREp, of_decide_eq_true hRBid,
-      beq_iff_eq.mp hREpId, of_decide_eq_true hQvEq, of_decide_eq_true hQmEq, hQvNe, ?_⟩
-    unfold RewardModule.batchPayoutNat
-    have hDenNe0 : ¬ ((s.readU64 (AccountView.dataPtr ep + EpochOff.totalBids)).toNat +
-        (s.readU64 (AccountView.dataPtr ep + EpochOff.virtBids)).toNat = 0) := by omega
-    simp only [hDenNe0, ↓reduceIte]
-    rw [hPayEq, hDenNat]
-    exact Nat.le_refl _
-  · simp only [hPos, Bool.false_eq_true, ↓reduceIte] at k60
-    refine ⟨n, cfg, ep, rec, bid, qv, bqt, qm, ix, progId, 0,
-      h0, UInt64.le_iff_toNat_le.mp (of_decide_eq_true hnB), h2, h3, h4,
-      bne_iff_ne.mp hBidSig, beq_iff_eq.mp hSet1, beq_iff_eq.mp hRecMag,
-      of_decide_eq_true hRCfg, of_decide_eq_true hREp, of_decide_eq_true hRBid,
-      beq_iff_eq.mp hREpId, of_decide_eq_true hQvEq, of_decide_eq_true hQmEq, hQvNe, Nat.zero_le _⟩
+  refine ⟨n, cfg, ep, rec, bid, pda, qv, bqt, qm, qtp, ix, progId,
+    h0, UInt64.le_iff_toNat_le.mp (of_decide_eq_true hnB),
+    h2, h3, h4, h5, h6, h7, h8, h9,
+    bne_iff_ne.mp hBidSig, beq_iff_eq.mp hSet1, beq_iff_eq.mp hRecMag,
+    of_decide_eq_true hRCfg, of_decide_eq_true hREp, of_decide_eq_true hRBid,
+    beq_iff_eq.mp hREpId, of_decide_eq_true hQvEq, of_decide_eq_true hQmEq,
+    hQvNe, hTokId, fun hSpl hLay => ?_⟩
+  -- Unpack `let mut payout := 0; if bidAmt > 0 && totBids > 0 then ...` into `(payout, sPay, hPayLe, hMemPay, hCpiPay, hTail)`!
+  have hHiLtAcc : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
+  have ⟨payout, sPay, hPayLe, hMemPay, hCpiPay, hTail⟩ :
+      ∃ (payout : UInt64) (sPay : SvmState),
+        payout.toNat ≤ RewardModule.batchPayoutNat
+          (s.readU64 (AccountView.dataPtr ep + EpochOff.quotePot)).toNat
+          (s.readU64 (AccountView.dataPtr rec + BidOff.amount)).toNat
+          (s.readU64 (AccountView.dataPtr ep + EpochOff.totalBids)).toNat
+          (s.readU64 (AccountView.dataPtr ep + EpochOff.virtBids)).toNat ∧
+        (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sPay.mem x = s.mem x) ∧
+        sPay.cpiHandler = s.cpiHandler ∧
+        (do
+          LeanSVM.CPI.zeroWords (AccountView.dataPtr rec) 0 (BidOff.size >>> 3)
+          storeU32 (AccountView.dataPtr rec) BidOff.magic MAGIC_CLOSED
+          let recLam ← AccountView.lamports rec
+          let bidLam ← AccountView.lamports bid
+          AccountView.setLamports bid (← checkedAdd64 bidLam recLam)
+          AccountView.setLamports rec 0
+          if payout > 0 then
+            let newClaimed ← checkedAdd64 (← loadU64 (AccountView.dataPtr ep) EpochOff.claimedQuote) payout
+            let quotePaid  ← loadU64 (AccountView.dataPtr ep) EpochOff.quotePaid
+            SolanaM.require (newClaimed <= quotePaid) Err.arithmeticOverflow
+            storeU64 (AccountView.dataPtr ep) EpochOff.claimedQuote newClaimed
+            let newPend ← checkedSub64 (← loadU64 (AccountView.dataPtr cfg) RewOff.pendingClaims) payout Err.arithmeticOverflow
+            storeU64 (AccountView.dataPtr cfg) RewOff.pendingClaims newPend
+            let qDec ← loadU8 (AccountView.dataPtr cfg) RewOff.quoteDecimals
+            let bump ← loadU8 (AccountView.dataPtr cfg) RewOff.pdaBump
+            LeanSVM.CPI.tokenTransferCheckedSigned qtp qv qm bqt pda payout qDec
+              TAG_REW_AUTH (AccountView.keyPtr cfg) bump
+          log64 EVT_CLAIM_QUOTE
+            (s.readU64 (AccountView.dataPtr ep + EpochOff.epochId))
+            (s.readU64 (AccountView.dataPtr rec + BidOff.amount))
+            payout (← loadU64 (AccountView.dataPtr ep) EpochOff.claimedQuote)) sPay = .ok () s' := by
+    by_cases hPos : (decide (s.readU64 (AccountView.dataPtr rec + BidOff.amount) > 0) &&
+                     decide (s.readU64 (AccountView.dataPtr ep + EpochOff.totalBids) > 0)) = true
+    · simp only [hPos, ↓reduceIte] at k60
+      rcases Bool.and_eq_true _ _ |>.mp hPos with ⟨_, htPos⟩
+      have htPosN : 0 < (s.readU64 (AccountView.dataPtr ep + EpochOff.totalBids)).toNat :=
+        UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true htPos)
+      rcases (bind_ok_iff _ _ _ _ _).mp k60 with ⟨denom, a1, ha1, ka1⟩
+      rcases (checkedAdd64_ok_iff _ _ _ _ _).mp ha1 with ⟨_, _, hDenNat, ha1e⟩; subst a1
+      rcases (bind_ok_iff _ _ _ _ _).mp ka1 with ⟨pay, sPay, hMd, hAfterPay⟩
+      have ⟨_, hPayEq, _, hMemMd⟩ := Math.mulDiv64_ok_spec _ _ _ _ _ _ hSpLo hMd
+      have hCpiMd := UserSecurity.mulDiv64_cpiEq hMd
+      refine ⟨pay, sPay, ?_, fun x hx => hMemMd x (Or.inr (UInt64.le_iff_toNat_le.mpr (by omega))),
+        hCpiMd, hAfterPay⟩
+      unfold RewardModule.batchPayoutNat
+      have hDenNe0 : ¬ ((s.readU64 (AccountView.dataPtr ep + EpochOff.totalBids)).toNat +
+          (s.readU64 (AccountView.dataPtr ep + EpochOff.virtBids)).toNat = 0) := by omega
+      simp only [hDenNe0, ↓reduceIte]; rw [hPayEq, hDenNat]; exact Nat.le_refl _
+    · simp only [hPos, Bool.false_eq_true, ↓reduceIte] at k60
+      exact ⟨0, s, Nat.zero_le _, fun _ _ => rfl, rfl, k60⟩
+  -- Apply `claimQuote_tail_spec`!
+  have ⟨hMag', hOut, hIn, hClm, hPend⟩ :=
+    claimQuote_tail_spec cfg ep rec bid pda qv bqt qm qtp _ _ payout s sPay s'
+      hMemPay hCpiPay hQvNe hTokId hSpl hLay hTail
+  exact ⟨hMag', hOut.trans hIn.symm, hOut.trans hClm.symm, hOut.trans hPend.symm,
+    by rw [hOut]; exact hPayLe⟩
 
 /-- **T9D (`closed_bid_receipt_cannot_be_reclaimed_or_revived` — Single-Claim Guarantee)**:
     Because `handleClaimQuote` stamps `bidReceipt.magic := MAGIC_CLOSED` (`0x44414544`, "DEAD")

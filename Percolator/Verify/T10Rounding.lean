@@ -548,32 +548,57 @@ theorem compiled_creditTradeFee_reward_rounds_down_and_conserves
       exact Nat.mul_le_mul_left totalFee.toNat hLeBps)
   omega
 
-/-- **T10I (`compiled_rewardClaimQuote_rounds_down`)**:
+/-- **T10I (`compiled_rewardClaimQuote_rounds_down` — Un-Vacuated `s → s'` SPL Outflow Rounding)**:
     Directly on compiled `RewardModule.handleClaimQuote` (via `T9.claimQuote_authorized_prorata_and_once`),
-    every bidder's quote payout rounds strictly DOWN (`payout * (totBids + virtBids) ≤ qPot * bidAmt`)! -/
+    with ZERO free `payout` existential and full 9-account `nextCursor` chain:
+    the ACTUAL `s → s'` SPL `quoteVault` debit `splOut` (= `bidderQuoteTok` credit = `claimedQuote` delta)
+    rounds strictly DOWN (`splOut * (totBids + virtBids) ≤ qPot * bidAmt`)! -/
 theorem compiled_rewardClaimQuote_rounds_down {input : Ptr} {s s' : SvmState}
     (hSpLo : 8 ≤ s.stackSp.toNat)
+    (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hOk : RewardModule.handleClaimQuote input s = .ok () s') :
-    ∃ (epochAcc bidReceipt : AccountView) (payout : UInt64),
-      let qPot     := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
-      let bidAmt   := (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
-      let totBids  := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat
-      let virtBids := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat
-      payout.toNat ≤ floorMulDiv qPot bidAmt (totBids + virtBids) ∧
-      payout.toNat * (totBids + virtBids) ≤ qPot * bidAmt := by
-  rcases T9.claimQuote_authorized_prorata_and_once hSpLo hOk with
-    ⟨_, _, epochAcc, bidReceipt, _, _, _, _, _, _, payout,
-     _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hPayLe⟩
-  refine ⟨epochAcc, bidReceipt, payout, ?_, ?_⟩
+    ∃ (n : UInt64)
+      (cfg epochAcc bidReceipt bidder rewAuthPda quoteVault bidderQuoteTok quoteMint quoteTokProg : AccountView)
+      (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      LeanSVM.Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+      9 ≤ n.toNat ∧
+      AccountView.nextCursor cfg s = .ok epochAcc s ∧
+      AccountView.nextCursor epochAcc s = .ok bidReceipt s ∧
+      AccountView.nextCursor bidReceipt s = .ok bidder s ∧
+      AccountView.nextCursor bidder s = .ok rewAuthPda s ∧
+      AccountView.nextCursor rewAuthPda s = .ok quoteVault s ∧
+      AccountView.nextCursor quoteVault s = .ok bidderQuoteTok s ∧
+      AccountView.nextCursor bidderQuoteTok s = .ok quoteMint s ∧
+      AccountView.nextCursor quoteMint s = .ok quoteTokProg s ∧
+      (UserSecurity.SplTokenV1RuntimeLaw UserSecurity.ACC_MEM_LO s.cpiHandler →
+       T9.ClaimQuoteLayoutOk cfg epochAcc bidReceipt bidder quoteVault bidderQuoteTok quoteTokProg →
+       let qPot     := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
+       let bidAmt   := (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
+       let totBids  := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat
+       let virtBids := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat
+       let splOut   := (s.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                       (s'.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat
+       splOut ≤ floorMulDiv qPot bidAmt (totBids + virtBids) ∧
+       splOut * (totBids + virtBids) ≤ qPot * bidAmt) := by
+  rcases T9.claimQuote_authorized_prorata_and_once hSpLo hSpHi hOk with
+    ⟨n, cfg, epochAcc, bidReceipt, bidder, rewAuthPda, quoteVault, bidderQuoteTok, quoteMint, quoteTokProg,
+     ix, progId, h0, hn, h2, h3, h4, h5, h6, h7, h8, h9, _, _, _, _, _, _, _, _, _, _, _, hPost⟩
+  refine ⟨n, cfg, epochAcc, bidReceipt, bidder, rewAuthPda, quoteVault, bidderQuoteTok, quoteMint, quoteTokProg,
+    ix, progId, h0, hn, h2, h3, h4, h5, h6, h7, h8, h9, fun hSpl hLay => ?_⟩
+  have hPayLe := (hPost hSpl hLay).2.2.2.2
+  constructor
   · unfold RewardModule.batchPayoutNat at hPayLe
     unfold floorMulDiv
     split at hPayLe
-    · have hZ : payout.toNat = 0 := Nat.eq_zero_of_le_zero hPayLe
+    · have hZ : (s.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                (s'.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat = 0 :=
+        Nat.eq_zero_of_le_zero hPayLe
       rw [hZ]; exact Nat.zero_le _
     · exact hPayLe
   · unfold RewardModule.batchPayoutNat at hPayLe
     split at hPayLe
-    · have hZ : payout.toNat = 0 := by omega
+    · have hZ : (s.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                (s'.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat = 0 := by omega
       rw [hZ, Nat.zero_mul]; exact Nat.zero_le _
     · rename_i hDenNe
       have hDenPos : 0 <

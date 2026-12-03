@@ -2415,6 +2415,7 @@ theorem compiled_op12_liquidate_spec_ext {input : Ptr} {s s' : SvmState}
       AccountView.nextCursor mint s = .ok vaultPda s ∧
       AccountView.nextCursor vaultPda s = .ok tokProg s ∧
       mode.toNat ≤ 1 ∧
+      mode = (if ix.len > 1 then s.readU8 (ix.ptr + 1) else 0) ∧
       readPubkey s (AccountView.ownerPtr dex) = readPubkey s progId ∧
       s.readU64 (dex + ABI.accDataLenOffset) = DexOff.size ∧
       s.readU32 (AccountView.dataPtr dex) = MAGIC_DEX ∧
@@ -2455,6 +2456,11 @@ theorem compiled_op12_liquidate_spec_ext {input : Ptr} {s s' : SvmState}
   obtain ⟨_, a13, ha13, ka13⟩ := bind_ok_elim ka12; rw [requireNonDup_ok_pure ha13] at ka13
   obtain ⟨_, a14, ha14, ka14⟩ := bind_ok_elim ka13; rw [requireNonDup_ok_pure ha14] at ka14
   obtain ⟨mode, a15, ha15, ka15⟩ := bind_ok_elim ka14; have hsa15 := loadOptU8_ok_pure ha15; subst a15
+  have hModeEq : mode = (if ix.len > 1 then s.readU8 (ix.ptr + 1) else 0) := by
+    unfold Program.loadOptU8 at ha15
+    by_cases hgt : ix.len > 1
+    · simp only [hgt, ↓reduceIte] at ha15 ⊢; exact (loadU8_ok_pure ha15).1
+    · simp only [hgt, ↓reduceIte, Pure.pure, SolanaM.pure] at ha15 ⊢; cases ha15; rfl
   obtain ⟨_, a16, ha16, ka16⟩ := bind_ok_elim ka15; have ⟨hModeB, hsa16⟩ := require_ok_elim ha16; subst a16
   have hModeLe : mode.toNat ≤ 1 := UInt8.le_iff_toNat_le.mp (of_decide_eq_true hModeB)
   obtain ⟨reqQty, a17, ha17, ka17⟩ := bind_ok_elim ka16; have hsa17 := loadOptU64_ok_pure ha17; subst a17
@@ -3647,14 +3653,14 @@ theorem compiled_op12_liquidate_spec_ext {input : Ptr} {s s' : SvmState}
       obtain ⟨p0, x5, hx5, kx5⟩ := bind_ok_elim kx4; injection hx5 with hp0 hsx5; subst p0; subst x5
       obtain ⟨liqFee, hBody⟩ := hAfterTrail ts (if n > 9 then n - 9 else 0) kx5
       exact ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, mode, liqFee,
-        h0, hn7, ha2, ha3, ha4, ha5, ha6, ha7, hModeLe, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag,
+        h0, hn7, ha2, ha3, ha4, ha5, ha6, ha7, hModeLe, hModeEq, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag,
         hPflOwn, hPflLen, hPflMag, hMktDex, hPflDex, hTokId, hVaultKey, hLtNeVp, hBody⟩
     · replace kx3 := ops12_ite_false htc kx3
       obtain ⟨ts, x4, hx4, kx4⟩ := bind_ok_elim kx3; injection hx4 with hts hsx4; subst ts; subst x4
       obtain ⟨p0, x5, hx5, kx5⟩ := bind_ok_elim kx4; injection hx5 with hp0 hsx5; subst p0; subst x5
       obtain ⟨liqFee, hBody⟩ := hAfterTrail 0 (if n > 9 then n - 9 else 0) kx5
       exact ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, mode, liqFee,
-        h0, hn7, ha2, ha3, ha4, ha5, ha6, ha7, hModeLe, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag,
+        h0, hn7, ha2, ha3, ha4, ha5, ha6, ha7, hModeLe, hModeEq, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag,
         hPflOwn, hPflLen, hPflMag, hMktDex, hPflDex, hTokId, hVaultKey, hLtNeVp, hBody⟩
   · replace kb16 := ops12_ite_false hm1 kb16
     by_cases htc : (if n > 7 then n - 7 else 0) > 0
@@ -3663,14 +3669,14 @@ theorem compiled_op12_liquidate_spec_ext {input : Ptr} {s s' : SvmState}
       obtain ⟨p0, x5, hx5, kx5⟩ := bind_ok_elim kx4; injection hx5 with hp0 hsx5; subst p0; subst x5
       obtain ⟨liqFee, hBody⟩ := hAfterTrail ts (if n > 7 then n - 7 else 0) kx5
       exact ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, mode, liqFee,
-        h0, hn7, ha2, ha3, ha4, ha5, ha6, ha7, hModeLe, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag,
+        h0, hn7, ha2, ha3, ha4, ha5, ha6, ha7, hModeLe, hModeEq, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag,
         hPflOwn, hPflLen, hPflMag, hMktDex, hPflDex, hTokId, hVaultKey, hLtNeVp, hBody⟩
     · replace kb16 := ops12_ite_false htc kb16
       obtain ⟨ts, x4, hx4, kx4⟩ := bind_ok_elim kb16; injection hx4 with hts hsx4; subst ts; subst x4
       obtain ⟨p0, x5, hx5, kx5⟩ := bind_ok_elim kx4; injection hx5 with hp0 hsx5; subst p0; subst x5
       obtain ⟨liqFee, hBody⟩ := hAfterTrail 0 (if n > 7 then n - 7 else 0) kx5
       exact ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, mode, liqFee,
-        h0, hn7, ha2, ha3, ha4, ha5, ha6, ha7, hModeLe, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag,
+        h0, hn7, ha2, ha3, ha4, ha5, ha6, ha7, hModeLe, hModeEq, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag,
         hPflOwn, hPflLen, hPflMag, hMktDex, hPflDex, hTokId, hVaultKey, hLtNeVp, hBody⟩
 
 /-- **Op 12 (`handleLiquidate`)**:
@@ -3717,7 +3723,7 @@ theorem compiled_op12_liquidate_spec {input : Ptr} {s s' : SvmState}
        ((liqFee > 0 → Op12TokDisj dex mkt pfl vaultPda liqTok) →
         Op12Body n dex mkt pfl liqTok vaultPda tokProg progId mode liqFee s s')) := by
   obtain ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, mode, liqFee,
-    h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, hBody⟩ :=
+    h0, h1, h2, h3, h4, h5, h6, h7, h8, _, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, hBody⟩ :=
     compiled_op12_liquidate_spec_ext hSplLaw hSpLo hSpHi h
   exact ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, mode, liqFee,
     h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22,

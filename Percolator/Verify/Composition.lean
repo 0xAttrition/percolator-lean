@@ -1,28 +1,40 @@
 /-
   Percolator.Verify.Composition
-  **Master Anti-Circular Composition Theorem (`bounty_not_claimable`) + Account-Database `ChainStep`
-    Integration (`lean-svm 60f8e35`) + 0-Hypothesis Real-`Program.dispatch` Non-Vacuity Witnesses**:
+  **Master Anti-Circular Composition Theorem (`bounty_not_claimable`) + Concrete Mainnet Round 4
+    Instantiation (`mainnet_bounty_not_claimable`) + Zero-`hTargetCommit` 24-Opcode Account-Database
+    `ChainStep`/`ChainTrace` Bridge + 0-Hypothesis Real-`Program.dispatch` Non-Vacuity Witnesses**:
 
-  Assembles ALL 11 kernel-verified modules of `Percolator.Verify`:
+  Assembles ALL kernel-verified modules of `Percolator.Verify`:
     - `Assumptions`          : Auditable `PercolatorTCB` (bounded `PdaTargetSeedUnique` ≤ 512B +
                                `IsOffCurvePda` — ZERO false global `PdaInjective`!) & `DeploymentFacts`
                                (with explicit `PdaListDistinct`, `noInboundCpiPdaAuth`, upgrade authority
                                `A3Mu…`, and Issue #14 mainnet matcher upgrade flag).
+    - `MainnetFacts`         : Concrete Round 4 Solana Mainnet-Beta `mainnetDeploymentFacts` from
+                               `lean-mainnet-r4.json` + 4/4 `lean-svm a49cc65` ELF SHA-256 digests +
+                               non-vacuous `noInboundCpiPdaAuth_holds` via Ed25519 off-curve separation.
     - `T1Conservation`       : 24-op `Program.dispatch` preservation of exact 5-bucket conservation
                                `C + I + R + S + F = V`, honest SPL backing `V ≤ splBalance vaultTok`,
                                unconditional CPI isolation, and `VaultLedgerTrace`.
+    - `ChainBridge`          : Persistent Account-Database `ChainStep`/`ChainTrace` bridge discharging
+                               `hTargetCommit` across ALL 24 compiled opcodes of `Program.dispatch`
+                               under Agave's real `defaultCpiHandler` (ZERO assumed CPI laws!).
     - `T2OutflowAuth`        : All 6 SPL outflow sites + 24-op `vault_debit_authorized` + `Op 1/3` fail.
     - `T3NonSigner`          : Prize 3 idle non-signer monotonicity (`idle_user_no_unauthorized_loss`),
                                Prizes 1–2 non-signer `InsReceipt` protection (`Op 9`/`Op 19`),
                                cross-market noninterference, and signed matcher limit/spread clamp.
-    - `T4Fronting`           : Insurance fronting bound (`maxFrontBps = 0` ⇒ monotone; `> 0` ⇒ bounded).
+    - `T4Fronting` / `T4InsTrace` / `T4InsReceiptTrace`:
+                               Trace-level Prizes 1–2 insurance pot NAV, exact `InsReceipt` share-count
+                               preservation, and combined redemption-value monotonicity across ALL 24
+                               compiled opcodes + `df.maxFrontBpsBound`-linked fronting cap.
     - `T5OracleAuth`         : `Op 4` signer-gated & zero-admin `OracleAdapter` / `OracleAmmMatcher`.
     - `T6ShareMath`          : Anti-inflation share math + owner-gated `PercolatorVault` withdrawal.
-    - `T7BlackoutAndT8AmmEdge`: K-slot blackout zero-bad-debt + Issue #14 fail-closed AMM full-edge +
-                               both leader-window (T8) & any-taker Pyth-V2 staleness (S3) bounds.
-    - `T9RewardModule`       : S1 compiled `RewardModule` handler auth, DEAD non-revival, batch solvency,
-                               and quiet-epoch auction clearing bound.
-    - `T10Rounding`          : S2 all 8 user-facing divisions round against initiator & fee+spread > 1 µUSDC.
+    - `T7BlackoutAndT8AmmEdge`: K-slot blackout zero-bad-debt + un-vacuated compiled `OracleAmmMatcher`
+                               refinement (`T8G`/`T8H`/`T8I`) with ZERO free existentials.
+    - `T9RewardModule`       : S1 compiled `RewardModule` handler auth, full `nextCursor` chains,
+                               DEAD non-revival, un-vacuated `s → s'` `handleClaimQuote` SPL/accounting
+                               payout bound (ZERO free `payout`), batch solvency, & quiet-epoch bound.
+    - `T10Rounding`          : S2 all 7 compiled handler rounding theorems (incl. un-vacuated `s → s'`
+                               `handleClaimQuote`) & deployed fee+spread > 1 µUSDC dominance.
     - `Liveness`             : Bounded stale-market exit (`≤ oi₀ + 4` real `Program.dispatch` txs) &
                                unrelated dead-market noninterference.
 
@@ -30,11 +42,13 @@
   ZERO `sorry`, ZERO `bv_decide`, ZERO `maxHeartbeats` bumps, ZERO warnings!
 -/
 import Percolator.Verify.Assumptions
+import Percolator.Verify.MainnetFacts
 import Percolator.Verify.T1Conservation
 import Percolator.Verify.T2OutflowAuth
 import Percolator.Verify.T3NonSigner
 import Percolator.Verify.T4Fronting
 import Percolator.Verify.T4InsTrace
+import Percolator.Verify.T4InsReceiptTrace
 import Percolator.Verify.ChainBridge
 import Percolator.Verify.T5OracleAuth
 import Percolator.Verify.T6ShareMath
@@ -143,11 +157,12 @@ theorem percolator_serializeTx_signer_unforgeable
     funding, ADL, liquidations, matcher trades, external programs, unsolicited SPL donations,
     and adversarial slot jumps):
 
-    1. **T1 + Account-Database `ChainStep` (Global Conservation & Derived Runtime Laws)**:
+    1. **T1 + Account-Database `ChainBridge` (Global Conservation, Derived Runtime Laws & Zero-`hTargetCommit` 24-Op `ChainTrace`)**:
        `WorldInv wₙ ∧ C + I + R + S + F = V ∧ V ≤ splBalance vaultTok` + aggregate solvency,
-       PLUS `ChainBridge.chainTargetTx_runtime_laws_derived` (derived `stackSp`, `defaultCpiHandler`,
-       `ValidSerializedInput`, unforgeable `serializeTx` signers, off-curve PDA exclusion) and
-       unconditional `ChainStep.externalTx` preservation of T1/T3/T4!
+       PLUS `ChainBridge.chainTargetTx_runtime_laws_derived`,
+       PLUS **`ChainBridge.percolator_chainTrace_preserves_t1_t3_t4`** across ALL 24 compiled
+       opcodes of `Program.dispatch` under Agave's real `defaultCpiHandler` with **ZERO `hTargetCommit`**
+       and **ZERO assumed CPI laws**!
     2. **T1E (Fixed-Target Vault PDA Uniqueness + Proof-Bearing Deployment Facts)**:
        Fixed-target vault PDA uniqueness (`PercolatorTCB.vaultPdaTargetSeedUnique`),
        `df.noInboundCpiPdaAuth_holds`, and `df.ammMatcherMatchesFix`.
@@ -157,44 +172,47 @@ theorem percolator_serializeTx_signer_unforgeable
     4. **T3A (Prize 3 — Idle Non-Signer Portfolio Monotonicity)**:
        `p ∈ wₙ.portfolios`, remains idle & non-delegated, `worldPflCapital w₀ p.base ≤ worldPflCapital wₙ p.base`,
        and `worldPflCollateral w₀ p.base ≤ worldPflCollateral wₙ p.base`.
-    5. **T3B + T4Ins (Prizes 1 & 2 — TRACE-LEVEL Insurance Pot & Redemption Monotonicity + T4 Cap)**:
-       - Trace-level per-share NAV & exact redemption monotonicity (`T4Ins.ins_pot_trace_monotone`)
-         across ALL 24 compiled opcodes when `maxFrontBps = 0`,
+    5. **T3B + T4Ins + T4InsReceipt (Prizes 1 & 2 — TRACE-LEVEL `InsReceipt` Share-Count & Combined Redemption Monotonicity + `df.maxFrontBpsBound` Link)**:
+       - End-to-end trace-level receipt share-count preservation (`shₙ = sh₀`) AND combined redemption-value
+         monotonicity (`(sh₀ * I₀) / S₀ ≤ (shₙ * Iₙ) / Sₙ`) across ALL 24 compiled opcodes
+         (`T4InsReceipt.prizes_1_2_receipt_redemption_trace_monotone`), linked directly to
+         `df.maxFrontBpsBound`,
        - Trace-level raw `I_m` monotonicity (`T4Ins.ins_pot_raw_trace_monotone`) when no `Op 9` withdraws,
        - Non-signer `Op 9`/`Op 19` receipt protection (`T3.op9/op19_cannot_*`),
        - General `maxFrontBps > 0` T4 fronting cap linked to `df.maxFrontBpsBound` (`T4Ins.deployed_fronting_cap_bound`).
     6. **T6 (Share-Pool Anti-Inflation)**:
        Mint/redeem roundtrip yields zero profit (`T6.lp_roundtrip_no_profit`).
-    7. **T7 + T8 + S3 (Prizes 4 & 5 — COMPILED HANDLER-LEVEL AMM Refinement & Pyth Staleness Bound)**:
-       K=4 five-slot blackout `< 381 bps`, compiled `OracleAmmMatcher.oracleAmmQuoteBody` refinement
-       to `ammNonReducing{Buy,Sell}Quote` (`T7T8.compiled_oracleAmmQuoteBody_nonReducing_refines_quote`),
-       and compiled S3 any-taker Pyth-V2 staleness bound (`T7T8.compiled_oracleAmmQuoteBody_s3_any_taker_bound`).
-    8. **T9 (Reward Module Safety — S1, COMPILED HANDLER-LEVEL + Batch Solvency)**:
-       Compiled `RewardModule.handleStartEpoch`, `handleSubmitBid`, and `handleClaimQuote` auth,
-       pinned accounts, `DEAD` non-revival, and pro-rata payout cap + batch solvency & quiet-epoch bound.
-    9. **T10 (Protocol-Favoring Rounding — S2, ALL 7 COMPILED HANDLERS + Deployed Fee/Spread)**:
+    7. **T7 + T8 + S3 (Prizes 4 & 5 — UN-VACUATED Compiled `OracleAmmMatcher` Refinement & S3 Pyth Staleness Bound)**:
+       K=4 five-slot blackout `< 381 bps`, un-vacuated compiled `OracleAmmMatcher.oracleAmmQuoteBody`
+       refinement (`T8G`), un-vacuated S3 any-taker staleness bound (`T8H`), and flat-inventory
+       non-vacuity forcing (`T8I`) — ZERO free existentials!
+    8. **T9 (Reward Module Safety — S1, UN-VACUATED Compiled Handlers + Batch Solvency)**:
+       Compiled `RewardModule.handleStartEpoch` (full 10-account `nextCursor` chain + pinned keys),
+       `handleSubmitBid` (full `nextCursor` chain + DEAD non-revival), and un-vacuated `handleClaimQuote`
+       (full 9-account `nextCursor` chain + actual `s → s'` `MAGIC_CLOSED` and `splOut = splIn = claimedΔ = pendingΔ ≤ batchPayoutNat`,
+       ZERO free `payout` existential!) + batch solvency & quiet-epoch bound.
+    9. **T10 (Protocol-Favoring Rounding — S2, ALL 7 COMPILED HANDLERS + Un-Vacuated `handleClaimQuote` + Deployed Fee/Spread)**:
        All 7 compiled handler rounding theorems (`computeMarginReq`, `deriveAdlU64`, `haircutPayoutU64`,
-       `postAdlRawAddU64`, `applyExecSpread`, `creditTradeFee`, `RewardModule.handleClaimQuote`) plus
-       deployed `df.coreTradeFeeBps ≥ 2` + `df.ammBaseSpreadBps ≥ 5` dominance over 1-µUSDC rounding dust.
+       `postAdlRawAddU64`, `applyExecSpread`, `creditTradeFee`, un-vacuated `s → s'` `RewardModule.handleClaimQuote`)
+       plus deployed `df.coreTradeFeeBps ≥ 2` + `df.ammBaseSpreadBps ≥ 5` dominance over 1-µUSDC rounding dust.
 
     *Honest scope boundary (`/tmp/perc.md` §S5)*:
     - Prizes 1–3 have ZERO bug-based non-signer extraction paths (strictly monotone per-share NAV
-      when `maxFrontBps = 0`, or bounded by `T4Ins.deployed_fronting_cap_bound` when `maxFrontBps > 0`).
+      and exact receipt share count when `maxFrontBps = 0`, or bounded by `T4Ins.deployed_fronting_cap_bound`
+      when `maxFrontBps > 0`).
     - Prizes 4 & 5 remain claimable BY DESIGN through honest market moves, funding, legitimate liquidation
       of an unhealthy Prize 4, skilled flow against stale Pyth quotes (bounded at the compiled AMM
-      handler level by T7/T8/S3 on mainnet `16c2140` / `217e27a`), or quiet-epoch reward auctions (bounded by T9).
-    - Upgrade authority `df.upgradeAuthority` (`A3Mu…`) is explicitly outside every theorem. -/
-theorem bounty_not_claimable
+      handler level by T7/T8/S3 on mainnet `a1e48a5b...`), or quiet-epoch reward auctions (bounded by T9).
+    - Upgrade authority `df.upgradeAuthority` (`A3Mu…`) is explicitly outside every theorem.
+
+    Full 9-part master bounty-safety specification proved by `bounty_not_claimable`
+    (for arbitrary `DeploymentFacts`) and instantiated concretely on Solana Mainnet-Beta Round 4
+    by `mainnet_bounty_not_claimable`. -/
+abbrev BountyNotClaimableProp
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {u : UserSecurity.Pubkey} {w₀ wₙ : World} {p : PortfolioRec}
-    (hInv₀  : WorldInv w₀)
-    (hp     : p ∈ w₀.portfolios)
-    (hOwnU  : p.owner = u)
-    (hNoDel : T3.noDelegatedMatcher w₀ p.base)
-    (hEmpty : T3.portfolioEmptyLegs w₀ p.base)
-    (hTrace : T3.NonSigningTrace u w₀ wₙ) :
-    -- 1. T1 + ChainStep: Global 5-bucket conservation, V ≤ SPL, aggregate solvency + derived ChainStep laws
+    (u : UserSecurity.Pubkey) (w₀ wₙ : World) (p : PortfolioRec) : Prop :=
+    -- 1. T1 + ChainBridge: Global 5-bucket conservation, V ≤ SPL, aggregate solvency + derived ChainStep laws + ZERO-`hTargetCommit` 24-op `ChainTrace`
     ((WorldInv wₙ ∧
       worldDexC wₙ + worldDexI wₙ + worldDexR wₙ + worldDexS wₙ + worldDexF wₙ = worldDexV wₙ ∧
       worldDexV wₙ ≤ worldSplVaultBalance wₙ ∧
@@ -208,7 +226,20 @@ theorem bounty_not_claimable
        (32768 ≤ sPre.stackSp.toNat ∧ sPre.stackSp.toNat ≤ STACK_MEM_HI.toNat) ∧
        (sPre.cpiHandler = defaultCpiHandler ∧ sPre.txDataAllocated = 0) ∧
        ValidSerializedInput sPre ACC_MEM_LO (txAccSpecs c metas signers) (UInt64.ofNat ix.size) ∧
-       df.vaultPdaKey ∉ signers)) ∧
+       df.vaultPdaKey ∉ signers) ∧
+     (∀ (allowedSigners : Pubkey → Prop) (uC pKey mKey rKey : Pubkey) (c₀ cₙ : Chain),
+       ¬ allowedSigners uC →
+       ChainCommit.ChainWatchInv df uC pKey mKey rKey c₀ →
+       ChainBridge.PercolatorAgavePosSharesTrace df tcb allowedSigners mKey c₀ cₙ →
+       ChainCommit.ChainWatchInv df uC pKey mKey rKey cₙ ∧
+       ChainCommit.chainPflCapital c₀ pKey ≤ ChainCommit.chainPflCapital cₙ pKey ∧
+       ChainCommit.chainMktInsurance c₀ mKey * ChainCommit.chainMktTotalInsShares cₙ mKey ≤
+         ChainCommit.chainMktInsurance cₙ mKey * ChainCommit.chainMktTotalInsShares c₀ mKey ∧
+       ChainCommit.chainInsReceiptShares cₙ rKey = ChainCommit.chainInsReceiptShares c₀ rKey ∧
+       ((ChainCommit.chainInsReceiptShares c₀ rKey * ChainCommit.chainMktInsurance c₀ mKey) /
+          ChainCommit.chainMktTotalInsShares c₀ mKey ≤
+        (ChainCommit.chainInsReceiptShares cₙ rKey * ChainCommit.chainMktInsurance cₙ mKey) /
+          ChainCommit.chainMktTotalInsShares cₙ mKey))) ∧
     -- 2. T1E: Fixed-target vault PDA uniqueness + proof-bearing DeploymentFacts
     ((∀ (otherKey : Pubkey) (otherBump : UInt8),
        pdaDerive (pda3SeedsBytes TAG_DEX_VAULT otherKey otherBump) (pubkeyToBytes df.percProgId) =
@@ -234,24 +265,28 @@ theorem bounty_not_claimable
      worldPflLockedMm w₀ p.base = worldPflLockedMm wₙ p.base ∧
      worldPflPosPnl wₙ p.base = 0 ∧
      worldPflCollateral w₀ p.base ≤ worldPflCollateral wₙ p.base) ∧
-    -- 5. T3B + T4Ins (Prizes 1 & 2): TRACE-LEVEL insurance pot & redemption monotonicity + receipt auth + T4 cap
-    ((∀ (m : MarketRec) (wEnd : World),
+    -- 5. T3B + T4Ins + T4InsReceipt (Prizes 1 & 2): TRACE-LEVEL receipt share-count & combined redemption monotonicity + `df.maxFrontBpsBound` link
+    ((∀ (m : MarketRec) (r : AccountView) (wEnd : World),
        m ∈ w₀.markets →
-       T4Ins.worldMktMaxFrontBps w₀ m.base = 0 →
+       df.maxFrontBpsBound = 0 →
+       T4Ins.worldMktMaxFrontBps w₀ m.base ≤ df.maxFrontBpsBound →
        0 < worldMktInsurance w₀ m.base →
-       T4Ins.PosSharesTrace m.base w₀ wEnd →
+       T4InsReceipt.InsReceiptOwnedBy w₀ r u (UserSecurity.readPubkey w₀.svm (AccountView.keyPtr m.base)) →
+       T4InsReceipt.NonSigningPosSharesTrace u m.base w₀ wEnd →
        m ∈ wEnd.markets ∧
        T4Ins.worldMktMaxFrontBps wEnd m.base = 0 ∧
        0 < worldMktInsurance wEnd m.base ∧
        0 < T4Ins.worldMktTotalInsShares wEnd m.base ∧
-       worldMktInsurance w₀ m.base * T4Ins.worldMktTotalInsShares wEnd m.base ≤
-         worldMktInsurance wEnd m.base * T4Ins.worldMktTotalInsShares w₀ m.base ∧
-       (∀ sh : Nat,
-         (sh * worldMktInsurance w₀ m.base) / T4Ins.worldMktTotalInsShares w₀ m.base ≤
-         (sh * worldMktInsurance wEnd m.base) / T4Ins.worldMktTotalInsShares wEnd m.base)) ∧
+       T4InsReceipt.InsReceiptOwnedBy wEnd r u (UserSecurity.readPubkey w₀.svm (AccountView.keyPtr m.base)) ∧
+       T4InsReceipt.worldInsReceiptShares wEnd r = T4InsReceipt.worldInsReceiptShares w₀ r ∧
+       (T4InsReceipt.worldInsReceiptShares w₀ r * worldMktInsurance w₀ m.base) /
+         T4Ins.worldMktTotalInsShares w₀ m.base ≤
+       (T4InsReceipt.worldInsReceiptShares wEnd r * worldMktInsurance wEnd m.base) /
+         T4Ins.worldMktTotalInsShares wEnd m.base) ∧
      (∀ (m : MarketRec) (wEnd : World),
        m ∈ w₀.markets →
-       T4Ins.worldMktMaxFrontBps w₀ m.base = 0 →
+       df.maxFrontBpsBound = 0 →
+       T4Ins.worldMktMaxFrontBps w₀ m.base ≤ df.maxFrontBpsBound →
        0 < worldMktInsurance w₀ m.base →
        0 < T4Ins.worldMktTotalInsShares w₀ m.base →
        T4Ins.NoOp9Trace m.base w₀ wEnd →
@@ -284,92 +319,272 @@ theorem bounty_not_claimable
     -- 6. T6: Share-pool anti-inflation roundtrip no-profit
     (∀ amount totSh nav : Nat, 0 < totSh → 0 < nav →
       (((amount * totSh) / nav) * (nav + amount)) / (totSh + (amount * totSh) / nav) ≤ amount) ∧
-    -- 7. T7/T8/S3 (Prizes 4 & 5): K=4 blackout + COMPILED OracleAmmMatcher refinement & S3 Pyth staleness bound
+    -- 7. T7/T8/S3 (Prizes 4 & 5): K=4 blackout + UN-VACUATED compiled `OracleAmmMatcher` T8G, T8H & T8I (ZERO free existentials!)
     (((10000 + 75) ^ 5 ≤ 10381 * 10000 ^ 4) ∧
      (∀ (d sPtr fData : Ptr) (feedAcc : AccountView)
         (reqSeq mid maxQty markP maxMove mSlot nAllowed : UInt64)
         (mode takerIsLong isRamping : UInt8) (s s' : SvmState),
-       d.toNat + 32 ≤ 2 ^ 64 → 256 ≤ s.stackSp.toNat →
+       ACC_MEM_LO.toNat ≤ d.toNat → d.toNat + OracleAmmMatcher.AmmOff.size.toNat ≤ 2 ^ 64 →
+       ACC_MEM_LO.toNat ≤ sPtr.toNat → sPtr.toNat + OracleAmmMatcher.AmmOff.slotStride.toNat ≤ 2 ^ 64 →
+       ACC_MEM_LO.toNat ≤ feedAcc.toNat →
+       feedAcc.toNat + 88 + (s.readU64 (feedAcc + ABI.accDataLenOffset)).toNat < 2 ^ 64 →
+       256 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
        OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
          reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s = .ok () s' →
-       let isBuying : Bool := (mode != 1 && takerIsLong != 0) || (mode == 1 && takerIsLong == 0)
-       (∃ (ammSide : UInt8) (ammInv : UInt64),
-         ((isBuying && ammSide == SIDE_LONG && ammInv > 0) ||
-          (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)) = true) ∨
-       (∃ feedP confPad mktFeeBps edgeBps markHi markLo maxInv fillQty execPrice : UInt64,
-         s'.readU64 (d + OracleAmmMatcher.AmmOff.quotesBase) = execPrice ∧
-         s'.readU64 (d + (OracleAmmMatcher.AmmOff.quotesBase + 8)) = fillQty ∧
-         fillQty.toNat ≤ maxInv.toNat ∧
-         0 < execPrice.toNat ∧ execPrice.toNat ≤ MAX_PRICE.toNat ∧
-         mktFeeBps.toNat ≤ edgeBps.toNat ∧
-         (isBuying = true →
-           T7T8.ammNonReducingBuyQuote markP.toNat feedP.toNat confPad.toNat edgeBps.toNat markHi.toNat =
-             some execPrice.toNat) ∧
-         (isBuying = false →
-           T7T8.ammNonReducingSellQuote markP.toNat feedP.toNat confPad.toNat edgeBps.toNat markLo.toNat =
-             some execPrice.toNat))) ∧
+       ∃ ammSlot : UInt64,
+         OracleAmmMatcher.findPflLegSlotLoop fData mid 0 s = .ok ammSlot s ∧
+         let isBuying : Bool := (mode != 1 && takerIsLong != 0) || (mode == 1 && takerIsLong == 0)
+         let ammSide : UInt8 :=
+           if ammSlot < MAX_LEGS then
+             s.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side)
+           else SIDE_FLAT
+         let ammInv : UInt64 :=
+           if ammSlot < MAX_LEGS then
+             s.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis)
+           else 0
+         let isReducing : Bool :=
+           (isBuying && ammSide == SIDE_LONG && ammInv > 0) ||
+           (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)
+         let maxFill   := s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxFillQty)
+         let maxInv    := s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxInvQty)
+         let confMult  := s.readU64 (d + OracleAmmMatcher.AmmOff.confMultBps)
+         let baseSp    := s.readU64 (d + OracleAmmMatcher.AmmOff.baseSpreadBps)
+         let crossMax  := (s.readU16 (d + OracleAmmMatcher.AmmOff.crossBetaBps)).toUInt64
+         let mktFeeBps := (s.readU16 (sPtr + OracleAmmMatcher.AmmSlotOff.tradeFeeBps)).toUInt64
+         let maxMoveDelta := (markP.toNat * maxMove.toNat) / BPS_DEN.toNat
+         let markHi := markP.toNat + maxMoveDelta
+         let markLo := if markP.toNat > maxMoveDelta then markP.toNat - maxMoveDelta else 1
+         let execPrice := (s'.readU64 (d + OracleAmmMatcher.AmmOff.quotesBase)).toNat
+         let fillQty   := (s'.readU64 (d + (OracleAmmMatcher.AmmOff.quotesBase + 8))).toNat
+         isReducing = true ∨
+         (∃ feedP feedC edgeBps : UInt64,
+           OracleAdapter.parseOracleFeed feedAcc
+             (sPtr + OracleAmmMatcher.AmmSlotOff.feedAccount)
+             (sPtr + OracleAmmMatcher.AmmSlotOff.feedOwner)
+             (sPtr + OracleAmmMatcher.AmmSlotOff.feedId)
+             (s.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.feedType))
+             ((s.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.flags) &&& 1) != 0)
+             false
+             (s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxFeedAge))
+             s.slot s.unixTimestamp s = .ok (feedP, feedC) s ∧
+           let confPad :=
+             if feedC.toNat > 0 ∧ confMult.toNat > 0 then
+               (feedC.toNat * confMult.toNat + BPS_DEN.toNat - 1) / BPS_DEN.toNat
+             else 0
+           fillQty = min maxQty.toNat maxFill.toNat ∧
+           ammInv.toNat + fillQty ≤ maxInv.toNat ∧
+           0 < execPrice ∧ execPrice ≤ MAX_PRICE.toNat ∧
+           (baseSp.toNat - crossMax.toNat) + mktFeeBps.toNat ≤ edgeBps.toNat ∧
+           (isBuying = true →
+             T7T8.ammNonReducingBuyQuote markP.toNat feedP.toNat confPad edgeBps.toNat markHi = some execPrice) ∧
+           (isBuying = false →
+             T7T8.ammNonReducingSellQuote markP.toNat feedP.toNat confPad edgeBps.toNat markLo = some execPrice))) ∧
      (∀ (d sPtr fData : Ptr) (feedAcc : AccountView)
         (reqSeq mid maxQty markP maxMove mSlot nAllowed : UInt64)
         (mode takerIsLong isRamping : UInt8) (s s' : SvmState),
-       d.toNat + 32 ≤ 2 ^ 64 → 256 ≤ s.stackSp.toNat →
+       ACC_MEM_LO.toNat ≤ d.toNat → d.toNat + OracleAmmMatcher.AmmOff.size.toNat ≤ 2 ^ 64 →
+       ACC_MEM_LO.toNat ≤ sPtr.toNat → sPtr.toNat + OracleAmmMatcher.AmmOff.slotStride.toNat ≤ 2 ^ 64 →
+       ACC_MEM_LO.toNat ≤ feedAcc.toNat →
+       feedAcc.toNat + 88 + (s.readU64 (feedAcc + ABI.accDataLenOffset)).toNat < 2 ^ 64 →
+       256 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+       OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
+         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s = .ok () s' →
+       ∃ ammSlot : UInt64,
+         OracleAmmMatcher.findPflLegSlotLoop fData mid 0 s = .ok ammSlot s ∧
+         let isBuying : Bool := (mode != 1 && takerIsLong != 0) || (mode == 1 && takerIsLong == 0)
+         let ammSide : UInt8 :=
+           if ammSlot < MAX_LEGS then
+             s.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side)
+           else SIDE_FLAT
+         let ammInv : UInt64 :=
+           if ammSlot < MAX_LEGS then
+             s.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis)
+           else 0
+         let isReducing : Bool :=
+           (isBuying && ammSide == SIDE_LONG && ammInv > 0) ||
+           (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)
+         let maxFill   := s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxFillQty)
+         let maxInv    := s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxInvQty)
+         let confMult  := s.readU64 (d + OracleAmmMatcher.AmmOff.confMultBps)
+         let baseSp    := s.readU64 (d + OracleAmmMatcher.AmmOff.baseSpreadBps)
+         let crossMax  := (s.readU16 (d + OracleAmmMatcher.AmmOff.crossBetaBps)).toUInt64
+         let mktFeeBps := (s.readU16 (sPtr + OracleAmmMatcher.AmmSlotOff.tradeFeeBps)).toUInt64
+         let execPrice := (s'.readU64 (d + OracleAmmMatcher.AmmOff.quotesBase)).toNat
+         let fillQty   := (s'.readU64 (d + (OracleAmmMatcher.AmmOff.quotesBase + 8))).toNat
+         isReducing = true ∨
+         (∃ feedP feedC edgeBps : UInt64,
+           OracleAdapter.parseOracleFeed feedAcc
+             (sPtr + OracleAmmMatcher.AmmSlotOff.feedAccount)
+             (sPtr + OracleAmmMatcher.AmmSlotOff.feedOwner)
+             (sPtr + OracleAmmMatcher.AmmSlotOff.feedId)
+             (s.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.feedType))
+             ((s.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.flags) &&& 1) != 0)
+             false
+             (s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxFeedAge))
+             s.slot s.unixTimestamp s = .ok (feedP, feedC) s ∧
+           let confPad :=
+             if feedC.toNat > 0 ∧ confMult.toNat > 0 then
+               (feedC.toNat * confMult.toNat + BPS_DEN.toNat - 1) / BPS_DEN.toNat
+             else 0
+           fillQty = min maxQty.toNat maxFill.toNat ∧
+           ammInv.toNat + fillQty ≤ maxInv.toNat ∧
+           (baseSp.toNat - crossMax.toNat) + mktFeeBps.toNat ≤ edgeBps.toNat ∧
+           (∀ P_true Δ_age takerFee : Nat,
+             isBuying = true → P_true ≤ feedP.toNat + Δ_age →
+             let dlt := ((max markP.toNat feedP.toNat + confPad) * edgeBps.toNat) / BPS_DEN.toNat
+             P_true - (execPrice + takerFee) ≤ Δ_age - (confPad + dlt + takerFee) ∧
+             ((P_true - (execPrice + takerFee)) * fillQty) / POS_SCALE.toNat ≤
+               ((Δ_age - (confPad + dlt + takerFee)) * maxInv.toNat) / POS_SCALE.toNat ∧
+             (Δ_age ≤ confPad + dlt + takerFee → P_true ≤ execPrice + takerFee)) ∧
+           (∀ P_true Δ_age takerFee : Nat,
+             isBuying = false → feedP.toNat ≤ P_true + Δ_age →
+             let dlt := ((min markP.toNat feedP.toNat - confPad) * edgeBps.toNat) / BPS_DEN.toNat
+             (execPrice - takerFee) - P_true ≤ Δ_age - (confPad + dlt + takerFee) ∧
+             (((execPrice - takerFee) - P_true) * fillQty) / POS_SCALE.toNat ≤
+               ((Δ_age - (confPad + dlt + takerFee)) * maxInv.toNat) / POS_SCALE.toNat ∧
+             (Δ_age ≤ confPad + dlt + takerFee → execPrice ≤ P_true + takerFee)))) ∧
+     (∀ (d sPtr fData : Ptr) (feedAcc : AccountView)
+        (reqSeq mid maxQty markP maxMove mSlot nAllowed : UInt64)
+        (mode takerIsLong isRamping : UInt8) (s s' : SvmState),
+       ACC_MEM_LO.toNat ≤ d.toNat → d.toNat + OracleAmmMatcher.AmmOff.size.toNat ≤ 2 ^ 64 →
+       ACC_MEM_LO.toNat ≤ sPtr.toNat → sPtr.toNat + OracleAmmMatcher.AmmOff.slotStride.toNat ≤ 2 ^ 64 →
+       ACC_MEM_LO.toNat ≤ feedAcc.toNat →
+       feedAcc.toNat + 88 + (s.readU64 (feedAcc + ABI.accDataLenOffset)).toNat < 2 ^ 64 →
+       256 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+       (∀ slot : UInt64, OracleAmmMatcher.findPflLegSlotLoop fData mid 0 s = .ok slot s →
+         slot < MAX_LEGS → s.readU64 (fData + PflOff.headerSize + slot * PflOff.legStride + LegOff.rawBasis) = 0) →
        OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
          reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s = .ok () s' →
        let isBuying : Bool := (mode != 1 && takerIsLong != 0) || (mode == 1 && takerIsLong == 0)
-       (∃ (ammSide : UInt8) (ammInv : UInt64),
-         ((isBuying && ammSide == SIDE_LONG && ammInv > 0) ||
-          (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)) = true) ∨
-       (∃ feedP confPad mktFeeBps edgeBps maxInv : UInt64,
-         let execPrice := (s'.readU64 (d + OracleAmmMatcher.AmmOff.quotesBase)).toNat
-         let fillQty   := (s'.readU64 (d + (OracleAmmMatcher.AmmOff.quotesBase + 8))).toNat
+       let maxFill   := s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxFillQty)
+       let maxInv    := s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxInvQty)
+       let confMult  := s.readU64 (d + OracleAmmMatcher.AmmOff.confMultBps)
+       let baseSp    := s.readU64 (d + OracleAmmMatcher.AmmOff.baseSpreadBps)
+       let crossMax  := (s.readU16 (d + OracleAmmMatcher.AmmOff.crossBetaBps)).toUInt64
+       let mktFeeBps := (s.readU16 (sPtr + OracleAmmMatcher.AmmSlotOff.tradeFeeBps)).toUInt64
+       let maxMoveDelta := (markP.toNat * maxMove.toNat) / BPS_DEN.toNat
+       let markHi := markP.toNat + maxMoveDelta
+       let markLo := if markP.toNat > maxMoveDelta then markP.toNat - maxMoveDelta else 1
+       let execPrice := (s'.readU64 (d + OracleAmmMatcher.AmmOff.quotesBase)).toNat
+       let fillQty   := (s'.readU64 (d + (OracleAmmMatcher.AmmOff.quotesBase + 8))).toNat
+       ∃ feedP feedC edgeBps : UInt64,
+         OracleAdapter.parseOracleFeed feedAcc
+           (sPtr + OracleAmmMatcher.AmmSlotOff.feedAccount)
+           (sPtr + OracleAmmMatcher.AmmSlotOff.feedOwner)
+           (sPtr + OracleAmmMatcher.AmmSlotOff.feedId)
+           (s.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.feedType))
+           ((s.readU8 (sPtr + OracleAmmMatcher.AmmSlotOff.flags) &&& 1) != 0)
+           false
+           (s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxFeedAge))
+           s.slot s.unixTimestamp s = .ok (feedP, feedC) s ∧
+         let confPad :=
+           if feedC.toNat > 0 ∧ confMult.toNat > 0 then
+             (feedC.toNat * confMult.toNat + BPS_DEN.toNat - 1) / BPS_DEN.toNat
+           else 0
+         fillQty = min maxQty.toNat maxFill.toNat ∧
          fillQty ≤ maxInv.toNat ∧
-         mktFeeBps.toNat ≤ edgeBps.toNat ∧
-         (∀ P_true Δ_age takerFee : Nat,
-           isBuying = true → P_true ≤ feedP.toNat + Δ_age →
-           let dlt := ((max markP.toNat feedP.toNat + confPad.toNat) * edgeBps.toNat) / BPS_DEN.toNat
-           P_true - (execPrice + takerFee) ≤ Δ_age - (confPad.toNat + dlt + takerFee) ∧
-           ((P_true - (execPrice + takerFee)) * fillQty) / POS_SCALE.toNat ≤
-             ((Δ_age - (confPad.toNat + dlt + takerFee)) * maxInv.toNat) / POS_SCALE.toNat ∧
-           (Δ_age ≤ confPad.toNat + dlt + takerFee → P_true ≤ execPrice + takerFee)) ∧
-         (∀ P_true Δ_age takerFee : Nat,
-           isBuying = false → feedP.toNat ≤ P_true + Δ_age →
-           let dlt := ((min markP.toNat feedP.toNat - confPad.toNat) * edgeBps.toNat) / BPS_DEN.toNat
-           (execPrice - takerFee) - P_true ≤ Δ_age - (confPad.toNat + dlt + takerFee) ∧
-           (((execPrice - takerFee) - P_true) * fillQty) / POS_SCALE.toNat ≤
-             ((Δ_age - (confPad.toNat + dlt + takerFee)) * maxInv.toNat) / POS_SCALE.toNat ∧
-           (Δ_age ≤ confPad.toNat + dlt + takerFee → execPrice ≤ P_true + takerFee))))) ∧
-    -- 8. T9 (S1): COMPILED RewardModule handlers (StartEpoch, SubmitBid, ClaimQuote) + batch solvency & DEAD lock
+         0 < execPrice ∧ execPrice ≤ MAX_PRICE.toNat ∧
+         (baseSp.toNat - crossMax.toNat) + mktFeeBps.toNat ≤ edgeBps.toNat ∧
+         (isBuying = true →
+           T7T8.ammNonReducingBuyQuote markP.toNat feedP.toNat confPad edgeBps.toNat markHi = some execPrice) ∧
+         (isBuying = false →
+           T7T8.ammNonReducingSellQuote markP.toNat feedP.toNat confPad edgeBps.toNat markLo = some execPrice))) ∧
+    -- 8. T9 (S1): UN-VACUATED compiled `RewardModule` handlers (full `nextCursor` chains + actual `s → s'` SPL payout & `MAGIC_CLOSED`) + batch solvency
     ((∀ (input : Ptr) (s s' : SvmState),
        RewardModule.handleStartEpoch input s = .ok () s' →
-       ∃ (n : UInt64) (cfg epochAcc : AccountView)
+       ∃ (n : UInt64)
+         (cfg epochAcc dex mkt rewAuthPda quoteMint dexVault quoteVault quoteTokProg percProg : AccountView)
          (ix : LeanSVM.ByteSlice) (progId : Ptr),
          Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+         10 ≤ n.toNat ∧
+         AccountView.nextCursor cfg s = .ok epochAcc s ∧
+         AccountView.nextCursor epochAcc s = .ok dex s ∧
+         AccountView.nextCursor dex s = .ok mkt s ∧
+         AccountView.nextCursor mkt s = .ok rewAuthPda s ∧
+         AccountView.nextCursor rewAuthPda s = .ok quoteMint s ∧
+         AccountView.nextCursor quoteMint s = .ok dexVault s ∧
+         AccountView.nextCursor dexVault s = .ok quoteVault s ∧
+         AccountView.nextCursor quoteVault s = .ok quoteTokProg s ∧
+         AccountView.nextCursor quoteTokProg s = .ok percProg s ∧
          s.readU32 (AccountView.dataPtr cfg + RewardModule.RewOff.magic) = RewardModule.MAGIC_REWARD ∧
          s.readU32 (AccountView.dataPtr epochAcc + 0) = 0 ∧
-         s.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.activeQuote) = 0) ∧
+         s.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.activeQuote) = 0 ∧
+         accKey s percProg   = readPubkey s (AccountView.dataPtr cfg + RewardModule.RewOff.percProg) ∧
+         accKey s dex        = readPubkey s (AccountView.dataPtr cfg + RewardModule.RewOff.dex) ∧
+         accKey s mkt        = readPubkey s (AccountView.dataPtr cfg + RewardModule.RewOff.market) ∧
+         accKey s quoteMint  = readPubkey s (AccountView.dataPtr cfg + RewardModule.RewOff.quoteMint) ∧
+         accKey s quoteVault = readPubkey s (AccountView.dataPtr cfg + RewardModule.RewOff.quoteVault)) ∧
      (∀ (input : Ptr) (s s' : SvmState),
        64 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
        RewardModule.handleSubmitBid input s = .ok () s' →
-       ∃ (n : UInt64) (cfg epochAcc bidder : AccountView)
+       ∃ (n : UInt64) (cfg epochAcc bidReceipt bidder : AccountView)
          (ix : LeanSVM.ByteSlice) (progId : Ptr),
          Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+         8 ≤ n.toNat ∧
+         AccountView.nextCursor cfg s = .ok epochAcc s ∧
+         AccountView.nextCursor epochAcc s = .ok bidReceipt s ∧
+         AccountView.nextCursor bidReceipt s = .ok bidder s ∧
          s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0 ∧
          0 < (s.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.activeQuote)).toNat ∧
-         s.readU8 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.settled) = 0) ∧
+         accKey s epochAcc = readPubkey s (AccountView.dataPtr cfg + RewardModule.RewOff.activeEpochAcc) ∧
+         s.readU8 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.settled) = 0 ∧
+         (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr bidReceipt).toNat →
+          (AccountView.dataPtr bidReceipt).toNat + RewardModule.BidOff.size.toNat < 2 ^ 64 →
+          STACK_MEM_HI.toNat ≤ bidReceipt.toNat →
+          bidReceipt.toNat + 88 < 2 ^ 64 →
+          STACK_MEM_HI.toNat ≤ bidder.toNat →
+          bidder.toNat + 88 < 2 ^ 64 →
+          (s.readU32 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.magic) = 0 ∧
+             s.readU8 (bidReceipt + ABI.accIsSignerOffset) ≠ 0) ∨
+          (s.readU32 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.magic) = RewardModule.MAGIC_BID ∧
+             readPubkey s (AccountView.dataPtr bidReceipt + RewardModule.BidOff.bidder) = accKey s bidder))) ∧
      (∀ (input : Ptr) (s s' : SvmState),
-       8 ≤ s.stackSp.toNat →
+       8 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
        RewardModule.handleClaimQuote input s = .ok () s' →
-       ∃ (n : UInt64) (cfg epochAcc bidReceipt bidder : AccountView)
-         (ix : LeanSVM.ByteSlice) (progId : Ptr) (payout : UInt64),
+       ∃ (n : UInt64)
+         (cfg epochAcc bidReceipt bidder rewAuthPda quoteVault bidderQuoteTok quoteMint quoteTokProg : AccountView)
+         (ix : LeanSVM.ByteSlice) (progId : Ptr),
          Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+         9 ≤ n.toNat ∧
+         AccountView.nextCursor cfg s = .ok epochAcc s ∧
+         AccountView.nextCursor epochAcc s = .ok bidReceipt s ∧
+         AccountView.nextCursor bidReceipt s = .ok bidder s ∧
+         AccountView.nextCursor bidder s = .ok rewAuthPda s ∧
+         AccountView.nextCursor rewAuthPda s = .ok quoteVault s ∧
+         AccountView.nextCursor quoteVault s = .ok bidderQuoteTok s ∧
+         AccountView.nextCursor bidderQuoteTok s = .ok quoteMint s ∧
+         AccountView.nextCursor quoteMint s = .ok quoteTokProg s ∧
          s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0 ∧
          s.readU8 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.settled) = 1 ∧
          s.readU32 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.magic) = RewardModule.MAGIC_BID ∧
-         payout.toNat ≤
-           RewardModule.batchPayoutNat
-             (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
-             (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
-             (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat
-             (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat) ∧
+         readPubkey s (AccountView.dataPtr bidReceipt + RewardModule.BidOff.cfg) = accKey s cfg ∧
+         readPubkey s (AccountView.dataPtr bidReceipt + RewardModule.BidOff.epochAcc) = accKey s epochAcc ∧
+         readPubkey s (AccountView.dataPtr bidReceipt + RewardModule.BidOff.bidder) = accKey s bidder ∧
+         s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.epochId) =
+           s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.epochId) ∧
+         accKey s quoteVault = readPubkey s (AccountView.dataPtr cfg + RewardModule.RewOff.quoteVault) ∧
+         accKey s quoteMint  = readPubkey s (AccountView.dataPtr cfg + RewardModule.RewOff.quoteMint) ∧
+         accKey s quoteVault ≠ accKey s bidderQuoteTok ∧
+         accKey s quoteTokProg = splTokenProgId ∧
+         (UserSecurity.SplTokenV1RuntimeLaw UserSecurity.ACC_MEM_LO s.cpiHandler →
+          T9.ClaimQuoteLayoutOk cfg epochAcc bidReceipt bidder quoteVault bidderQuoteTok quoteTokProg →
+          let qPot     := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
+          let bidAmt   := (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
+          let totBids  := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat
+          let virtBids := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat
+          let splOut   := (s.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                          (s'.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat
+          let splIn    := (s'.readU64 (AccountView.dataPtr bidderQuoteTok + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                          (s.readU64 (AccountView.dataPtr bidderQuoteTok + SPL_TOKEN_AMOUNT_OFF)).toNat
+          let claimedΔ := (s'.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.claimedQuote)).toNat -
+                          (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.claimedQuote)).toNat
+          let pendingΔ := (s.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.pendingClaims)).toNat -
+                          (s'.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.pendingClaims)).toNat
+          s'.readU32 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.magic) = MAGIC_CLOSED ∧
+          splOut = splIn ∧
+          splOut = claimedΔ ∧
+          splOut = pendingΔ ∧
+          splOut ≤ RewardModule.batchPayoutNat qPot bidAmt totBids virtBids)) ∧
      (∀ (Q Bvirt : Nat) (bids : List Nat) (b : Nat), Bvirt > 0 →
        let B := bids.sum
        RewardModule.epochQuotePaidNat Q B Bvirt + RewardModule.epochRolloverNat Q B Bvirt = Q ∧
@@ -378,7 +593,7 @@ theorem bounty_not_claimable
        RewardModule.epochQuotePaidNat Q B Bvirt ≤ Q ∧
        RewardModule.batchPayoutNat Q b B Bvirt * Bvirt ≤ Q * b ∧
        MAGIC_CLOSED ≠ RewardModule.MAGIC_BID ∧ MAGIC_CLOSED ≠ 0)) ∧
-    -- 9. T10 (S2): ALL 7 COMPILED handler rounding theorems + deployed fee (≥2 bps) & spread (≥5 bps) dominance
+    -- 9. T10 (S2): ALL 7 COMPILED handler rounding theorems (incl. un-vacuated `s → s'` `handleClaimQuote`) + deployed fee/spread dominance
     ((∀ effQty markPrice bps r s s', 16 ≤ s.stackSp.toNat →
        Program.computeMarginReq effQty markPrice bps s = .ok r s' →
        effQty.toNat * markPrice.toNat * bps.toNat ≤ r.toNat * (POS_SCALE.toNat * BPS_DEN.toNat)) ∧
@@ -406,23 +621,54 @@ theorem bounty_not_claimable
                         (s.readU64 (dData + DexOff.totalCapital) - totalFee)).readU64 (mData + MktOff.rewardBps)
        T10.floorMulDiv totalFee.toNat rewBps.toNat BPS_DEN.toNat * BPS_DEN.toNat ≤
          totalFee.toNat * rewBps.toNat) ∧
-     (∀ (input : Ptr) (s s' : SvmState), 8 ≤ s.stackSp.toNat →
+     (∀ (input : Ptr) (s s' : SvmState), 8 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
        RewardModule.handleClaimQuote input s = .ok () s' →
-       ∃ (epochAcc bidReceipt : AccountView) (payout : UInt64),
-         payout.toNat *
-           ((s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat +
-            (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat) ≤
-         (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat *
-           (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat) ∧
+       ∃ (n : UInt64)
+         (cfg epochAcc bidReceipt bidder rewAuthPda quoteVault bidderQuoteTok quoteMint quoteTokProg : AccountView)
+         (ix : LeanSVM.ByteSlice) (progId : Ptr),
+         Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+         9 ≤ n.toNat ∧
+         AccountView.nextCursor cfg s = .ok epochAcc s ∧
+         AccountView.nextCursor epochAcc s = .ok bidReceipt s ∧
+         AccountView.nextCursor bidReceipt s = .ok bidder s ∧
+         AccountView.nextCursor bidder s = .ok rewAuthPda s ∧
+         AccountView.nextCursor rewAuthPda s = .ok quoteVault s ∧
+         AccountView.nextCursor quoteVault s = .ok bidderQuoteTok s ∧
+         AccountView.nextCursor bidderQuoteTok s = .ok quoteMint s ∧
+         AccountView.nextCursor quoteMint s = .ok quoteTokProg s ∧
+         (UserSecurity.SplTokenV1RuntimeLaw UserSecurity.ACC_MEM_LO s.cpiHandler →
+          T9.ClaimQuoteLayoutOk cfg epochAcc bidReceipt bidder quoteVault bidderQuoteTok quoteTokProg →
+          let qPot     := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
+          let bidAmt   := (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
+          let totBids  := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat
+          let virtBids := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat
+          let splOut   := (s.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                          (s'.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat
+          splOut ≤ T10.floorMulDiv qPot bidAmt (totBids + virtBids) ∧
+          splOut * (totBids + virtBids) ≤ qPot * bidAmt)) ∧
      (∀ notional : Nat, 0 < notional →
        1 ≤ T10.ceilMulDiv notional df.coreTradeFeeBps BPS_DEN.toNat ∧
        2 ≤ T10.ceilMulDiv notional df.coreTradeFeeBps BPS_DEN.toNat +
-           T10.ceilMulDiv notional df.ammBaseSpreadBps BPS_DEN.toNat)) := by
+           T10.ceilMulDiv notional df.ammBaseSpreadBps BPS_DEN.toNat))
+
+theorem bounty_not_claimable
+    (df : DeploymentFacts) {vaultBump : UInt8}
+    (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
+    {u : UserSecurity.Pubkey} {w₀ wₙ : World} {p : PortfolioRec}
+    (hInv₀  : WorldInv w₀)
+    (hp     : p ∈ w₀.portfolios)
+    (hOwnU  : p.owner = u)
+    (hNoDel : T3.noDelegatedMatcher w₀ p.base)
+    (hEmpty : T3.portfolioEmptyLegs w₀ p.base)
+    (hTrace : T3.NonSigningTrace u w₀ wₙ) :
+    BountyNotClaimableProp df tcb u w₀ wₙ p := by
   refine ⟨⟨T1.worldTrace_solvent hInv₀ hTrace.toWorldTrace,
            fun allowedSigners c metas signers ix hSign hMax hSmall hNW =>
              let ⟨hSp, hCpi, hVal, _, hPda⟩ :=
                ChainBridge.chainTargetTx_runtime_laws_derived df tcb c metas signers ix hSign hMax hSmall hNW
-             ⟨hSp, hCpi, hVal, hPda⟩⟩,
+             ⟨hSp, hCpi, hVal, hPda⟩,
+           fun allowedSigners uC pKey mKey rKey c₀ cₙ hNotAll hCInv₀ hCTr =>
+             ChainBridge.percolator_chainTrace_preserves_t1_t3_t4 df tcb hNotAll hCInv₀ hCTr⟩,
     ⟨fun ok ob hEq => T1.vault_pda_target_unique tcb hEq,
      df.noInboundCpiPdaAuth_holds,
      df.ammMatcherMatchesFix⟩,
@@ -433,8 +679,16 @@ theorem bounty_not_claimable
      fun input s => ⟨T5.oracleAmm_op1_update_always_fails input s,
                      T5.oracleAmm_op3_burnOwner_always_fails input s⟩⟩,
     T3.idle_user_no_unauthorized_loss hInv₀ hp hOwnU hTrace hNoDel hEmpty,
-    ⟨fun m wEnd hm hMfb hIPos hTr => T4Ins.ins_pot_trace_monotone hInv₀ hm hMfb hIPos hTr,
-     fun m wEnd hm hMfb hIPos hSPos hTr => (T4Ins.ins_pot_raw_trace_monotone hInv₀ hm hMfb hIPos hSPos hTr).2.2.2,
+    ⟨fun m r wEnd hm hBound0 hMfbLe hIPos hRec₀ hTr => by
+       have hMfb0 : T4Ins.worldMktMaxFrontBps w₀ m.base = 0 := by
+         rw [hBound0] at hMfbLe
+         exact UInt16.toNat_inj.mp (Nat.eq_zero_of_le_zero (UInt16.le_iff_toNat_le.mp hMfbLe))
+       exact T4InsReceipt.prizes_1_2_receipt_redemption_trace_monotone hInv₀ hm hMfb0 hIPos hRec₀ hTr,
+     fun m wEnd hm hBound0 hMfbLe hIPos hSPos hTr => by
+       have hMfb0 : T4Ins.worldMktMaxFrontBps w₀ m.base = 0 := by
+         rw [hBound0] at hMfbLe
+         exact UInt16.toNat_inj.mp (Nat.eq_zero_of_le_zero (UInt16.le_iff_toNat_le.mp hMfbLe))
+       exact (T4Ins.ins_pot_raw_trace_monotone hInv₀ hm hMfb0 hIPos hSPos hTr).2.2.2,
      fun signers input wa wb hNoSig hTx =>
        ⟨fun h9 => T3.op9_cannot_debit_nonsigner_ins_receipt hNoSig hTx h9,
         fun h19 => T3.op19_cannot_close_nonsigner_ins_receipt hNoSig hTx h19⟩,
@@ -443,24 +697,24 @@ theorem bounty_not_claimable
        exact ⟨hDep.1, hDep.2⟩⟩,
     fun amount totSh nav hSh hNav => T6.lp_roundtrip_no_profit amount totSh nav hSh hNav,
     ⟨T7T8.concrete_k4_five_slot_compound_under_381bps,
-     fun d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s' hdNW hSp hOk =>
+     fun d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s'
+         hdLo hdHi hsLo hsHi hfLo hfHi hSpLo hSpHi hOk =>
        T7T8.compiled_oracleAmmQuoteBody_nonReducing_refines_quote d sPtr fData feedAcc
-         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s' hdNW hSp hOk,
-     fun d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s' hdNW hSp hOk =>
+         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s'
+         hdLo hdHi hsLo hsHi hfLo hfHi hSpLo hSpHi hOk,
+     fun d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s'
+         hdLo hdHi hsLo hsHi hfLo hfHi hSpLo hSpHi hOk =>
        T7T8.compiled_oracleAmmQuoteBody_s3_any_taker_bound d sPtr fData feedAcc
-         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s' hdNW hSp hOk⟩,
-    ⟨fun input s s' hOk => by
-       obtain ⟨n, cfg, ep, _, _, _, _, _, ix, progId, h0, _, _, hMag, hEp0, hAQ0, _⟩ :=
-         T9.startEpoch_requires_idle_and_pinned_accounts hOk
-       exact ⟨n, cfg, ep, ix, progId, h0, hMag, hEp0, hAQ0⟩,
-     fun input s s' hLo hHi hOk => by
-       obtain ⟨n, cfg, ep, _, bid, ix, progId, h0, _, _, _, _, hSig, hAQ, _, hSet0, _⟩ :=
-         T9.submitBid_authenticated_and_non_revivable hLo hHi hOk
-       exact ⟨n, cfg, ep, bid, ix, progId, h0, hSig, hAQ, hSet0⟩,
-     fun input s s' hLo hOk => by
-       obtain ⟨n, cfg, ep, rec, bid, _, _, _, ix, progId, payout, h0, _, _, _, _, hSig, hSet1, hMag, _, _, _, _, _, _, _, hPay⟩ :=
-         T9.claimQuote_authorized_prorata_and_once hLo hOk
-       exact ⟨n, cfg, ep, rec, bid, ix, progId, payout, h0, hSig, hSet1, hMag, hPay⟩,
+         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s'
+         hdLo hdHi hsLo hsHi hfLo hfHi hSpLo hSpHi hOk,
+     fun d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s'
+         hdLo hdHi hsLo hsHi hfLo hfHi hSpLo hSpHi hFlat hOk =>
+       T7T8.compiled_oracleAmmQuoteBody_flat_forces_nonReducing d sPtr fData feedAcc
+         reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s s'
+         hdLo hdHi hsLo hsHi hfLo hfHi hSpLo hSpHi hFlat hOk⟩,
+    ⟨fun _ _ _ hOk => T9.startEpoch_requires_idle_and_pinned_accounts hOk,
+     fun _ _ _ hLo hHi hOk => T9.submitBid_authenticated_and_non_revivable hLo hHi hOk,
+     fun _ _ _ hLo hHi hOk => T9.claimQuote_authorized_prorata_and_once hLo hHi hOk,
      fun Q Bvirt bids b hv =>
        let h := T9.reward_module_batch_solvency_and_auction_bound Q Bvirt bids b hv
        ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, T9.closed_bid_receipt_cannot_be_reclaimed_or_revived.1,
@@ -477,9 +731,7 @@ theorem bounty_not_claimable
        (T10.compiled_applyExecSpread_rounds_up mData fLData fSData qty execPrice clampSpread s s' hSp hL hS hNe0 hNeM hOk).1,
      fun dData mData totalFee s s' hOk =>
        (T10.compiled_creditTradeFee_reward_rounds_down_and_conserves dData mData totalFee s s' hOk).1,
-     fun input s s' hSp hOk => by
-       obtain ⟨ep, rec, payout, _, hMul⟩ := T10.compiled_rewardClaimQuote_rounds_down hSp hOk
-       exact ⟨ep, rec, payout, hMul⟩,
+     fun _ _ _ hSpLo hSpHi hOk => T10.compiled_rewardClaimQuote_rounds_down hSpLo hSpHi hOk,
      fun notional hN => by
        have hF := T10.fee_plus_spread_dominates_rounding_dust notional df.coreTradeFeeBps df.ammBaseSpreadBps
          hN df.coreTradeFee_ge2 df.ammBaseSpread_ge5
@@ -487,6 +739,46 @@ theorem bounty_not_claimable
          T10.ceilMulDiv_pos_of_pos notional df.ammBaseSpreadBps BPS_DEN.toNat hN
            (Nat.lt_of_lt_of_le (by decide) df.ammBaseSpread_ge5) (by decide)
        exact ⟨hF.1, by omega⟩⟩⟩
+
+/-- **CONCRETE SOLANA MAINNET-BETA ROUND 4 INSTANTIATION (`mainnet_bounty_not_claimable`)**:
+    Instantiates `bounty_not_claimable` directly on the live Round 4 Mainnet-Beta deployment
+    (`MainnetFacts.mainnetDeploymentFacts` from `lean-mainnet-r4.json`, verified 4/4 ELF SHA-256
+    digests under `lean-svm a49cc65`, non-vacuous `noInboundCpiPdaAuth_holds` for
+    `oracle_adapter`/`oracle_amm_matcher`/`reward_module` against `MAINNET_BOUNTY_OWNER`,
+    and `maxFrontBpsBound = 0`)! -/
+theorem mainnet_bounty_not_claimable
+    (hVaultPda : pdaDerive (pda3SeedsBytes TAG_DEX_VAULT MainnetFacts.MAINNET_DEX MainnetFacts.MAINNET_VAULT_BUMP)
+        (pubkeyToBytes MainnetFacts.MAINNET_PERCOLATOR_PROG) = pubkeyToBytes MainnetFacts.MAINNET_VAULT_PDA)
+    (hBtcOrPda : pdaDerive (pda3SeedsBytes OracleAdapter.TAG_ORAC_AUTH MainnetFacts.MAINNET_BTC_ADAPTER_CFG 254)
+        (pubkeyToBytes MainnetFacts.MAINNET_ORACLE_ADAPTER_PROG) = pubkeyToBytes MainnetFacts.MAINNET_BTC_ORACLE_AUTH)
+    (hEthOrPda : pdaDerive (pda3SeedsBytes OracleAdapter.TAG_ORAC_AUTH MainnetFacts.MAINNET_ETH_ADAPTER_CFG 255)
+        (pubkeyToBytes MainnetFacts.MAINNET_ORACLE_ADAPTER_PROG) = pubkeyToBytes MainnetFacts.MAINNET_ETH_ORACLE_AUTH)
+    (hBtcRewPda : pdaDerive (pda3SeedsBytes RewardModule.TAG_REW_AUTH MainnetFacts.MAINNET_BTC_REW_CFG 255)
+        (pubkeyToBytes MainnetFacts.MAINNET_REWARD_MODULE_PROG) = pubkeyToBytes MainnetFacts.MAINNET_BTC_REW_AUTH)
+    (hEthRewPda : pdaDerive (pda3SeedsBytes RewardModule.TAG_REW_AUTH MainnetFacts.MAINNET_ETH_REW_CFG 254)
+        (pubkeyToBytes MainnetFacts.MAINNET_REWARD_MODULE_PROG) = pubkeyToBytes MainnetFacts.MAINNET_ETH_REW_AUTH)
+    (isOffCurve : IsOffCurvePda)
+    (hPdaOffCurve : ∀ (extProg pk : Pubkey) (seeds : List UInt8),
+      MainnetFacts.mainnetIsExternalProg extProg → seeds.length ≤ 512 →
+      pdaDerive seeds (pubkeyToBytes extProg) = pubkeyToBytes pk → isOffCurve pk)
+    (hOwnerOnCurve : ¬ isOffCurve MainnetFacts.MAINNET_BOUNTY_OWNER)
+    (tcb : PercolatorTCB MainnetFacts.MAINNET_PERCOLATOR_PROG MainnetFacts.MAINNET_DEX
+             MainnetFacts.MAINNET_VAULT_PDA MainnetFacts.MAINNET_VAULT_BUMP)
+    {u : UserSecurity.Pubkey} {w₀ wₙ : World} {p : PortfolioRec}
+    (hInv₀  : WorldInv w₀)
+    (hp     : p ∈ w₀.portfolios)
+    (hOwnU  : p.owner = u)
+    (hNoDel : T3.noDelegatedMatcher w₀ p.base)
+    (hEmpty : T3.portfolioEmptyLegs w₀ p.base)
+    (hTrace : T3.NonSigningTrace u w₀ wₙ) :
+    BountyNotClaimableProp
+      (MainnetFacts.mainnetDeploymentFacts
+        hVaultPda hBtcOrPda hEthOrPda hBtcRewPda hEthRewPda isOffCurve hPdaOffCurve hOwnerOnCurve)
+      tcb u w₀ wₙ p :=
+  bounty_not_claimable
+    (MainnetFacts.mainnetDeploymentFacts
+      hVaultPda hBtcOrPda hEthOrPda hBtcRewPda hEthRewPda isOffCurve hPdaOffCurve hOwnerOnCurve)
+    tcb hInv₀ hp hOwnU hNoDel hEmpty hTrace
 
 /-! ===========================================================================
     SECTION 3: 0-HYPOTHESIS REAL-`Program.dispatch` NON-VACUITY WITNESSES

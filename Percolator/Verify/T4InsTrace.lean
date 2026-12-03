@@ -807,7 +807,7 @@ theorem ins_pot_percTx_step
   · simp only [c12, ↓reduceIte] at k2
     have hOpE : w.svm.mem (ix.ptr + 0) = IxOp.liquidate := beq_iff_eq.mp c12
     obtain ⟨n0, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix0, progId0, mode, liqFee,
-      hP0', hn7, hN1, hN2, hN3, hN4, hN5, hN6, hModeLe, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag, hPflOwn, hPflLen, hPflMag,
+      hP0', hn7, hN1, hN2, hN3, hN4, hN5, hN6, hModeLe, _, hDexOwn, hDexLen, hDexMag, hMktOwn, hMktLen, hMktMag, hPflOwn, hPflLen, hPflMag,
       _, _, _, _, _, hBody⟩ :=
       compiled_op12_liquidate_spec_ext hTx.splLaw (by have := hTx.stackFrameOk.1; omega) hTx.stackFrameOk.2 k2
     obtain ⟨rfl, rfl, rfl, rfl⟩ := hInTxEq hP0'
