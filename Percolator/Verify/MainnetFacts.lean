@@ -261,4 +261,53 @@ theorem mainnetDeploymentFacts_nonvacuous
     df.maxFrontBpsBound = 0 :=
   ⟨Or.inr (Or.inl rfl), Or.inl rfl, Or.inr (Or.inr rfl), rfl, rfl, rfl⟩
 
+/-! ===========================================================================
+    SECTION 4: CHAIN-BYTE DEPLOYMENT PREDICATES & INBOUND CPI PDA SEPARATION
+    =========================================================================== -/
+
+/-- The 4 concrete Round 4 external program authority PDAs authorized to perform inbound CPI
+    into `percolator.so` (BTC/ETH `oracle_adapter` PDAs for `Op 4 UpdateOracle`, and
+    BTC/ETH `reward_module` PDAs for `Op 21 ClaimReward`). -/
+def mainnetAllowedInboundPdas (k : Pubkey) : Prop :=
+  k = MAINNET_BTC_ORACLE_AUTH ∨
+  k = MAINNET_ETH_ORACLE_AUTH ∨
+  k = MAINNET_BTC_REW_AUTH ∨
+  k = MAINNET_ETH_REW_AUTH
+
+/-- **Kernel-Computed Inbound-PDA / Vault-PDA Separation (`mainnetAllowedInboundPdas_ne_vault`)**:
+    ZERO cryptographic hypotheses — proved directly by kernel `decide` on the concrete Round 4
+    mainnet pubkeys! Guarantees inbound CPI from `oracle_adapter` or `reward_module` can NEVER
+    sign as `MAINNET_VAULT_PDA`! -/
+theorem mainnetAllowedInboundPdas_ne_vault :
+    ∀ k : Pubkey, mainnetAllowedInboundPdas k → k ≠ MAINNET_VAULT_PDA := by
+  intro k hk
+  rcases hk with rfl | rfl | rfl | rfl <;> decide
+
+/-- **Kernel-Computed Inbound-PDA / Bounty-Owner Separation**:
+    None of the 4 deployed inbound-CPI PDAs equals `MAINNET_BOUNTY_OWNER` (by `decide`!). -/
+theorem mainnetAllowedInboundPdas_ne_bounty_owner :
+    ∀ k : Pubkey, mainnetAllowedInboundPdas k → k ≠ MAINNET_BOUNTY_OWNER := by
+  intro k hk
+  rcases hk with rfl | rfl | rfl | rfl <;> decide
+
+/-- **Chain-Byte `maxFrontBps = 0` Predicate (`mainnetChainMaxFrontBpsZero`)**:
+    Reads `MktOff.maxFrontBps` (`bytes 6..8`) DIRECTLY from persistent on-chain `Chain` account
+    bytes for market `mKey` (closing Re-check 6 Item (c) & Item 4: NOT a free constant function!). -/
+def mainnetChainMaxFrontBpsZero (c : Chain) (mKey : Pubkey) : Prop :=
+  ∃ a, c.accts mKey = some a ∧
+    a.owner = MAINNET_PERCOLATOR_PROG ∧
+    a.data.size = MktOff.size.toNat ∧
+    byteArrayReadU32 a.data 0 = MAGIC_MARKET ∧
+    LeanSVM.Verify.byteArrayReadU16 a.data MktOff.maxFrontBps.toNat = 0
+
+/-- **Z3 Chain-Byte Upgrade-Authority Freeze Predicate (`mainnetAllProgramsFrozen`)**:
+    Holds on `Chain` once `MAINNET_UPGRADE_AUTHORITY` (`A3Mu…`) burns upgrade authority to `None`
+    (`data[12] = 0`) on all 4 deployed `BPFUpgradeableLoader` `ProgramData` accounts.
+    *(Honesty note: NOT yet true on Mainnet-Beta today while `A3Mu…` remains live!)* -/
+def mainnetAllProgramsFrozen (c : Chain) (pdPerc pdOrac pdAmm pdRew : Pubkey) : Prop :=
+  (∃ a, c.accts pdPerc = some a ∧ a.isFrozenProgramData) ∧
+  (∃ a, c.accts pdOrac = some a ∧ a.isFrozenProgramData) ∧
+  (∃ a, c.accts pdAmm  = some a ∧ a.isFrozenProgramData) ∧
+  (∃ a, c.accts pdRew  = some a ∧ a.isFrozenProgramData)
+
 end Percolator.Verify.MainnetFacts

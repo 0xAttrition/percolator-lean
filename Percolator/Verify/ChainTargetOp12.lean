@@ -26,11 +26,10 @@ open Percolator.Verify.ChainTargetSpl Percolator.Verify.ChainTargetSpl2
 theorem targetTx_op12_ok
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (sPost : SvmState) {u pKey mKey rKey : Pubkey}
     (hNotSig : u ∉ signers)
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hInv : ChainWatchInv df u pKey mKey rKey c)
     (hCall : Program.handleLiquidate ACC_MEM_LO (serializeTx c metas signers ix df.percProgId) = .ok () sPost) :
@@ -946,7 +945,7 @@ theorem targetTx_op12_ok
             have h1 := (slotInfo c metas signers ix df.percProgId hB hjv hndV).2.2.2.1
             have h2 := (slotInfo c metas signers ix df.percProgId hB hjp hndP).2.2.2.1
             rw [h, h2] at h1; exact txAccSpecs_nonDup_key_ne c metas signers hjv hjp hVNeP hndV hndP h1.symm
-          exact foreign_vault_not_pda_src df tcb c metas signers ix hSign hB hInv0.1 hjd hjv hndD hndV hDexEq
+          exact foreign_vault_not_pda_src df tcb c metas signers ix hVaultNotSig hB hInv0.1 hjd hjv hndD hndV hDexEq
             (fun hC hO hD hS => hTcb df.percProgId df.dexKey df.vaultPdaKey vaultBump tcb hC hVpNeD hVpNeM hVpNeP hO hD hS) hEq
         have hNeV : j ≠ jv := fun h => by subst h; exact hVpNeV hkj
         by_cases hEqLT : j = jlt

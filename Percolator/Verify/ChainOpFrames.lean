@@ -104,7 +104,7 @@ theorem serializeTx_txSlotsWellFormed
     (hB : AgaveTxBounds c metas signers ix) :
     TxSlotsWellFormed (serializeTx c metas signers ix progId) ACC_MEM_LO := by
   have hv := serializeTx_valid_input c metas signers ix progId hB.1 hB.2.1 hB.2.2
-  have hP0 := ValidSerializedInput.parseIxOnly_valid hv
+  have hP0 := LeanSVM.Verify.ValidSerializedInput.parseIxOnly_valid hv
   have hLenS : (txAccSpecs c metas signers).length = metas.length := txAccSpecs_length c metas signers
   have hAcc0 : accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0 = firstAccount ACC_MEM_LO := by
     have hOff0 : accOffsetNat (txAccSpecs c metas signers) 0 = 0 := by cases (txAccSpecs c metas signers) <;> rfl

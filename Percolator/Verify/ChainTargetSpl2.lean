@@ -704,11 +704,10 @@ theorem commitTx_mkt_ins_of_nav
 theorem targetTx_op8_ok
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (sPost : SvmState) {u pKey mKey rKey : Pubkey}
     (hNotSig : u ∉ signers)
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hInv : ChainWatchInv df u pKey mKey rKey c)
     (hCall : Program.handleDepositInsurance ACC_MEM_LO (serializeTx c metas signers ix df.percProgId) = .ok () sPost) :
@@ -1324,7 +1323,7 @@ theorem targetTx_op8_ok
       have hIlt := slotInfo c metas signers ix df.percProgId hB hjlt hndLT
       have hLenNe : sPre.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) jlt + ABI.accDataLenOffset) ≠ InsOff.size := by
         rw [hIlt.2.2.2.2.2.2.1, hOrV, hVInit.2.1]; decide
-      exact foreign_vault_not_user_src df tcb c metas signers ix hSign hB hInv0.1 hjlt hjl hndLT hndL hLSig (hLTAuth hLenNe) hEq
+      exact foreign_vault_not_user_src df tcb c metas signers ix hVaultNotSig hB hInv0.1 hjlt hjl hndLT hndL hLSig (hLTAuth hLenNe) hEq
     have hMktNeM : (metas[jm]'hjm).key ≠ mKey := fun hEq => by
       have hOrM : c.acctOrEmpty (metas[jm]'hjm).key = mA := by unfold Chain.acctOrEmpty; rw [hEq, hMAcc]
       have hId := slotInfo c metas signers ix df.percProgId hB hjd hndD
@@ -1468,11 +1467,10 @@ theorem targetTx_op8_ok
 theorem targetTx_op9_ok
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (sPost : SvmState) {u pKey mKey rKey : Pubkey}
     (hNotSig : u ∉ signers)
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hInv : ChainWatchInv df u pKey mKey rKey c)
     (hPosShares : 0 < chainMktTotalInsShares (commitTx c metas signers sPost) mKey)
@@ -1980,7 +1978,7 @@ theorem targetTx_op9_ok
             (by have h' := (slot_disj_other_nonDup c metas signers ix df.percProgId hB hj hjr hNeR hnd hndR x (by omega) (by rw [hOr, hVInit.2.1]; omega)).1; rw [hRSz] at h'; exact h')
         refine ⟨by unfold UserSecurity.splBalance UserSecurity.SPL_TOKEN_AMOUNT_OFF; rw [readU64_eq_of_memEqRange (s1 := sPost) (s2 := sPre) (by rw [h64]; omega) fun x hx => hAll253 x (by unfold inSpan at hx; unfold inSpanNat; rw [h64] at hx; have : (8 : UInt64).toNat = 8 := rfl; omega)]; exact Nat.le_refl _, fun x hx _ => hAll253 x hx⟩
       · have hVpNeV : (metas[jv]'hjv).key ≠ df.vaultTokKey :=
-          foreign_vault_not_pda_src df tcb c metas signers ix hSign hB hInv0.1 hjd hjv hndD hndV hDexEq
+          foreign_vault_not_pda_src df tcb c metas signers ix hVaultNotSig hB hInv0.1 hjd hjv hndD hndV hDexEq
             (hTcb df.percProgId df.dexKey df.vaultPdaKey vaultBump tcb)
         have hNeV : j ≠ jv := fun h => by subst h; exact hVpNeV hkj
         by_cases hEqDT : j = jdt

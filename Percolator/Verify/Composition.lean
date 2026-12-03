@@ -15,9 +15,13 @@
     - `T1Conservation`       : 24-op `Program.dispatch` preservation of exact 5-bucket conservation
                                `C + I + R + S + F = V`, honest SPL backing `V ≤ splBalance vaultTok`,
                                unconditional CPI isolation, and `VaultLedgerTrace`.
-    - `ChainBridge`          : Persistent Account-Database `ChainStep`/`ChainTrace` bridge discharging
-                               `hTargetCommit` across ALL 24 compiled opcodes of `Program.dispatch`
-                               under Agave's real `defaultCpiHandler` (ZERO assumed CPI laws!).
+    - `ChainBridge`          : Persistent Account-Database `ChainStep`/`ChainTrace` + unified
+                               `PercolatorExtendedTrace` (embedding into `LeanSVM.Verify.ExtendedChainTrace`
+                               with derived runtime, moving oracle prices via `inboundCpi`, real arbitrary
+                               adversarial `Op 23` matchers under `AgaveMatcherCpiLaw`, and chain-byte
+                               Z1 `maxFrontBps = 0` / birth-parameter immutability).
+    - `UserLpInvariants`     : Complete User & LP invariant catalog (`Z1–Z3`, `U1–U10`, `I1–I4`,
+                               `M1–M4`, `A1–A4`, `V1`, `R1`) proved directly on compiled handlers.
     - `T2OutflowAuth`        : All 6 SPL outflow sites + 24-op `vault_debit_authorized` + `Op 1/3` fail.
     - `T3NonSigner`          : Prize 3 idle non-signer monotonicity (`idle_user_no_unauthorized_loss`),
                                Prizes 1–2 non-signer `InsReceipt` protection (`Op 9`/`Op 19`),
@@ -56,6 +60,7 @@ import Percolator.Verify.T7BlackoutAndT8AmmEdge
 import Percolator.Verify.T9RewardModule
 import Percolator.Verify.T10Rounding
 import Percolator.Verify.Liveness
+import Percolator.Verify.UserLpInvariants
 
 namespace Percolator.Verify.Composition
 
@@ -239,7 +244,26 @@ abbrev BountyNotClaimableProp
        ((ChainCommit.chainInsReceiptShares c₀ rKey * ChainCommit.chainMktInsurance c₀ mKey) /
           ChainCommit.chainMktTotalInsShares c₀ mKey ≤
         (ChainCommit.chainInsReceiptShares cₙ rKey * ChainCommit.chainMktInsurance cₙ mKey) /
-          ChainCommit.chainMktTotalInsShares cₙ mKey))) ∧
+          ChainCommit.chainMktTotalInsShares cₙ mKey)) ∧
+      (∀ (allowedSigners allowedInboundPdas : Pubkey → Prop) (uC pKey mKey rKey : Pubkey) (c₀ cₙ : Chain),
+        ¬ allowedSigners uC →
+        (∀ k, allowedInboundPdas k → k ≠ uC) →
+        (∀ k, allowedInboundPdas k → k ≠ df.vaultPdaKey) →
+        ChainCommit.ChainWatchInv df uC pKey mKey rKey c₀ →
+        ChainBridge.PercolatorExtendedTrace df tcb allowedSigners allowedInboundPdas mKey c₀ cₙ →
+        ChainCommit.ChainWatchInv df uC pKey mKey rKey cₙ ∧
+        ChainCommit.chainPflCapital c₀ pKey ≤ ChainCommit.chainPflCapital cₙ pKey ∧
+        ChainCommit.chainMktInsurance c₀ mKey * ChainCommit.chainMktTotalInsShares cₙ mKey ≤
+          ChainCommit.chainMktInsurance cₙ mKey * ChainCommit.chainMktTotalInsShares c₀ mKey ∧
+        ChainCommit.chainInsReceiptShares cₙ rKey = ChainCommit.chainInsReceiptShares c₀ rKey ∧
+        ((ChainCommit.chainInsReceiptShares c₀ rKey * ChainCommit.chainMktInsurance c₀ mKey) /
+           ChainCommit.chainMktTotalInsShares c₀ mKey ≤
+         (ChainCommit.chainInsReceiptShares cₙ rKey * ChainCommit.chainMktInsurance cₙ mKey) /
+           ChainCommit.chainMktTotalInsShares cₙ mKey) ∧
+        (∃ aN, cₙ.accts mKey = some aN ∧
+          ChainBridge.ChainIsInitMarket df.percProgId aN ∧
+          byteArrayRead aN.data MktOff.status.toNat ≠ STATUS_TOMBSTONED ∧
+          LeanSVM.Verify.byteArrayReadU16 aN.data MktOff.maxFrontBps.toNat = 0))) ∧
     -- 2. T1E: Fixed-target vault PDA uniqueness + proof-bearing DeploymentFacts
     ((∀ (otherKey : Pubkey) (otherBump : UInt8),
        pdaDerive (pda3SeedsBytes TAG_DEX_VAULT otherKey otherBump) (pubkeyToBytes df.percProgId) =
@@ -668,7 +692,13 @@ theorem bounty_not_claimable
                ChainBridge.chainTargetTx_runtime_laws_derived df tcb c metas signers ix hSign hMax hSmall hNW
              ⟨hSp, hCpi, hVal, hPda⟩,
            fun allowedSigners uC pKey mKey rKey c₀ cₙ hNotAll hCInv₀ hCTr =>
-             ChainBridge.percolator_chainTrace_preserves_t1_t3_t4 df tcb hNotAll hCInv₀ hCTr⟩,
+             ChainBridge.percolator_chainTrace_preserves_t1_t3_t4 df tcb hNotAll hCInv₀ hCTr,
+           fun allowedSigners allowedInboundPdas uC pKey mKey rKey c₀ cₙ hNotAll hInbU hInbV hCInv₀ hETr =>
+             let hPres := ChainBridge.percolator_extendedChainTrace_preserves_t1_t3_t4 df tcb
+               hNotAll hInbU hInbV hCInv₀ hETr
+             let hZ1 := ChainBridge.percolator_extendedChainTrace_z1_maxFrontBps_zero_preserved df tcb
+               hNotAll hInbU hInbV hCInv₀ hETr
+             ⟨hPres.1, hPres.2.1, hPres.2.2.1, hPres.2.2.2.1, hPres.2.2.2.2, hZ1⟩⟩,
     ⟨fun ok ob hEq => T1.vault_pda_target_unique tcb hEq,
      df.noInboundCpiPdaAuth_holds,
      df.ammMatcherMatchesFix⟩,
@@ -779,6 +809,200 @@ theorem mainnet_bounty_not_claimable
     (MainnetFacts.mainnetDeploymentFacts
       hVaultPda hBtcOrPda hEthOrPda hBtcRewPda hEthRewPda isOffCurve hPdaOffCurve hOwnerOnCurve)
     tcb hInv₀ hp hOwnU hNoDel hEmpty hTrace
+
+/-- **COMPLETE MAINNET USER, LP & BOUNTY INVARIANT SUITE (`mainnet_user_lp_and_bounty_invariants`)**:
+    Single non-vacuous entry point assembling:
+    1. Concrete Round 4 `mainnet_bounty_not_claimable` (all T1–T10 + Liveness + `PercolatorExtendedTrace`),
+    2. Concrete Round 4 `PercolatorExtendedTrace` on `MainnetFacts.mainnetAllowedInboundPdas`
+       (moving oracle prices via `inboundCpi` + real arbitrary adversarial `Op 23` matchers via `matcherTx`)
+       discharging inbound-PDA separation directly by kernel `decide` (`mainnetAllowedInboundPdas_ne_vault`,
+       `mainnetAllowedInboundPdas_ne_bounty_owner`) and preserving chain-byte
+       `MainnetFacts.mainnetChainMaxFrontBpsZero`,
+    3. All 23 User & LP invariants (**Z1–Z3, U1–U10, I1–I4, M1–M4, A1–A4, V1, R1**) proved directly on
+       the compiled Lean 4 handlers in `Percolator.Verify.UserLpInvariants`.
+
+    *Honest scope boundary*:
+    - `MainnetFacts.MAINNET_UPGRADE_AUTHORITY` (`A3Mu…`) remains live on Mainnet-Beta today until
+      burned to `None`; `Z3` (`z3_program_upgrade_immutability`) proves immutability conditional on
+      `MainnetFacts.mainnetAllProgramsFrozen`.
+    - In `Op 23` (`handleTradeWithMatcher`), mode-1 wide close with `limitPrice ≠ 0` is intentionally
+      unclamped to `mark ± maxMove` so traders can close in extreme volatility (still gated by their
+      own signed `limitPrice`). -/
+theorem mainnet_user_lp_and_bounty_invariants
+    (hVaultPda : pdaDerive (pda3SeedsBytes TAG_DEX_VAULT MainnetFacts.MAINNET_DEX MainnetFacts.MAINNET_VAULT_BUMP)
+        (pubkeyToBytes MainnetFacts.MAINNET_PERCOLATOR_PROG) = pubkeyToBytes MainnetFacts.MAINNET_VAULT_PDA)
+    (hBtcOrPda : pdaDerive (pda3SeedsBytes OracleAdapter.TAG_ORAC_AUTH MainnetFacts.MAINNET_BTC_ADAPTER_CFG 254)
+        (pubkeyToBytes MainnetFacts.MAINNET_ORACLE_ADAPTER_PROG) = pubkeyToBytes MainnetFacts.MAINNET_BTC_ORACLE_AUTH)
+    (hEthOrPda : pdaDerive (pda3SeedsBytes OracleAdapter.TAG_ORAC_AUTH MainnetFacts.MAINNET_ETH_ADAPTER_CFG 255)
+        (pubkeyToBytes MainnetFacts.MAINNET_ORACLE_ADAPTER_PROG) = pubkeyToBytes MainnetFacts.MAINNET_ETH_ORACLE_AUTH)
+    (hBtcRewPda : pdaDerive (pda3SeedsBytes RewardModule.TAG_REW_AUTH MainnetFacts.MAINNET_BTC_REW_CFG 255)
+        (pubkeyToBytes MainnetFacts.MAINNET_REWARD_MODULE_PROG) = pubkeyToBytes MainnetFacts.MAINNET_BTC_REW_AUTH)
+    (hEthRewPda : pdaDerive (pda3SeedsBytes RewardModule.TAG_REW_AUTH MainnetFacts.MAINNET_ETH_REW_CFG 254)
+        (pubkeyToBytes MainnetFacts.MAINNET_REWARD_MODULE_PROG) = pubkeyToBytes MainnetFacts.MAINNET_ETH_REW_AUTH)
+    (isOffCurve : IsOffCurvePda)
+    (hPdaOffCurve : ∀ (extProg pk : Pubkey) (seeds : List UInt8),
+      MainnetFacts.mainnetIsExternalProg extProg → seeds.length ≤ 512 →
+      pdaDerive seeds (pubkeyToBytes extProg) = pubkeyToBytes pk → isOffCurve pk)
+    (hOwnerOnCurve : ¬ isOffCurve MainnetFacts.MAINNET_BOUNTY_OWNER)
+    (tcb : PercolatorTCB MainnetFacts.MAINNET_PERCOLATOR_PROG MainnetFacts.MAINNET_DEX
+             MainnetFacts.MAINNET_VAULT_PDA MainnetFacts.MAINNET_VAULT_BUMP)
+    {u : UserSecurity.Pubkey} {w₀ wₙ : World} {p : PortfolioRec}
+    (hInv₀  : WorldInv w₀)
+    (hp     : p ∈ w₀.portfolios)
+    (hOwnU  : p.owner = u)
+    (hNoDel : T3.noDelegatedMatcher w₀ p.base)
+    (hEmpty : T3.portfolioEmptyLegs w₀ p.base)
+    (hTrace : T3.NonSigningTrace u w₀ wₙ) :
+    let df := MainnetFacts.mainnetDeploymentFacts
+      hVaultPda hBtcOrPda hEthOrPda hBtcRewPda hEthRewPda isOffCurve hPdaOffCurve hOwnerOnCurve
+    BountyNotClaimableProp df tcb u w₀ wₙ p ∧
+    -- Concrete Round 4 Mainnet `PercolatorExtendedTrace` with kernel-decided inbound-PDA separation + chain-byte `maxFrontBps = 0`
+    (∀ (allowedSigners : Pubkey → Prop) (pKey mKey rKey : Pubkey) (c₀ cₙ : Chain),
+      ¬ allowedSigners MainnetFacts.MAINNET_BOUNTY_OWNER →
+      ChainCommit.ChainWatchInv df MainnetFacts.MAINNET_BOUNTY_OWNER pKey mKey rKey c₀ →
+      ChainBridge.PercolatorExtendedTrace df tcb allowedSigners MainnetFacts.mainnetAllowedInboundPdas mKey c₀ cₙ →
+      ChainCommit.ChainWatchInv df MainnetFacts.MAINNET_BOUNTY_OWNER pKey mKey rKey cₙ ∧
+      ChainCommit.chainPflCapital c₀ pKey ≤ ChainCommit.chainPflCapital cₙ pKey ∧
+      ChainCommit.chainMktInsurance c₀ mKey * ChainCommit.chainMktTotalInsShares cₙ mKey ≤
+        ChainCommit.chainMktInsurance cₙ mKey * ChainCommit.chainMktTotalInsShares c₀ mKey ∧
+      ChainCommit.chainInsReceiptShares cₙ rKey = ChainCommit.chainInsReceiptShares c₀ rKey ∧
+      ((ChainCommit.chainInsReceiptShares c₀ rKey * ChainCommit.chainMktInsurance c₀ mKey) /
+         ChainCommit.chainMktTotalInsShares c₀ mKey ≤
+       (ChainCommit.chainInsReceiptShares cₙ rKey * ChainCommit.chainMktInsurance cₙ mKey) /
+         ChainCommit.chainMktTotalInsShares cₙ mKey) ∧
+      MainnetFacts.mainnetChainMaxFrontBpsZero cₙ mKey) ∧
+    -- Z3 (Program Upgrade Immutability once frozen via BPFUpgradeableLoader)
+    (∀ (pdKey : Pubkey) (c₀ cₙ : Chain) (a₀ : ChainAcct),
+      BpfLoaderTrace pdKey c₀ cₙ →
+      c₀.accts pdKey = some a₀ → a₀.isFrozenProgramData →
+      cₙ.accts pdKey = some a₀ ∧ a₀.isFrozenProgramData) ∧
+    -- U3 / U4 / V1 (Compiled `Program.handleLiquidate`: fresh-oracle unhealthy gate + mode-1 solvent-only `shortfall = 0 ∧ 9 ≤ n`)
+    (∀ (input : Ptr) (s s' : SvmState),
+      40 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      Program.handleLiquidate input s = .ok () s' →
+      ∃ (n : UInt64) (dex mkt pfl liqTok mint vaultPda tokProg : AccountView)
+        (ix : LeanSVM.ByteSlice) (progId : Ptr)
+        (slotIdx : UInt64) (shortfall : UInt64) (sClk sRef : SvmState),
+        let mode : UInt8 := if ix.len > 1 then s.readU8 (ix.ptr + 1) else 0
+        Input.parseIxOnly input s = .ok (n, dex, ix, progId) s ∧
+        AccountView.nextCursor dex s = .ok mkt s ∧
+        AccountView.nextCursor mkt s = .ok pfl s ∧
+        AccountView.nextCursor pfl s = .ok liqTok s ∧
+        AccountView.nextCursor liqTok s = .ok mint s ∧
+        AccountView.nextCursor mint s = .ok vaultPda s ∧
+        AccountView.nextCursor vaultPda s = .ok tokProg s ∧
+        mode.toNat ≤ 1 ∧
+        UserSecurity.AccMemUnchanged s sClk ∧
+        s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE ∧
+        (UserSecurity.ValidAccBuf mkt MktOff.size →
+          s.slot.toNat - (s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot)).toNat ≤
+            (s.readU64 (AccountView.dataPtr mkt + MktOff.maxStaleness)).toNat) ∧
+        slotIdx.toNat < MAX_LEGS.toNat ∧
+        Program.settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
+          (AccountView.dataPtr pfl) slotIdx s.slot false true sClk = .ok shortfall sRef ∧
+        (0 < shortfall.toNat ∨
+          (sRef.readU64 (AccountView.dataPtr pfl + PflOff.capital)).toNat +
+            (sRef.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.lockedMm)).toNat +
+            (sRef.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.posPnl)).toNat <
+            (sRef.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.cachedMm)).toNat) ∧
+        (mode = 1 → shortfall = 0 ∧ 9 ≤ n.toNat)) ∧
+    -- I3 (Compiled `Program.writeOffShortfall` never debits `MktOff.insurance`)
+    (∀ (mData sf remSf : UInt64) (allowBankrupt : Bool) (s s' : SvmState),
+      mData.toNat + MktOff.size.toNat < 2 ^ 64 →
+      Program.writeOffShortfall mData sf allowBankrupt s = .ok remSf s' →
+      let fr0 := (s.readU64 (mData + MktOff.insFronted)).toNat
+      let wo  := min sf.toNat fr0
+      s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
+      (s'.readU64 (mData + MktOff.insFronted)).toNat = fr0 - wo ∧
+      remSf.toNat = sf.toNat - wo ∧
+      (0 < remSf.toNat → s'.readU8 (mData + MktOff.deficitMode) = 1)) ∧
+    -- M4 (Compiled `Program.updatePremiumEwma`: zero-fee no-op & single-fill drift bound)
+    (∀ (mData qty execPrice markP oiRef fee : UInt64) (s s' : SvmState),
+      24 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      ACC_MEM_LO.toNat ≤ mData.toNat → mData.toNat + MktOff.size.toNat < 2 ^ 64 →
+      (s.readU64 (mData + MktOff.maxMoveBps)).toNat * 100 < PREM_ZERO.toNat →
+      Program.updatePremiumEwma mData qty execPrice markP oiRef fee s = .ok () s' →
+      (fee = 0 → s' = s) ∧
+      (let cur := UserLpInvariants.normPrem (s.readU64 (mData + MktOff.premiumEwma))
+       let nxt := UserLpInvariants.normPrem (s'.readU64 (mData + MktOff.premiumEwma))
+       let maxP := (s.readU64 (mData + MktOff.maxMoveBps)).toNat * 100
+       let maxHi := PREM_ZERO.toNat + maxP
+       let maxLo := PREM_ZERO.toNat - maxP
+       (cur ≤ nxt → nxt - cur ≤ mulDivNat (maxHi - min cur maxHi) MAX_PREM_WEIGHT_E6.toNat POS_SCALE.toNat) ∧
+       (nxt ≤ cur → cur - nxt ≤ mulDivNat (cur - min cur maxLo) MAX_PREM_WEIGHT_E6.toNat POS_SCALE.toNat))) ∧
+    -- R1 (Compiled `RewardModule.handleClaimQuote` under derived Agave SPL law — ZERO assumed CPI law)
+    (∀ (input : Ptr) (s s' : SvmState),
+      8 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      s.cpiHandler = ChainSplCpi.safeSplCpiHandler MainnetFacts.MAINNET_DEX MainnetFacts.MAINNET_VAULT_PDA →
+      RewardModule.handleClaimQuote input s = .ok () s' →
+      ∃ (n : UInt64)
+        (cfg epochAcc bidReceipt bidder rewAuthPda quoteVault bidderQuoteTok quoteMint quoteTokProg : AccountView)
+        (ix : LeanSVM.ByteSlice) (progId : Ptr),
+        Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+        AccountView.nextCursor cfg s = .ok epochAcc s ∧
+        AccountView.nextCursor epochAcc s = .ok bidReceipt s ∧
+        AccountView.nextCursor bidReceipt s = .ok bidder s ∧
+        AccountView.nextCursor bidder s = .ok rewAuthPda s ∧
+        AccountView.nextCursor rewAuthPda s = .ok quoteVault s ∧
+        AccountView.nextCursor quoteVault s = .ok bidderQuoteTok s ∧
+        AccountView.nextCursor bidderQuoteTok s = .ok quoteMint s ∧
+        AccountView.nextCursor quoteMint s = .ok quoteTokProg s ∧
+        s.readU8 (bidder + ABI.accIsSignerOffset) ≠ 0 ∧
+        (T9.ClaimQuoteLayoutOk cfg epochAcc bidReceipt bidder quoteVault bidderQuoteTok quoteTokProg →
+          let qPot     := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.quotePot)).toNat
+          let bidAmt   := (s.readU64 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.amount)).toNat
+          let totBids  := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.totalBids)).toNat
+          let virtBids := (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.virtBids)).toNat
+          let splOut   := (s.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                          (s'.readU64 (AccountView.dataPtr quoteVault + SPL_TOKEN_AMOUNT_OFF)).toNat
+          let splIn    := (s'.readU64 (AccountView.dataPtr bidderQuoteTok + SPL_TOKEN_AMOUNT_OFF)).toNat -
+                          (s.readU64 (AccountView.dataPtr bidderQuoteTok + SPL_TOKEN_AMOUNT_OFF)).toNat
+          let claimedΔ := (s'.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.claimedQuote)).toNat -
+                          (s.readU64 (AccountView.dataPtr epochAcc + RewardModule.EpochOff.claimedQuote)).toNat
+          let pendingΔ := (s.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.pendingClaims)).toNat -
+                          (s'.readU64 (AccountView.dataPtr cfg + RewardModule.RewOff.pendingClaims)).toNat
+          s'.readU32 (AccountView.dataPtr bidReceipt + RewardModule.BidOff.magic) = MAGIC_CLOSED ∧
+          splOut = splIn ∧ splOut = claimedΔ ∧ splOut = pendingΔ ∧
+          splOut ≤ RewardModule.batchPayoutNat qPot bidAmt totBids virtBids)) ∧
+    -- U10 (Compiled `Program.computeBuiltInFunding` per-slot funding & remBudget bound)
+    (∀ (fundingCfg premBiased oldPrice remBudget dt : UInt64)
+       (fSign : UInt8) (fundE6 nextPrem : UInt64) (s s' : SvmState),
+      16 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100) * dt.toNat < 2 ^ 64 →
+      Program.computeBuiltInFunding fundingCfg premBiased oldPrice remBudget dt s =
+        .ok (fSign, fundE6, nextPrem) s' →
+      let maxFundE6 := ((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100
+      UserSecurity.AccMemUnchanged s s' ∧
+      fundE6.toNat ≤ remBudget.toNat ∧
+      fundE6.toNat ≤ mulDivNat oldPrice.toNat (maxFundE6 * dt.toNat) (POS_SCALE.toNat * SLOTS_PER_8H.toNat)) := by
+  dsimp only
+  let df := MainnetFacts.mainnetDeploymentFacts
+    hVaultPda hBtcOrPda hEthOrPda hBtcRewPda hEthRewPda isOffCurve hPdaOffCurve hOwnerOnCurve
+  refine ⟨mainnet_bounty_not_claimable hVaultPda hBtcOrPda hEthOrPda hBtcRewPda hEthRewPda
+      isOffCurve hPdaOffCurve hOwnerOnCurve tcb hInv₀ hp hOwnU hNoDel hEmpty hTrace, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro allowedSigners pKey mKey rKey c₀ cₙ hNotAll hCInv₀ hETr
+    have hPres := ChainBridge.percolator_extendedChainTrace_preserves_t1_t3_t4 df tcb
+      hNotAll MainnetFacts.mainnetAllowedInboundPdas_ne_bounty_owner
+      MainnetFacts.mainnetAllowedInboundPdas_ne_vault hCInv₀ hETr
+    have hZ1 := ChainBridge.percolator_extendedChainTrace_z1_maxFrontBps_zero_preserved df tcb
+      hNotAll MainnetFacts.mainnetAllowedInboundPdas_ne_bounty_owner
+      MainnetFacts.mainnetAllowedInboundPdas_ne_vault hCInv₀ hETr
+    obtain ⟨aN, hGetN, ⟨hOwnN, hSzN, hMagN⟩, _, hMfb0⟩ := hZ1
+    exact ⟨hPres.1, hPres.2.1, hPres.2.2.1, hPres.2.2.2.1, hPres.2.2.2.2,
+      ⟨aN, hGetN, hOwnN, hSzN, hMagN, hMfb0⟩⟩
+  · intro pdKey c₀ cₙ a₀ hTr hGet hFrz
+    exact UserLpInvariants.z3_program_upgrade_immutability hTr hGet hFrz
+  · intro input s s' hLo hHi hOk
+    exact UserLpInvariants.u3_u4_v1_compiled_handleLiquidate hLo hHi hOk
+  · intro mData sf remSf allowBankrupt s s' hNW hOk
+    exact UserLpInvariants.i3_writeOffShortfall_never_debits_insurance hNW hOk
+  · intro mData qty execPrice markP oiRef fee s s' hLo hHi hM1 hM2 hMax hOk
+    exact UserLpInvariants.m4_updatePremiumEwma_single_fill_bound hLo hHi hM1 hM2 hMax hOk
+  · intro input s s' hLo hHi hCpi hOk
+    exact UserLpInvariants.r1_reward_claim_exact_once_derived_cpi
+      MainnetFacts.MAINNET_DEX MainnetFacts.MAINNET_VAULT_PDA hLo hHi hCpi hOk
+  · intro fundingCfg premBiased oldPrice remBudget dt fSign fundE6 nextPrem s s' hLo hHi hNoOv hOk
+    exact UserLpInvariants.u10_funding_per_slot_bound hLo hHi hNoOv hOk
 
 /-! ===========================================================================
     SECTION 3: 0-HYPOTHESIS REAL-`Program.dispatch` NON-VACUITY WITNESSES

@@ -169,10 +169,9 @@ theorem spl_slot_info_of_chainDex
 /-- Foreign-DEX helper: a PDA-signed `vaultPda` slot CANNOT be `df.vaultTokKey` when `dex.key ≠ df.dexKey`! -/
 theorem foreign_vault_not_pda_src
     (df : DeploymentFacts) {vaultBump : UInt8}
-    (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
+    (_tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hDex0 : ChainDexConserved df c)
     {jd jv : Nat} (hjd : jd < metas.length) (hjv : jv < metas.length)
@@ -205,17 +204,16 @@ theorem foreign_vault_not_pda_src
     Classical.byContradiction fun hne => by
       have hIn : (metas[jv]'hjv).key ∈ signers := hIv.2.2.2.2.2.2.2.1.mp hne
       rw [hEq, hVpEq] at hIn
-      exact (hSign _ hIn).2 tcb.vaultPdaIsOffCurve
+      exact hVaultNotSig hIn
   have hDE := hTcbClause hRes.2.2.2.2 (hOwn.trans hVOwn) (hDel.trans hVDel) hNotSig
   exact hDexNe (hId.2.2.2.1.symm.trans hDE)
 
 /-- Foreign-DEX helper: a user-signed source SPL account CANNOT be `df.vaultTokKey`! -/
 theorem foreign_vault_not_user_src
     (df : DeploymentFacts) {vaultBump : UInt8}
-    (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
+    (_tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hDex0 : ChainDexConserved df c)
     {jSrc jAuth : Nat} (hjSrc : jSrc < metas.length) (hjAuth : jAuth < metas.length)
@@ -244,7 +242,7 @@ theorem foreign_vault_not_user_src
     have hSO : ChainCommit.byteArrayReadPubkey vA.data 32 = df.vaultPdaKey := hVOwn
     rw [hSO] at hO
     have hIn : (metas[jAuth]'hjAuth).key ∈ signers := hIa.2.2.2.2.2.2.2.1.mp hAuthSig
-    exact (hSign _ hIn).2 (hO ▸ tcb.vaultPdaIsOffCurve)
+    exact hVaultNotSig (hO ▸ hIn)
   · rw [hDel] at hD; exact absurd (hVDel.symm.trans hD) (by decide)
 
 /-- Shared SPL-slot non-Percolator-market discharge for `ChainDexMktRewBpsLe` when post-state
@@ -606,10 +604,9 @@ theorem requireWritable_mem_ne_zero {acc : AccountView} {s s' : SvmState}
 theorem targetTx_op6_ok
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (sPost : SvmState) {u pKey mKey rKey : Pubkey}
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hInv : ChainWatchInv df u pKey mKey rKey c)
     (hCall : Program.handleDepositCollateral ACC_MEM_LO (serializeTx c metas signers ix df.percProgId) = .ok () sPost) :
@@ -1032,7 +1029,7 @@ theorem targetTx_op6_ok
       rw [hOrP, show UInt64.ofNat PflOff.dex.toNat = PflOff.dex from rfl] at hPD
       exact hDexEq (hId.2.2.2.1.symm.trans (hPflDex.symm.trans (hPD.trans hPDex)))
     have hOTNeV : (metas[jot]'hjot).key ≠ df.vaultTokKey :=
-      foreign_vault_not_user_src df tcb c metas signers ix hSign hB hInv0.1 hjot hjo hndOT hndO hOSig hOTAuth
+      foreign_vault_not_user_src df tcb c metas signers ix hVaultNotSig hB hInv0.1 hjot hjo hndOT hndO hOSig hOTAuth
     apply chainStepOk_of_data_unchanged df hInv0
     · obtain ⟨a', hA', hO, hD, _⟩ := commitTx_data_unchanged_of_mem_agree c metas signers ix df.percProgId sPost df.dexKey dexA hB hDAcc
         fun j hj hkj hnd => by
@@ -1112,11 +1109,10 @@ private theorem op7_dex_writable {input : Ptr} {s s' : SvmState}
 theorem targetTx_op7_ok
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (sPost : SvmState) {u pKey mKey rKey : Pubkey}
     (hNotSig : u ∉ signers)
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hInv : ChainWatchInv df u pKey mKey rKey c)
     (hCall : Program.handleWithdrawCollateral ACC_MEM_LO (serializeTx c metas signers ix df.percProgId) = .ok () sPost) :
@@ -1420,7 +1416,7 @@ theorem targetTx_op7_ok
       rw [hOrP, show UInt64.ofNat PflOff.dex.toNat = PflOff.dex from rfl] at hPD
       exact hDexEq (hId.2.2.2.1.symm.trans (hPflDex.symm.trans (hPD.trans hPDex)))
     have hVpNeV : (metas[jv]'hjv).key ≠ df.vaultTokKey :=
-      foreign_vault_not_pda_src df tcb c metas signers ix hSign hB hInv0.1 hjd hjv hndD hndV hDexEq
+      foreign_vault_not_pda_src df tcb c metas signers ix hVaultNotSig hB hInv0.1 hjd hjv hndD hndV hDexEq
         (hTcb df.percProgId df.dexKey df.vaultPdaKey vaultBump tcb)
     apply chainStepOk_of_data_unchanged df hInv0
     · obtain ⟨a', hA', hO, hD, _⟩ := commitTx_data_unchanged_of_mem_agree c metas signers ix df.percProgId sPost df.dexKey dexA hB hDAcc
@@ -1502,10 +1498,9 @@ private theorem op20_dex_writable {input : Ptr} {s s' : SvmState}
 theorem targetTx_op20_ok
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (sPost : SvmState) {u pKey mKey rKey : Pubkey}
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hInv : ChainWatchInv df u pKey mKey rKey c)
     (hCall : Program.handleSweepSurplus ACC_MEM_LO (serializeTx c metas signers ix df.percProgId) = .ok () sPost) :
@@ -1741,7 +1736,7 @@ theorem targetTx_op20_ok
   · -- BRANCH B: Foreign DEX (`dex.key ≠ df.dexKey`)
     obtain ⟨dexA, vA, hVpEq, hDAcc, hVAcc, hDOwn, hDSz0, hDMag, hDVp, hVInit, hVOwn, hVDel, hVNat, hFive, hBacked⟩ := hDex0
     have hVpNeV : (metas[jv]'hjv).key ≠ df.vaultTokKey :=
-      foreign_vault_not_pda_src df tcb c metas signers ix hSign hB hInv0.1 hjd hjv hndD hndV hDexEq
+      foreign_vault_not_pda_src df tcb c metas signers ix hVaultNotSig hB hInv0.1 hjd hjv hndD hndV hDexEq
         (hTcb df.percProgId df.dexKey df.vaultPdaKey vaultBump tcb)
     apply chainStepOk_of_data_unchanged df hInv0
     · obtain ⟨a', hA', hO, hD, _⟩ := commitTx_data_unchanged_of_mem_agree c metas signers ix df.percProgId sPost df.dexKey dexA hB hDAcc
@@ -1808,10 +1803,9 @@ private theorem op21_dex_writable_and_mkt_magic {input : Ptr} {s s' : SvmState}
 theorem targetTx_op21_ok
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (sPost : SvmState) {u pKey mKey rKey : Pubkey}
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hInv : ChainWatchInv df u pKey mKey rKey c)
     (hCall : Program.handleClaimReward ACC_MEM_LO (serializeTx c metas signers ix df.percProgId) = .ok () sPost) :
@@ -2181,7 +2175,7 @@ theorem targetTx_op21_ok
   · -- BRANCH B: Foreign DEX (`dex.key ≠ df.dexKey`)
     obtain ⟨dexA, vA, hVpEq, hDAcc, hVAcc, hDOwn, hDSz0, hDMag, hDVp, hVInit, hVOwn, hVDel, hVNat, hFive, hBacked⟩ := hDex0
     have hVpNeV : (metas[jv]'hjv).key ≠ df.vaultTokKey :=
-      foreign_vault_not_pda_src df tcb c metas signers ix hSign hB hInv0.1 hjd hjv hndD hndV hDexEq
+      foreign_vault_not_pda_src df tcb c metas signers ix hVaultNotSig hB hInv0.1 hjd hjv hndD hndV hDexEq
         (hTcb df.percProgId df.dexKey df.vaultPdaKey vaultBump tcb)
     obtain ⟨dexA', hD', hDO, hDD, _⟩ := commitTx_data_unchanged_of_mem_agree c metas signers ix df.percProgId sPost df.dexKey dexA hB hDAcc
       fun j hj hkj hnd => by

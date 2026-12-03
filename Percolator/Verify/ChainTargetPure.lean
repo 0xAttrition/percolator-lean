@@ -911,11 +911,10 @@ theorem targetTx_op0_ok
 /-- **Op 2 (`CreateMarket`)** on `serializeTx` → `commitTx`. -/
 theorem targetTx_op2_ok
     (df : DeploymentFacts) {vaultBump : UInt8}
-    (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
-    {allowedSigners : Pubkey → Prop}
+    (_tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (sPost : SvmState) {u pKey mKey rKey : Pubkey}
-    (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ tcb.isOffCurve k)
+    (hVaultNotSig : df.vaultPdaKey ∉ signers)
     (hB : AgaveTxBounds c metas signers ix)
     (hInv : ChainWatchInv df u pKey mKey rKey c)
     (hCall : Program.handleCreateMarket ACC_MEM_LO (serializeTx c metas signers ix df.percProgId) = .ok () sPost) :
@@ -944,7 +943,7 @@ theorem targetTx_op2_ok
   have hMSz := slot_size_eq_of_readU64 c metas signers ix df.percProgId hB hjm hndM hMLen
   have hIC := slotInfo c metas signers ix df.percProgId hB hjc hndC
   have hCrInSig : (metas[jc]'hjc).key ∈ signers := hIC.2.2.2.2.2.2.2.1.mp hCrSig
-  have hCrNotOff : ¬ tcb.isOffCurve (metas[jc]'hjc).key := (hSign _ hCrInSig).2
+  have hCrNeVault : (metas[jc]'hjc).key ≠ df.vaultPdaKey := fun h => hVaultNotSig (h ▸ hCrInSig)
   have hOutOf3 : ∀ (j : Nat) (hj : j < metas.length) (hnd : ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false)
       (hNeM : j ≠ jm) (hNotCT : cf ≠ 0 → j ≠ jct) (hNotFV : cf ≠ 0 → j ≠ jfv),
       (∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40) 32 x → sPost.mem x = sPre.mem x) ∧
@@ -1014,7 +1013,7 @@ theorem targetTx_op2_ok
     rcases (hCfNe0 hcf).2.2.2.2.2.1 with hEqO | hDel1
     · rw [hOwn32, hIC.2.2.2.1] at hEqO
       have hSO : ChainCommit.byteArrayReadPubkey vA.data 32 = df.vaultPdaKey := hVOwn
-      rw [hSO] at hEqO; exact hCrNotOff (hEqO ▸ tcb.vaultPdaIsOffCurve)
+      rw [hSO] at hEqO; exact hCrNeVault hEqO.symm
     · rw [hDel72] at hDel1; exact absurd (hVDel.symm.trans hDel1) (by decide)
   have hVault' : ∀ vA1, c.accts df.vaultTokKey = some vA1 →
       ∃ vA', (commitTx c metas signers sPost).accts df.vaultTokKey = some vA' ∧

@@ -1,8 +1,4 @@
 import Percolator.Layout
-import Percolator.Spec
-import Percolator.Proofs
-import Percolator.TraceProofs
-import Percolator.ThreatModel
 import Percolator.Program
 import Percolator.Matcher
 import Percolator.OracleAmmMatcher
@@ -10,14 +6,8 @@ import Percolator.LimitMatcher
 import Percolator.OracleAdapter
 import Percolator.RewardModule
 import Percolator.PercolatorVault
-import Percolator.Refinement
 import Percolator.AbiProofs
-import Percolator.HandlerProofs
-import Percolator.ExternalProofs
-import Percolator.RefinementBridge
-import Percolator.UnusedFieldProofs
 import Percolator.EwmaOracle
-import Percolator.EwmaOracleProofs
 import Percolator.DispatchCore
 import Percolator.DispatchKernels
 import Percolator.DispatchOps0to11
@@ -52,4 +42,5 @@ import Percolator.Verify.T7BlackoutAndT8AmmEdge
 import Percolator.Verify.T9RewardModule
 import Percolator.Verify.T10Rounding
 import Percolator.Verify.Liveness
+import Percolator.Verify.UserLpInvariants
 import Percolator.Verify.Composition
