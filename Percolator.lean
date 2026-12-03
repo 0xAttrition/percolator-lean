@@ -31,6 +31,7 @@ import Percolator.Verify.ChainOpSplSwaps
 import Percolator.Verify.ChainOpInsSwaps
 import Percolator.Verify.ChainOp12Swap
 import Percolator.Verify.ChainCommit
+import Percolator.Verify.ChainLift
 import Percolator.Verify.ChainTargetPure
 import Percolator.Verify.ChainTargetSpl
 import Percolator.Verify.ChainTargetSpl2
