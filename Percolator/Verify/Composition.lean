@@ -61,6 +61,11 @@ import Percolator.Verify.T9RewardModule
 import Percolator.Verify.T10Rounding
 import Percolator.Verify.Liveness
 import Percolator.Verify.UserLpInvariants
+import Percolator.Verify.Op23MatcherDerive
+import Percolator.Verify.InsReceiptSum
+import Percolator.Verify.Z1BirthParams
+import Percolator.Verify.U4U6Compiled
+import Percolator.Verify.UserLedger
 
 namespace Percolator.Verify.Composition
 
@@ -974,12 +979,70 @@ theorem mainnet_user_lp_and_bounty_invariants
       let maxFundE6 := ((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100
       UserSecurity.AccMemUnchanged s s' ∧
       fundE6.toNat ≤ remBudget.toNat ∧
-      fundE6.toNat ≤ mulDivNat oldPrice.toNat (maxFundE6 * dt.toNat) (POS_SCALE.toNat * SLOTS_PER_8H.toNat)) := by
+      fundE6.toNat ≤ mulDivNat oldPrice.toNat (maxFundE6 * dt.toNat) (POS_SCALE.toNat * SLOTS_PER_8H.toNat)) ∧
+    -- Bounded `hPosShares`-free, `hMatcherLaw`-free, `hNoDup`-free `PercolatorBoundedTrace` (T1/T3/T4 + Z1 unconditional birth params)
+    (∀ (allowedSigners : Pubkey → Prop) (pKey mKey rKey : Pubkey) (c₀ cₙ : Chain) (a₀ : ChainAcct),
+      ¬ allowedSigners MainnetFacts.MAINNET_BOUNTY_OWNER →
+      ChainCommit.ChainWatchInv df MainnetFacts.MAINNET_BOUNTY_OWNER pKey mKey rKey c₀ →
+      InsReceiptSum.ChainReceiptsBounded df mKey c₀ →
+      0 < ChainCommit.chainInsReceiptShares c₀ rKey →
+      c₀.accts mKey = some a₀ →
+      InsReceiptSum.PercolatorBoundedTrace df tcb allowedSigners MainnetFacts.mainnetAllowedInboundPdas c₀ cₙ →
+      ChainCommit.ChainWatchInv df MainnetFacts.MAINNET_BOUNTY_OWNER pKey mKey rKey cₙ ∧
+      InsReceiptSum.ChainReceiptsBounded df mKey cₙ ∧
+      ChainCommit.chainPflCapital c₀ pKey ≤ ChainCommit.chainPflCapital cₙ pKey ∧
+      ChainCommit.chainMktInsurance c₀ mKey * ChainCommit.chainMktTotalInsShares cₙ mKey ≤
+        ChainCommit.chainMktInsurance cₙ mKey * ChainCommit.chainMktTotalInsShares c₀ mKey ∧
+      ChainCommit.chainInsReceiptShares cₙ rKey = ChainCommit.chainInsReceiptShares c₀ rKey ∧
+      ((ChainCommit.chainInsReceiptShares c₀ rKey * ChainCommit.chainMktInsurance c₀ mKey) /
+         ChainCommit.chainMktTotalInsShares c₀ mKey ≤
+       (ChainCommit.chainInsReceiptShares cₙ rKey * ChainCommit.chainMktInsurance cₙ mKey) /
+         ChainCommit.chainMktTotalInsShares cₙ mKey) ∧
+      (∃ aₙ, cₙ.accts mKey = some aₙ ∧ ChainBridge.ChainIsInitMarket df.percProgId aₙ ∧
+        (∀ i, ChainBridge.MktBirthParamOff i → byteArrayRead aₙ.data i = byteArrayRead a₀.data i) ∧
+        LeanSVM.Verify.byteArrayReadU16 aₙ.data MktOff.maxFrontBps.toNat = 0)) ∧
+    -- Active-User 24-Op Equity Ledger over `PercolatorExtendedTrace` (even with open legs 0..7 & opted-in `matcherCtx`)
+    (∀ (allowedSigners : Pubkey → Prop) (pKey mKey : Pubkey) (c₀ cₙ : Chain),
+      ¬ allowedSigners MainnetFacts.MAINNET_BOUNTY_OWNER →
+      UserLedger.ActiveUserLedgerInv df MainnetFacts.MAINNET_BOUNTY_OWNER pKey c₀ →
+      ChainBridge.PercolatorExtendedTrace df tcb allowedSigners MainnetFacts.mainnetAllowedInboundPdas mKey c₀ cₙ →
+      UserLedger.ActiveUserLedgerInv df MainnetFacts.MAINNET_BOUNTY_OWNER pKey cₙ ∧
+      ∃ events : List UserLedger.EquityEvent,
+        (∀ e ∈ events, UserLedger.EventAllowedFor false e) ∧
+        (UserLedger.chainPflTotalCap cₙ pKey : Int) - (UserLedger.chainPflTotalCap c₀ pKey : Int) =
+          UserLedger.eventsNetDelta events) ∧
+    -- Concrete U2 Instantiation: `PflOff.owner` & `PflOff.matcherCtx` preserved over `PercolatorExtendedTrace`
+    (∀ (allowedSigners : Pubkey → Prop) (mKey pKey : Pubkey) (c₀ cₙ : Chain) (a₀ : ChainAcct),
+      ¬ allowedSigners MainnetFacts.MAINNET_BOUNTY_OWNER →
+      ChainBridge.PercolatorExtendedTrace df tcb allowedSigners MainnetFacts.mainnetAllowedInboundPdas mKey c₀ cₙ →
+      c₀.accts pKey = some a₀ →
+      Z1BirthParams.ChainIsInitPortfolio df.percProgId MainnetFacts.MAINNET_BOUNTY_OWNER a₀ →
+      ∃ aₙ, cₙ.accts pKey = some aₙ ∧
+        Z1BirthParams.ChainIsInitPortfolio df.percProgId MainnetFacts.MAINNET_BOUNTY_OWNER aₙ ∧
+        ChainCommit.byteArrayReadPubkey aₙ.data PflOff.owner.toNat = MainnetFacts.MAINNET_BOUNTY_OWNER ∧
+        ChainCommit.byteArrayReadPubkey aₙ.data PflOff.matcherCtx.toNat =
+          ChainCommit.byteArrayReadPubkey a₀.data PflOff.matcherCtx.toNat) ∧
+    -- Compiled M4 Multi-Step `Program.updatePremiumEwma` Trace Bound
+    (∀ (mData maxMoveBps : UInt64) (minFee N totalFees : Nat) (s₀ sₙ : SvmState),
+      UserSecurity.ACC_MEM_LO.toNat ≤ mData.toNat →
+      mData.toNat + MktOff.size.toNat < 2 ^ 64 →
+      maxMoveBps.toNat * 100 < PREM_ZERO.toNat →
+      (PREM_ZERO.toNat - maxMoveBps.toNat * 100 ≤ UserLpInvariants.normPrem (s₀.readU64 (mData + MktOff.premiumEwma)) ∧
+       UserLpInvariants.normPrem (s₀.readU64 (mData + MktOff.premiumEwma)) ≤ PREM_ZERO.toNat + maxMoveBps.toNat * 100) →
+      U4U6Compiled.EwmaFillTrace mData maxMoveBps minFee s₀ N totalFees sₙ →
+      U4U6Compiled.natAbsDiff
+        (UserLpInvariants.normPrem (sₙ.readU64 (mData + MktOff.premiumEwma)))
+        (UserLpInvariants.normPrem (s₀.readU64 (mData + MktOff.premiumEwma))) * minFee ≤
+        totalFees * U4U6Compiled.ewmaMaxStep maxMoveBps.toNat) ∧
+    -- 0-Hypothesis Concrete Succeeding External Matcher Witness (`CpiPolicy` + realloc + lamport mutation non-vacuity)
+    (CpiPolicy df.percProgId (Op23MatcherDerive.concreteReallocMatcherCpi 0 MAGIC_MRET.toUInt64 999 128) ∧
+     Op23MatcherDerive.AgaveMatcherCpiLawRelaxed df.percProgId UserSecurity.ACC_MEM_LO
+       (Op23MatcherDerive.concreteReallocMatcherCpi 0 MAGIC_MRET.toUInt64 999 128)) := by
   dsimp only
   let df := MainnetFacts.mainnetDeploymentFacts
     hVaultPda hBtcOrPda hEthOrPda hBtcRewPda hEthRewPda isOffCurve hPdaOffCurve hOwnerOnCurve
   refine ⟨mainnet_bounty_not_claimable hVaultPda hBtcOrPda hEthOrPda hBtcRewPda hEthRewPda
-      isOffCurve hPdaOffCurve hOwnerOnCurve tcb hInv₀ hp hOwnU hNoDel hEmpty hTrace, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      isOffCurve hPdaOffCurve hOwnerOnCurve tcb hInv₀ hp hOwnU hNoDel hEmpty hTrace, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro allowedSigners pKey mKey rKey c₀ cₙ hNotAll hCInv₀ hETr
     have hPres := ChainBridge.percolator_extendedChainTrace_preserves_t1_t3_t4 df tcb
       hNotAll MainnetFacts.mainnetAllowedInboundPdas_ne_bounty_owner
@@ -1003,6 +1066,31 @@ theorem mainnet_user_lp_and_bounty_invariants
       MainnetFacts.MAINNET_DEX MainnetFacts.MAINNET_VAULT_PDA hLo hHi hCpi hOk
   · intro fundingCfg premBiased oldPrice remBudget dt fSign fundE6 nextPrem s s' hLo hHi hNoOv hOk
     exact UserLpInvariants.u10_funding_per_slot_bound hLo hHi hNoOv hOk
+  · intro allowedSigners pKey mKey rKey c₀ cₙ a₀ hNotAll hCInv₀ hBnd₀ hRecPos₀ hStart hBTr
+    have ⟨hInvN, hBndN, hExtTr, hCap, hNav, hSh, hRed⟩ :=
+      InsReceiptSum.percolator_boundedTrace_preserves_t1_t3_t4 df tcb
+        hNotAll MainnetFacts.mainnetAllowedInboundPdas_ne_bounty_owner
+        MainnetFacts.mainnetAllowedInboundPdas_ne_vault hCInv₀ hBnd₀ hRecPos₀ hBTr
+    obtain ⟨aₙ, hGetN, hInitN, hBytesN, hMfbEq⟩ :=
+      Z1BirthParams.percolator_extendedChainTrace_z1_birth_params_unconditional df tcb
+        hNotAll MainnetFacts.mainnetAllowedInboundPdas_ne_bounty_owner
+        MainnetFacts.mainnetAllowedInboundPdas_ne_vault hCInv₀ hStart hExtTr
+    obtain ⟨mA0, hM0, _, _, _, _, _, hMfb0, _, _⟩ := hCInv₀.2.2.1
+    rw [hStart] at hM0; cases hM0
+    exact ⟨hInvN, hBndN, hCap, hNav, hSh, hRed, ⟨aₙ, hGetN, hInitN, hBytesN, hMfbEq.trans hMfb0⟩⟩
+  · intro allowedSigners pKey mKey c₀ cₙ hNotAll hAct₀ hETr
+    exact UserLedger.percolator_extendedTrace_nonsigning_active_user_ledger df tcb
+      hNotAll MainnetFacts.mainnetAllowedInboundPdas_ne_bounty_owner
+      MainnetFacts.mainnetAllowedInboundPdas_ne_vault hAct₀ hETr
+  · intro allowedSigners mKey pKey c₀ cₙ a₀ hNotAll hETr hStart hStartInit
+    obtain ⟨aₙ, hGetN, hInitN, hOwnN, hMcN, _⟩ :=
+      Z1BirthParams.u2_pfl_matcherCtx_and_owner_preserved df tcb mKey MainnetFacts.MAINNET_BOUNTY_OWNER pKey
+        hNotAll (Or.inr MainnetFacts.mainnetAllowedInboundPdas_ne_bounty_owner) hETr hStart hStartInit
+    exact ⟨aₙ, hGetN, hInitN, hOwnN, hMcN⟩
+  · intro mData maxMoveBps minFee N totalFees s₀ sₙ hMLo hMHi hNoOv hBand hTr
+    exact (U4U6Compiled.compiled_updatePremiumEwma_trace_drift_bounded hMLo hMHi hNoOv hBand hTr).2.2.2.2
+  · have hW := Op23MatcherDerive.concrete_succeeding_matcher_cpi_witness df.percProgId
+    exact ⟨hW.1, hW.2.1⟩
 
 /-! ===========================================================================
     SECTION 3: 0-HYPOTHESIS REAL-`Program.dispatch` NON-VACUITY WITNESSES

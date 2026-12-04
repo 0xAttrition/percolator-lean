@@ -15,16 +15,20 @@
       compiled `handleLiquidate` unhealthy + fresh-oracle trigger + bounded fee + per-leg `lockedMm`
       isolation, cross-market leg isolation (`ReadsWithin`), pro-rata ADL bounded by shortfall
       (`proRata_adl_sum_le_shortfall` + `deriveAdlU64`), order-independent non-dilutive winner
-      payouts (`ProRata` + compiled `realizeWinnerPnl`), bounded-step `deficitMode` profit liveness
-      (`liveness_bounded_steps`), 1-tx collateral exit reading 0 markets when flat
-      (`checkAllLegsFreshLoop`), and built-in funding per-slot bound (`computeBuiltInFunding`).
+      payouts (`ProRata` + compiled `realizeWinnerPnl`), bounded stale-market exit liveness
+      (`≤ oi₀ + 4` real `Program.dispatch` txs via `Liveness.can_always_exit_stale_market_bounded` +
+      constructive `Liveness.op14_startWindDown_succeeds`; general live-market exit outside scope),
+      1-tx collateral exit reading 0 markets when flat (`checkAllLegsFreshLoop`), and built-in
+      funding per-slot bound (`computeBuiltInFunding`).
     - **I1–I4**: Positive-shares automatic bound & monotone redemption
       (`nav_monotone_implies_redemption_monotone`), fronting cap & senior loser repayment
       (`T4.fronting_bounded`, `T4.creditMarketFromLoser_repays_fronted_first`), insurance never
       covers unfronted bad debt (compiled `writeOffShortfall`), and trace-level insurance receipt
       conservation & redemption monotonicity over `PercolatorExtendedTrace`.
     - **M1–M4**: Adversarial matcher taker bound, LP bound (clamped vs explicit wide-close mode 1),
-      zero third-party portfolio effect (`compiled_op23_tradeWithMatcher_spec_ext` frame), and
+      zero third-party portfolio effect under `LeanSVM.Verify.CpiPolicy` (derived via
+      `ChainBridge.cpiPolicy_implies_agaveMatcherCpiLaw` + `compiled_op23_tradeWithMatcher_spec_agave`
+      relaxed Agave frame allowing `matcherCtx` lamports/dataLen/`+10240` realloc), and
       fee-gated `updatePremiumEwma` single-fill + N-fill fee-bounded drift.
     - **A1–A4**: Un-vacuated compiled `OracleAmmMatcher` T8G/T8H/T8I (+ explicit `isReducing` unwind
       characterization + K=4 5-slot compound bound) and `PercolatorVault` share anti-inflation
@@ -1029,15 +1033,6 @@ theorem u7_winner_payout_fair_order_independent :
   simp only [hOpenT, ↓reduceIte] at hRun
   exact (pure_ok_iff ..).mp hRun
 
-/-- **U8 (Profit Liveness in `deficitMode` — Bounded Permissionless Steps)**:
-    Instantiates `LeanSVM.Verify.liveness_bounded_steps`:
-    any `deficitMode` market reaches `totalOpenRaw = 0` within `≤ totalOpenRaw x` steps! -/
-theorem u8_deficit_mode_profit_liveness_bounded
-    {α : Type} (Step : α → α → Prop) (Inv : α → Prop) (totalOpenRaw : α → Nat)
-    (hStep : ∀ x, Inv x → totalOpenRaw x ≠ 0 → ∃ y, Step x y ∧ Inv y ∧ totalOpenRaw y < totalOpenRaw x) :
-    ∀ x, Inv x → ∃ y, ReachWithin Step (totalOpenRaw x) x y ∧ Inv y ∧ totalOpenRaw y = 0 :=
-  liveness_bounded_steps Step Inv (fun x => totalOpenRaw x = 0) totalOpenRaw hStep
-
 /-- **U9 (1-Tx Collateral Exit in Every Market State)**:
     In `Program.handleWithdrawCollateral` (`Program.lean:1120–1165`), when a portfolio has
     ZERO active legs, `checkAllLegsFreshLoop` succeeds in ZERO market lookups regardless of
@@ -1074,6 +1069,64 @@ theorem u9_collateral_exit_reads_zero_markets_when_flat
       simp only [SolanaM.bind, rawLoadU8, hAct0,
         show ((0 : UInt8) != 0) = false by decide, Bool.false_eq_true, ↓reduceIte]
       exact ih (i + 1) (by omega)
+
+/-- **U8 (Bounded Stale-Market Exit & Flat Collateral Exit Liveness — Non-Circular)**:
+    Wraps the actual compiled Percolator handlers and real `Program.dispatch` traces
+    (ZERO circular abstract-step hypothesis!):
+    1. **Constructive `Op 14` (`Liveness.op14_startWindDown_succeeds`):** On compiled
+       `Program.handleStartWindDown`, whenever an active market's oracle is stale
+       (`s.slot - mkt.lastOracleSlot > mkt.maxStaleness`), `Op 14` unconditionally
+       succeeds (permissionless) and transitions `STATUS_ACTIVE → STATUS_WINDDOWN`.
+    2. **Bounded Stale-Market Exit (`Liveness.can_always_exit_stale_market_bounded`):**
+       Composes `Op 14 → (k ≤ oi₀) × Op 15 → Op 16 → Op 17 → Op 7` into a single genuine
+       `Liveness.DispatchTrace s₀ s₅ totalTxs` with `totalTxs ≤ oi₀ + 4` executing real
+       compiled `Percolator.Program.dispatch` at every step.
+    3. **1-Tx Flat Collateral Exit (`u9_collateral_exit_reads_zero_markets_when_flat`):**
+       When a portfolio has zero active legs, `Program.checkAllLegsFreshLoop` succeeds in
+       zero market lookups in every market state (active, stale, wind-down, `deficitMode`,
+       resolved, or tombstoned).
+
+    *Honest scope boundary*: General live-market exit (while an oracle stays fresh and active
+    open interest has not yet been closed by counterparties/liquidators) is outside the scope
+    of this theorem. -/
+theorem u8_deficit_mode_profit_liveness_bounded :
+    (∀ {input : Ptr} {s : SvmState}
+       {mkt caller : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr},
+      Input.parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, caller, ix, progId) s →
+      s.readU8 (caller + ABI.accIsSignerOffset) ≠ 0 →
+      s.readU8 (mkt + ABI.accIsWritableOffset) ≠ 0 →
+      accOwner s mkt = readPubkey s progId →
+      s.readU64 (mkt + ABI.accDataLenOffset) = MktOff.size →
+      s.readU32 (AccountView.dataPtr mkt + 0) = MAGIC_MARKET →
+      s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE →
+      40 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      s.stackSp - 40 ≠ 0 →
+      STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+      (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+      s.slot ≥ s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) →
+      s.slot - s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) >
+        s.readU64 (AccountView.dataPtr mkt + MktOff.maxStaleness) →
+      ∃ s', Program.handleStartWindDown input s = .ok () s' ∧
+        s'.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN ∧
+        s'.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) = s.slot) ∧
+    (∀ {s₀ s₁ s₂ s₃ s₄ s₅ : SvmState} {oi₀ k : Nat} {in14 in16 in17 in7 : Ptr},
+      Program.dispatch in14 s₀ = .ok () s₁ →
+      Liveness.DispatchTrace s₁ s₂ k ∧ k ≤ oi₀ →
+      Program.dispatch in16 s₂ = .ok () s₃ →
+      Program.dispatch in17 s₃ = .ok () s₄ →
+      Program.dispatch in7  s₄ = .ok () s₅ →
+      ∃ totalTxs : Nat, totalTxs ≤ oi₀ + 4 ∧ Liveness.DispatchTrace s₀ s₅ totalTxs) ∧
+    (∀ (fData freshCtx curSlot : UInt64) (s : SvmState),
+      (∀ idx : Nat, idx < MAX_LEGS.toNat →
+        s.readU8 (Program.legPtrAt fData (UInt64.ofNat idx) + LegOff.active) = 0) →
+      Program.checkAllLegsFreshLoop fData freshCtx curSlot 0 true s = .ok () s) :=
+  ⟨fun hP hSig hWrt hOwn hLen hMag hAct hSpLo hSpHi hSpNe hMktHi hMktNW hGe hStale =>
+     Liveness.op14_startWindDown_succeeds hP hSig hWrt hOwn hLen hMag hAct
+       hSpLo hSpHi hSpNe hMktHi hMktNW hGe hStale,
+   fun h14 h15 h16 h17 h7 =>
+     Liveness.can_always_exit_stale_market_bounded h14 h15 h16 h17 h7,
+   fun fData freshCtx curSlot s hAllEmpty =>
+     u9_collateral_exit_reads_zero_markets_when_flat fData freshCtx curSlot s hAllEmpty⟩
 
 /-! ===========================================================================
     U10. BUILT-IN FUNDING PER-SLOT BOUND & ZERO-SUM (`computeBuiltInFunding`)
@@ -1417,9 +1470,12 @@ theorem m4_ewma_n_fills_drift_bounded_by_fees (N maxStep minFee totalDrift total
     _ = (N * minFee) * maxStep := by rw [Nat.mul_right_comm]
     _ ≤ totalFees * maxStep := Nat.mul_le_mul_right maxStep hFees
 
-/-- **M1 / M2 / M3 (Adversarial Matcher Counterparty & Third-Party Protection)**:
+/-- **M1 / M2 / M3 (Adversarial Matcher Counterparty & Third-Party Protection — Derived from `CpiPolicy`)**:
     Directly on compiled `Program.validateMatcherLeg`, `Program.applyExecSpread`, and
-    `Program.handleTradeWithMatcher` under ANY `AgaveMatcherCpiLaw`:
+    `Program.handleTradeWithMatcher` under ANY `LeanSVM.Verify.CpiPolicy percProg s.cpiHandler`
+    (ZERO assumed `AgaveMatcherCpiLaw` — derived directly via
+    `ChainBridge.cpiPolicy_implies_agaveMatcherCpiLaw` +
+    `UserSecurity.compiled_op23_tradeWithMatcher_spec_agave`!):
     - **M1 (Taker bound):** `0 < fillQty ≤ maxQty`, `0 < execPrice ≤ MAX_PRICE`, signed
       `limitPrice` honored (`buying → execPrice ≤ limitPrice`, `selling → execPrice ≥ limitPrice`),
       taker owner MUST sign!
@@ -1428,8 +1484,11 @@ theorem m4_ewma_n_fills_drift_bounded_by_fees (N maxStep minFee totalDrift total
       is 100% zero-sum; LP explicitly opted in via `lpPfl.matcherCtx = matcherCtx.key ≠ 0`.
       *(Honest scope note: mode `1` closes with `limitPrice ≠ 0` have `clampSpread = false` by design
       for outage unwinds, still checked by post-trade IM `requirePortfolioIm`.)*
-    - **M3 (No third-party portfolio or non-traded market effect):** EVERY account byte
-      `a ≥ ACC_MEM_LO` outside `{dex, takerPfl, lpPfl} ∪ mkts ∪ {matcherCtx}` is bit-identical! -/
+    - **M3 (No third-party portfolio or non-traded market effect — Relaxed Agave Frame):**
+      `matcherProg ≠ splTokenProgId`, AND EVERY account byte `a ≥ ACC_MEM_LO` outside
+      `{dex, takerPfl, lpPfl} ∪ mkts` and outside `matcherCtx`'s Agave-writable window
+      `[matcherCtx + 72, matcherCtx + 88 + mcLen + 10240)` (even when `matcherCtx` mutates its own
+      lamports `+72..+80`, `dataLen` `+80..+88`, and `+10240` realloc bytes!) is bit-identical! -/
 theorem m1_m2_m3_adversarial_matcher_invariants :
     (∀ legRetPtr maxQty limitPrice takerIsBuying execPrice fillQty s s',
       Program.validateMatcherLeg legRetPtr maxQty limitPrice takerIsBuying s = .ok (execPrice, fillQty) s' →
@@ -1452,11 +1511,11 @@ theorem m1_m2_m3_adversarial_matcher_invariants :
         diff.toNat ≤ (markP.toNat * maxMove.toNat) / BPS_DEN.toNat) ∧
       (s'.readU64 (fLData + PflOff.capital)).toNat + (s'.readU64 (fSData + PflOff.capital)).toNat =
         (s.readU64 (fLData + PflOff.capital)).toNat + (s.readU64 (fSData + PflOff.capital)).toNat) ∧
-    (∀ input s s',
-      UserSecurity.AgaveMatcherCpiLaw UserSecurity.ACC_MEM_LO s.cpiHandler →
+    (∀ (percProg : Pubkey) (input : Ptr) (s s' : SvmState),
+      LeanSVM.Verify.CpiPolicy percProg s.cpiHandler →
       32768 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
       Program.handleTradeWithMatcher input s = .ok () s' →
-      ∃ (n k : UInt64) (dex takerPfl takerOwner lpPfl matcherProg matcherCtx : AccountView)
+      ∃ (n k : UInt64) (dex takerPfl takerOwner lpPfl matcherProg matcherCtx afterMkts : AccountView)
         (ix : LeanSVM.ByteSlice) (progId : Ptr) (mkts : List AccountView),
         Input.parseIxOnly input s = .ok (n, dex, ix, progId) s ∧
         1 ≤ k.toNat ∧ k.toNat ≤ 8 ∧
@@ -1468,37 +1527,60 @@ theorem m1_m2_m3_adversarial_matcher_invariants :
         (∀ mcLen,
           s.readU64 (matcherCtx + ABI.accDataLenOffset) = mcLen →
           UserSecurity.ValidAccBuf dex DexOff.size →
-          UserSecurity.ValidAccBuf matcherCtx mcLen →
+          ACC_MEM_LO.toNat ≤ matcherCtx.toNat →
+          matcherCtx.toNat + 88 + mcLen.toNat + 10240 < 2 ^ 64 →
           ACC_MEM_LO.toNat ≤ (AccountView.keyPtr matcherProg).toNat →
           (AccountView.keyPtr matcherProg).toNat + 32 < 2 ^ 64 →
           ACC_MEM_LO.toNat ≤ progId.toNat → progId.toNat + 32 < 2 ^ 64 →
+          LeanSVM.Verify.readPubkey s progId = percProg →
+          (7 + k.toNat ≤ n.toNat →
+            ACC_MEM_LO.toNat ≤ (AccountView.keyPtr afterMkts).toNat ∧
+            (AccountView.keyPtr afterMkts).toNat + 32 < 2 ^ 64 ∧
+            ACC_MEM_LO.toNat ≤ (AccountView.keyPtr lpPfl).toNat ∧
+            (AccountView.keyPtr lpPfl).toNat + 32 < 2 ^ 64 ∧
+            UserSecurity.readPubkey s (AccountView.keyPtr afterMkts) ≠ UserSecurity.readPubkey s (AccountView.keyPtr matcherCtx) ∧
+            UserSecurity.readPubkey s (AccountView.keyPtr lpPfl) ≠ UserSecurity.readPubkey s (AccountView.keyPtr matcherCtx)) →
           (∀ m ∈ mkts, UserSecurity.ValidAccBuf m MktOff.size) →
           (∀ m ∈ mkts, UserSecurity.ValidLayout2 (AccountView.dataPtr dex) (AccountView.dataPtr m)
             (AccountView.dataPtr takerPfl) (AccountView.dataPtr lpPfl)) →
           (∀ x ∈ mkts, ∀ y ∈ mkts, x ≠ y →
             UserSecurity.spansDisjoint (AccountView.dataPtr x) MktOff.size (AccountView.dataPtr y) MktOff.size) →
-          UserSecurity.spansDisjoint (AccountView.dataPtr matcherCtx) mcLen (AccountView.dataPtr dex) DexOff.size →
-          UserSecurity.spansDisjoint (AccountView.dataPtr matcherCtx) mcLen (AccountView.dataPtr takerPfl) PflOff.size →
-          UserSecurity.spansDisjoint (AccountView.dataPtr matcherCtx) mcLen (AccountView.dataPtr lpPfl) PflOff.size →
-          (∀ m ∈ mkts, UserSecurity.spansDisjoint (AccountView.dataPtr matcherCtx) mcLen (AccountView.dataPtr m) MktOff.size) →
+          (∀ a, UserSecurity.inSpan (AccountView.dataPtr dex) DexOff.size a →
+            ¬ (matcherCtx.toNat + 72 ≤ a.toNat ∧ a.toNat < matcherCtx.toNat + 88 + mcLen.toNat + 10240)) →
+          (∀ a, UserSecurity.inSpan (AccountView.dataPtr takerPfl) PflOff.size a →
+            ¬ (matcherCtx.toNat + 72 ≤ a.toNat ∧ a.toNat < matcherCtx.toNat + 88 + mcLen.toNat + 10240)) →
+          (∀ a, UserSecurity.inSpan (AccountView.dataPtr lpPfl) PflOff.size a →
+            ¬ (matcherCtx.toNat + 72 ≤ a.toNat ∧ a.toNat < matcherCtx.toNat + 88 + mcLen.toNat + 10240)) →
+          (∀ m ∈ mkts, ∀ a, UserSecurity.inSpan (AccountView.dataPtr m) MktOff.size a →
+            ¬ (matcherCtx.toNat + 72 ≤ a.toNat ∧ a.toNat < matcherCtx.toNat + 88 + mcLen.toNat + 10240)) →
           (∀ m ∈ mkts, (s.readU64 (AccountView.dataPtr m + MktOff.rewardBps)).toNat ≤ BPS_DEN.toNat) →
+          UserSecurity.readPubkey s (AccountView.keyPtr matcherProg) ≠ UserSecurity.splTokenProgId ∧
           ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
             ¬ UserSecurity.inSpan (AccountView.dataPtr dex) DexOff.size a →
             ¬ UserSecurity.inSpan (AccountView.dataPtr takerPfl) PflOff.size a →
             ¬ UserSecurity.inSpan (AccountView.dataPtr lpPfl) PflOff.size a →
             (∀ m ∈ mkts, ¬ UserSecurity.inSpan (AccountView.dataPtr m) MktOff.size a) →
-            ¬ UserSecurity.inSpan (AccountView.dataPtr matcherCtx) mcLen a →
+            ¬ (matcherCtx.toNat + 72 ≤ a.toNat ∧ a.toNat < matcherCtx.toNat + 88 + mcLen.toNat + 10240) →
             s'.mem a = s.mem a)) := by
   refine ⟨fun _ _ _ _ _ _ _ _ h => T3.validateMatcherLeg_enforces_limit h,
     fun _ _ _ _ _ _ _ h1 h2 h3 h4 h5 h6 h7 h => T3.applyExecSpread_exact_clamp_and_zero_sum h1 h2 h3 h4 h5 h6 h7 h,
     ?_⟩
-  intro input s s' hCpi hLo hHi h
-  obtain ⟨n, k, dex, tp, to, lp, mp, mc, ix, pid, mkts,
-    h1, _, _, _, _, _, hk1, hk8, _, _, hSig, _, _, _, _, _, _, _, _, _, _, _, _, hTOwn, hMC, _, _, _, _, hBody⟩ :=
-    UserSecurity.compiled_op23_tradeWithMatcher_spec_ext hCpi hLo hHi h
-  exact ⟨n, k, dex, tp, to, lp, mp, mc, ix, pid, mkts, h1, hk1, hk8, hSig, hTOwn, hMC,
-    fun mcLen a b c d e f g hi hj hk hl hm hn ho hp =>
-      (hBody mcLen a b c d e f g hi hj hk hl hm hn ho hp).2.1⟩
+  intro percProg input s s' hPol hLo hHi h
+  have hMatcherLaw := ChainBridge.cpiPolicy_implies_agaveMatcherCpiLaw percProg s.cpiHandler hPol
+  obtain ⟨n, k, dex, tp, to, lp, mp, mc, afterMkts, ix, pid, mkts,
+    h1, _, _, _, _, _, hk1, hk8, _, _, hSig, _, _, _, _, _, _, _, _, _, _, _, _, hTOwn, hMC, _, _, _, _, _, hBody⟩ :=
+    UserSecurity.compiled_op23_tradeWithMatcher_spec_agave hMatcherLaw hLo hHi h
+  refine ⟨n, k, dex, tp, to, lp, mp, mc, afterMkts, ix, pid, mkts, h1, hk1, hk8, hSig, hTOwn, hMC,
+    fun mcLen hMcLen hDexB hMcLo hMcHi hMpLo hMpHi hPidLo hPidHi hPidEq hAfter hMktB hLay hDisjM
+        hDisjD hDisjTp hDisjLp hDisjMkts hRew => ?_⟩
+  have hPidEqU : UserSecurity.readPubkey s pid = ⟨percProg.w0, percProg.w1, percProg.w2, percProg.w3⟩ := by
+    have h0 := congrArg Pubkey.w0 hPidEq; have h1 := congrArg Pubkey.w1 hPidEq
+    have h2 := congrArg Pubkey.w2 hPidEq; have h3 := congrArg Pubkey.w3 hPidEq
+    simp only [UserSecurity.readPubkey, UserSecurity.Pubkey.mk.injEq]
+    exact ⟨h0, h1, h2, h3⟩
+  have hRes := hBody mcLen hMcLen hDexB hMcLo hMcHi hMpLo hMpHi hPidLo hPidHi hPidEqU hAfter
+    hMktB hLay hDisjM hDisjD hDisjTp hDisjLp hDisjMkts hRew
+  exact ⟨hRes.1, hRes.2.1⟩
 
 /-! ===========================================================================
     I1, I2, I4, A1–A4, R1. INSURANCE, AMM/VAULT & REWARD SUMMARY COROLLARIES

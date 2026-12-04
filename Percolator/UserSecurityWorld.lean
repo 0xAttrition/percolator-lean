@@ -612,7 +612,7 @@ structure PercTxStep (signers : Pubkey → Prop) (input : Ptr) (w w' : World) : 
   splLaw         : SplTokenV1RuntimeLaw ACC_MEM_LO w.svm.cpiHandler
   pdaSeedLaw     : PdaSeedUniqueLaw w.dexKey w.vaultPdaKey w.svm.cpiHandler
   initDexCpiLaw  : InitDexCpiRuntimeLaw ACC_MEM_LO w.svm.cpiHandler
-  matcherCpiLaw  : AgaveMatcherCpiLaw ACC_MEM_LO w.svm.cpiHandler
+  matcherCpiLaw  : LegacyStrictMatcherCpiLaw ACC_MEM_LO w.svm.cpiHandler
   txBufValid     : TxInputBufValid w input
   registryOk     : RegistryBookkeeping w w' input
 
@@ -7568,7 +7568,7 @@ private theorem failClosed_all_laws :
     SplTokenV1RuntimeLaw ACC_MEM_LO failClosedCpi ∧
     PdaSeedUniqueLaw GEN_DEX_KEY GEN_VAULT_PDA_KEY failClosedCpi ∧
     InitDexCpiRuntimeLaw ACC_MEM_LO failClosedCpi ∧
-    AgaveMatcherCpiLaw ACC_MEM_LO failClosedCpi :=
+    LegacyStrictMatcherCpiLaw ACC_MEM_LO failClosedCpi :=
   ⟨⟨fun _ _ _ _ _ _ _ _ _ hc _ h => False.elim (failClosed_tokenTransferChecked_err _ _ _ _ _ _ _ hc h),
     fun _ _ _ _ _ _ _ _ _ _ _ _ hc _ h => False.elim (failClosed_tokenTransferCheckedSigned_err _ _ _ _ _ _ _ _ _ _ hc h)⟩,
    fun _ _ _ _ _ _ _ _ _ _ _ _ hc _ h _ => False.elim (failClosed_tokenTransferCheckedSigned_err _ _ _ _ _ _ _ _ _ _ hc h),
