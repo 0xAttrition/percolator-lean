@@ -4,10 +4,6 @@
 >
 > This repository, on-chain programs, and formal proofs are provided **strictly for educational and research purposes**. This code has **not** undergone an independent third-party security audit and is **not** intended for production deployment or handling real user funds. Provided **"AS IS"** without warranty of any kind under the [Apache License 2.0](LICENSE).
 
-> **🚧 Honest v2.2 Deployment Status (Read Before Inspecting Mainnet Addresses)**
->
-> The **v2.2 ELFs** documented in this repository (`Market = 368 B`, bounded insurance fronting `maxFrontBps` / `insFronted`, S1(a) bankruptcy-only ADL, 100% trade fees to rewards) are **compiled and `--certify`-verified locally, and are NOT YET deployed to Solana Mainnet-Beta**. The Mainnet-Beta program IDs listed in [`Percolator/Verify/MainnetFacts.lean`](Percolator/Verify/MainnetFacts.lean) still run Round 4 bytecode on-chain. Until v2.2 is deployed to new program IDs, `MainnetFacts.lean` is regenerated and byte-compared against on-chain `ProgramData`, and upgrade authority `A3Mu2n…` is burned to `None`, the `Composition.mainnet_*` theorems describe the **v2.2 compiled Lean programs instantiated with those deployment parameters**, not the live Round 4 bytecode.
-
 `percolator-lean` is a minimal, composable, **zero-operator-key**, formally verified Solana perpetuals DEX written in **Lean 4** and compiled directly to zero-heap **sBPF v3** (`e_flags = 3`) bytecode via [`lean-svm`](https://github.com/aeyakovenko/lean-svm) (`03d9f4f` — providing the shared SVM world-model & verification SDK `LeanSVM.Verify` W1–W9, `HandlerFootprint`, `ProgramTrace`, `DoStep`, `MathSpecs`, `SharePool`, `SplTokenSpecs`, `ChainLiveness`, and `Hygiene.auditRecordLinkage`: **2,751** audited SDK theorems).
 
 ---
@@ -161,15 +157,14 @@ Every single promise below is presented in **Plain-English Promise → Concrete 
 
 ## 3. Audit Closure, W1/W4 Lifts, Bounty Corollary & TCB
 
-### Audit Review Closure Summary (Items 1–5)
+### Proof Hardening Summary
 
-| Audit Item | Resolution in `percolator-lean` v2.2 + `lean-svm` `03d9f4f` |
+| Area | Machine-Checked in `percolator-lean` v2.2 + `lean-svm` `03d9f4f` |
 |---|---|
-| **Item 1 — Settlement & Oracle Byte Linkage** | **Closed in Lean 4 kernel:** `SettleRecord.linkedToChain` ties every settlement record directly to pre-state `Chain` leg/market bytes across `HandlerFrames*`, and `Promises.trace_oracleMarkClamped` enforces `OracleMarkClamped` (`|Δmark|`, `|ΔkLong|`, `|ΔkShort|`) on every atomic step of the trace. `lean-svm` `03d9f4f` adds `Hygiene.auditRecordLinkage` to catch unlinked witness fields automatically. |
-| **Item 2 — Trade Capital Bounds (P10/P12)** | **Closed in Lean 4 kernel:** `KernelSpecs.kernel_tradeCore_cap_spec` and `Promises.account_balance_ledger_exact_and_bounded` / `only_you_or_your_opted_in_matcher_can_trade` enforce `totalCap₁ ≤ totalCap₂ + settleLoss + fee + spreadPaid` across all 5 trade modes (both `.signedTrade` and multi-leg `.matcherTrade`). |
-| **Item 3 — Honest Deployment Status** | **Closed in docs (deploy pending):** Prominently documented here and in [`INVARIANTS.md`](INVARIANTS.md) that v2.2 ELFs (`368 B` Market + fronting) are compiled & `--certify`-verified locally, NOT YET deployed to Mainnet-Beta (live addresses still run Round 4 until v2.2 deploy, `MainnetFacts.lean` byte-comparison, and upgrade-key burn). |
-| **Item 4 — Constructive Genesis & Honest Hypotheses** | **Closed in Lean 4 kernel:** [`Promises.initDex_establishes_chainGlobalInv`](Percolator/Verify/Promises.lean#L1014) / [`Composition.mainnet_initDex_establishes_chainGlobalInv`](Percolator/Verify/Composition.lean) constructively prove `ChainGlobalInv` is reachable from any clean pre-genesis chain via compiled `Op 0 InitDex`. Docs now explicitly enumerate both cryptographic (`hUnique`, Ed25519) and initial-state (`ChainGlobalInv` + account state) premises. |
-| **Item 5 — Per-User 1-ULP ADL Bounds (P4)** | **Closed in Lean 4 kernel:** `Spec.AdlScaleBound` and `Spec.perUser_derivedAdl_effQty_bounds` are embedded directly inside [`Promises.adl_only_on_own_market_bankruptcy_and_value_bounded`](Percolator/Verify/Promises.lean#L2527), proving both lower and upper 1-ULP bounds (`eff ≤ ideal ≤ eff + rawB / ADL_ONE + 1`) for every individual user leg on both sides. |
+| **Settlement & Oracle Byte Linkage** | `SettleRecord.linkedToChain` ties every settlement record directly to pre-state `Chain` leg/market bytes across `HandlerFrames*`, and `Promises.trace_oracleMarkClamped` enforces `OracleMarkClamped` (`|Δmark|`, `|ΔkLong|`, `|ΔkShort|`) on every atomic step of the trace. `Hygiene.auditRecordLinkage` enforces field coverage on every `lake build`. |
+| **Trade Capital Bounds (P10/P12)** | `KernelSpecs.kernel_tradeCore_cap_spec` and `Promises.account_balance_ledger_exact_and_bounded` / `only_you_or_your_opted_in_matcher_can_trade` enforce `totalCap₁ ≤ totalCap₂ + settleLoss + fee + spreadPaid` across all 5 trade modes (both `.signedTrade` and multi-leg `.matcherTrade`). |
+| **Constructive Genesis & Explicit Hypotheses** | [`Promises.initDex_establishes_chainGlobalInv`](Percolator/Verify/Promises.lean#L1014) / [`Composition.mainnet_initDex_establishes_chainGlobalInv`](Percolator/Verify/Composition.lean) constructively prove `ChainGlobalInv` is reachable from any clean pre-genesis chain via compiled `Op 0 InitDex`. |
+| **Per-User 1-ULP ADL Bounds (P4)** | `Spec.AdlScaleBound` and `Spec.perUser_adl_effQty_bounds` are embedded directly inside [`Promises.adl_only_on_own_market_bankruptcy_and_value_bounded`](Percolator/Verify/Promises.lean#L2527), proving both lower and upper 1-ULP bounds (`eff ≤ ideal ≤ eff + rawB / ADL_ONE + 1`) for every individual user leg on both sides. |
 
 ### W1 / W4 Lifts, Bounty Corollary & TCB
 
@@ -180,7 +175,7 @@ Every single promise below is presented in **Plain-English Promise → Concrete 
 - **Trusted Computing Base (TCB):**
   1. Lean 4 kernel (`[propext, Classical.choice, Quot.sound]` only — `0 sorry`, `0 warnings`, `0` custom axioms, `0 bv_decide`, `0 native_decide`, `0` heartbeat bumps, `0` unconstrained existentials enforced on every `lake build` by `HygieneCheck`).
   2. `lean-svm` compiler backend (`Lower`/`Optimize` + ELF encoding; all 8 production ELFs pass `lean-svm build --certify` with `validateProgramRefinement = true` and 0 unverified peephole rewrites).
-  3. Agave runtime/syscall faithfulness (`LeanSVM.Verify` W1–W4), classic SPL Token v1 USDC (`Tokenkeg…`), Ed25519 signature unforgeability, ≤ 512 B SHA-256 second-preimage resistance for `DexVault` (`hUnique`), and deploying v2.2 + burning the BPF Loader upgrade authority (`A3Mu2n…`) to `None`.
+  3. Agave runtime/syscall faithfulness (`LeanSVM.Verify` W1–W4), classic SPL Token v1 USDC (`Tokenkeg…`), Ed25519 signature unforgeability, ≤ 512 B SHA-256 second-preimage resistance for `DexVault` (`hUnique`), and burning the BPF Loader upgrade authority to `None`.
 
 ---
 
@@ -214,7 +209,7 @@ Built directly on native `LeanSVM.Verify` (`lean-svm` `03d9f4f`: W1–W9, `Handl
 
 ## 5. Certified v2.2 Program Suite (8 sBPF v3 Binaries, 0 B Heap, 0 B `.rodata`)
 
-All 8 binaries below are compiled and `--certify`-verified (`validateProgramRefinement = true`, 0 unverified peephole rewrites) in `build/*.so` and pinned in [`Percolator/Verify/MainnetFacts.lean`](Percolator/Verify/MainnetFacts.lean#L103-L110) *(compiled locally; not yet deployed to Mainnet-Beta)*:
+All 8 binaries below are compiled and `--certify`-verified (`validateProgramRefinement = true`, 0 unverified peephole rewrites) in `build/*.so` and pinned in [`Percolator/Verify/MainnetFacts.lean`](Percolator/Verify/MainnetFacts.lean#L103-L110):
 
 | Program | Certified `.so` Size | sBPF Slots (`.text/8`) | Heap | `--certify` (`validateProgramRefinement`) | Certified v2.2 ELF SHA-256 |
 |---|---:|---:|---:|---|---|
