@@ -121,19 +121,19 @@ def checkDexVaultAndMint (dexData : Ptr) (mint vaultPda tokProg : AccountView) :
   requireKeyEq (AccountView.keyPtr vaultPda) (dexData + DexOff.vaultPda)  PErr.vaultMismatch
 
 /-- Sweep any floor-division dust from `m.realizedPool` once `m.totalPosPnl == 0`:
-    - When `totalInsShares > 0`: routes `realizedPool` dust → `m.insurance` (`DexOff.totalInsurance`).
-    - When `totalInsShares == 0` and `rewardRecipient != 0`: routes `realizedPool` dust (and on
+    - When `insuranceAuth != 0`: routes `realizedPool` dust → `m.insurance` (`DexOff.totalInsurance`).
+    - When `insuranceAuth == 0` and `rewardRecipient != 0`: routes `realizedPool` dust (and on
       `STATUS_RESOLVED`, any orphan `m.insurance`) → `m.rewardAccrued` (`DexOff.totalRewards`).
-    - When BOTH `totalInsShares == 0` and `rewardRecipient == 0`: routes `realizedPool` dust →
+    - When BOTH `insuranceAuth == 0` and `rewardRecipient == 0`: routes `realizedPool` dust →
       `m.insurance` (`DexOff.totalInsurance`). Zero DEX-level surplus sink; 100% 4-bucket conserved! -/
 def sweepResolvedDust (dData mData : Ptr) : SolanaM Unit := do
   if (← loadU64 mData MktOff.totalPosPnl) == 0 then
-    let totSh ← loadU64 mData MktOff.totalInsShares
+    let hasInsAuth := !(← pubkeyIsZero (mData + MktOff.insuranceAuth))
     let dust ← loadU64 mData MktOff.realizedPool
     if dust > 0 then
       storeU64 mData MktOff.realizedPool 0
       subU64At dData DexOff.totalResidual dust
-      if totSh > 0 then
+      if hasInsAuth then
         addU64At mData MktOff.insurance dust
         addU64At dData DexOff.totalInsurance dust
       else if !(← pubkeyIsZero (mData + MktOff.rewardRecipient)) then
@@ -144,7 +144,7 @@ def sweepResolvedDust (dData mData : Ptr) : SolanaM Unit := do
         addU64At dData DexOff.totalInsurance dust
     if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
       storeU64 mData MktOff.insFronted 0
-      if totSh == 0 && !(← pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+      if !hasInsAuth && !(← pubkeyIsZero (mData + MktOff.rewardRecipient)) then
         let orphanIns ← loadU64 mData MktOff.insurance
         if orphanIns > 0 then
           storeU64 mData MktOff.insurance 0
@@ -848,11 +848,11 @@ def handleInitDex (input : Ptr) : SolanaM Unit := do
       pure (cur - step)
   storeU64 mData MktOff.premiumEwma nextBiased
 
-/-- Op 2 (`CreateMarket`): Permissionlessly create an isolated `368 B` adminless market.
+/-- Op 2 (`CreateMarket`): Permissionlessly create an isolated `400 B` adminless market.
     Accounts (5): `0. dex (W)`, `1. mkt (W)`, `2. mint (R)`, `3. oracleAuth (R)`,
       `4. creator (S, may duplicate oracleAuth @ 3)`.
     Ix data (`>= 81 B`, optional `+32 B` rewardRecipient @ 81..113, optional `+8 B` fundingCfg @ 113..121,
-      optional `+2 B` maxFrontBps @ 121..123):
+      optional `+2 B` maxFrontBps @ 121..123, optional `+32 B` insuranceAuth @ 123..155):
       - `0`: `op (u8)` (`2`)
       - `1`: `initPrice (u64)`
       - `9`: `imBps (u64)`
@@ -866,7 +866,8 @@ def handleInitDex (input : Ptr) : SolanaM Unit := do
       - `73`: `minMm (u64)` (mandatory! `minMm > 0`)
       - `81`: *(optional `ix.len >= 113`; required non-zero whenever `tradeFeeBps > 0`)* `rewardRecipient (32 B)`
       - `113`: *(optional `ix.len >= 121`)* `fundingCfg (u64)`
-      - `121`: *(optional `ix.len >= 123`)* `maxFrontBps (u16, 0..10000; default 0)` -/
+      - `121`: *(optional `ix.len >= 123`)* `maxFrontBps (u16, 0..10000; default 0)`
+      - `123`: *(optional `ix.len >= 155`)* `insuranceAuth (32 B, birth-frozen withdraw authority; 0 = donate-only)` -/
 def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   let (dex, mkt, mint, oracleAuth, creatorRaw, ix, progId) ← parse5 input
   requireNonDup dex; requireNonDup mkt; requireNonDup mint; requireNonDup oracleAuth
@@ -945,6 +946,8 @@ def handleCreateMarket (input : Ptr) : SolanaM Unit := do
     pubkeyCopy (mData + MktOff.rewardRecipient) (ix.ptr + 81)
   storeU64 mData MktOff.fundingCfg fundingCfg
   storeU64 mData MktOff.premiumEwma PREM_ZERO
+  if ix.len >= 155 then
+    pubkeyCopy (mData + MktOff.insuranceAuth) (ix.ptr + 123)
 
 def handleUpdateOracle (input : Ptr) : SolanaM Unit := do
   let (mkt, oracleAuth, ix, progId) ← parseStrict2 input PErr.aliasedAccounts
@@ -1134,140 +1137,67 @@ def handleWithdrawCollateral (input : Ptr) : SolanaM Unit := do
     TAG_DEX_VAULT (AccountView.keyPtr dex) bump
   log64 EvtTag.withdraw (← loadU64 fData PflOff.portfolioId) amount remFree 0
 
+/-- Op 8 (`DepositInsurance`): Permissionless direct quote deposit into `m.insurance` (`I_m`) at ANY time.
+    LP share-pool accounting lives in the external standalone `InsuranceModule` program.
+    Accounts (7): `0. dex (W)`, `1. mkt (W)`, `2. depositor (S)`, `3. srcTok (W)`,
+      `4. mint`, `5. vaultPda (W)`, `6. tokProg`.
+    Ix data (9 bytes): `[8, amount:u64]`. -/
 def handleDepositInsurance (input : Ptr) : SolanaM Unit := do
-  let (dex, mkt, receipt, lp, lpTok, mint, vaultPda, tokProg, ix, progId) ← parse8 input
-  requireNonDup dex; requireNonDup mkt; requireNonDup lp; requireNonDup lpTok
-  requireNonDup mint; requireNonDup vaultPda; requireNonDup tokProg
+  let (dex, mkt, depositor, srcTok, mint, vaultPda, tokProg, ix, progId) ← parseStrict7 input PErr.aliasedAccounts
   SolanaM.require (ix.len >= 9) Err.invalidInstructionData
-  requireSigner lp; requireWritable dex; requireWritable mkt
+  requireSigner depositor; requireWritable dex; requireWritable mkt
+  requireWritable srcTok; requireWritable vaultPda
   checkOwnedMagic dex progId DexOff.size MAGIC_DEX
   checkOwnedMagic mkt progId MktOff.size MAGIC_MARKET
   let dData := AccountView.dataPtr dex
   let mData := AccountView.dataPtr mkt
   requireKeyEq (AccountView.keyPtr dex) (mData + MktOff.dex) PErr.dexMismatch
   checkDexVaultAndMint dData mint vaultPda tokProg
-  requireKeyNe (AccountView.keyPtr lpTok) (AccountView.keyPtr vaultPda) PErr.aliasedAccounts
+  requireKeyNe (AccountView.keyPtr srcTok) (AccountView.keyPtr vaultPda) PErr.aliasedAccounts
 
-  let st ← loadU8 mData MktOff.status
-  SolanaM.require (st == STATUS_ACTIVE || st == STATUS_WINDDOWN) PErr.invalidStatus
+  SolanaM.require ((← loadU8 mData MktOff.status) != STATUS_TOMBSTONED) PErr.invalidStatus
   let amount ← loadU64 ix.ptr 1
   SolanaM.require (amount > 0) PErr.invalidParams
-  let donate ← if ix.len >= 10 then loadU8 ix.ptr 9 else pure 0
 
   let dec ← loadU8 dData DexOff.decimals
-  if donate != 0 then
-    -- Permissionless permanent insurance donation (0 LP shares minted!)
-    tokenTransferChecked tokProg lpTok mint vaultPda lp amount dec
-    addU64At dData DexOff.vaultBalance   amount
-    addU64At dData DexOff.totalInsurance amount
-    addU64At mData MktOff.insurance      amount
-  else
-    SolanaM.require ((← loadU64 mData MktOff.insFronted) == 0) PErr.nonzeroState
-    let totSh ← loadU64 mData MktOff.totalInsShares
-    let ins   ← loadU64 mData MktOff.insurance
-    let nav   := ins
+  tokenTransferChecked tokProg srcTok mint vaultPda depositor amount dec
+  addU64At mData MktOff.insurance      amount
+  addU64At dData DexOff.totalInsurance amount
+  addU64At dData DexOff.vaultBalance   amount
 
-    requireNonDup receipt
-    requireWritable receipt
-    requireKeyEq (AccountView.ownerPtr receipt) progId Err.illegalOwner
-    SolanaM.require ((← AccountView.dataLen receipt) == InsOff.size) Err.invalidAccountData
-    let rData := AccountView.dataPtr receipt
-    let mid ← loadU64 mData MktOff.marketId
-    if (← loadU32 rData InsOff.magic) == 0 then
-      zeroWordsLoop rData 0 (InsOff.size >>> 3)
-      storeU32 rData InsOff.magic MAGIC_INSURANCE
-      storeU64 rData InsOff.marketId mid
-      pubkeyCopy (rData + InsOff.owner)  (AccountView.keyPtr lp)
-      pubkeyCopy (rData + InsOff.market) (AccountView.keyPtr mkt)
-    else
-      SolanaM.require ((← loadU32 rData InsOff.magic) == MAGIC_INSURANCE) PErr.invalidMagic
-      requireKeyEq (AccountView.keyPtr lp)  (rData + InsOff.owner)  PErr.ownerMismatch
-      requireKeyEq (AccountView.keyPtr mkt) (rData + InsOff.market) PErr.marketMismatch
-      SolanaM.require ((← loadU64 rData InsOff.marketId) == mid) PErr.marketMismatch
-    -- Share-pool pricing hardening:
-    -- 1. If `totSh == 0`, enforce `amount >= MIN_FIRST_INS_DEPOSIT` (blocks 1-atom ERC-4626 inflation!)
-    --    and if pre-existing unowned NAV exists (`nav > 0`), lock it behind `nav` unowned dead shares
-    --    so the first LP depositor captures 0 donated funds AND 1-atom donations cannot DoS LPs!
-    -- 2. If `totSh > 0`, price shares against `nav = ins` and reject depositing into a wiped-out pool (`nav == 0`).
-    let minted ←
-      if totSh == 0 then do
-        SolanaM.require (amount >= MIN_FIRST_INS_DEPOSIT) PErr.invalidParams
-        pure amount
-      else do
-        SolanaM.require (nav > 0) PErr.nonzeroState
-        mulDiv64 amount totSh nav
-    SolanaM.require (minted > 0) PErr.invalidParams
-
-    tokenTransferChecked tokProg lpTok mint vaultPda lp amount dec
-
-    addU64At dData DexOff.vaultBalance   amount
-    addU64At dData DexOff.totalInsurance amount
-    addU64At mData MktOff.insurance      amount
-    if totSh == 0 && nav > 0 then
-      addU64At mData MktOff.totalInsShares nav
-    addU64At mData MktOff.totalInsShares minted
-    addU64At rData InsOff.shares         minted
-    -- Stamp 16-slot deposit bucket (bytes 4..7, 0 ABI change) to prevent same-slot/MEV JIT
-    -- fee-sniping when withdrawing insurance while OI > 0 (Issue #117).
-    let curSlot ← getClockSlot
-    let curBucket := (curSlot >>> 4) &&& 0xFFFFFFFF
-    storeU32 rData InsOff.lastDepositBucket curBucket.toUInt32
-
+/-- Op 9 (`WithdrawInsurance`): `insuranceAuth`-signed withdrawal up to unencumbered `m.insurance` (`I_m`)
+    at ANY time (even while `OI > 0` or `insFronted > 0`).
+    Accounts (7): `0. dex (W)`, `1. mkt (W)`, `2. insAuth (S)`, `3. destTok (W)`,
+      `4. mint`, `5. vaultPda (W)`, `6. tokProg`.
+    Ix data (9 bytes): `[9, amount:u64]`. -/
 def handleWithdrawInsurance (input : Ptr) : SolanaM Unit := do
-  let (dex, mkt, receipt, lp, destTok, mint, vaultPda, tokProg, ix, progId) ← parseStrict8 input PErr.aliasedAccounts
+  let (dex, mkt, insAuth, destTok, mint, vaultPda, tokProg, ix, progId) ← parseStrict7 input PErr.aliasedAccounts
   SolanaM.require (ix.len >= 9) Err.invalidInstructionData
-  requireSigner lp; requireWritable dex; requireWritable mkt; requireWritable receipt
-  checkOwnedMagic dex     progId DexOff.size MAGIC_DEX
-  checkOwnedMagic mkt     progId MktOff.size MAGIC_MARKET
-  checkOwnedMagic receipt progId InsOff.size MAGIC_INSURANCE
+  requireSigner insAuth; requireWritable dex; requireWritable mkt
+  requireWritable destTok; requireWritable vaultPda
+  checkOwnedMagic dex progId DexOff.size MAGIC_DEX
+  checkOwnedMagic mkt progId MktOff.size MAGIC_MARKET
   let dData := AccountView.dataPtr dex
   let mData := AccountView.dataPtr mkt
-  let rData := AccountView.dataPtr receipt
-  requireKeyEq (AccountView.keyPtr dex) (mData + MktOff.dex)    PErr.dexMismatch
-  requireKeyEq (AccountView.keyPtr lp)  (rData + InsOff.owner)  PErr.ownerMismatch
-  requireKeyEq (AccountView.keyPtr mkt) (rData + InsOff.market) PErr.marketMismatch
-  SolanaM.require ((← loadU64 rData InsOff.marketId) == (← loadU64 mData MktOff.marketId)) PErr.marketMismatch
+  requireKeyEq (AccountView.keyPtr dex) (mData + MktOff.dex) PErr.dexMismatch
+  SolanaM.require ((← loadU8 mData MktOff.status) != STATUS_TOMBSTONED) PErr.invalidStatus
+  SolanaM.require (!(← pubkeyIsZero (mData + MktOff.insuranceAuth))) PErr.unauthorized
+  requireKeyEq (AccountView.keyPtr insAuth) (mData + MktOff.insuranceAuth) PErr.unauthorized
   checkDexVaultAndMint dData mint vaultPda tokProg
   requireKeyNe (AccountView.keyPtr destTok) (AccountView.keyPtr vaultPda) PErr.aliasedAccounts
 
+  let amount ← loadU64 ix.ptr 1
+  SolanaM.require (amount > 0) PErr.invalidParams
   let ins ← loadU64 mData MktOff.insurance
-  -- Allow burning worthless shares (`ins == 0`) even on `STATUS_TOMBSTONED` so `InsReceipt` rent
-  -- can NEVER be permanently trapped by a permissionless `TombstoneMarket` call!
-  SolanaM.require ((← loadU8 mData MktOff.status) != STATUS_TOMBSTONED || ins == 0) PErr.invalidStatus
-  SolanaM.require ((← loadU64 mData MktOff.insFronted) == 0) PErr.nonzeroState
-  -- Issue #117 fix: when the market is empty (`oi = rawBasis = 0`), withdraw immediately with zero
-  -- cooldown. When `OI > 0`, allow unencumbered LP withdrawal iff:
-  --   (1) `adlLong == ADL_ONE && adlShort == ADL_ONE` (healthy market, not in ADL deficit), and
-  --   (2) `curBucket - lastDepositBucket >= INS_WITHDRAW_COOLDOWN_BUCKETS` (160 slots anti-JIT-fee-sniping).
-  let isEmpty := (← loadU64 mData MktOff.oiLong) == 0 && (← loadU64 mData MktOff.oiShort) == 0 &&
-                 (← loadU64 mData MktOff.rawBasisLong) == 0 && (← loadU64 mData MktOff.rawBasisShort) == 0
-  if !isEmpty then
-    SolanaM.require ((← loadU64 mData MktOff.adlLong) == ADL_ONE &&
-                     (← loadU64 mData MktOff.adlShort) == ADL_ONE) PErr.nonzeroOi
-    let curSlot ← getClockSlot
-    let curBucket := (curSlot >>> 4) &&& 0xFFFFFFFF
-    let depBucket := (← loadU32 rData InsOff.lastDepositBucket).toUInt64
-    SolanaM.require (curBucket >= depBucket &&
-                     curBucket - depBucket >= INS_WITHDRAW_COOLDOWN_BUCKETS) PErr.nonzeroOi
+  SolanaM.require (amount <= ins) PErr.insufficientFunds
 
-  let burnShares ← loadU64 ix.ptr 1
-  SolanaM.require (burnShares > 0) PErr.invalidParams
-  let curSh ← loadU64 rData InsOff.shares
-  let totSh ← loadU64 mData MktOff.totalInsShares
-  SolanaM.require (curSh <= totSh) PErr.nonzeroState
-  SolanaM.require (curSh >= burnShares) PErr.insufficientFunds
-  let payout ← mulDiv64 burnShares ins totSh
-
-  storeU64 rData InsOff.shares (curSh - burnShares)
-  subU64At mData MktOff.totalInsShares burnShares
-  if payout > 0 then
-    subU64At mData MktOff.insurance      payout
-    subU64At dData DexOff.totalInsurance payout
-    subU64At dData DexOff.vaultBalance   payout
-    let dec  ← loadU8 dData DexOff.decimals
-    let bump ← loadU8 dData DexOff.vaultBump
-    tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda payout dec
-      TAG_DEX_VAULT (AccountView.keyPtr dex) bump
+  subU64At mData MktOff.insurance      amount
+  subU64At dData DexOff.totalInsurance amount
+  subU64At dData DexOff.vaultBalance   amount
+  let dec  ← loadU8 dData DexOff.decimals
+  let bump ← loadU8 dData DexOff.vaultBump
+  tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda amount dec
+    TAG_DEX_VAULT (AccountView.keyPtr dex) bump
 
 def handleRefreshLeg (input : Ptr) : SolanaM Unit := do
   let (n, dex, ix, progId) ← parseIxOnly input
@@ -2154,7 +2084,7 @@ def handleTombstoneMarket (input : Ptr) : SolanaM Unit := do
                    (← loadU64 mData MktOff.activeLegs) == 0 && (← loadU64 mData MktOff.totalPosPnl) == 0) PErr.nonzeroState
   storeU8 mData MktOff.status STATUS_TOMBSTONED
 
-/-- Unified rent reclaim for empty `Portfolio`, empty `InsReceipt`, or `Tombstoned` `Market`.
+/-- Unified rent reclaim for empty `Portfolio` or `Tombstoned` `Market`.
     Zeroes ALL account bytes AND writes permanent `MAGIC_CLOSED` ("DEAD", ≠ 0) before draining
     lamports so a closed account can NEVER be revived (neither as initialized nor as fresh `magic == 0`)
     even if rent lamports are refunded in the same transaction! -/
@@ -2176,11 +2106,6 @@ def handleCloseAccount (input : Ptr) : SolanaM Unit := do
                        (← loadU8 data PflOff.legCount) == 0 &&
                        (← loadU64 data PflOff.totalMm) == 0 && (← loadU64 data PflOff.totalIm) == 0) PErr.nonzeroState
       pure (PflOff.size >>> 3)
-    else if magic == MAGIC_INSURANCE then do
-      SolanaM.require (dlen == InsOff.size) Err.invalidAccountData
-      requireKeyEq (AccountView.keyPtr authority) (data + InsOff.owner) PErr.ownerMismatch
-      SolanaM.require ((← loadU64 data InsOff.shares) == 0) PErr.nonzeroState
-      pure (InsOff.size >>> 3)
     else if magic == MAGIC_MARKET then do
       SolanaM.require (dlen == MktOff.size) Err.invalidAccountData
       SolanaM.require ((← loadU8 data MktOff.status) == STATUS_TOMBSTONED) PErr.invalidStatus

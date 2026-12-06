@@ -5,6 +5,7 @@ import Percolator.OracleAmmMatcher
 import Percolator.LimitMatcher
 import Percolator.OracleAdapter
 import Percolator.RewardModule
+import Percolator.InsuranceModule
 import Percolator.PercolatorVault
 import Percolator.EwmaOracle
 import Percolator.Verify.Assumptions

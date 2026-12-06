@@ -4,7 +4,7 @@
   (`handleStartEpoch`, `handleSubmitBid`, `handleClaimQuote`) plus single-claim tombstone
   and 3-bucket conservation / batch solvency / quiet-epoch cap.
   Derives `ClaimQuote` SPL outflow & frame directly via `LeanSVM.Verify.SplTokenSpecs`
-  (ZERO assumed SPL law, ZERO `UserSecurity.*`, compact v2 `DexOff 128 B` / `MktOff 360 B`,
+  (ZERO assumed SPL law, ZERO `UserSecurity.*`, compact v2 `DexOff 128 B` / `MktOff 400 B`,
    100%-trade-fees-to-rewards ABI: `rewardAccrued = 304`, `rewardRecipient = 312`).
   STRICTLY PURE KERNEL LEAN: `[propext, Classical.choice, Quot.sound]` ONLY.
 -/
@@ -20,7 +20,7 @@ open LeanSVM.Verify LeanSVM.Input Percolator Percolator.RewardModule Percolator.
 
 /-- Compile-time v2 100%-to-rewards `Market` ABI pin used by `RewardModule`. -/
 theorem reward_mkt_abi_v2 :
-    MktOff.size = 368 ∧ MktOff.rewardAccrued = 304 ∧ MktOff.rewardRecipient = 312 := by
+    MktOff.size = 400 ∧ MktOff.rewardAccrued = 304 ∧ MktOff.rewardRecipient = 312 := by
   decide
 
 private theorem peel_parseIx {β : Type} {input : Ptr}

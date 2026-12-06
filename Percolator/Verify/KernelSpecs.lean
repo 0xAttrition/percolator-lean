@@ -1300,55 +1300,29 @@ theorem writesWithin_writeOffShortfall (mData sf : UInt64) (allowBankrupt : Bool
     WritesWithin (inSpan (mData + MktOff.deficitMode) 1) (Program.writeOffShortfall mData sf allowBankrupt) :=
   fun s r s' hok => (kernel_writeOffShortfall_spec mData sf r allowBankrupt s s' hok).1
 
-/-! #### Svm-Level Bounded Insurance Fronting Invariant -/
+/-! #### Svm-Level Max-Fronting Configuration Validity (`SvmMktMaxFrontValid`) -/
 
-/-- Svm-level bounded insurance fronting invariant matching `Spec.ChainMktFrontingInv`. -/
-def SvmMktFrontingInv (mData : Ptr) (s : SvmState) : Prop :=
+/-- Svm-level max-fronting configuration validity matching `Spec.ChainMktMaxFrontValid`. -/
+def SvmMktMaxFrontValid (mData : Ptr) (s : SvmState) : Prop :=
   (s.readU16 (mData + MktOff.maxFrontBps)).toNat ≤ BPS_DEN.toNat ∧
-  (s.readU64 (mData + MktOff.insFronted)).toNat * BPS_DEN.toNat ≤
-    ((s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat) *
-      (s.readU16 (mData + MktOff.maxFrontBps)).toNat
+  (s.readU16 (mData + MktOff.maxFrontBps) = 0 → s.readU64 (mData + MktOff.insFronted) = 0)
 
-/-- Corollary: when `maxFrontBps = 0`, `SvmMktFrontingInv` immediately implies `insFronted = 0`. -/
-theorem svmMktFrontingInv_zero_of_maxFrontZero {mData : Ptr} {s : SvmState}
-    (hFr : SvmMktFrontingInv mData s)
-    (hMax0 : s.readU16 (mData + MktOff.maxFrontBps) = 0) :
-    s.readU64 (mData + MktOff.insFronted) = 0 := by
-  have hF := hFr.2
-  have hBps : BPS_DEN.toNat = 10_000 := rfl
-  have h0 : (0 : UInt16).toNat = 0 := rfl
-  have h064 : (0 : UInt64).toNat = 0 := rfl
-  rw [hMax0, hBps, h0, Nat.mul_zero] at hF
-  exact UInt64.toNat_inj.mp (by rw [h064]; omega)
-
-/-- Helper: `SvmMktFrontingInv` is preserved whenever `maxFrontBps`, `insurance`, `insFronted` are unchanged. -/
-theorem svmMktFrontingInv_of_fields_eq {mData : Ptr} {s s' : SvmState}
+/-- Helper: `SvmMktMaxFrontValid` is preserved whenever `maxFrontBps` and `insFronted` are unchanged. -/
+theorem svmMktMaxFrontValid_of_fields_eq {mData : Ptr} {s s' : SvmState}
     (hMax : s'.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps))
-    (hIns : s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance))
     (hFr  : s'.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted)) :
-    SvmMktFrontingInv mData s → SvmMktFrontingInv mData s' := by
-  unfold SvmMktFrontingInv; rw [hMax, hIns, hFr]; exact id
+    SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s' := by
+  unfold SvmMktMaxFrontValid; rw [hMax, hFr]; exact id
 
-/-- Helper: when `I + F`, `dI + F`, `maxFrontBps`, and `SvmMktFrontingInv` are preserved,
-    `maxFrontBps = 0` implies `I' = I`, `F' = 0`, and `dI' = dI`. -/
-theorem fronting_zero_preserves_ins {dData mData : Ptr} {s s' : SvmState}
-    (hNav : (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-            (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat)
-    (hDNav : (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-             (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat)
-    (hMaxEq : s'.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps))
-    (hPres : SvmMktFrontingInv mData s → SvmMktFrontingInv mData s')
-    (hMax0 : s.readU16 (mData + MktOff.maxFrontBps) = 0)
-    (hFr : SvmMktFrontingInv mData s) :
-    s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
-    s'.readU64 (mData + MktOff.insFronted) = 0 ∧
-    s'.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance) := by
-  have hF1 : s.readU64 (mData + MktOff.insFronted) = 0 :=
-    svmMktFrontingInv_zero_of_maxFrontZero hFr hMax0
-  have hF2 : s'.readU64 (mData + MktOff.insFronted) = 0 :=
-    svmMktFrontingInv_zero_of_maxFrontZero (hPres hFr) (hMaxEq.trans hMax0)
-  rw [hF1, hF2] at hNav hDNav
-  exact ⟨UInt64.toNat_inj.mp (by omega), hF2, UInt64.toNat_inj.mp (by omega)⟩
+/-- Helper: `SvmMktMaxFrontValid` is preserved whenever `maxFrontBps` is unchanged and `insFronted` does not increase. -/
+theorem svmMktMaxFrontValid_of_le {mData : Ptr} {s s' : SvmState}
+    (hMax : s'.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps))
+    (hLe  : (s'.readU64 (mData + MktOff.insFronted)).toNat ≤ (s.readU64 (mData + MktOff.insFronted)).toNat) :
+    SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s' := fun hV => by
+  refine ⟨by rw [hMax]; exact hV.1, fun h0 => ?_⟩
+  have hF0 := hV.2 (hMax.symm.trans h0)
+  rw [hF0] at hLe
+  exact UInt64.toNat_inj.mp (by have : (0 : UInt64).toNat = 0 := rfl; omega)
 
 /-! #### Kernel 2: `creditMarketFromLoser` (Senior `insFronted → I_m` Repay + `R_m` Credit) -/
 
@@ -1385,7 +1359,8 @@ theorem kernel_creditMarketFromLoser_spec (dData mData capDeb : UInt64) (s s' : 
     dI2 + mF2 = dI1 + mF1 ∧
     mR2 + mF1 = mR1 + mF2 + capDeb.toNat ∧
     dI2 + dR2 = dI1 + dR1 + capDeb.toNat ∧
-    (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') := by
+    mI1 ≤ mI2 ∧
+    (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') := by
   have hNW_D := fun o hf' => (hd.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
   have hNW_M := fun o hf' => (hm.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
   unfold Program.creditMarketFromLoser at hok
@@ -1491,15 +1466,9 @@ theorem kernel_creditMarketFromLoser_spec (dData mData capDeb : UInt64) (s s' : 
   have hR2e := hS2.2.2.1; rw [hS1mR] at hR2e
   have hDR2e := hS2.2.2.2; rw [hS1dR] at hDR2e
   dsimp only
-  refine ⟨hMOut, hS2.2.1.trans hS1.2.1,
-    by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega, fun hFr => ?_⟩
-  unfold SvmMktFrontingInv at hFr ⊢
-  rw [hMaxEq]
-  refine ⟨hFr.1, ?_⟩
-  have hNavEq : (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-      (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := by omega
-  rw [hNavEq]
-  exact Nat.le_trans (Nat.mul_le_mul_right BPS_DEN.toNat (by omega)) hFr.2
+  exact ⟨hMOut, hS2.2.1.trans hS1.2.1,
+    by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega,
+    svmMktMaxFrontValid_of_le hMaxEq (by omega)⟩
 
 /-! #### Kernel 3: `settleFirewallLoss` (P1 Firewall Inequality + P4 Pure-`Nat` Identity + 4-Bucket + Fronting) -/
 
@@ -1551,11 +1520,8 @@ theorem kernel_settleFirewallLoss_spec (dData mData fData lp posPnl loss posPnl'
     posPnl'.toNat = posPnl.toNat - min loss.toNat posPnl.toNat ∧
     (sf = 0 → s'.readU8 (mData + MktOff.deficitMode) = s.readU8 (mData + MktOff.deficitMode)) ∧
     (sf ≠ 0 → allowBankrupt = true ∧ s'.readU8 (mData + MktOff.deficitMode) = 1) ∧
-    (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-    (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
-      s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
-      s'.readU64 (mData + MktOff.insFronted) = 0 ∧
-      s'.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance)) := by
+    mI1 ≤ mI2 ∧
+    (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') := by
   subst hLpEq
   let lp := Program.legPtrAt fData slotIdx
   have hLpV := legPtrAt_spanValid hf hIdx
@@ -1712,12 +1678,13 @@ theorem kernel_settleFirewallLoss_spec (dData mData fData lp posPnl loss posPnl'
         (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat ∧
       (s5.readU64 (mData + MktOff.realizedPool)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat =
         (s.readU64 (mData + MktOff.realizedPool)).toNat + (s5.readU64 (mData + MktOff.insFronted)).toNat + (freeDeb + lockDeb).toNat ∧
-      (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s5) := by
+      (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s5.readU64 (mData + MktOff.insurance)).toNat ∧
+      (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s5) := by
     change (if freeDeb + lockDeb > 0 then (Program.subU64At dData DexOff.totalCapital (freeDeb + lockDeb) >>= fun _ => Program.creditMarketFromLoser dData mData (freeDeb + lockDeb)) else pure ()) s4 = .ok () s5 at h5
     by_cases hp : freeDeb + lockDeb > 0
     · simp only [hp, ↓reduceIte, bind_ok_iff] at h5; rcases h5 with ⟨_, s4a, hSubC, hCred⟩
       have ⟨hMC, hSpC, hRC⟩ := subU64At_step hd (by decide) hSubC
-      have ⟨hML, hSpL, _, _, _, _, _, hNavL, hDNavL, hMRFL, hDIRL, hFrL⟩ :=
+      have ⟨hML, hSpL, _, _, _, _, _, hNavL, hDNavL, hMRFL, hDIRL, hILeL, hFrL⟩ :=
         kernel_creditMarketFromLoser_spec dData mData (freeDeb + lockDeb) s4a s5 hd hm hDM hCred
       have hC' : s5.readU64 (dData + DexOff.totalCapital) = s4a.readU64 (dData + DexOff.totalCapital) :=
         readU64_eq_of_memEqRange (hNW_D DexOff.totalCapital (by decide)) fun x hx => hML x (by
@@ -1742,10 +1709,10 @@ theorem kernel_settleFirewallLoss_spec (dData mData fData lp posPnl loss posPnl'
       rw [hD4a DexOff.totalInsurance (by decide) (by decide), hM4a MktOff.insFronted (by decide), hS4mF] at hDNavL
       rw [hM4a MktOff.insurance (by decide), hS4mI, hM4a MktOff.insFronted (by decide), hS4mF] at hNavL
       rw [hM4a MktOff.realizedPool (by decide), hS4mR, hM4a MktOff.insFronted (by decide), hS4mF] at hMRFL
+      rw [hM4a MktOff.insurance (by decide), hS4mI] at hILeL
       exact ⟨fun x hx => by rw [hML x (fun h => hx (Or.inr h)), hMC x (fun h => hx (Or.inl h))],
-        hSpL.trans hSpC, by rw [hC']; exact hRC, hDIRL, hNavL, hDNavL, hMRFL,
-        fun hFr => hFrL (svmMktFrontingInv_of_fields_eq hMax4a
-          ((hM4a MktOff.insurance (by decide)).trans hS4mI)
+        hSpL.trans hSpC, by rw [hC']; exact hRC, hDIRL, hNavL, hDNavL, hMRFL, hILeL,
+        fun hFr => hFrL (svmMktMaxFrontValid_of_fields_eq hMax4a
           ((hM4a MktOff.insFronted (by decide)).trans hS4mF) hFr)⟩
     · simp only [hp, ↓reduceIte, pure_ok_iff] at h5; rcases h5 with ⟨_, hs5⟩; subst s5
       have h0 : (freeDeb + lockDeb).toNat = 0 := by have : ¬ 0 < (freeDeb + lockDeb).toNat := fun h => hp (UInt64.lt_iff_toNat_lt.mpr h); omega
@@ -1755,7 +1722,8 @@ theorem kernel_settleFirewallLoss_spec (dData mData fData lp posPnl loss posPnl'
         by rw [hS4mI, hS4mF],
         by rw [hS4D DexOff.totalInsurance (by decide), hS4mF],
         by rw [hS4mR, hS4mF]; omega,
-        svmMktFrontingInv_of_fields_eq hS4Max hS4mI hS4mF⟩
+        by rw [hS4mI]; exact Nat.le_refl _,
+        svmMktMaxFrontValid_of_fields_eq hS4Max hS4mF⟩
   have hS5NotF : ∀ {o : UInt64}, o.toNat + 8 ≤ PflOff.size.toNat →
       s5.readU64 (fData + o) = s4.readU64 (fData + o) := fun {o} hf' =>
     readU64_eq_of_memEqRange (hNW_F o hf') fun x hx => hS5.1 x (by
@@ -1821,14 +1789,13 @@ theorem kernel_settleFirewallLoss_spec (dData mData fData lp posPnl loss posPnl'
   have hLpLockEq : (s.readU64 (lp + LegOff.lockedMm)).toNat =
       (s.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm)).toNat := rfl
   have hPbEq : (if loss < posPnl then loss else posPnl).toNat = pnlBurned.toNat := rfl
-  have ⟨hM5, hSp5, hC5, hIR5, hNav5, hDNav5, hMRF5, hFr5⟩ := hS5
+  have ⟨hM5, hSp5, hC5, hIR5, hNav5, hDNav5, hMRF5, hILe5, hFr5⟩ := hS5
   refine ⟨fun x hx => ?_, by rw [hSp5, hWOsp, hS3.2.1, hS2.2.1, hS1.2.1],
     by rw [hCapEq]; exact hC5, by rw [hCapEq]; exact hIR5, by omega,
     hNav5, hDNav5,
     by rw [← hLpLockEq]; omega, by rw [← hLpLockEq]; omega, by omega, by omega,
     by rw [← hLpLockEq]; omega,
-    by omega, by rw [u64_sub_toNat_noWrap (by rw [hPbEq]; omega), hPbEq, hPB], ?_, ?_, hFr5,
-    fronting_zero_preserves_ins hNav5 hDNav5 hMax5 hFr5⟩
+    by omega, by rw [u64_sub_toNat_noWrap (by rw [hPbEq]; omega), hPbEq, hPB], ?_, ?_, hILe5, hFr5⟩
   · rw [hM5 x (by rintro (h | h | h | h | h | h)
                   · exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))
                   · exact hx (Or.inr (Or.inr (Or.inl h)))
@@ -2109,11 +2076,9 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
     haircut + mP2 + mR1 + mF2 = mP1 + mR2 + mF1 ∧
     (ret = posPnl → pay = 0 ∧ haircut = 0 ∧ AccMemUnchanged s s') ∧
     (s.readU8 (mData + MktOff.deficitMode) = 0 → s'.readU8 (mData + MktOff.deficitMode) = 0) ∧
-    (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-    (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
-      s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
-      s'.readU64 (mData + MktOff.insFronted) = 0 ∧
-      s'.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance)) := by
+    (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') ∧
+    (mI1 ≤ mI2 ∨
+      mF2 * BPS_DEN.toNat ≤ (mI2 + mF2) * (s.readU16 (mData + MktOff.maxFrontBps)).toNat) := by
   have hNW_D := fun o hf' => (hd.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
   have hNW_M := fun o hf' => (hm.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
   have hNW_F := (hf.off_noWrap (off := PflOff.capital) (w := 8) (by decide) (by decide)).2.1
@@ -2242,8 +2207,7 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
   · subst hP0; simp only [beq_self_eq_true, ↓reduceIte, pure_ok_iff] at hok; rcases hok with ⟨rfl, hs'⟩; subst s'
     exact ⟨memEqOutside_refl _ _, StackStep.refl s 8, Or.inl rfl, Nat.le_refl _, by omega, rfl, rfl, rfl,
       fun _ _ => ⟨rfl, by omega, AccMemUnchanged.refl s⟩, by omega,
-      fun _ => ⟨by omega, by omega, AccMemUnchanged.refl s⟩, fun h => h, id,
-      fronting_zero_preserves_ins rfl rfl rfl id⟩
+      fun _ => ⟨by omega, by omega, AccMemUnchanged.refl s⟩, fun h => h, id, Or.inl (Nat.le_refl _)⟩
   · have hP0f : (posPnl == 0) = false := beq_false_of_ne hP0
     simp only [hP0f, Bool.false_eq_true, ↓reduceIte] at hok
     have hok := bind_loadU64_ok hok
@@ -2260,8 +2224,7 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
         rcases hok with ⟨rfl, hs'⟩; subst s'
         exact ⟨memEqOutside_refl _ _, StackStep.refl s 8, Or.inr rfl, Nat.le_refl _, by omega, rfl, rfl, rfl,
           fun _ _ => ⟨rfl, by omega, AccMemUnchanged.refl s⟩, by omega,
-          fun _ => ⟨by omega, by omega, AccMemUnchanged.refl s⟩, fun h => h, id,
-          fronting_zero_preserves_ins rfl rfl rfl id⟩
+          fun _ => ⟨by omega, by omega, AccMemUnchanged.refl s⟩, fun h => h, id, Or.inl (Nat.le_refl _)⟩
       · have hL0 : ¬ (s.readU64 (mData + MktOff.rawBasisLong) > 0) := fun h => hOpen (by simp [h])
         have hS0 : ¬ (s.readU64 (mData + MktOff.rawBasisShort) > 0) := fun h => hOpen (by simp [h])
         have hNoOpen : ¬ (0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨ 0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) := by
@@ -2297,16 +2260,15 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
           (hEqM MktOff.insFronted (by decide) (by decide)).trans hMF2
         have hDI3 : s3.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance) :=
           (hEqD DexOff.totalInsurance (by decide)).trans hDI2
-        have hFr3 : SvmMktFrontingInv mData s → SvmMktFrontingInv mData s3 :=
-          svmMktFrontingInv_of_fields_eq hMax3 hMI3 hMF3
+        have hFr3 : SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s3 :=
+          svmMktMaxFrontValid_of_fields_eq hMax3 hMF3
         dsimp only
         rw [hEqM MktOff.realizedPool (by decide) (by decide), hEqM MktOff.totalPosPnl (by decide) (by decide),
             hEqD DexOff.totalCapital (by decide), hEqD DexOff.totalResidual (by decide), hEqF, hMI3, hMF3, hDI3]
         refine ⟨fun x hx => by rw [hTail.1 x (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))), hM2 x hx],
           by unfold StackStep at hSt2 ⊢; rw [hTail.2.1]; exact hSt2, Or.inl rfl, by omega, by omega, by omega,
           rfl, rfl, fun _ hO => absurd hO hNoOpen, by have : (0 : UInt64).toNat = 0 := rfl; omega,
-          fun h => absurd h.symm hP0, fun h0 => hTail.2.2 (by rw [hDef2]; exact h0), hFr3,
-          fun hMax0 hFr => ⟨rfl, svmMktFrontingInv_zero_of_maxFrontZero hFr hMax0, rfl⟩⟩
+          fun h => absurd h.symm hP0, fun h0 => hTail.2.2 (by rw [hDef2]; exact h0), hFr3, Or.inl (Nat.le_refl _)⟩
     · simp only [hDef, Bool.false_eq_true, ↓reduceIte] at hok
       have hNotDef : ¬ (s.readU8 (mData + MktOff.deficitMode) ≠ 0 ∨
           (forceHaircut = true ∧ (s.readU64 (mData + MktOff.realizedPool)).toNat < (s.readU64 (mData + MktOff.totalPosPnl)).toNat)) := by
@@ -2324,13 +2286,12 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
         have ⟨hM2, hSt2, hMR2, hDR2, hFC2, hDC2, hMP2, hDef2, hMI2, hMF2, hDI2, hMax2⟩ :=
           hPayBlk s1 sMid s2 pay hAcc1 hSt1 hP1 hSub
         have hPayLeP : pay.toNat ≤ posPnl.toNat := by rw [hPayNat]; exact haircutPayoutNat_le_p _ _ _
-        have hFr2 := svmMktFrontingInv_of_fields_eq hMax2 hMI2 hMF2
+        have hFr2 := svmMktMaxFrontValid_of_fields_eq hMax2 hMF2
         dsimp only
         rw [hMI2, hMF2, hDI2]
         exact ⟨hM2, hSt2, Or.inl rfl, by omega, by omega, by omega, rfl, rfl,
           fun hC _ => absurd hC hNotDef, by have : (0 : UInt64).toNat = 0 := rfl; omega,
-          fun h => absurd h.symm hP0, fun h0 => by rw [hDef2]; exact h0, hFr2,
-          fun hMax0 hFr => ⟨rfl, svmMktFrontingInv_zero_of_maxFrontZero hFr hMax0, rfl⟩⟩
+          fun h => absurd h.symm hP0, fun h0 => by rw [hDef2]; exact h0, hFr2, Or.inl (Nat.le_refl _)⟩
       · simp only [hRich, Bool.false_eq_true, ↓reduceIte] at hok
         have hok := bind_loadU16_ok hok
         have hok := bind_loadU64_ok hok
@@ -2403,8 +2364,7 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
         · subst s'
           exact ⟨memEqOutside_refl _ _, StackStep.refl s 8, Or.inr rfl, Nat.le_refl _, by omega, rfl, rfl, rfl,
             fun hC _ => absurd hC hNotDef, by omega,
-            fun _ => ⟨by omega, by omega, AccMemUnchanged.refl s⟩, fun h => h, id,
-            fronting_zero_preserves_ins rfl rfl rfl id⟩
+            fun _ => ⟨by omega, by omega, AccMemUnchanged.refl s⟩, fun h => h, id, Or.inl (Nat.le_refl _)⟩
         · let availIns :=
             if capIns > s.readU64 (mData + MktOff.insFronted) then
               let remCap := capIns - s.readU64 (mData + MktOff.insFronted)
@@ -2438,12 +2398,14 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
           rw [hEq1M MktOff.insFronted (by decide)] at hNav hDNav hP4RF hFGe hFLe
           rw [hEq1M MktOff.realizedPool (by decide), hEq1M MktOff.totalPosPnl (by decide)] at hP4RF
           rw [hEq1Def] at hDefRF
-          have hFrPres : SvmMktFrontingInv mData s → SvmMktFrontingInv mData s' := fun hFr => by
-            unfold SvmMktFrontingInv at hFr ⊢
-            rw [hMaxEq, hNav]
-            refine ⟨hFr.1, ?_⟩
+          have hInsCap :
+              (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat ∨
+              (s'.readU64 (mData + MktOff.insFronted)).toNat * BPS_DEN.toNat ≤
+                ((s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat) *
+                  (s.readU16 (mData + MktOff.maxFrontBps)).toNat := by
             by_cases hGt : capIns > s.readU64 (mData + MktOff.insFronted)
-            · have hAvLe : availIns.toNat ≤ capIns.toNat - (s.readU64 (mData + MktOff.insFronted)).toNat := by
+            · right
+              have hAvLe : availIns.toNat ≤ capIns.toNat - (s.readU64 (mData + MktOff.insFronted)).toNat := by
                 dsimp only [availIns]; simp only [hGt, ↓reduceIte]
                 have hGtN := UInt64.lt_iff_toNat_lt.mp hGt
                 have hSub : (capIns - s.readU64 (mData + MktOff.insFronted)).toNat = capIns.toNat - (s.readU64 (mData + MktOff.insFronted)).toNat :=
@@ -2456,10 +2418,22 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
                   omega
               have hFLeCap : (s'.readU64 (mData + MktOff.insFronted)).toNat ≤ capIns.toNat := by
                 have hGtN := UInt64.lt_iff_toNat_lt.mp hGt; omega
+              rw [hNav]
               exact Nat.le_trans (Nat.mul_le_mul_right BPS_DEN.toNat hFLeCap) hCapBound
-            · have hAv0 : availIns.toNat = 0 := by dsimp only [availIns]; simp only [hGt, ↓reduceIte]; rfl
-              have hFEq : (s'.readU64 (mData + MktOff.insFronted)).toNat = (s.readU64 (mData + MktOff.insFronted)).toNat := by omega
-              rw [hFEq]; exact hFr.2
+            · left
+              have hAv0 : availIns.toNat = 0 := by dsimp only [availIns]; simp only [hGt, ↓reduceIte]; rfl
+              omega
+          have hFrPres : SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s' := fun hV => by
+            refine ⟨by rw [hMaxEq]; exact hV.1, fun h0 => ?_⟩
+            have h0s : s.readU16 (mData + MktOff.maxFrontBps) = 0 := hMaxEq.symm.trans h0
+            rcases hInsCap with hILe | hCap
+            · have hF0 := hV.2 h0s
+              rw [hF0] at hNav
+              exact UInt64.toNat_inj.mp (by have : (0 : UInt64).toNat = 0 := rfl; omega)
+            · have hBps : BPS_DEN.toNat = 10_000 := rfl
+              have h016 : (0 : UInt16).toNat = 0 := rfl
+              rw [h0s, hBps, h016, Nat.mul_zero] at hCap
+              exact UInt64.toNat_inj.mp (by have : (0 : UInt64).toNat = 0 := rfl; omega)
           have hMOut : memEqOutside s'.mem s.mem (MemStackOr (RealizeWinnerFootprint dData mData fData)) := fun x hx => by
             rw [hMRF x (by rintro (h | h | h | h | h | h | h | h)
                            · exact hx (Or.inr (Or.inl h))
@@ -2474,8 +2448,7 @@ theorem kernel_realizeWinnerPnl_spec (dData mData fData posPnl curSlot ret : UIn
           dsimp only
           refine ⟨hMOut, by unfold StackStep at hSt1 ⊢; rw [hSpRF]; exact hSt1, hRetCases,
             hFCGe, hDC, h3b, hNav, hDNav, fun hC _ => absurd hC hNotDef, by omega,
-            fun hEqP => ?_, fun h0 => by rw [hDefRF]; exact h0, hFrPres,
-            fronting_zero_preserves_ins hNav hDNav hMaxEq hFrPres⟩
+            fun hEqP => ?_, fun h0 => by rw [hDefRF]; exact h0, hFrPres, hInsCap⟩
           have hs'1 : s' = s1 := hRetNe0 (by rw [hEqP]; exact hP0)
           subst hs'1
           exact ⟨by rw [hEq1F]; omega, by omega, hAcc1⟩
@@ -2564,6 +2537,8 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
     let dF2 := (s'.readU64 (dData + DexOff.totalRewards)).toNat
     let mR1 := (s.readU64 (mData + MktOff.realizedPool)).toNat
     let mR2 := (s'.readU64 (mData + MktOff.realizedPool)).toNat
+    let mI1 := (s.readU64 (mData + MktOff.insurance)).toNat
+    let mI2 := (s'.readU64 (mData + MktOff.insurance)).toNat
     let mF1 := (s.readU64 (mData + MktOff.insFronted)).toNat
     let mF2 := (s'.readU64 (mData + MktOff.insFronted)).toNat
     let dust := mR1 - mR2
@@ -2575,22 +2550,19 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
     (s.readU64 (mData + MktOff.totalPosPnl) = 0 → mR2 = 0) ∧
     (s.readU64 (mData + MktOff.totalPosPnl) = 0 → s.readU8 (mData + MktOff.status) = STATUS_RESOLVED →
       mF2 = 0 ∧ frontWriteOff = mF1) ∧
-    (s.readU8 (mData + MktOff.status) ≠ STATUS_RESOLVED → mF2 = mF1 ∧ frontWriteOff = 0) ∧
+    (s.readU8 (mData + MktOff.status) ≠ STATUS_RESOLVED → mF2 = mF1 ∧ frontWriteOff = 0 ∧ mI1 ≤ mI2) ∧
     (s.readU64 (mData + MktOff.totalPosPnl) ≠ 0 → s' = s) ∧
-    (0 < (s.readU64 (mData + MktOff.totalInsShares)).toNat →
-      (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat) ∧
-    (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-    (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
-      frontWriteOff = 0 ∧ mF2 = 0) := by
+    (readPubkey s (mData + MktOff.insuranceAuth) ≠ Pubkey.zero → mI1 ≤ mI2) ∧
+    (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') := by
   have hNW_D := fun o hf' => (hd.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
   have hNW_M := fun o hf' => (hm.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
   have hNW_MF := hNW_M MktOff.insFronted (by decide)
   -- Reusable join-point spec for the resolved `insFronted := 0` + orphan-insurance sweep
-  have hOrphanJp : ∀ (totSh : UInt64) (s1 : SvmState),
+  have hOrphanJp : ∀ (hasInsAuth : Bool) (s1 : SvmState),
       (do
         if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
           storeU64 mData MktOff.insFronted 0
-          if totSh == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+          if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
             let orphanIns ← loadU64 mData MktOff.insurance
             if orphanIns > 0 then
               storeU64 mData MktOff.insurance 0
@@ -2603,11 +2575,11 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
       (s1.readU64 (dData + DexOff.totalInsurance)).toNat + (s1.readU64 (dData + DexOff.totalResidual)).toNat +
         (s1.readU64 (dData + DexOff.totalRewards)).toNat ∧
       s'.readU64 (mData + MktOff.realizedPool) = s1.readU64 (mData + MktOff.realizedPool) ∧
-      (0 < totSh.toNat → s'.readU64 (mData + MktOff.insurance) = s1.readU64 (mData + MktOff.insurance)) ∧
+      (hasInsAuth = true → s'.readU64 (mData + MktOff.insurance) = s1.readU64 (mData + MktOff.insurance)) ∧
       (s1.readU8 (mData + MktOff.status) = STATUS_RESOLVED → s'.readU64 (mData + MktOff.insFronted) = 0) ∧
       (s1.readU8 (mData + MktOff.status) ≠ STATUS_RESOLVED → s' = s1) ∧
       s'.readU16 (mData + MktOff.maxFrontBps) = s1.readU16 (mData + MktOff.maxFrontBps) := by
-    intro totSh s1 hO
+    intro hasInsAuth s1 hO
     have hO := bind_loadU8_ok hO
     by_cases hRes : s1.readU8 (mData + MktOff.status) == STATUS_RESOLVED
     · have hResEq : s1.readU8 (mData + MktOff.status) = STATUS_RESOLVED := beq_iff_eq.mp hRes
@@ -2635,9 +2607,11 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
         exact mem_writeU64_outside_span s1 _ x 0 hNW_MF (fun h => hx (Or.inl h))
       have hSF_Sp : sF.stackSp = s1.stackSp := by rw [hStF]; rfl
       rcases bind_pureM_ok (pureM_prog_pubkeyIsZero _) hO with ⟨isZ, _, hO2⟩
-      by_cases hCond : (totSh == 0 && !isZ) = true
+      by_cases hCond : (!hasInsAuth && !isZ) = true
       · simp only [hCond, ↓reduceIte] at hO2
-        have hTot0 : totSh.toNat = 0 := congrArg UInt64.toNat (beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hCond).1)
+        have hNoAuth : hasInsAuth = false := by
+          have h1 := (Bool.and_eq_true _ _ |>.mp hCond).1
+          cases hasInsAuth <;> simp at h1 ⊢
         have hO2 := bind_loadU64_ok hO2
         by_cases hPos : sF.readU64 (mData + MktOff.insurance) > 0
         · simp only [hPos, ↓reduceIte] at hO2
@@ -2690,14 +2664,16 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
           refine ⟨fun x hx => ?_, by rw [hSpA, hSpS]; exact hSF_Sp,
             by rw [hI', hR', hSF_D DexOff.totalInsurance (by decide), hSF_D DexOff.totalResidual (by decide), hSF_D DexOff.totalRewards (by decide)] at *; omega,
             hMR'.trans (hSF_M MktOff.realizedPool (by decide) (by decide)),
-            fun hP => by omega, fun _ => hMF', fun hne => absurd hResEq hne, hMax'⟩
+            fun hT => by rw [hNoAuth] at hT; exact Bool.noConfusion hT,
+            fun _ => hMF', fun hne => absurd hResEq hne, hMax'⟩
           rw [hM2Out x (by rintro (h | h | h | h); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))); exact hx (Or.inr (Or.inr (Or.inl h))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inl h))))),
               hSF_Out x hx]
         · simp only [hPos, ↓reduceIte, pure_ok_iff] at hO2; rcases hO2 with ⟨_, hs'⟩; subst s'
           exact ⟨hSF_Out, hSF_Sp,
             by rw [hSF_D DexOff.totalInsurance (by decide), hSF_D DexOff.totalResidual (by decide), hSF_D DexOff.totalRewards (by decide)],
             hSF_M MktOff.realizedPool (by decide) (by decide),
-            fun hP => by omega, fun _ => hSF_F0, fun hne => absurd hResEq hne, hSF_Max⟩
+            fun hT => by rw [hNoAuth] at hT; exact Bool.noConfusion hT,
+            fun _ => hSF_F0, fun hne => absurd hResEq hne, hSF_Max⟩
       · simp only [hCond, Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hO2; rcases hO2 with ⟨_, hs'⟩; subst s'
         exact ⟨hSF_Out, hSF_Sp,
           by rw [hSF_D DexOff.totalInsurance (by decide), hSF_D DexOff.totalResidual (by decide), hSF_D DexOff.totalRewards (by decide)],
@@ -2711,7 +2687,13 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
   have hok := bind_loadU64_ok hok
   by_cases hP0 : s.readU64 (mData + MktOff.totalPosPnl) = 0
   · simp only [hP0, beq_self_eq_true, ↓reduceIte] at hok
-    have hok := bind_loadU64_ok (bind_loadU64_ok hok)
+    rcases bind_pureM_ok (pureM_prog_pubkeyIsZero _) hok with ⟨insZ, hInsZ, hok⟩
+    have hInsZEq : insZ = decide (readPubkey s (mData + MktOff.insuranceAuth) = Pubkey.zero) :=
+      ((prog_pubkeyIsZero_ok_iff _ _ _ _).mp hInsZ).1
+    have hok := bind_loadU64_ok hok
+    let hasInsAuth := !insZ
+    have hAuthTrue : readPubkey s (mData + MktOff.insuranceAuth) ≠ Pubkey.zero → hasInsAuth = true := fun hNe => by
+      dsimp only [hasInsAuth]; rw [hInsZEq, decide_eq_false hNe]; rfl
     -- Finish helper combining any dust-step `s → s1` with `hOrphanJp`
     have hCombine : ∀ (s1 : SvmState),
         memEqOutside s1.mem s.mem (SweepDustFootprint dData mData) → s1.stackSp = s.stackSp →
@@ -2727,7 +2709,7 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
         (do
           if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
             storeU64 mData MktOff.insFronted 0
-            if (s.readU64 (mData + MktOff.totalInsShares)) == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+            if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
               let orphanIns ← loadU64 mData MktOff.insurance
               if orphanIns > 0 then
                 storeU64 mData MktOff.insurance 0
@@ -2750,45 +2732,34 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
             (s.readU64 (mData + MktOff.insFronted)).toNat) ∧
         (s.readU8 (mData + MktOff.status) ≠ STATUS_RESOLVED →
           (s'.readU64 (mData + MktOff.insFronted)).toNat = (s.readU64 (mData + MktOff.insFronted)).toNat ∧
-          (s.readU64 (mData + MktOff.insFronted)).toNat - (s'.readU64 (mData + MktOff.insFronted)).toNat = 0) ∧
-        (s.readU64 (mData + MktOff.totalPosPnl) ≠ 0 → s' = s) ∧
-        (0 < (s.readU64 (mData + MktOff.totalInsShares)).toNat →
-          (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat) ∧
-        (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-        (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
           (s.readU64 (mData + MktOff.insFronted)).toNat - (s'.readU64 (mData + MktOff.insFronted)).toNat = 0 ∧
-          (s'.readU64 (mData + MktOff.insFronted)).toNat = 0) :=
+          (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat) ∧
+        (s.readU64 (mData + MktOff.totalPosPnl) ≠ 0 → s' = s) ∧
+        (readPubkey s (mData + MktOff.insuranceAuth) ≠ Pubkey.zero →
+          (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat) ∧
+        (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') :=
       fun s1 hM1 hSp1 hBal1 hMR1 hIns1 hF1 hSt1 hMax1 hTail => by
-      have ⟨hM2, hSp2, hBal2, hMR2, hPos2, hRes2, hNotRes2, hMax2⟩ := hOrphanJp (s.readU64 (mData + MktOff.totalInsShares)) s1 hTail
+      have ⟨hM2, hSp2, hBal2, hMR2, hAuth2, hRes2, hNotRes2, hMax2⟩ := hOrphanJp hasInsAuth s1 hTail
       have hFLe : (s'.readU64 (mData + MktOff.insFronted)).toNat ≤ (s.readU64 (mData + MktOff.insFronted)).toNat := by
         by_cases hR : s.readU8 (mData + MktOff.status) = STATUS_RESOLVED
         · rw [hRes2 (hSt1.trans hR)]; exact Nat.zero_le _
         · rw [hNotRes2 (by rw [hSt1]; exact hR), hF1]; exact Nat.le_refl _
       refine ⟨memEqOutside_trans hM2 hM1, hSp2.trans hSp1, hBal2.trans hBal1, ?_, by omega, ?_, ?_, ?_,
-        fun hne => absurd hP0 hne, ?_, ?_, ?_⟩
+        fun hne => absurd hP0 hne, ?_, svmMktMaxFrontValid_of_le (hMax2.trans hMax1) hFLe⟩
       · rw [hMR2, hMR1]; have : (0 : UInt64).toNat = 0 := rfl; omega
       · intro _; rw [hMR2, hMR1]; rfl
       · intro _ hR; rw [hRes2 (hSt1.trans hR)]; have : (0 : UInt64).toNat = 0 := rfl; omega
-      · intro hNR; rw [hNotRes2 (by rw [hSt1]; exact hNR), hF1]; omega
-      · intro hPos; rw [hPos2 hPos]; exact hIns1
-      · intro hFr; unfold SvmMktFrontingInv at hFr ⊢
-        rw [hMax2, hMax1]; refine ⟨hFr.1, ?_⟩
-        by_cases hR : s.readU8 (mData + MktOff.status) = STATUS_RESOLVED
-        · rw [hRes2 (hSt1.trans hR)]; simp
-        · rw [hNotRes2 (by rw [hSt1]; exact hR), hF1]
-          exact Nat.le_trans hFr.2 (Nat.mul_le_mul_right _ (by omega))
-      · intro hMax0 hFr
-        have hF0 := svmMktFrontingInv_zero_of_maxFrontZero hFr hMax0
-        rw [hF0] at hFLe ⊢; have : (0 : UInt64).toNat = 0 := rfl; omega
+      · intro hNR; rw [hNotRes2 (by rw [hSt1]; exact hNR), hF1]; exact ⟨rfl, by omega, hIns1⟩
+      · intro hNZ; rw [hAuth2 (hAuthTrue hNZ)]; exact hIns1
     have hok : (if s.readU64 (mData + MktOff.realizedPool) > 0 then
         (do storeU64 mData MktOff.realizedPool 0
             Program.subU64At dData DexOff.totalResidual (s.readU64 (mData + MktOff.realizedPool))
-            if s.readU64 (mData + MktOff.totalInsShares) > 0 then do
+            if hasInsAuth = true then do
               Program.addU64At mData MktOff.insurance (s.readU64 (mData + MktOff.realizedPool))
               Program.addU64At dData DexOff.totalInsurance (s.readU64 (mData + MktOff.realizedPool))
               (do if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
                     storeU64 mData MktOff.insFronted 0
-                    if s.readU64 (mData + MktOff.totalInsShares) == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+                    if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
                       let orphanIns ← loadU64 mData MktOff.insurance
                       if orphanIns > 0 then
                         storeU64 mData MktOff.insurance 0
@@ -2800,7 +2771,7 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
               Program.addU64At dData DexOff.totalRewards (s.readU64 (mData + MktOff.realizedPool))
               (do if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
                     storeU64 mData MktOff.insFronted 0
-                    if s.readU64 (mData + MktOff.totalInsShares) == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+                    if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
                       let orphanIns ← loadU64 mData MktOff.insurance
                       if orphanIns > 0 then
                         storeU64 mData MktOff.insurance 0
@@ -2812,7 +2783,7 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
               Program.addU64At dData DexOff.totalInsurance (s.readU64 (mData + MktOff.realizedPool))
               (do if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
                     storeU64 mData MktOff.insFronted 0
-                    if s.readU64 (mData + MktOff.totalInsShares) == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+                    if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
                       let orphanIns ← loadU64 mData MktOff.insurance
                       if orphanIns > 0 then
                         storeU64 mData MktOff.insurance 0
@@ -2822,7 +2793,7 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
         else
           (do if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
                 storeU64 mData MktOff.insFronted 0
-                if s.readU64 (mData + MktOff.totalInsShares) == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+                if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
                   let orphanIns ← loadU64 mData MktOff.insurance
                   if orphanIns > 0 then
                     storeU64 mData MktOff.insurance 0
@@ -2854,7 +2825,7 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
       have hSbMax : sb.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps) :=
         DoStep.readU16_eq_of_mem_eq_outside (hm.off_noWrap (off := MktOff.maxFrontBps) (w := 2) (by decide) (by decide)).2.1 hSbOut fun x hx hr => by
           rcases hr with h | h; exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h; exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hx h
-      have hRouteIns : (do Program.addU64At mData MktOff.insurance (s.readU64 (mData + MktOff.realizedPool)); Program.addU64At dData DexOff.totalInsurance (s.readU64 (mData + MktOff.realizedPool)); (do if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then storeU64 mData MktOff.insFronted 0; if (s.readU64 (mData + MktOff.totalInsShares)) == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then let orphanIns ← loadU64 mData MktOff.insurance; if orphanIns > 0 then storeU64 mData MktOff.insurance 0; Program.subU64At dData DexOff.totalInsurance orphanIns; Program.addU64At mData MktOff.rewardAccrued orphanIns; Program.addU64At dData DexOff.totalRewards orphanIns)) sb = .ok () s' →
+      have hRouteIns : (do Program.addU64At mData MktOff.insurance (s.readU64 (mData + MktOff.realizedPool)); Program.addU64At dData DexOff.totalInsurance (s.readU64 (mData + MktOff.realizedPool)); (do if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then storeU64 mData MktOff.insFronted 0; if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then let orphanIns ← loadU64 mData MktOff.insurance; if orphanIns > 0 then storeU64 mData MktOff.insurance 0; Program.subU64At dData DexOff.totalInsurance orphanIns; Program.addU64At mData MktOff.rewardAccrued orphanIns; Program.addU64At dData DexOff.totalRewards orphanIns)) sb = .ok () s' →
           memEqOutside s'.mem s.mem (SweepDustFootprint dData mData) ∧ s'.stackSp = s.stackSp ∧
           (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (dData + DexOff.totalResidual)).toNat +
             (s'.readU64 (dData + DexOff.totalRewards)).toNat =
@@ -2871,14 +2842,12 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
               (s.readU64 (mData + MktOff.insFronted)).toNat) ∧
           (s.readU8 (mData + MktOff.status) ≠ STATUS_RESOLVED →
             (s'.readU64 (mData + MktOff.insFronted)).toNat = (s.readU64 (mData + MktOff.insFronted)).toNat ∧
-            (s.readU64 (mData + MktOff.insFronted)).toNat - (s'.readU64 (mData + MktOff.insFronted)).toNat = 0) ∧
-          (s.readU64 (mData + MktOff.totalPosPnl) ≠ 0 → s' = s) ∧
-          (0 < (s.readU64 (mData + MktOff.totalInsShares)).toNat →
-            (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat) ∧
-          (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-          (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
             (s.readU64 (mData + MktOff.insFronted)).toNat - (s'.readU64 (mData + MktOff.insFronted)).toNat = 0 ∧
-            (s'.readU64 (mData + MktOff.insFronted)).toNat = 0) := fun hRI => by
+            (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat) ∧
+          (s.readU64 (mData + MktOff.totalPosPnl) ≠ 0 → s' = s) ∧
+          (readPubkey s (mData + MktOff.insuranceAuth) ≠ Pubkey.zero →
+            (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat) ∧
+          (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') := fun hRI => by
         rw [bind_ok_iff] at hRI; rcases hRI with ⟨_, sc, h1, hRI2⟩
         rw [bind_ok_iff] at hRI2; rcases hRI2 with ⟨_, s1, h2, hTail⟩
         have ⟨hMA, hSpA, hMI, hDI⟩ := pair_add_step hm hd (by decide) (by decide) (spansDisjoint_symm hDM) ((bind_ok_iff _ _ () sb s1).mpr ⟨(), sc, h1, h2⟩)
@@ -2900,12 +2869,15 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
                 rcases hr with h | h; exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h; exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hx h), hSbMax]
         exact hCombine s1 (fun x hx => by rw [hMA x (by rintro (h | h); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))); exact hx (Or.inr (Or.inr (Or.inl h)))), hSbOut x (by rintro (h | h); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))); exact hx (Or.inr (Or.inl h)))])
           (hSpA.trans hSpS) (by rw [h1R, h1F]; omega) h1MR (by omega) h1MF h1St h1Max hTail
-      by_cases hSh : s.readU64 (mData + MktOff.totalInsShares) > 0
-      · simp only [hSh, ↓reduceIte] at hDest; exact hRouteIns hDest
-      · simp only [hSh, ↓reduceIte] at hDest
+      have hIfB : ∀ {α : Type} (c : Bool) (t e : α),
+          (c = true → (if c = true then t else e) = t) ∧ (c ≠ true → (if c = true then t else e) = e) :=
+        fun c t e => by cases c <;> simp
+      by_cases hAuth : hasInsAuth = true
+      · rw [(hIfB hasInsAuth _ _).1 hAuth] at hDest; exact hRouteIns hDest
+      · rw [(hIfB hasInsAuth _ _).2 hAuth] at hDest
         rcases bind_pureM_ok (pureM_prog_pubkeyIsZero _) hDest with ⟨isZ, _, hDest2⟩
         by_cases hNZ : (!isZ) = true
-        · simp only [hNZ, ↓reduceIte] at hDest2
+        · rw [(hIfB (!isZ) _ _).1 hNZ] at hDest2
           rw [bind_ok_iff] at hDest2; rcases hDest2 with ⟨_, sc, h1, hDest3⟩
           rw [bind_ok_iff] at hDest3; rcases hDest3 with ⟨_, s1, h2, hTail⟩
           have ⟨hMA, hSpA, _, hDF⟩ := pair_add_step hm hd (by decide) (by decide) (spansDisjoint_symm hDM) ((bind_ok_iff _ _ () sb s1).mpr ⟨(), sc, h1, h2⟩)
@@ -2928,7 +2900,7 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
                   rcases hr with h | h; exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h; exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hx h), hSbMax]
           exact hCombine s1 (fun x hx => by rw [hMA x (by rintro (h | h); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inl h))))), hSbOut x (by rintro (h | h); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))); exact hx (Or.inr (Or.inl h)))])
             (hSpA.trans hSpS) (by rw [h1R, h1I]; omega) h1MR (by rw [h1MI]; exact Nat.le_refl _) h1MF h1St h1Max hTail
-        · simp only [hNZ, Bool.false_eq_true, ↓reduceIte] at hDest2; exact hRouteIns hDest2
+        · rw [(hIfB (!isZ) _ _).2 hNZ] at hDest2; exact hRouteIns hDest2
     · simp only [hDpos, ↓reduceIte] at hok
       have hR0 : s.readU64 (mData + MktOff.realizedPool) = 0 := UInt64.toNat_inj.mp (by
         have : ¬ 0 < (s.readU64 (mData + MktOff.realizedPool)).toNat := fun h => hDpos (UInt64.lt_iff_toNat_lt.mpr h)
@@ -2937,9 +2909,8 @@ theorem kernel_sweepResolvedDust_spec (dData mData : Ptr) (s s' : SvmState)
   · have hP0f : (s.readU64 (mData + MktOff.totalPosPnl) == 0) = false := beq_false_of_ne hP0
     simp only [hP0f, Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hok; rcases hok with ⟨_, hs'⟩; subst s'
     exact ⟨memEqOutside_refl _ _, rfl, rfl, by omega, by omega,
-      fun h => absurd h hP0, fun h _ => absurd h hP0, fun _ => ⟨rfl, by omega⟩,
-      fun _ => rfl, fun _ => Nat.le_refl _, id,
-      fun hMax0 hFr => by rw [svmMktFrontingInv_zero_of_maxFrontZero hFr hMax0]; exact ⟨by omega, rfl⟩⟩
+      fun h => absurd h hP0, fun h _ => absurd h hP0, fun _ => ⟨rfl, by omega, Nat.le_refl _⟩,
+      fun _ => rfl, fun _ => Nat.le_refl _, id⟩
 
 /-! ===========================================================================
     SECTION 3: KERNEL SPECS 7, 8, 9, 11, 12
@@ -3410,14 +3381,12 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
       then mulDivCeilSatNat rawB.toNat (entryK.toNat - kSide.toNat) POS_SCALE.toNat else 0
     memEqOutside s'.mem s.mem (MemStackOr (SettleRefreshFootprint dData mData fData slotIdx)) ∧
     StackStep s s' 56 ∧
-    -- Exact 4-bucket conservation (`Δ(C + I + R) = 0`) & total-NAV fronting conservation
+    -- Exact 4-bucket conservation (`Δ(C + I + R) = 0`) & insurance custody/origination-cap law
     dC2 + dI2 + dR2 = dC1 + dI1 + dR1 ∧
     (mI2 + mF2 = mI1 + mF1 ∧ dI2 + mF2 = dI1 + mF1 ∧
-      (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-      (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
-        s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
-        s'.readU64 (mData + MktOff.insFronted) = 0 ∧
-        s'.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance))) ∧
+      (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') ∧
+      (mI1 ≤ mI2 ∨
+        mF2 * BPS_DEN.toNat ≤ (mI2 + mF2) * (s.readU16 (mData + MktOff.maxFrontBps)).toNat)) ∧
     -- P1 firewall bound (`freeCap` disappears from shortfall; other legs' `lockedMm` untouched!)
     sf.toNat ≤ loss - posPnl1 - legLock1 ∧
     (freeCap1 + totLock1) - (freeCap1 + legLock1) ≤ freeCap2 + totLock2 ∧
@@ -3454,7 +3423,8 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
         (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat →
       (s1.readU64 (dData + DexOff.totalInsurance)).toNat + (s1.readU64 (mData + MktOff.insFronted)).toNat =
         (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat →
-      (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s1) →
+      (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s1.readU64 (mData + MktOff.insurance)).toNat →
+      (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s1) →
       (s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (fData + PflOff.totalLockedMm)).toNat -
           ((s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (lp + LegOff.lockedMm)).toNat) ≤
         (s1.readU64 (fData + PflOff.capital)).toNat + (s1.readU64 (fData + PflOff.totalLockedMm)).toNat →
@@ -3482,11 +3452,11 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
          (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat ∧
        (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
          (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat ∧
-       (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-       (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
-         s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
-         s'.readU64 (mData + MktOff.insFronted) = 0 ∧
-         s'.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance))) ∧
+       (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') ∧
+       ((s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat ∨
+         (s'.readU64 (mData + MktOff.insFronted)).toNat * BPS_DEN.toNat ≤
+           ((s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat) *
+             (s.readU16 (mData + MktOff.maxFrontBps)).toNat)) ∧
       sf.toNat ≤ loss1 - (s.readU64 (lp + LegOff.posPnl)).toNat - (s.readU64 (lp + LegOff.lockedMm)).toNat ∧
       (s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (fData + PflOff.totalLockedMm)).toNat -
           ((s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (lp + LegOff.lockedMm)).toNat) ≤
@@ -3501,14 +3471,14 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
           (s'.readU64 (mData + MktOff.insFronted)).toNat + loss1 =
         (s.readU64 (mData + MktOff.totalPosPnl)).toNat + (s'.readU64 (mData + MktOff.realizedPool)).toNat +
           (s.readU64 (mData + MktOff.insFronted)).toNat + gain + sf.toNat) := by
-    intro s1 posPnl1' sf1 gain loss1 hSp1 hM1 hSt1 h4b1 hNav1 hDNav1 hFr1 hFw1 hP4_1 hSf1 hLat1 hAb1 hDef1 hDefNe1 hTail
+    intro s1 posPnl1' sf1 gain loss1 hSp1 hM1 hSt1 h4b1 hNav1 hDNav1 hMI1 hFr1 hFw1 hP4_1 hSf1 hLat1 hAb1 hDef1 hDefNe1 hTail
     rw [bind_ok_iff] at hTail; rcases hTail with ⟨pp2, s2, hReal, hTail⟩
     rw [bind_ok_iff] at hTail; rcases hTail with ⟨_, s3, hStPp, hTail⟩
     rw [storeU64_ok_iff] at hStPp; subst s3
     rw [bind_ok_iff] at hTail; rcases hTail with ⟨_, s4, hSync, hRet⟩
     rw [pure_ok_iff] at hRet; rcases hRet with ⟨rfl, hs'⟩; subst s'
     have hR := kernel_realizeWinnerPnl_spec dData mData fData posPnl1' curSlot pp2 forceHaircut s1 s2 hd hm hf hDM hDF hMF (hSp1.mono (by omega)) hReal
-    rcases hR with ⟨hM2, hSt2, _, hFC2ge, _, h4b2, hNav2, hDNav2, hU7_2, hP4_2, _, hDef2, hFr2, _⟩
+    rcases hR with ⟨hM2, hSt2, _, hFC2ge, _, h4b2, hNav2, hDNav2, hU7_2, hP4_2, _, hDef2, hFr2, hInsCap2⟩
     have hSp2 : StackRoom (s2.writeU64 (lp + LegOff.posPnl) pp2) 40 := hSt2.room_after (need := 40) hSp1
     have ⟨hM4, hSt4, hCapSync⟩ := kernel_syncLegMargins_spec mData fData slotIdx curSlot _ s4 hf hIdx hSp2 hSync
     have hEqD4 : ∀ o : UInt64, o.toNat + 8 ≤ DexOff.size.toNat → s4.readU64 (dData + o) = s2.readU64 (dData + o) := fun o hf' => by
@@ -3600,8 +3570,8 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
       rw [hM4 x (fun h => h.elim (fun hs => hx (Or.inl hs)) hNotSync),
           mem_writeU64_outside_span s2 _ x _ (hNW_L LegOff.posPnl (by decide)) hNotPosPnl,
           hM2 x hNotReal, hM1 x hx]
-    have hMax40 : s4.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps) :=
-      hm.memEqOutside_readU16 (by decide) hMOut4 fun x hx hr => by
+    have hMax10 : s1.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps) :=
+      hm.memEqOutside_readU16 (by decide) hM1 fun x hx hr => by
         rcases hr with h | h | h | h | h | h | h | h | h | h
         · exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hx h
         · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
@@ -3618,17 +3588,24 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
           · exact spanValid_disj_other_acct hm hf (by decide) (by decide) hMF hx h
           · exact spanValid_disj_other_acct hm hf (by decide) (by decide) hMF hx h
           · exact not_inSpan_of_spansDisjoint hMF (legPtrAt_inSpan_pfl hf hIdx h) (hm.inSpan_sub (by decide) hx)
-    have hNav4 : (s4.readU64 (mData + MktOff.insurance)).toNat + (s4.readU64 (mData + MktOff.insFronted)).toNat =
-        (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := by
-      rw [hEqM4 MktOff.insurance (by decide), hEqM4 MktOff.insFronted (by decide)]; omega
+    have hInsCap2' :
+        (s1.readU64 (mData + MktOff.insurance)).toNat ≤ (s4.readU64 (mData + MktOff.insurance)).toNat ∨
+        (s4.readU64 (mData + MktOff.insFronted)).toNat * BPS_DEN.toNat ≤
+          ((s4.readU64 (mData + MktOff.insurance)).toNat + (s4.readU64 (mData + MktOff.insFronted)).toNat) *
+            (s.readU16 (mData + MktOff.maxFrontBps)).toNat := by
+      rw [hEqM4 MktOff.insurance (by decide), hEqM4 MktOff.insFronted (by decide), ← hMax10]
+      exact hInsCap2
+    have ⟨hNav4, hInsCap4⟩ := mktInsStepLaw_settle_trans hNav1
+      (by rw [hEqM4 MktOff.insurance (by decide), hEqM4 MktOff.insFronted (by decide)]; exact hNav2)
+      (Or.inl hMI1) hInsCap2'
     have hDNav4 : (s4.readU64 (dData + DexOff.totalInsurance)).toNat + (s4.readU64 (mData + MktOff.insFronted)).toNat =
         (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := by
       rw [hEqD4 DexOff.totalInsurance (by decide), hEqM4 MktOff.insFronted (by decide)]; omega
-    have hFr4 : SvmMktFrontingInv mData s → SvmMktFrontingInv mData s4 := fun hFr =>
-      svmMktFrontingInv_of_fields_eq hEqMax4 (hEqM4 MktOff.insurance (by decide)) (hEqM4 MktOff.insFronted (by decide)) (hFr2 (hFr1 hFr))
+    have hFr4 : SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s4 := fun hFr =>
+      svmMktMaxFrontValid_of_fields_eq hEqMax4 (hEqM4 MktOff.insFronted (by decide)) (hFr2 (hFr1 hFr))
     refine ⟨hMOut4, (hSt1.trans hSt2).trans hSt4,
       by rw [hEqD4 DexOff.totalCapital (by decide), hEqD4 DexOff.totalInsurance (by decide), hEqD4 DexOff.totalResidual (by decide)]; omega,
-      ⟨hNav4, hDNav4, hFr4, fronting_zero_preserves_ins hNav4 hDNav4 hMax40 hFr4⟩,
+      ⟨hNav4, hDNav4, hFr4, hInsCap4⟩,
       hSf1, by omega, fun hne => ?_, hAb1,
       fun h0 hD0 => by rw [hEqDef4]; exact hDef2 (hDef1 h0 hD0),
       fun hOpenRaw hDefNe => ?_,
@@ -3691,7 +3668,8 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
         (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat →
       (sMid.readU64 (dData + DexOff.totalInsurance)).toNat + (sMid.readU64 (mData + MktOff.insFronted)).toNat =
         (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat →
-      (SvmMktFrontingInv mData s → SvmMktFrontingInv mData sMid) →
+      (s.readU64 (mData + MktOff.insurance)).toNat ≤ (sMid.readU64 (mData + MktOff.insurance)).toNat →
+      (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData sMid) →
       (s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (fData + PflOff.totalLockedMm)).toNat -
           ((s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (lp + LegOff.lockedMm)).toNat) ≤
         (sMid.readU64 (fData + PflOff.capital)).toNat + (sMid.readU64 (fData + PflOff.totalLockedMm)).toNat →
@@ -3720,11 +3698,11 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
          (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat ∧
        (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
          (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat ∧
-       (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-       (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
-         s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
-         s'.readU64 (mData + MktOff.insFronted) = 0 ∧
-         s'.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance))) ∧
+       (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') ∧
+       ((s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat ∨
+         (s'.readU64 (mData + MktOff.insFronted)).toNat * BPS_DEN.toNat ≤
+           ((s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat) *
+             (s.readU16 (mData + MktOff.maxFrontBps)).toNat)) ∧
       sf.toNat ≤ loss1 - (s.readU64 (lp + LegOff.posPnl)).toNat - (s.readU64 (lp + LegOff.lockedMm)).toNat ∧
       (s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (fData + PflOff.totalLockedMm)).toNat -
           ((s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (lp + LegOff.lockedMm)).toNat) ≤
@@ -3739,7 +3717,7 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
           (s'.readU64 (mData + MktOff.insFronted)).toNat + loss1 =
         (s.readU64 (mData + MktOff.totalPosPnl)).toNat + (s'.readU64 (mData + MktOff.realizedPool)).toNat +
           (s.readU64 (mData + MktOff.insFronted)).toNat + gain + sf.toNat) := by
-    intro kSide sMid posPnl1' sf1 gain loss1 hSpM hMM hStM h4bM hNavM hDNavM hFrM hFwM hP4M hSfM hLatM hAbM hDefM hDefNeM hTail
+    intro kSide sMid posPnl1' sf1 gain loss1 hSpM hMM hStM h4bM hNavM hDNavM hMIM hFrM hFwM hP4M hSfM hLatM hAbM hDefM hDefNeM hTail
     rw [bind_ok_iff] at hTail; rcases hTail with ⟨_, sEK, hWek, hTail⟩
     rw [storeU64_ok_iff] at hWek; subst sEK
     have hOutEK : memEqOutside (sMid.writeU64 (lp + LegOff.entryK) kSide).mem sMid.mem (MemStackOr (SettleRefreshFootprint dData mData fData slotIdx)) :=
@@ -3770,7 +3748,8 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
       (by rw [hEqEK_D DexOff.totalCapital (by decide), hEqEK_D DexOff.totalInsurance (by decide), hEqEK_D DexOff.totalResidual (by decide)]; exact h4bM)
       (by rw [hEqEK_M MktOff.insurance (by decide), hEqEK_M MktOff.insFronted (by decide)]; exact hNavM)
       (by rw [hEqEK_D DexOff.totalInsurance (by decide), hEqEK_M MktOff.insFronted (by decide)]; exact hDNavM)
-      (fun hFr => svmMktFrontingInv_of_fields_eq hEqEK_Max (hEqEK_M MktOff.insurance (by decide)) (hEqEK_M MktOff.insFronted (by decide)) (hFrM hFr))
+      (by rw [hEqEK_M MktOff.insurance (by decide)]; exact hMIM)
+      (fun hFr => svmMktMaxFrontValid_of_fields_eq hEqEK_Max (hEqEK_M MktOff.insFronted (by decide)) (hFrM hFr))
       (by rw [hEqEK_F PflOff.capital (by decide), hEqEK_F PflOff.totalLockedMm (by decide)]; exact hFwM)
       (by rw [hEqEK_M MktOff.totalPosPnl (by decide), hEqEK_M MktOff.realizedPool (by decide), hEqEK_M MktOff.insFronted (by decide)]; exact hP4M)
       hSfM (fun h => by rw [hEqEK_Def]; exact hLatM h) hAbM
@@ -3829,7 +3808,8 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
         (by rw [hEqD_B DexOff.totalCapital (by decide), hEqD_B DexOff.totalInsurance (by decide), hEqD_B DexOff.totalResidual (by decide)])
         (by rw [hEqM_B MktOff.insurance (by decide) (by decide), hEqM_B MktOff.insFronted (by decide) (by decide)])
         (by rw [hEqD_B DexOff.totalInsurance (by decide), hEqM_B MktOff.insFronted (by decide) (by decide)])
-        (svmMktFrontingInv_of_fields_eq hEqMax_B (hEqM_B MktOff.insurance (by decide) (by decide)) (hEqM_B MktOff.insFronted (by decide) (by decide)))
+        (by rw [hEqM_B MktOff.insurance (by decide) (by decide)]; exact Nat.le_refl _)
+        (svmMktMaxFrontValid_of_fields_eq hEqMax_B (hEqM_B MktOff.insFronted (by decide) (by decide)))
         (by rw [hEqF_B PflOff.capital (by decide), hEqF_B PflOff.totalLockedMm (by decide)]; omega)
         (by dsimp only [gainReal]; rw [hEqM_B MktOff.realizedPool (by decide) (by decide), hEqM_B MktOff.insFronted (by decide) (by decide), hMPB, hEqMP_A]; have : (0 : UInt64).toNat = 0 := rfl; omega)
         (by have : (0 : UInt64).toNat = 0 := rfl; omega)
@@ -3882,7 +3862,7 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
         have hDiffNat : (entryK - kSide).toNat = entryK.toNat - kSide.toNat := u64_sub_toNat_noWrap (by omega)
         rw [hDiffNat] at hLossNat
         have hFireSpec := kernel_settleFirewallLoss_spec dData mData fData lp (s.readU64 (lp + LegOff.posPnl)) lossU ppA sfA allowBankrupt sA sB hd hm hf slotIdx hIdx rfl hDM hDF hMF hFire
-        rcases hFireSpec with ⟨hMB, hSpB, _, _, h4bB, hNavB, hDNavB, hSfB, _, _, _, hFwB, hP4B, hPpB, hDefB, hLatB, hFrB, _⟩
+        rcases hFireSpec with ⟨hMB, hSpB, _, _, h4bB, hNavB, hDNavB, hSfB, _, _, _, hFwB, hP4B, hPpB, hDefB, hLatB, hILeB, hFrB⟩
         have hAbB : allowBankrupt = false → sfA = 0 := fun hF =>
           Classical.byContradiction fun hne => by have := (hLatB hne).1; rw [hF] at this; exact Bool.noConfusion this
         have hEqA_D : ∀ o : UInt64, o.toNat + 8 ≤ DexOff.size.toNat → sA.readU64 (dData + o) = s.readU64 (dData + o) := fun o hf' =>
@@ -3961,8 +3941,9 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
           (by rw [hEqC_D DexOff.totalCapital (by decide), hEqC_D DexOff.totalInsurance (by decide), hEqC_D DexOff.totalResidual (by decide)]; exact h4bB)
           (by rw [hEqC_M MktOff.insurance (by decide) (by decide), hEqC_M MktOff.insFronted (by decide) (by decide)]; exact hNavB)
           (by rw [hEqC_D DexOff.totalInsurance (by decide), hEqC_M MktOff.insFronted (by decide) (by decide)]; exact hDNavB)
-          (fun hFr => svmMktFrontingInv_of_fields_eq hEqC_Max (hEqC_M MktOff.insurance (by decide) (by decide)) (hEqC_M MktOff.insFronted (by decide) (by decide))
-            (hFrB (svmMktFrontingInv_of_fields_eq hEqA_Max (hEqA_M MktOff.insurance (by decide)) (hEqA_M MktOff.insFronted (by decide)) hFr)))
+          (by rw [hEqC_M MktOff.insurance (by decide) (by decide), ← hEqA_M MktOff.insurance (by decide)]; exact hILeB)
+          (fun hFr => svmMktMaxFrontValid_of_fields_eq hEqC_Max (hEqC_M MktOff.insFronted (by decide) (by decide))
+            (hFrB (svmMktMaxFrontValid_of_fields_eq hEqA_Max (hEqA_M MktOff.insFronted (by decide)) hFr)))
           (by rw [hEqC_F PflOff.capital (by decide), hEqC_F PflOff.totalLockedMm (by decide)]; exact hFwB)
           (by rw [hEqC_M MktOff.totalPosPnl (by decide) (by decide), hEqC_M MktOff.realizedPool (by decide) (by decide), hEqC_M MktOff.insFronted (by decide) (by decide)]; omega)
           hSfB
@@ -4003,7 +3984,7 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
           dsimp only [kSide, entryK] at hNotLt; omega
         have hRes := hAfterEK kSide s (s.readU64 (lp + LegOff.posPnl)) 0 0 0
           (hSp.mono (by omega)) (memEqOutside_refl _ _) (StackStep.refl s 8)
-          rfl rfl rfl id (by omega) (by have : (0 : UInt64).toNat = 0 := rfl; omega)
+          rfl rfl rfl (Nat.le_refl _) id (by omega) (by have : (0 : UInt64).toNat = 0 := rfl; omega)
           (by have : (0 : UInt64).toNat = 0 := rfl; omega)
           (fun h => absurd rfl h) (fun _ => rfl) (fun _ h0 => h0) (fun h => h) hok
         rcases hRes with ⟨r1, r2, r3, rFr, r4, r5, r6, r7, r8, r9, hc, hP4⟩
@@ -4023,7 +4004,7 @@ theorem kernel_settleAndRefreshLeg_spec (dData mData fData slotIdx curSlot sf : 
       fun ⟨h1, h2, _⟩ => hNotOpen ⟨h1, h2⟩
     have hRes := hPhase2 s (s.readU64 (lp + LegOff.posPnl)) 0 0 0
       (hSp.mono (by omega)) (memEqOutside_refl _ _) (StackStep.refl s 8)
-      rfl rfl rfl id (by omega) (by have : (0 : UInt64).toNat = 0 := rfl; omega)
+      rfl rfl rfl (Nat.le_refl _) id (by omega) (by have : (0 : UInt64).toNat = 0 := rfl; omega)
       (by have : (0 : UInt64).toNat = 0 := rfl; omega)
       (fun h => absurd rfl h) (fun _ => rfl) (fun _ h0 => h0) (fun h => h) hok
     rcases hRes with ⟨r1, r2, r3, rFr, r4, r5, r6, r7, r8, r9, hc, hP4⟩
@@ -4351,6 +4332,13 @@ theorem kernel_settleAndRefreshLeg_record_spec
       r.side = side ∧ r.rawB = rawB.toNat ∧ r.entryK = entryK.toNat ∧
       r.kSide = kSide.toNat ∧ r.posPnl = posPnl1 ∧ r.lockedMm = legLock1 ∧
       r.shortfall = sf.toNat ∧ r.valid ∧
+      ((s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
+         (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat ∧
+       (SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s') ∧
+       ((s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat ∨
+         (s'.readU64 (mData + MktOff.insFronted)).toNat * BPS_DEN.toNat ≤
+           ((s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat) *
+             (s.readU16 (mData + MktOff.maxFrontBps)).toNat)) ∧
       (∃ haircut : Nat,
         haircut + (s'.readU64 (mData + MktOff.totalPosPnl)).toNat +
           (s.readU64 (mData + MktOff.realizedPool)).toNat +
@@ -4373,7 +4361,9 @@ theorem kernel_settleAndRefreshLeg_record_spec
   refine ⟨⟨pflKey, mktKey, slotIdx.toNat, side, rawB.toNat, entryK.toNat, kSide.toNat,
       posPnl1, legLock1, loss, gain, sf.toNat⟩,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    ⟨rfl, hGainLe, hS.2.2.2.2.1⟩, ⟨haircut, hP4⟩⟩
+    ⟨rfl, hGainLe, hS.2.2.2.2.1⟩,
+    ⟨hS.2.2.2.1.1, hS.2.2.2.1.2.2.1, hS.2.2.2.1.2.2.2⟩,
+    ⟨haircut, hP4⟩⟩
 
 /-! #### Kernel 9: `applyExecSpread`, `validateMatcherHeader`, `validateMatcherLeg` (M1–M3) -/
 
@@ -5526,13 +5516,19 @@ theorem TradeCoreFootprint.symm_pfl {dData mData fLData fSData x : UInt64}
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))))))))))))))))
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))))))))))
 
-/-- Svm-level S1(a) invariant: when `deficitMode == 0`, OI equals rawBasis and ADL = ADL_ONE. -/
+/-- Svm-level S1(a) invariant matching `Spec.ChainMktNoBankruptcyNoAdl`:
+    1. When `deficitMode = 0`: `oi = rawBasis` and `adl = ADL_ONE` on both sides.
+    2. When `rawBasisSide = 0`: `oiSide = 0` and `adlSide = ADL_ONE` on each side. -/
 def SvmMktNoBankruptcyNoAdl (mData : Ptr) (s : SvmState) : Prop :=
-  s.readU8 (mData + MktOff.deficitMode) = 0 →
+  (s.readU8 (mData + MktOff.deficitMode) = 0 →
     s.readU64 (mData + MktOff.oiLong) = s.readU64 (mData + MktOff.rawBasisLong) ∧
     s.readU64 (mData + MktOff.oiShort) = s.readU64 (mData + MktOff.rawBasisShort) ∧
     s.readU64 (mData + MktOff.adlLong) = ADL_ONE ∧
-    s.readU64 (mData + MktOff.adlShort) = ADL_ONE
+    s.readU64 (mData + MktOff.adlShort) = ADL_ONE) ∧
+  (s.readU64 (mData + MktOff.rawBasisLong) = 0 →
+    s.readU64 (mData + MktOff.oiLong) = 0 ∧ s.readU64 (mData + MktOff.adlLong) = ADL_ONE) ∧
+  (s.readU64 (mData + MktOff.rawBasisShort) = 0 →
+    s.readU64 (mData + MktOff.oiShort) = 0 ∧ s.readU64 (mData + MktOff.adlShort) = ADL_ONE)
 
 /-- Svm-level ADL pro-rata invariant: `oi ≤ rawBasis`, `adl ≤ ADL_ONE`, and exact 1-ULP upper + lower
     derived-ADL bracket on both Long and Short sides. -/
@@ -5552,71 +5548,162 @@ def SvmMktAdlProRataInv (mData : Ptr) (s : SvmState) : Prop :=
     ADL_ONE.toNat * (s.readU64 (mData + MktOff.oiShort)).toNat <
       ((s.readU64 (mData + MktOff.adlShort)).toNat + 1) * (s.readU64 (mData + MktOff.rawBasisShort)).toNat)
 
-/-- Composable summary postcondition for `tradeCore` / `tradeNettedCore` sub-steps:
-    exact 4-bucket conservation, exact total-NAV fronting conservation (`I + F`, `dI + F`,
-    `SvmMktFrontingInv`, and `maxFrontBps = 0 → I' = I ∧ F' = 0 ∧ dI' = dI`), monotone
-    `rewardAccrued`/`totalRewards`, S1(a), ADL pro-rata, and P4 value conservation. -/
-def TradeCoreCorePost (dData mData fLData fSData : Ptr) (nStack : Nat) (s s' : SvmState) : Prop :=
-  memEqOutside s'.mem s.mem (MemStackOr (TradeCoreFootprint dData mData fLData fSData)) ∧
-  StackStep s s' nStack ∧
-  (s'.readU64 (dData + DexOff.totalCapital)).toNat + (s'.readU64 (dData + DexOff.totalInsurance)).toNat +
-    (s'.readU64 (dData + DexOff.totalResidual)).toNat + (s'.readU64 (dData + DexOff.totalRewards)).toNat =
-  (s.readU64 (dData + DexOff.totalCapital)).toNat + (s.readU64 (dData + DexOff.totalInsurance)).toNat +
-    (s.readU64 (dData + DexOff.totalResidual)).toNat + (s.readU64 (dData + DexOff.totalRewards)).toNat ∧
-  ((s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-     (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat ∧
-   (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-     (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat ∧
-   s'.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps) ∧
-   (SvmMktFrontingInv mData s → SvmMktFrontingInv mData s') ∧
-   (s.readU16 (mData + MktOff.maxFrontBps) = 0 → SvmMktFrontingInv mData s →
-     s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
-     s'.readU64 (mData + MktOff.insFronted) = 0 ∧
-     s'.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance)) ∧
-   (s.readU64 (mData + MktOff.rewardAccrued)).toNat ≤ (s'.readU64 (mData + MktOff.rewardAccrued)).toNat ∧
-   (s.readU64 (dData + DexOff.totalRewards)).toNat ≤ (s'.readU64 (dData + DexOff.totalRewards)).toNat) ∧
-  (s.readU8 (mData + MktOff.deficitMode) = 0 → s'.readU8 (mData + MktOff.deficitMode) = 0) ∧
-  SvmMktNoBankruptcyNoAdl mData s' ∧
-  SvmMktAdlProRataInv mData s' ∧
-  (∃ gain loss haircut : Nat,
-    haircut + (s'.readU64 (mData + MktOff.totalPosPnl)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
-      (s'.readU64 (mData + MktOff.insFronted)).toNat + loss =
-    (s.readU64 (mData + MktOff.totalPosPnl)).toNat + (s'.readU64 (mData + MktOff.realizedPool)).toNat +
-      (s.readU64 (mData + MktOff.insFronted)).toNat + gain)
+/-- Byte-for-byte preservation of all leg slots on other markets (`marketId ≠ mid`):
+    1. Any active leg slot `j < 8` with `marketId ≠ mid` is byte-for-byte unchanged across all 104 bytes.
+    2. Any inactive (`active = 0`) or `marketId = mid` slot remains inactive or `marketId = mid`. -/
+def OtherMktLegsPres (fData : Ptr) (mid : UInt64) (s s' : SvmState) : Prop :=
+  ∀ j : UInt64, j.toNat < 8 →
+    let lp := Program.legPtrAt fData j
+    (s.readU8 (lp + LegOff.active) ≠ 0 ∧ s.readU64 (lp + LegOff.marketId) ≠ mid →
+      ∀ off : UInt64, off.toNat < PflOff.legStride.toNat → s'.mem (lp + off) = s.mem (lp + off)) ∧
+    ((s.readU8 (lp + LegOff.active) = 0 ∨ s.readU64 (lp + LegOff.marketId) = mid) →
+      s'.readU8 (lp + LegOff.active) = 0 ∨ s'.readU64 (lp + LegOff.marketId) = mid)
+
+theorem legBytes_readU8_eq {lp o : UInt64} {s s' : SvmState}
+    (hFit : o.toNat < PflOff.legStride.toNat)
+    (hBytes : ∀ off : UInt64, off.toNat < PflOff.legStride.toNat → s'.mem (lp + off) = s.mem (lp + off)) :
+    s'.readU8 (lp + o) = s.readU8 (lp + o) := hBytes o hFit
+
+theorem legBytes_readU64_eq {lp o : UInt64} {s s' : SvmState}
+    (hFit : o.toNat + 8 ≤ PflOff.legStride.toNat)
+    (hBytes : ∀ off : UInt64, off.toNat < PflOff.legStride.toNat → s'.mem (lp + off) = s.mem (lp + off)) :
+    s'.readU64 (lp + o) = s.readU64 (lp + o) := by
+  have hStep : ∀ k : UInt64, k.toNat < 8 → s'.mem (lp + o + k) = s.mem (lp + o + k) := fun k hk => by
+    rw [UInt64.add_assoc]
+    have hStr : PflOff.legStride.toNat = 104 := rfl
+    exact hBytes (o + k) (by rw [u64_add_toNat_noWrap (by omega)]; omega)
+  have hStep2 : ∀ k1 k2 : UInt64, k1.toNat + k2.toNat < 8 → s'.mem (lp + o + k1 + k2) = s.mem (lp + o + k1 + k2) :=
+    fun k1 k2 hk => by
+      rw [UInt64.add_assoc (lp + o) k1 k2]
+      exact hStep (k1 + k2) (by rw [u64_add_toNat_noWrap (by omega)]; omega)
+  unfold SvmState.readU64 SvmState.readU32
+  have h0 : s'.mem (lp + o) = s.mem (lp + o) := hBytes o (by omega)
+  rw [h0, hStep 1 (by decide), hStep 2 (by decide), hStep 3 (by decide),
+      hStep 4 (by decide), hStep2 4 1 (by decide), hStep2 4 2 (by decide), hStep2 4 3 (by decide)]
+
+theorem OtherMktLegsPres.refl (fData mid : UInt64) (s : SvmState) :
+    OtherMktLegsPres fData mid s s :=
+  fun _ _ => ⟨fun _ _ _ => rfl, id⟩
+
+theorem OtherMktLegsPres.trans {fData mid : UInt64} {s s1 s2 : SvmState}
+    (h1 : OtherMktLegsPres fData mid s s1) (h2 : OtherMktLegsPres fData mid s1 s2) :
+    OtherMktLegsPres fData mid s s2 := fun j hj =>
+  ⟨fun hPre off hOff => by
+      have hB1 := (h1 j hj).1 hPre
+      have hAct1 : s1.readU8 (Program.legPtrAt fData j + LegOff.active) ≠ 0 := by
+        rw [legBytes_readU8_eq (by decide) hB1]; exact hPre.1
+      have hMid1 : s1.readU64 (Program.legPtrAt fData j + LegOff.marketId) ≠ mid := by
+        rw [legBytes_readU64_eq (by decide) hB1]; exact hPre.2
+      exact ((h2 j hj).1 ⟨hAct1, hMid1⟩ off hOff).trans (hB1 off hOff),
+   fun h0 => (h2 j hj).2 ((h1 j hj).2 h0)⟩
+
+theorem legBytes_eq_of_memEqOutside {fData j : UInt64} {s s' : SvmState} {R : UInt64 → Prop}
+    (hf : PflPtrValid fData) (hj : j.toNat < 8)
+    (hMem : memEqOutside s'.mem s.mem (MemStackOr R))
+    (hDisj : ∀ x, inSpan (Program.legPtrAt fData j) PflOff.legStride x → ¬ R x) :
+    ∀ off : UInt64, off.toNat < PflOff.legStride.toNat →
+      s'.mem (Program.legPtrAt fData j + off) = s.mem (Program.legPtrAt fData j + off) := fun off hOff => by
+  have hLpV := legPtrAt_spanValid hf hj
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  exact hLpV.memEqOutside_readU8 (off := off) (by omega) hMem fun hr =>
+    hDisj _ (hLpV.inSpan_sub (off := off) (w := 1) (by omega) ⟨Nat.le_refl _, by omega⟩) hr
+
+theorem OtherMktLegsPres.of_allLegsUnchanged {fData mid : UInt64} {s s' : SvmState} {R : UInt64 → Prop}
+    (hf : PflPtrValid fData) (hMem : memEqOutside s'.mem s.mem (MemStackOr R))
+    (hDisj : ∀ j : UInt64, j.toNat < 8 → ∀ x, inSpan (Program.legPtrAt fData j) PflOff.legStride x → ¬ R x) :
+    OtherMktLegsPres fData mid s s' := fun j hj => by
+  have hB := legBytes_eq_of_memEqOutside hf hj hMem (hDisj j hj)
+  exact ⟨fun _ => hB, fun h => by rw [legBytes_readU8_eq (by decide) hB, legBytes_readU64_eq (by decide) hB]; exact h⟩
+
+theorem OtherMktLegsPres.of_singleSlot {fData mid slot : UInt64} {s s' : SvmState} {R : UInt64 → Prop}
+    (hf : PflPtrValid fData) (hSlot : slot.toNat < 8)
+    (hMem : memEqOutside s'.mem s.mem (MemStackOr R))
+    (hOtherDisj : ∀ j : UInt64, j.toNat < 8 → j ≠ slot → ∀ x, inSpan (Program.legPtrAt fData j) PflOff.legStride x → ¬ R x)
+    (hPreSlot : s.readU8 (Program.legPtrAt fData slot + LegOff.active) = 0 ∨
+                s.readU64 (Program.legPtrAt fData slot + LegOff.marketId) = mid)
+    (hPostSlot : s'.readU8 (Program.legPtrAt fData slot + LegOff.active) = 0 ∨
+                 s'.readU64 (Program.legPtrAt fData slot + LegOff.marketId) = mid) :
+    OtherMktLegsPres fData mid s s' := fun j hj => by
+  by_cases hEq : j = slot
+  · subst hEq
+    exact ⟨fun ⟨hAct, hMid⟩ => False.elim (hPreSlot.elim hAct hMid), fun _ => hPostSlot⟩
+  · have hB := legBytes_eq_of_memEqOutside hf hj hMem (hOtherDisj j hj hEq)
+    exact ⟨fun _ => hB, fun h => by rw [legBytes_readU8_eq (by decide) hB, legBytes_readU64_eq (by decide) hB]; exact h⟩
+
+/-- Unconditional, composable core postcondition for `tradeCore` / `tradeNettedCore`:
+    tracks `TradeCoreFootprint`, `StackStep`, 4-bucket conservation, insurance NAV +
+    `SvmMktMaxFrontValid` + origination-cap disjunction, monotone rewards, `deficitMode = 0`,
+    `marketId` preservation, S1(a) `SvmMktNoBankruptcyNoAdl` + 1-ULP `SvmMktAdlProRataInv`
+    implication (no input hypotheses!), unconditional P4 value conservation, and byte-for-byte
+    `OtherMktLegsPres` on both portfolios. -/
+structure TradeCoreCorePost (dData mData fLData fSData : Ptr) (nStack : Nat) (s s' : SvmState) : Prop where
+  memOut     : memEqOutside s'.mem s.mem (MemStackOr (TradeCoreFootprint dData mData fLData fSData))
+  st         : StackStep s s' nStack
+  cons4      : (s'.readU64 (dData + DexOff.totalCapital)).toNat + (s'.readU64 (dData + DexOff.totalInsurance)).toNat +
+                 (s'.readU64 (dData + DexOff.totalResidual)).toNat + (s'.readU64 (dData + DexOff.totalRewards)).toNat =
+               (s.readU64 (dData + DexOff.totalCapital)).toNat + (s.readU64 (dData + DexOff.totalInsurance)).toNat +
+                 (s.readU64 (dData + DexOff.totalResidual)).toNat + (s.readU64 (dData + DexOff.totalRewards)).toNat
+  navEq      : (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
+               (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat
+  dNavEq     : (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
+               (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat
+  maxFrEq    : s'.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps)
+  maxFrValid : SvmMktMaxFrontValid mData s → SvmMktMaxFrontValid mData s'
+  insCap     : (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s'.readU64 (mData + MktOff.insurance)).toNat ∨
+               (s'.readU64 (mData + MktOff.insFronted)).toNat * BPS_DEN.toNat ≤
+                 ((s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat) *
+                   (s.readU16 (mData + MktOff.maxFrontBps)).toNat
+  rewMono    : (s.readU64 (mData + MktOff.rewardAccrued)).toNat ≤ (s'.readU64 (mData + MktOff.rewardAccrued)).toNat
+  dRewMono   : (s.readU64 (dData + DexOff.totalRewards)).toNat ≤ (s'.readU64 (dData + DexOff.totalRewards)).toNat
+  def0       : s.readU8 (mData + MktOff.deficitMode) = 0 → s'.readU8 (mData + MktOff.deficitMode) = 0
+  midEq      : s'.readU64 (mData + MktOff.marketId) = s.readU64 (mData + MktOff.marketId)
+  nbAdl      : SvmMktNoBankruptcyNoAdl mData s → SvmMktAdlProRataInv mData s →
+               SvmMktNoBankruptcyNoAdl mData s' ∧ SvmMktAdlProRataInv mData s'
+  p4         : ∃ gain loss haircut : Nat,
+               haircut + (s'.readU64 (mData + MktOff.totalPosPnl)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
+                 (s'.readU64 (mData + MktOff.insFronted)).toNat + loss =
+               (s.readU64 (mData + MktOff.totalPosPnl)).toNat + (s'.readU64 (mData + MktOff.realizedPool)).toNat +
+                 (s.readU64 (mData + MktOff.insFronted)).toNat + gain
+  otherL     : OtherMktLegsPres fLData (s.readU64 (mData + MktOff.marketId)) s s'
+  otherS     : OtherMktLegsPres fSData (s.readU64 (mData + MktOff.marketId)) s s'
 
 theorem TradeCoreCorePost.mono {dData mData fLData fSData : Ptr} {n1 n2 : Nat} {s s' : SvmState}
     (h : TradeCoreCorePost dData mData fLData fSData n1 s s') (hle : n1 ≤ n2) :
     TradeCoreCorePost dData mData fLData fSData n2 s s' :=
-  ⟨h.1, stackStep_mono h.2.1 hle, h.2.2⟩
+  { h with st := stackStep_mono h.st hle }
 
 theorem TradeCoreCorePost.symm_pfl {dData mData fLData fSData : Ptr} {n : Nat} {s s' : SvmState}
     (h : TradeCoreCorePost dData mData fSData fLData n s s') :
     TradeCoreCorePost dData mData fLData fSData n s s' :=
-  ⟨memEqOutside_weaken h.1 (fun _ hx => hx.elim Or.inl (fun hf => Or.inr hf.symm_pfl)), h.2⟩
+  { memOut := memEqOutside_weaken h.memOut (fun _ hx => hx.elim Or.inl (fun hf => Or.inr hf.symm_pfl)),
+    st := h.st, cons4 := h.cons4, navEq := h.navEq, dNavEq := h.dNavEq, maxFrEq := h.maxFrEq,
+    maxFrValid := h.maxFrValid, insCap := h.insCap, rewMono := h.rewMono, dRewMono := h.dRewMono,
+    def0 := h.def0, midEq := h.midEq, nbAdl := h.nbAdl, p4 := h.p4,
+    otherL := h.otherS, otherS := h.otherL }
 
 theorem TradeCoreCorePost.trans {dData mData fLData fSData : Ptr} {n1 n2 : Nat} {s s1 s2 : SvmState}
     (h1 : TradeCoreCorePost dData mData fLData fSData n1 s s1)
     (h2 : TradeCoreCorePost dData mData fLData fSData n2 s1 s2) :
     TradeCoreCorePost dData mData fLData fSData (n1 + n2) s s2 := by
-  rcases h1 with ⟨m1, st1, b1, ⟨nav1, dnav1, max1, fr1, _, mf1, df1⟩, d01, _, _, g1, l1, hc1, p41⟩
-  rcases h2 with ⟨m2, st2, b2, ⟨nav2, dnav2, max2, fr2, _, mf2, df2⟩, d02, nb2, adl2, g2, l2, hc2, p42⟩
-  have hNav : (s2.readU64 (mData + MktOff.insurance)).toNat + (s2.readU64 (mData + MktOff.insFronted)).toNat =
-      (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := nav2.trans nav1
-  have hDNav : (s2.readU64 (dData + DexOff.totalInsurance)).toNat + (s2.readU64 (mData + MktOff.insFronted)).toNat =
-      (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := dnav2.trans dnav1
-  have hMax := max2.trans max1
-  have hFr : SvmMktFrontingInv mData s → SvmMktFrontingInv mData s2 := fun h => fr2 (fr1 h)
-  exact ⟨fun x hx => by rw [m2 x hx, m1 x hx], st1.trans st2, by omega,
-    ⟨hNav, hDNav, hMax, hFr, fronting_zero_preserves_ins hNav hDNav hMax hFr,
-     Nat.le_trans mf1 mf2, Nat.le_trans df1 df2⟩,
-    fun h0 => d02 (d01 h0), nb2, adl2, ⟨g1 + g2, l1 + l2, hc1 + hc2, by omega⟩⟩
+  have ⟨hNav, hInsCap⟩ := mktInsStepLaw_settle_trans h1.navEq h2.navEq h1.insCap
+    (by rw [← h1.maxFrEq]; exact h2.insCap)
+  rcases h1.p4 with ⟨g1, l1, hc1, hp1⟩
+  rcases h2.p4 with ⟨g2, l2, hc2, hp2⟩
+  exact ⟨fun x hx => (h2.memOut x hx).trans (h1.memOut x hx), h1.st.trans h2.st,
+    h2.cons4.trans h1.cons4, hNav, h2.dNavEq.trans h1.dNavEq, h2.maxFrEq.trans h1.maxFrEq,
+    fun h => h2.maxFrValid (h1.maxFrValid h), hInsCap,
+    Nat.le_trans h1.rewMono h2.rewMono, Nat.le_trans h1.dRewMono h2.dRewMono,
+    fun h0 => h2.def0 (h1.def0 h0), h2.midEq.trans h1.midEq,
+    fun hNb hAdl => let ⟨hNb1, hAdl1⟩ := h1.nbAdl hNb hAdl; h2.nbAdl hNb1 hAdl1,
+    ⟨g1 + g2, l1 + l2, hc1 + hc2, by omega⟩,
+    h1.otherL.trans (by rw [← h1.midEq]; exact h2.otherL),
+    h1.otherS.trans (by rw [← h1.midEq]; exact h2.otherS)⟩
 
-theorem TradeCoreCorePost.refl {dData mData fLData fSData : Ptr} (n : Nat) (s : SvmState)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s) (hAdl : SvmMktAdlProRataInv mData s) :
+theorem TradeCoreCorePost.refl {dData mData fLData fSData : Ptr} (n : Nat) (s : SvmState) :
     TradeCoreCorePost dData mData fLData fSData n s s :=
-  ⟨memEqOutside_refl _ _, StackStep.refl s n, rfl,
-    ⟨rfl, rfl, rfl, id, fronting_zero_preserves_ins rfl rfl rfl id, Nat.le_refl _, Nat.le_refl _⟩,
-    fun h => h, hNb, hAdl, ⟨0, 0, 0, by omega⟩⟩
+  ⟨memEqOutside_refl _ _, StackStep.refl s n, rfl, rfl, rfl, rfl, id, Or.inl (Nat.le_refl _),
+    Nat.le_refl _, Nat.le_refl _, id, rfl, fun hNb hAdl => ⟨hNb, hAdl⟩, ⟨0, 0, 0, by omega⟩,
+    OtherMktLegsPres.refl _ _ _, OtherMktLegsPres.refl _ _ _⟩
 
 theorem TradeCoreCorePost.of_pflOnly {dData mData fLData fSData : Ptr} {n : Nat} {s s' : SvmState}
     (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
@@ -5624,9 +5711,10 @@ theorem TradeCoreCorePost.of_pflOnly {dData mData fLData fSData : Ptr} {n : Nat}
     (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
     (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
     (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s) (hAdl : SvmMktAdlProRataInv mData s)
     (hMem : memEqOutside s'.mem s.mem (MemStackOr (fun x => PflMutableFootprint fLData x ∨ PflMutableFootprint fSData x)))
-    (hSt : StackStep s s' n) :
+    (hSt : StackStep s s' n)
+    (hOL : OtherMktLegsPres fLData (s.readU64 (mData + MktOff.marketId)) s s')
+    (hOS : OtherMktLegsPres fSData (s.readU64 (mData + MktOff.marketId)) s s') :
     TradeCoreCorePost dData mData fLData fSData n s s' := by
   have hEqD : ∀ o : UInt64, o.toNat + 8 ≤ DexOff.size.toNat → s'.readU64 (dData + o) = s.readU64 (dData + o) := fun o hf' =>
     hd.memEqOutside_readU64 (off := o) hf' hMem fun x hx hr => by
@@ -5650,29 +5738,26 @@ theorem TradeCoreCorePost.of_pflOnly {dData mData fLData fSData : Ptr} {n : Nat}
       rcases hr with h | h
       · exact not_inSpan_of_spansDisjoint hMFL (h.subset_pfl hfL) (hm.inSpan_sub (by decide) hInM)
       · exact not_inSpan_of_spansDisjoint hMFS (h.subset_pfl hfS) (hm.inSpan_sub (by decide) hInM)
-  have hMktPres : SvmMktNoBankruptcyNoAdl mData s' ∧ SvmMktAdlProRataInv mData s' := by
-    unfold SvmMktNoBankruptcyNoAdl at hNb ⊢
-    unfold SvmMktAdlProRataInv at hAdl ⊢
-    rw [hEqDef, hEqM MktOff.oiLong (by decide), hEqM MktOff.oiShort (by decide),
-        hEqM MktOff.rawBasisLong (by decide), hEqM MktOff.rawBasisShort (by decide),
-        hEqM MktOff.adlLong (by decide), hEqM MktOff.adlShort (by decide)]
-    exact ⟨hNb, hAdl⟩
-  have hNav : (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-      (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := by
-    rw [hEqM MktOff.insurance (by decide), hEqM MktOff.insFronted (by decide)]
-  have hDNav : (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-      (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := by
-    rw [hEqD DexOff.totalInsurance (by decide), hEqM MktOff.insFronted (by decide)]
-  have hFr := svmMktFrontingInv_of_fields_eq hEqMax (hEqM MktOff.insurance (by decide)) (hEqM MktOff.insFronted (by decide))
+  have hMI := hEqM MktOff.insurance (by decide)
+  have hMF := hEqM MktOff.insFronted (by decide)
+  have hDI := hEqD DexOff.totalInsurance (by decide)
   refine ⟨memEqOutside_weaken hMem (fun _ h => h.elim Or.inl fun h => Or.inr (Or.inr (Or.inr (Or.inr (h.elim
       (fun hl => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hl)))))))))))))))))
       (fun hs => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr hs)))))))))))))))))))))),
-    hSt, by rw [hEqD DexOff.totalCapital (by decide), hEqD DexOff.totalInsurance (by decide), hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
-    ⟨hNav, hDNav, hEqMax, hFr, fronting_zero_preserves_ins hNav hDNav hEqMax hFr,
-     by rw [hEqM MktOff.rewardAccrued (by decide)]; exact Nat.le_refl _,
-     by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _⟩,
-    fun h0 => by rw [hEqDef]; exact h0,
-    hMktPres.1, hMktPres.2, ⟨0, 0, 0, by rw [hEqM MktOff.totalPosPnl (by decide), hEqM MktOff.realizedPool (by decide), hEqM MktOff.insFronted (by decide)]; omega⟩⟩
+    hSt, by rw [hEqD DexOff.totalCapital (by decide), hDI, hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
+    by rw [hMI, hMF], by rw [hDI, hMF], hEqMax, svmMktMaxFrontValid_of_fields_eq hEqMax hMF,
+    Or.inl (by rw [hMI]; exact Nat.le_refl _),
+    by rw [hEqM MktOff.rewardAccrued (by decide)]; exact Nat.le_refl _,
+    by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _,
+    fun h0 => by rw [hEqDef]; exact h0, hEqM MktOff.marketId (by decide),
+    fun hNb hAdl => by
+      unfold SvmMktNoBankruptcyNoAdl at hNb ⊢; unfold SvmMktAdlProRataInv at hAdl ⊢
+      rw [hEqDef, hEqM MktOff.oiLong (by decide), hEqM MktOff.oiShort (by decide),
+          hEqM MktOff.rawBasisLong (by decide), hEqM MktOff.rawBasisShort (by decide),
+          hEqM MktOff.adlLong (by decide), hEqM MktOff.adlShort (by decide)]
+      exact ⟨hNb, hAdl⟩,
+    ⟨0, 0, 0, by rw [hEqM MktOff.totalPosPnl (by decide), hEqM MktOff.realizedPool (by decide), hMF]; omega⟩,
+    hOL, hOS⟩
 
 theorem TradeCoreCorePost.of_accMem {dData mData fLData fSData : Ptr} {n : Nat} {s s' : SvmState}
     (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
@@ -5680,11 +5765,12 @@ theorem TradeCoreCorePost.of_accMem {dData mData fLData fSData : Ptr} {n : Nat} 
     (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
     (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
     (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s) (hAdl : SvmMktAdlProRataInv mData s)
     (hAcc : AccMemUnchanged s s') (hSt : StackStep s s' n) :
     TradeCoreCorePost dData mData fLData fSData n s s' :=
-  TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hNb hAdl
+  TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
     (DoStep.memEqOutside_union_left hAcc) hSt
+    (OtherMktLegsPres.of_allLegsUnchanged (R := fun _ => False) hfL (memEqOutside_weaken hAcc (fun _ h => Or.inl h)) (fun _ _ _ _ h => h))
+    (OtherMktLegsPres.of_allLegsUnchanged (R := fun _ => False) hfS (memEqOutside_weaken hAcc (fun _ h => Or.inl h)) (fun _ _ _ _ h => h))
 
 theorem TradeCoreFootprint.preserves_mkt_readU64 {dData mData fLData fSData o : Ptr} {s s' : SvmState}
     (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
@@ -5738,30 +5824,24 @@ theorem TradeCoreFootprint.preserves_mkt_readU64 {dData mData fLData fSData o : 
 /-- Lift `settleAndRefreshLeg` (with `allowBankrupt = false`) on `fLData` directly into `TradeCoreCorePost`! -/
 private theorem tradeCorePost_of_settleL (dData mData fLData fSData slotIdx curSlot sf : UInt64)
     (s s' : SvmState)
-    (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData)
+    (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
     (hIdx : slotIdx.toNat < 8)
     (hDM : spansDisjoint dData DexOff.size mData MktOff.size)
     (hDFL : spansDisjoint dData DexOff.size fLData PflOff.size)
+    (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
     (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
+    (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
+    (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
     (hSp : StackRoom s 56)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s) (hAdl : SvmMktAdlProRataInv mData s)
-    (hDefSafe : s.readU8 (mData + MktOff.deficitMode) = 0 ∨
-      0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
-      0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat)
+    (hSlot : s.readU8 (Program.legPtrAt fLData slotIdx + LegOff.active) = 0 ∨
+             s.readU64 (Program.legPtrAt fLData slotIdx + LegOff.marketId) = s.readU64 (mData + MktOff.marketId))
     (hok : Program.settleAndRefreshLeg dData mData fLData slotIdx curSlot false false s = .ok sf s') :
-    TradeCoreCorePost dData mData fLData fSData 56 s s' ∧
-    s'.readU64 (mData + MktOff.oiLong) = s.readU64 (mData + MktOff.oiLong) ∧
-    s'.readU64 (mData + MktOff.oiShort) = s.readU64 (mData + MktOff.oiShort) ∧
-    s'.readU64 (mData + MktOff.rawBasisLong) = s.readU64 (mData + MktOff.rawBasisLong) ∧
-    s'.readU64 (mData + MktOff.rawBasisShort) = s.readU64 (mData + MktOff.rawBasisShort) ∧
-    s'.readU64 (mData + MktOff.adlLong) = s.readU64 (mData + MktOff.adlLong) ∧
-    s'.readU64 (mData + MktOff.adlShort) = s.readU64 (mData + MktOff.adlShort) ∧
-    (s.readU8 (mData + MktOff.deficitMode) ≠ 0 →
-      (0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨ 0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
-      s'.readU8 (mData + MktOff.deficitMode) ≠ 0) := by
+    TradeCoreCorePost dData mData fLData fSData 56 s s' := by
   have hS := kernel_settleAndRefreshLeg_spec dData mData fLData slotIdx curSlot sf false false s s'
     hd hm hfL hIdx hDM hDFL hMFL hSp hok
-  rcases hS with ⟨hM, hSt, h4b, ⟨hNav, hDNav, hFr, hMax0⟩, _, _, _, hAb, hDef0, hDefNe, gain, hc, _, hP4⟩
+  have hId := kernel_settleAndRefreshLeg_cap_and_entryK dData mData fLData slotIdx curSlot sf false false s s'
+    hd hm hfL hIdx hDM hDFL hMFL hSp hok
+  rcases hS with ⟨hM, hSt, h4b, ⟨hNav, hDNav, hFr, hInsCap⟩, _, _, _, hAb, hDef0, hDefNe, gain, hc, _, hP4⟩
   have hSf0 : sf = 0 := hAb rfl
   have hEqD : ∀ o : UInt64, o.toNat + 8 ≤ DexOff.size.toNat →
       ({ off := o, size := 8 } : FieldSpan).disjoint { off := DexOff.totalInsurance, size := 8 } = true →
@@ -5820,16 +5900,8 @@ private theorem tradeCorePost_of_settleL (dData mData fLData fSData slotIdx curS
   have hAdlL := hEqM MktOff.adlLong (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
   have hAdlS := hEqM MktOff.adlShort (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
   have hRew := hEqM MktOff.rewardAccrued (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have hMidEq := hEqM MktOff.marketId (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
   have hDF := hEqD DexOff.totalRewards (by decide) (by decide) (by decide) (by decide)
-  have hNb' : SvmMktNoBankruptcyNoAdl mData s' := fun hD0' => by
-    have hD0 : s.readU8 (mData + MktOff.deficitMode) = 0 := by
-      rcases hDefSafe with h0 | hOpen
-      · exact h0
-      · exact Classical.byContradiction fun hne => hDefNe hOpen hne hD0'
-    rw [hOiL, hOiS, hRawL, hRawS, hAdlL, hAdlS]; exact hNb hD0
-  have hAdl' : SvmMktAdlProRataInv mData s' := by
-    unfold SvmMktAdlProRataInv at hAdl ⊢
-    rw [hOiL, hOiS, hRawL, hRawS, hAdlL, hAdlS]; exact hAdl
   have hMemTC : memEqOutside s'.mem s.mem (MemStackOr (TradeCoreFootprint dData mData fLData fSData)) :=
     memEqOutside_weaken hM fun _ hx => hx.elim Or.inl fun hr => Or.inr (by
       rcases hr with h | h | h | h | h | h | h | h | h | h
@@ -5843,10 +5915,62 @@ private theorem tradeCorePost_of_settleL (dData mData fLData fSData slotIdx curS
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))))))))
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))))))))
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (syncLegFootprint_sub_pflMut hfL hIdx h)))))))))))))))))))))
-  refine ⟨⟨hMemTC, hSt, by rw [hDF]; omega,
-    ⟨hNav, hDNav, hEqMax, hFr, hMax0, by rw [hRew]; exact Nat.le_refl _, by rw [hDF]; exact Nat.le_refl _⟩, hDef0 hSf0, hNb', hAdl',
-    ⟨gain, _, hc, by rw [hSf0] at hP4; rw [show (0 : UInt64).toNat = 0 from rfl, Nat.add_zero] at hP4; exact hP4⟩⟩,
-    hOiL, hOiS, hRawL, hRawS, hAdlL, hAdlS, fun hne ho => hDefNe ho hne⟩
+  have hHdrVL : SpanValid fLData PflOff.headerSize :=
+    ⟨hfL.1, by have := hfL.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hOL : OtherMktLegsPres fLData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_singleSlot hfL hIdx hM (fun j hj hne x hx hr => by
+      rcases hr with h | h | h | h | h | h | h | h | h | h
+      · exact not_inSpan_of_spansDisjoint hDFL (legPtrAt_inSpan_pfl hfL hj hx) (hd.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hDFL (legPtrAt_inSpan_pfl hfL hj hx) (hd.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hDFL (legPtrAt_inSpan_pfl hfL hj hx) (hd.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+      · rcases h with h | h | h | h | h
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdx hne) h hx)
+      hSlot (by rw [hId.2.2.1, hId.2.2.2.2.1]; exact hSlot)
+  have hOS : OtherMktLegsPres fSData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_allLegsUnchanged hfS hM fun j hj x hx hr => by
+      rcases hr with h | h | h | h | h | h | h | h | h | h
+      · exact not_inSpan_of_spansDisjoint hDFS (legPtrAt_inSpan_pfl hfS hj hx) (hd.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hDFS (legPtrAt_inSpan_pfl hfS hj hx) (hd.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hDFS (legPtrAt_inSpan_pfl hfS hj hx) (hd.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+      · exact not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) ((syncLegFootprint_sub_pflMut hfL hIdx h).subset_pfl hfL)
+  refine ⟨hMemTC, hSt, by rw [hDF]; omega, hNav, hDNav, hEqMax, hFr, hInsCap,
+    by rw [hRew]; exact Nat.le_refl _, by rw [hDF]; exact Nat.le_refl _,
+    hDef0 hSf0, hMidEq, fun hNb hAdl => ⟨?_, ?_⟩,
+    ⟨gain, _, hc, by rw [hSf0] at hP4; rw [show (0 : UInt64).toNat = 0 from rfl, Nat.add_zero] at hP4; exact hP4⟩,
+    hOL, hOS⟩
+  · unfold SvmMktNoBankruptcyNoAdl at hNb ⊢
+    rw [hOiL, hOiS, hRawL, hRawS, hAdlL, hAdlS]
+    refine ⟨fun hD0' => ?_, hNb.2.1, hNb.2.2⟩
+    by_cases hD0 : s.readU8 (mData + MktOff.deficitMode) = 0
+    · exact hNb.1 hD0
+    · have hNoOpen : ¬ (0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) :=
+        fun hOpen => hDefNe hOpen hD0 hD0'
+      have hRL0 : s.readU64 (mData + MktOff.rawBasisLong) = 0 :=
+        UInt64.toNat_inj.mp (by have : (0 : UInt64).toNat = 0 := rfl; omega)
+      have hRS0 : s.readU64 (mData + MktOff.rawBasisShort) = 0 :=
+        UInt64.toNat_inj.mp (by have : (0 : UInt64).toNat = 0 := rfl; omega)
+      have ⟨hOL0, hAL1⟩ := hNb.2.1 hRL0
+      have ⟨hOS0, hAS1⟩ := hNb.2.2 hRS0
+      exact ⟨hOL0.trans hRL0.symm, hOS0.trans hRS0.symm, hAL1, hAS1⟩
+  · unfold SvmMktAdlProRataInv at hAdl ⊢
+    rw [hOiL, hOiS, hRawL, hRawS, hAdlL, hAdlS]; exact hAdl
 
 /-- Helper: fee debit (`cL/cS` optional) + `creditTradeFee` (100% to rewards) + `updatePremiumEwma`
     preserves `TradeCoreCorePost` (untouched `insurance`/`totalInsurance`, monotone rewards)! -/
@@ -5858,8 +5982,8 @@ private theorem tradeCorePost_of_feeBlock (dData mData fLData fSData qty execPri
     (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
     (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
     (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
+    (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
     (hSp : StackRoom s 32)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s) (hAdl : SvmMktAdlProRataInv mData s)
     (hok : (if debitBoth then do
         let cL ← loadU64 fLData PflOff.capital
         let cS ← loadU64 fSData PflOff.capital
@@ -5875,8 +5999,12 @@ private theorem tradeCorePost_of_feeBlock (dData mData fLData fSData qty execPri
         Program.creditTradeFee dData mData fee
         Program.updatePremiumEwma mData qty execPrice markP oiRef fee) s = .ok () s') :
     TradeCoreCorePost dData mData fLData fSData 32 s s' := by
+  have hHdrVL : SpanValid fLData PflOff.headerSize :=
+    ⟨hfL.1, by have := hfL.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hHdrVS : SpanValid fSData PflOff.headerSize :=
+    ⟨hfS.1, by have := hfS.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
   have hSplit : ∃ s1 totalFee,
-      memEqOutside s1.mem s.mem (MemStackOr (fun x => PflMutableFootprint fLData x ∨ PflMutableFootprint fSData x)) ∧
+      memEqOutside s1.mem s.mem (MemStackOr (fun x => inSpan (fLData + PflOff.capital) 8 x ∨ inSpan (fSData + PflOff.capital) 8 x)) ∧
       s1.stackSp = s.stackSp ∧
       (Program.creditTradeFee dData mData totalFee >>= fun _ =>
         Program.updatePremiumEwma mData qty execPrice markP oiRef fee) s1 = .ok () s' := by
@@ -5886,7 +6014,7 @@ private theorem tradeCorePost_of_feeBlock (dData mData fLData fSData qty execPri
     · simp only [Bool.false_eq_true, ↓reduceIte] at hok
       have hok := bind_loadU64_ok hok; have ⟨_, hok⟩ := bind_require_ok hok
       rw [bind_ok_iff] at hok; rcases hok with ⟨_, s1, hSt, hTail⟩; rw [storeU64_ok_iff] at hSt; subst s1
-      exact ⟨_, fee, fun x hx => mem_writeU64_outside_span s _ x _ hNWS (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))), rfl, hTail⟩
+      exact ⟨_, fee, fun x hx => mem_writeU64_outside_span s _ x _ hNWS (fun h => hx (Or.inr (Or.inr h))), rfl, hTail⟩
     · simp only [↓reduceIte] at hok
       have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
       have ⟨_, hok⟩ := bind_require_ok hok
@@ -5895,11 +6023,19 @@ private theorem tradeCorePost_of_feeBlock (dData mData fLData fSData qty execPri
       rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hok with ⟨totF, _, hTail⟩
       refine ⟨(s.writeU64 (fLData + PflOff.capital) (s.readU64 (fLData + PflOff.capital) - fee)).writeU64
           (fSData + PflOff.capital) (s.readU64 (fSData + PflOff.capital) - fee), totF, fun x hx => ?_, rfl, hTail⟩
-      rw [mem_writeU64_outside_span _ _ x _ hNWS (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))),
-          mem_writeU64_outside_span s _ x _ hNWL (fun h => hx (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl h))))))]
+      rw [mem_writeU64_outside_span _ _ x _ hNWS (fun h => hx (Or.inr (Or.inr h))),
+          mem_writeU64_outside_span s _ x _ hNWL (fun h => hx (Or.inr (Or.inl h)))]
   rcases hSplit with ⟨s1, totalFee, hM01, hSp01, hTail⟩
-  have hP01 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hNb hAdl hM01
+  have hP01 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
+    (memEqOutside_weaken hM01 fun _ h => h.elim Or.inl fun h => Or.inr (h.elim
+      (fun hl => Or.inl (Or.inr (Or.inr (Or.inl hl)))) (fun hs => Or.inr (Or.inr (Or.inr (Or.inl hs))))))
     (by unfold StackStep; rw [hSp01]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩ : StackStep s s1 0)
+    (OtherMktLegsPres.of_allLegsUnchanged hfL hM01 fun j hj x hx hr =>
+      hr.elim (fun hl => not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) hl))
+              (fun hs => not_inSpan_of_spansDisjoint hLS (hfS.inSpan_sub (by decide) hs) (legPtrAt_inSpan_pfl hfL hj hx)))
+    (OtherMktLegsPres.of_allLegsUnchanged hfS hM01 fun j hj x hx hr =>
+      hr.elim (fun hl => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (hfL.inSpan_sub (by decide) hl))
+              (fun hs => not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfS hj) hx (hHdrVS.inSpan_sub (by decide) hs)))
   rw [bind_ok_iff] at hTail; rcases hTail with ⟨_, s2, hCred, hEwma⟩
   have ⟨hM12, hSp12, _, hDI12, hDF12, hMI12, hMF12, h3b⟩ :=
     kernel_creditTradeFee_spec dData mData totalFee s1 s2 hd hm hDM hCred
@@ -5939,13 +6075,18 @@ private theorem tradeCorePost_of_feeBlock (dData mData fLData fSData qty execPri
           · exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hInM h
           · exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hInM h
           · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h]
-  have hM13 : memEqOutside s'.mem s1.mem (MemStackOr (TradeCoreFootprint dData mData fLData fSData)) := fun x hx => by
-    rw [hM23 x (fun h => hx (h.elim Or.inl (fun hp => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hp)))))))))))))))))))))),
-        hM12 x (fun hr => hx (Or.inr (Or.inr (Or.inr (Or.inr (by
-          rcases hr with h | h | h
-          · exact Or.inl h
-          · exact Or.inr (Or.inr (Or.inl h))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))) ))))))]
+  have hM13_raw : memEqOutside s'.mem s1.mem (MemStackOr (fun x =>
+      CreditTradeFeeFootprint dData mData x ∨ inSpan (mData + MktOff.premiumEwma) 8 x)) := fun x hx => by
+    rw [hM23 x (fun h => hx (h.elim Or.inl (fun hp => Or.inr (Or.inr hp)))),
+        hM12 x (fun hr => hx (Or.inr (Or.inl hr)))]
+  have hM13 : memEqOutside s'.mem s1.mem (MemStackOr (TradeCoreFootprint dData mData fLData fSData)) :=
+    memEqOutside_weaken hM13_raw fun _ hx => hx.elim Or.inl fun hr => Or.inr (by
+      rcases hr with h | h
+      · rcases h with h | h | h
+        · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))))))))))
   have hEqMax13 : s'.readU16 (mData + MktOff.maxFrontBps) = s1.readU16 (mData + MktOff.maxFrontBps) := by
     rw [hm.memEqOutside_readU16 (by decide) hM23 (fun x hx hr => spanValid_field_disj hm (by decide) (by decide) (by decide) hx hr),
         DoStep.readU16_eq_of_mem_eq_outside (hm.off_noWrap (off := MktOff.maxFrontBps) (w := 2) (by decide) (by decide)).2.1 hM12 fun x hx hr => by
@@ -5954,183 +6095,183 @@ private theorem tradeCorePost_of_feeBlock (dData mData fLData fSData qty execPri
           · exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hx h
           · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h]
   have hP13 : TradeCoreCorePost dData mData fLData fSData 32 s1 s' := by
-    have hNb1 := hP01.2.2.2.2.2.1; have hAdl1 := hP01.2.2.2.2.2.2.1
     have hMI13 : s'.readU64 (mData + MktOff.insurance) = s1.readU64 (mData + MktOff.insurance) :=
       (hEqM23 MktOff.insurance (by decide) (by decide)).trans hMI12
     have hMF13 : s'.readU64 (mData + MktOff.insFronted) = s1.readU64 (mData + MktOff.insFronted) :=
       (hEqM23 MktOff.insFronted (by decide) (by decide)).trans (hEqM12 MktOff.insFronted (by decide) (by decide))
     have hDI13 : s'.readU64 (dData + DexOff.totalInsurance) = s1.readU64 (dData + DexOff.totalInsurance) :=
       (hEqD23 DexOff.totalInsurance (by decide)).trans hDI12
-    have hNav13 : (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-        (s1.readU64 (mData + MktOff.insurance)).toNat + (s1.readU64 (mData + MktOff.insFronted)).toNat := by
-      rw [hMI13, hMF13]
-    have hDNav13 : (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-        (s1.readU64 (dData + DexOff.totalInsurance)).toNat + (s1.readU64 (mData + MktOff.insFronted)).toNat := by
-      rw [hDI13, hMF13]
-    have hFr13 := svmMktFrontingInv_of_fields_eq hEqMax13 hMI13 hMF13
+    have hOL13 : OtherMktLegsPres fLData (s1.readU64 (mData + MktOff.marketId)) s1 s' :=
+      OtherMktLegsPres.of_allLegsUnchanged hfL hM13_raw fun j hj x hx hr => by
+        rcases hr with (h | h | h) | h
+        · exact not_inSpan_of_spansDisjoint hDFL (legPtrAt_inSpan_pfl hfL hj hx) (hd.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint hDFL (legPtrAt_inSpan_pfl hfL hj hx) (hd.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+    have hOS13 : OtherMktLegsPres fSData (s1.readU64 (mData + MktOff.marketId)) s1 s' :=
+      OtherMktLegsPres.of_allLegsUnchanged hfS hM13_raw fun j hj x hx hr => by
+        rcases hr with (h | h | h) | h
+        · exact not_inSpan_of_spansDisjoint hDFS (legPtrAt_inSpan_pfl hfS hj hx) (hd.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint hDFS (legPtrAt_inSpan_pfl hfS hj hx) (hd.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
     refine ⟨hM13, hSt13,
       by rw [hEqD23 DexOff.totalCapital (by decide), hEqD23 DexOff.totalInsurance (by decide),
              hEqD23 DexOff.totalResidual (by decide), hEqD23 DexOff.totalRewards (by decide), hEqR12]; omega,
-      ⟨hNav13, hDNav13, hEqMax13, hFr13, fronting_zero_preserves_ins hNav13 hDNav13 hEqMax13 hFr13,
-       by rw [hEqM23 MktOff.rewardAccrued (by decide) (by decide), hMF12]; omega,
-       by rw [hEqD23 DexOff.totalRewards (by decide), hDF12]; omega⟩,
+      by rw [hMI13, hMF13], by rw [hDI13, hMF13], hEqMax13,
+      svmMktMaxFrontValid_of_fields_eq hEqMax13 hMF13,
+      Or.inl (by rw [hMI13]; exact Nat.le_refl _),
+      by rw [hEqM23 MktOff.rewardAccrued (by decide) (by decide), hMF12]; omega,
+      by rw [hEqD23 DexOff.totalRewards (by decide), hDF12]; omega,
       fun h0 => by rw [hEqDef13]; exact h0,
-      fun h0 => by
-        rw [hEqDef13] at h0
-        rw [hEqM23 MktOff.oiLong (by decide) (by decide), hEqM12 MktOff.oiLong (by decide) (by decide),
+      (hEqM23 MktOff.marketId (by decide) (by decide)).trans (hEqM12 MktOff.marketId (by decide) (by decide)),
+      fun hNb1 hAdl1 => by
+        unfold SvmMktNoBankruptcyNoAdl at hNb1 ⊢; unfold SvmMktAdlProRataInv at hAdl1 ⊢
+        rw [hEqDef13, hEqM23 MktOff.oiLong (by decide) (by decide), hEqM12 MktOff.oiLong (by decide) (by decide),
             hEqM23 MktOff.oiShort (by decide) (by decide), hEqM12 MktOff.oiShort (by decide) (by decide),
             hEqM23 MktOff.rawBasisLong (by decide) (by decide), hEqM12 MktOff.rawBasisLong (by decide) (by decide),
             hEqM23 MktOff.rawBasisShort (by decide) (by decide), hEqM12 MktOff.rawBasisShort (by decide) (by decide),
             hEqM23 MktOff.adlLong (by decide) (by decide), hEqM12 MktOff.adlLong (by decide) (by decide),
             hEqM23 MktOff.adlShort (by decide) (by decide), hEqM12 MktOff.adlShort (by decide) (by decide)]
-        exact hNb1 h0,
-      by unfold SvmMktAdlProRataInv at hAdl1 ⊢
-         rw [hEqM23 MktOff.oiLong (by decide) (by decide), hEqM12 MktOff.oiLong (by decide) (by decide),
-             hEqM23 MktOff.oiShort (by decide) (by decide), hEqM12 MktOff.oiShort (by decide) (by decide),
-             hEqM23 MktOff.rawBasisLong (by decide) (by decide), hEqM12 MktOff.rawBasisLong (by decide) (by decide),
-             hEqM23 MktOff.rawBasisShort (by decide) (by decide), hEqM12 MktOff.rawBasisShort (by decide) (by decide),
-             hEqM23 MktOff.adlLong (by decide) (by decide), hEqM12 MktOff.adlLong (by decide) (by decide),
-             hEqM23 MktOff.adlShort (by decide) (by decide), hEqM12 MktOff.adlShort (by decide) (by decide)]
-         exact hAdl1,
+        exact ⟨hNb1, hAdl1⟩,
       ⟨0, 0, 0, by
         rw [hEqM23 MktOff.totalPosPnl (by decide) (by decide), hEqM12 MktOff.totalPosPnl (by decide) (by decide),
-            hEqM23 MktOff.realizedPool (by decide) (by decide), hEqM12 MktOff.realizedPool (by decide) (by decide), hMF13]; omega⟩⟩
+            hEqM23 MktOff.realizedPool (by decide) (by decide), hEqM12 MktOff.realizedPool (by decide) (by decide), hMF13]; omega⟩,
+      hOL13, hOS13⟩
   exact (hP01.trans hP13).mono (by omega)
 
-/-- Helper: storing `(oiL', oiS', rL', rS', adlL', adlS')` (plus optional `activeLegs` & leg fields)
-    establishes `TradeCoreCorePost` whenever `oiL' ≤ rL'`, `oiS' ≤ rS'`, `adlL' = deriveAdl oiL' rL'`,
-    `adlS' = deriveAdl oiS' rS'`, and `(deficitMode = 0 → oiL' = rL' ∧ oiS' = rS')`! -/
-private theorem tradeCorePost_of_oiAdlStores
-    (dData mData fLData fSData oiL' oiS' rL' rS' adlL' adlS' : UInt64) (s s' : SvmState)
+private theorem writeU64_stackSp (s : SvmState) (p v : UInt64) : (s.writeU64 p v).stackSp = s.stackSp := rfl
+private theorem writeU8_stackSp (s : SvmState) (p : UInt64) (v : UInt8) : (s.writeU8 p v).stackSp = s.stackSp := rfl
+
+private theorem tradeCorePost_of_findOrAllocL (dData mData fLData fSData mktKeyPtr slot : UInt64) (s s' : SvmState)
     (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
-    (hDM : spansDisjoint dData DexOff.size mData MktOff.size)
     (hDFL : spansDisjoint dData DexOff.size fLData PflOff.size)
     (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
     (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
     (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
-    (hSpEq : s'.stackSp = s.stackSp)
-    (hMem : memEqOutside s'.mem s.mem (fun x =>
-      inSpan (mData + MktOff.oiLong) 8 x ∨ inSpan (mData + MktOff.oiShort) 8 x ∨
-      inSpan (mData + MktOff.rawBasisLong) 8 x ∨ inSpan (mData + MktOff.rawBasisShort) 8 x ∨
-      inSpan (mData + MktOff.adlLong) 8 x ∨ inSpan (mData + MktOff.adlShort) 8 x ∨
-      inSpan (mData + MktOff.activeLegs) 8 x ∨
-      PflMutableFootprint fLData x ∨ PflMutableFootprint fSData x))
-    (hR_oiL : s'.readU64 (mData + MktOff.oiLong) = oiL')
-    (hR_oiS : s'.readU64 (mData + MktOff.oiShort) = oiS')
-    (hR_rL  : s'.readU64 (mData + MktOff.rawBasisLong) = rL')
-    (hR_rS  : s'.readU64 (mData + MktOff.rawBasisShort) = rS')
-    (hR_aL  : s'.readU64 (mData + MktOff.adlLong) = adlL')
-    (hR_aS  : s'.readU64 (mData + MktOff.adlShort) = adlS')
-    (hLeL : oiL'.toNat ≤ rL'.toNat) (hLeS : oiS'.toNat ≤ rS'.toNat)
-    (hDerL : adlL'.toNat = deriveAdlNat oiL'.toNat rL'.toNat)
-    (hDerS : adlS'.toNat = deriveAdlNat oiS'.toNat rS'.toNat)
-    (hDefEq : s.readU8 (mData + MktOff.deficitMode) = 0 → oiL' = rL' ∧ oiS' = rS') :
-    TradeCoreCorePost dData mData fLData fSData 0 s s' := by
-  have hEqD : ∀ o : UInt64, o.toNat + 8 ≤ DexOff.size.toNat → s'.readU64 (dData + o) = s.readU64 (dData + o) := fun o hf' =>
-    readU64_eq_of_memEqRange (hd.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1 fun x hx =>
-      hMem x (by
-        rintro (h | h | h | h | h | h | h | h | h)
-        · exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h
-        · exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h
-        · exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h
-        · exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h
-        · exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h
-        · exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h
-        · exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h
-        · exact not_inSpan_of_spansDisjoint hDFL (h.subset_pfl hfL) (hd.inSpan_sub hf' hx)
-        · exact not_inSpan_of_spansDisjoint hDFS (h.subset_pfl hfS) (hd.inSpan_sub hf' hx))
-  have hEqM : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat →
-      ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.oiLong, size := 8 } = true →
-      ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.oiShort, size := 8 } = true →
-      ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.rawBasisLong, size := 8 } = true →
-      ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.rawBasisShort, size := 8 } = true →
-      ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.adlLong, size := 8 } = true →
-      ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.adlShort, size := 8 } = true →
-      ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.activeLegs, size := 8 } = true →
-      s'.readU64 (mData + o) = s.readU64 (mData + o) := fun o hf' d1 d2 d3 d4 d5 d6 d7 =>
-    readU64_eq_of_memEqRange (hm.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1 fun x hx =>
-      hMem x (by
-        rintro (h | h | h | h | h | h | h | h | h)
-        · exact spanValid_field_disj hm hf' (by decide) d1 hx h
-        · exact spanValid_field_disj hm hf' (by decide) d2 hx h
-        · exact spanValid_field_disj hm hf' (by decide) d3 hx h
-        · exact spanValid_field_disj hm hf' (by decide) d4 hx h
-        · exact spanValid_field_disj hm hf' (by decide) d5 hx h
-        · exact spanValid_field_disj hm hf' (by decide) d6 hx h
-        · exact spanValid_field_disj hm hf' (by decide) d7 hx h
-        · exact not_inSpan_of_spansDisjoint hMFL (h.subset_pfl hfL) (hm.inSpan_sub hf' hx)
-        · exact not_inSpan_of_spansDisjoint hMFS (h.subset_pfl hfS) (hm.inSpan_sub hf' hx))
-  have hEqDef : s'.readU8 (mData + MktOff.deficitMode) = s.readU8 (mData + MktOff.deficitMode) := by
-    have hInM : inSpan (mData + MktOff.deficitMode) 1 (mData + MktOff.deficitMode) :=
-      ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
-    exact hMem _ (by
-      rintro (h | h | h | h | h | h | h | h | h)
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h
-      · exact not_inSpan_of_spansDisjoint hMFL (h.subset_pfl hfL) (hm.inSpan_sub (by decide) hInM)
-      · exact not_inSpan_of_spansDisjoint hMFS (h.subset_pfl hfS) (hm.inSpan_sub (by decide) hInM))
-  have hEqMax : s'.readU16 (mData + MktOff.maxFrontBps) = s.readU16 (mData + MktOff.maxFrontBps) :=
-    DoStep.readU16_eq_of_mem_eq_outside (hm.off_noWrap (off := MktOff.maxFrontBps) (w := 2) (by decide) (by decide)).2.1 hMem fun x hx hr => by
-      rcases hr with h | h | h | h | h | h | h | h | h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-      · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-      · exact not_inSpan_of_spansDisjoint hMFL (h.subset_pfl hfL) (hm.inSpan_sub (by decide) hx)
-      · exact not_inSpan_of_spansDisjoint hMFS (h.subset_pfl hfS) (hm.inSpan_sub (by decide) hx)
-  have hMI := hEqM MktOff.insurance (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  have hMF := hEqM MktOff.insFronted (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  have hDI := hEqD DexOff.totalInsurance (by decide)
-  have hNav : (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-      (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := by rw [hMI, hMF]
-  have hDNav : (s'.readU64 (dData + DexOff.totalInsurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
-      (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat := by rw [hDI, hMF]
-  have hFr := svmMktFrontingInv_of_fields_eq hEqMax hMI hMF
-  have hMemTC : memEqOutside s'.mem s.mem (MemStackOr (TradeCoreFootprint dData mData fLData fSData)) :=
-    memEqOutside_weaken hMem fun _ hr => Or.inr (Or.inr (Or.inr (Or.inr (by
-      rcases hr with h | h | h | h | h | h | h | h | h
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))))))))))))))))
-  refine ⟨hMemTC, by unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
-    by rw [hEqD DexOff.totalCapital (by decide), hEqD DexOff.totalInsurance (by decide),
-           hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
-    ⟨hNav, hDNav, hEqMax, hFr, fronting_zero_preserves_ins hNav hDNav hEqMax hFr,
-     by rw [hEqM MktOff.rewardAccrued (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact Nat.le_refl _,
-     by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _⟩,
-    fun h0 => by rw [hEqDef]; exact h0,
-    fun h0 => by
-      rw [hEqDef] at h0
-      have ⟨hEL, hES⟩ := hDefEq h0
-      have hAL1 : adlL' = ADL_ONE := UInt64.toNat_inj.mp (by rw [hDerL, hEL]; unfold deriveAdlNat; simp)
-      have hAS1 : adlS' = ADL_ONE := UInt64.toNat_inj.mp (by rw [hDerS, hES]; unfold deriveAdlNat; simp)
-      rw [hR_oiL, hR_oiS, hR_rL, hR_rS, hR_aL, hR_aS]; exact ⟨hEL, hES, hAL1, hAS1⟩,
-    by unfold SvmMktAdlProRataInv
-       rw [hR_oiL, hR_oiS, hR_rL, hR_rS, hR_aL, hR_aS, hDerL, hDerS]
-       exact ⟨hLeL, hLeS, deriveAdlNat_le_adlOne _ _, deriveAdlNat_le_adlOne _ _,
-              deriveAdlNat_mul_le _ _ hLeL, deriveAdlNat_mul_le _ _ hLeS,
-              fun hPos => deriveAdlNat_lt_succ hPos hLeL,
-              fun hPos => deriveAdlNat_lt_succ hPos hLeS⟩,
-    ⟨0, 0, 0, by
-      rw [hEqM MktOff.totalPosPnl (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
-          hEqM MktOff.realizedPool (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hMF]; omega⟩⟩
+    (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
+    (hok : Program.findOrAllocLegSlot fLData mktKeyPtr (s.readU64 (mData + MktOff.marketId)) s = .ok slot s') :
+    slot.toNat < 8 ∧
+    TradeCoreCorePost dData mData fLData fSData 0 s s' ∧
+    s'.readU64 (Program.legPtrAt fLData slot + LegOff.marketId) = s.readU64 (mData + MktOff.marketId) := by
+  have ⟨hIdx, hSp, hM⟩ := findOrAllocLegSlot_spec fLData mktKeyPtr _ slot s s' hfL hok
+  have ⟨_, _, hMid', hOr⟩ := findOrAllocLegSlot_leg_props fLData mktKeyPtr _ slot s s' hfL hok
+  have hHdrVL : SpanValid fLData PflOff.headerSize :=
+    ⟨hfL.1, by have := hfL.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hPre : s.readU8 (Program.legPtrAt fLData slot + LegOff.active) = 0 ∨
+      s.readU64 (Program.legPtrAt fLData slot + LegOff.marketId) = s.readU64 (mData + MktOff.marketId) :=
+    hOr.elim (fun hs => Or.inr (by rw [hs] at hMid'; exact hMid')) (fun h => Or.inl h.1)
+  have hOL : OtherMktLegsPres fLData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_singleSlot hfL hIdx (memEqOutside_weaken hM fun _ h => Or.inr h)
+      (fun j hj hne x hx hr => hr.elim
+        (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h))
+        (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdx hne) h hx))
+      hPre (Or.inr hMid')
+  have hOS : OtherMktLegsPres fSData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_allLegsUnchanged hfS (memEqOutside_weaken hM fun _ h => Or.inr h)
+      (fun j hj x hx hr => hr.elim
+        (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (hfL.inSpan_sub (by decide) h))
+        (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (legPtrAt_inSpan_pfl hfL hIdx h)))
+  exact ⟨hIdx, TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
+    (memEqOutside_weaken hM fun _ hr => Or.inr (Or.inl (hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdx h)))))))))
+    (by unfold StackStep; rw [hSp]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩) hOL hOS, hMid'⟩
 
-private theorem writeU64_stackSp (s : SvmState) (p v : UInt64) : (s.writeU64 p v).stackSp = s.stackSp := rfl
-private theorem writeU8_stackSp (s : SvmState) (p : UInt64) (v : UInt8) : (s.writeU8 p v).stackSp = s.stackSp := rfl
+private theorem tradeCorePost_of_syncL (dData mData fLData fSData slot curSlot : UInt64) (s s' : SvmState)
+    (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
+    (hIdx : slot.toNat < 8)
+    (hDFL : spansDisjoint dData DexOff.size fLData PflOff.size)
+    (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
+    (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
+    (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
+    (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
+    (hSp : StackRoom s 40)
+    (hSlot : s.readU8 (Program.legPtrAt fLData slot + LegOff.active) = 0 ∨
+             s.readU64 (Program.legPtrAt fLData slot + LegOff.marketId) = s.readU64 (mData + MktOff.marketId))
+    (hok : Program.syncLegMargins mData fLData slot curSlot s = .ok () s') :
+    TradeCoreCorePost dData mData fLData fSData 40 s s' := by
+  have ⟨hM, hSt, _⟩ := kernel_syncLegMargins_spec mData fLData slot curSlot s s' hfL hIdx hSp hok
+  have hId := kernel_syncLegMargins_preserves_leg_id mData fLData slot curSlot s s' hfL hIdx hSp hok
+  have hHdrVL : SpanValid fLData PflOff.headerSize :=
+    ⟨hfL.1, by have := hfL.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hOL : OtherMktLegsPres fLData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_singleSlot hfL hIdx hM
+      (fun j hj hne x hx hr => by
+        rcases hr with h | h | h | h | h
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
+        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdx hne) h hx)
+      hSlot (by rw [hId.1, hId.2.2.1]; exact hSlot)
+  have hOS : OtherMktLegsPres fSData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_allLegsUnchanged hfS hM fun j hj x hx hr =>
+      not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) ((syncLegFootprint_sub_pflMut hfL hIdx hr).subset_pfl hfL)
+  exact TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
+    (memEqOutside_weaken hM fun _ h => h.elim Or.inl (fun hp => Or.inr (Or.inl (syncLegFootprint_sub_pflMut hfL hIdx hp))))
+    hSt hOL hOS
+
+private theorem tradeCorePost_of_freeL (dData mData fLData fSData slot : UInt64) (s s' : SvmState)
+    (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
+    (hIdx : slot.toNat < 8)
+    (hDFL : spansDisjoint dData DexOff.size fLData PflOff.size)
+    (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
+    (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
+    (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
+    (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
+    (hSlot : s.readU8 (Program.legPtrAt fLData slot + LegOff.active) = 0 ∨
+             s.readU64 (Program.legPtrAt fLData slot + LegOff.marketId) = s.readU64 (mData + MktOff.marketId))
+    (hok : Program.freeLegIfEmpty fLData slot s = .ok () s') :
+    TradeCoreCorePost dData mData fLData fSData 0 s s' := by
+  have ⟨hM, hSp, _, _⟩ := kernel_freeLegIfEmpty_spec fLData slot s s' hfL hIdx hok
+  have hSt := kernel_freeLegIfEmpty_state fLData slot s s' hfL hIdx hok
+  have hHdrVL : SpanValid fLData PflOff.headerSize :=
+    ⟨hfL.1, by have := hfL.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hPost : s'.readU8 (Program.legPtrAt fLData slot + LegOff.active) = 0 ∨
+      s'.readU64 (Program.legPtrAt fLData slot + LegOff.marketId) = s.readU64 (mData + MktOff.marketId) :=
+    hSt.elim (fun hs => by rw [hs]; exact hSlot) (fun h => Or.inl h.2.2)
+  have hOL : OtherMktLegsPres fLData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_singleSlot hfL hIdx (memEqOutside_weaken hM fun _ h => Or.inr h)
+      (fun j hj hne x hx hr => hr.elim
+        (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h))
+        (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdx hne) h hx))
+      hSlot hPost
+  have hOS : OtherMktLegsPres fSData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_allLegsUnchanged hfS (memEqOutside_weaken hM fun _ h => Or.inr h)
+      (fun j hj x hx hr => hr.elim
+        (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (hfL.inSpan_sub (by decide) h))
+        (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (legPtrAt_inSpan_pfl hfL hIdx h)))
+  exact TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
+    (memEqOutside_weaken hM fun _ hr => Or.inr (Or.inl (hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdx h)))))))))
+    (by unfold StackStep; rw [hSp]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩) hOL hOS
+
+private theorem tradeCorePost_of_spread (dData mData fLData fSData qty execPrice : UInt64)
+    (clampSpread : Bool) (s s' : SvmState)
+    (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
+    (hDFL : spansDisjoint dData DexOff.size fLData PflOff.size)
+    (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
+    (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
+    (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
+    (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
+    (hSp : StackRoom s 16)
+    (hok : Program.applyExecSpread mData fLData fSData qty execPrice clampSpread s = .ok () s') :
+    TradeCoreCorePost dData mData fLData fSData 16 s s' := by
+  have ⟨hM, hSt, _, _⟩ := kernel_applyExecSpread_spec mData fLData fSData qty execPrice clampSpread s s' hfL hfS hLS hSp hok
+  have hHdrVL : SpanValid fLData PflOff.headerSize :=
+    ⟨hfL.1, by have := hfL.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hHdrVS : SpanValid fSData PflOff.headerSize :=
+    ⟨hfS.1, by have := hfS.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hOL : OtherMktLegsPres fLData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_allLegsUnchanged hfL hM fun j hj x hx hr =>
+      hr.elim (fun hl => not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) hl))
+              (fun hs => not_inSpan_of_spansDisjoint hLS (hfS.inSpan_sub (by decide) hs) (legPtrAt_inSpan_pfl hfL hj hx))
+  have hOS : OtherMktLegsPres fSData (s.readU64 (mData + MktOff.marketId)) s s' :=
+    OtherMktLegsPres.of_allLegsUnchanged hfS hM fun j hj x hx hr =>
+      hr.elim (fun hl => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (hfL.inSpan_sub (by decide) hl))
+              (fun hs => not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfS hj) hx (hHdrVS.inSpan_sub (by decide) hs))
+  exact TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
+    (memEqOutside_weaken hM fun _ h => h.elim Or.inl (fun hp => Or.inr (hp.elim
+      (fun hl => Or.inl (Or.inr (Or.inr (Or.inl hl)))) (fun hs => Or.inr (Or.inr (Or.inr (Or.inl hs)))))))
+    hSt hOL hOS
 
 theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) (s s' : SvmState)
     (hd : DexPtrValid dData) (hm : MktPtrValid mData)
@@ -6142,8 +6283,6 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
     (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
     (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
     (hSp : StackRoom s 720)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s)
-    (hAdl : SvmMktAdlProRataInv mData s)
     (hok : Program.tradeCore dData mData fLData fSData argsPtr s = .ok () s') :
     TradeCoreCorePost dData mData fLData fSData 720 s s' := by
   have hNW_M := fun o hf' => (hm.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
@@ -6155,7 +6294,7 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
   have hok := bind_loadU8_ok hok
   rw [bind_ok_iff] at hok; rcases hok with ⟨curSlot, sClk, hClk, hok⟩
   have ⟨_, hAccClk, hStClk⟩ := getClockSlot_step curSlot s sClk (hSp.mono (by omega)) hClk
-  have hPClk := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hNb hAdl hAccClk hStClk
+  have hPClk := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hAccClk hStClk
   have hSpClk : StackRoom sClk 680 := hStClk.room_after (need := 680) hSp
   have hok := bind_loadU64_ok hok
   -- Abstract trailing `log64` (preserves `mem` and `stackSp` identically!)
@@ -6169,7 +6308,7 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
     have hLog := bind_loadU64_ok hLog
     have ⟨hMemL, hSpL⟩ := log64_spec _ _ _ _ _ sBody s' hLog
     have hPL : TradeCoreCorePost dData mData fLData fSData 0 sBody s' :=
-      TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hPB.2.2.2.2.2.1 hPB.2.2.2.2.2.2.1
+      TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS
         (fun x _ => by rw [hMemL]) (by unfold StackStep; rw [hSpL]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩)
     exact ((hPClk.trans hPB).trans hPL).mono (by omega)
   let mktKeyPtr := s.readU64 (argsPtr + 0)
@@ -6188,39 +6327,41 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
     have hDef0 : sClk.readU8 (mData + MktOff.deficitMode) = 0 := beq_iff_eq.mp hDef0B
     rcases bind_pureM_ok (checkOracleFresh_pure mData curSlot) hMode0 with ⟨_, _, hMode0⟩
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨slotL, s1, hFL, hMode0⟩
-    have ⟨hIdxL, hSp1, hM1⟩ := findOrAllocLegSlot_spec fLData mktKeyPtr mid slotL sClk s1 hfL hFL
-    have hP1 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hPClk.2.2.2.2.2.1 hPClk.2.2.2.2.2.2.1
-      (memEqOutside_weaken hM1 fun _ hr => Or.inr (Or.inl (hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxL h)))))))))
-      (by unfold StackStep; rw [hSp1]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩ : StackStep sClk s1 0)
+    have ⟨hIdxL, hP1, hMidL1⟩ := tradeCorePost_of_findOrAllocL dData mData fLData fSData mktKeyPtr slotL sClk s1
+      hd hm hfL hfS hDFL hDFS hMFL hMFS hLS hFL
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨slotS, s2, hFS, hMode0⟩
-    have ⟨hIdxS, hSp2, hM2⟩ := findOrAllocLegSlot_spec fSData mktKeyPtr mid slotS s1 s2 hfS hFS
-    have hP2 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP1.2.2.2.2.2.1 hP1.2.2.2.2.2.2.1
-      (memEqOutside_weaken hM2 fun _ hr => Or.inr (Or.inr (hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxS h)))))))))
-      (by unfold StackStep; rw [hSp2]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩ : StackStep s1 s2 0)
+    have ⟨hIdxS, hP2', hMidS2⟩ := tradeCorePost_of_findOrAllocL dData mData fSData fLData mktKeyPtr slotS s1 s2
+      hd hm hfS hfL hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (by rw [hP1.midEq]; exact hFS)
+    have hP2 := hP2'.symm_pfl
     have hP02 := hP1.trans hP2
+    have hSlotL2 : s2.readU8 (Program.legPtrAt fLData slotL + LegOff.active) = 0 ∨
+        s2.readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) = s2.readU64 (mData + MktOff.marketId) := by
+      rw [hP2.midEq]
+      exact (hP2.otherL slotL hIdxL).2 (Or.inr (by rw [hP1.midEq]; exact hMidL1))
+    have hSlotS2 : s2.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+        s2.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s2.readU64 (mData + MktOff.marketId) := by
+      rw [hP2.midEq]; exact Or.inr hMidS2
     have hMode0 := bind_loadU8_ok hMode0; have hMode0 := bind_loadU8_ok hMode0
     have ⟨_, hMode0⟩ := bind_require_ok hMode0; have ⟨_, hMode0⟩ := bind_require_ok hMode0
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨sfL, s3, hSetL, hMode0⟩
-    have hSp2r : StackRoom s2 680 := hP02.2.1.room_after (need := 680) hSpClk
-    have hDef2 : s2.readU8 (mData + MktOff.deficitMode) = 0 := hP02.2.2.2.2.1 hDef0
+    have hSp2r : StackRoom s2 680 := hP02.st.room_after (need := 680) hSpClk
     have hSL := tradeCorePost_of_settleL dData mData fLData fSData slotL curSlot sfL s2 s3
-      hd hm hfL hIdxL hDM hDFL hMFL (hSp2r.mono (by omega)) hP02.2.2.2.2.2.1 hP02.2.2.2.2.2.2.1 (Or.inl hDef2) hSetL
+      hd hm hfL hfS hIdxL hDM hDFL hDFS hMFL hMFS hLS (hSp2r.mono (by omega)) hSlotL2 hSetL
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨sfS, s4, hSetS, hMode0⟩
-    have hSp3r : StackRoom s3 624 := hSL.1.2.1.room_after (need := 624) hSp2r
-    have hDef3 : s3.readU8 (mData + MktOff.deficitMode) = 0 := hSL.1.2.2.2.2.1 hDef2
+    have hSp3r : StackRoom s3 624 := hSL.st.room_after (need := 624) hSp2r
+    have hSlotS3 : s3.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+        s3.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s3.readU64 (mData + MktOff.marketId) := by
+      rw [hSL.midEq]; exact (hSL.otherS slotS hIdxS).2 hSlotS2
     have hSS := tradeCorePost_of_settleL dData mData fSData fLData slotS curSlot sfS s3 s4
-      hd hm hfS hIdxS hDM hDFS hMFS (hSp3r.mono (by omega)) hSL.1.2.2.2.2.2.1 hSL.1.2.2.2.2.2.2.1 (Or.inl hDef3) hSetS
-    have hP04 := (hP02.trans hSL.1).trans hSS.1.symm_pfl
-    have hSp4r : StackRoom s4 568 := hSS.1.2.1.room_after (need := 568) hSp3r
+      hd hm hfS hfL hIdxS hDM hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (hSp3r.mono (by omega)) hSlotS3 hSetS
+    have hP04 := (hP02.trans hSL).trans hSS.symm_pfl
+    have hSp4r : StackRoom s4 568 := hSS.st.room_after (need := 568) hSp3r
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨_, s5, hSpr, hMode0⟩
-    have ⟨hMSpr, hStSpr, _, _⟩ := kernel_applyExecSpread_spec mData fLData fSData qty execPrice true s4 s5 hfL hfS hLS (hSp4r.mono (by omega)) hSpr
-    have hP45 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP04.2.2.2.2.2.1 hP04.2.2.2.2.2.2.1
-      (memEqOutside_weaken hMSpr fun _ h => h.elim Or.inl (fun hp => Or.inr (hp.elim
-        (fun hl => Or.inl (Or.inr (Or.inr (Or.inl hl)))) (fun hs => Or.inr (Or.inr (Or.inr (Or.inl hs))))))) hStSpr
+    have hP45 := tradeCorePost_of_spread dData mData fLData fSData qty execPrice true s4 s5
+      hd hm hfL hfS hDFL hDFS hMFL hMFS hLS (hSp4r.mono (by omega)) hSpr
     have hP05 := hP04.trans hP45
-    have hSp5r : StackRoom s5 552 := hStSpr.room_after (need := 552) hSp4r
-    have hDef5 : s5.readU8 (mData + MktOff.deficitMode) = 0 := hP05.2.2.2.2.1 hDef0
-    have hNb5 := hP05.2.2.2.2.2.1 hDef5
+    have hSp5r : StackRoom s5 552 := hP45.st.room_after (need := 552) hSp4r
+    have hDef5 : s5.readU8 (mData + MktOff.deficitMode) = 0 := hP05.def0 hDef0
     have hMode0 := bind_loadU64_ok hMode0; have hMode0 := bind_loadU64_ok hMode0
     have hMode0 := bind_loadU64_ok hMode0; have hMode0 := bind_loadU64_ok hMode0
     have hMode0 := bind_loadU64_ok hMode0
@@ -6230,18 +6371,19 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
     have hMode0 := bind_loadU64_ok hMode0
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨openNot, s6, hON, hMode0⟩
     have ⟨_, _, hSp6, _⟩ := Math.mulDiv64Ceil_ok_spec _ _ POS_SCALE openNot s5 s6 (hSp5r.mono (by omega)).1 hON
-    have hP56 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP05.2.2.2.2.2.1 hP05.2.2.2.2.2.2.1
-      (WritesWithin.mulDiv64Ceil_stack_frame _ _ POS_SCALE openNot s5 s6 (hSp5r.mono (by omega)).1 hSp5r.2 hON)
+    have hA56 : AccMemUnchanged s5 s6 :=
+      WritesWithin.mulDiv64Ceil_stack_frame _ _ POS_SCALE openNot s5 s6 (hSp5r.mono (by omega)).1 hSp5r.2 hON
+    have hP56 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA56
       (StackStep.of_mulDiv (hSp5r.mono (by omega)) hSp6)
     have ⟨_, hMode0⟩ := bind_require_ok hMode0
-    have hSp6r : StackRoom s6 544 := hP56.2.1.room_after (need := 544) hSp5r
+    have hSp6r : StackRoom s6 544 := hP56.st.room_after (need := 544) hSp5r
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨rawAddL, s7, hRAL, hMode0⟩
     have ⟨hA7, hSt7, hRALEq, _⟩ := postAdlRawAddU64_spec qty _ _ rawAddL s6 s7 (hSp6r.mono (by omega)) hRAL
-    have hP67 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP56.2.2.2.2.2.1 hP56.2.2.2.2.2.2.1 hA7 hSt7
+    have hP67 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA7 hSt7
     have hSp7r : StackRoom s7 536 := hSt7.room_after (need := 536) hSp6r
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨rawAddS, s8, hRAS, hMode0⟩
     have ⟨hA8, hSt8, hRASEq, _⟩ := postAdlRawAddU64_spec qty _ _ rawAddS s7 s8 (hSp7r.mono (by omega)) hRAS
-    have hP78 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP67.2.2.2.2.2.1 hP67.2.2.2.2.2.2.1 hA8 hSt8
+    have hP78 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA8 hSt8
     have hSp8r : StackRoom s8 528 := hSt8.room_after (need := 528) hSp7r
     rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hMode0 with ⟨rL', hAddRL, hMode0⟩
     rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hMode0 with ⟨rS', hAddRS, hMode0⟩
@@ -6249,18 +6391,10 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hRawReq
     have hOiLeRL : oiL'.toNat ≤ rL'.toNat := UInt64.le_iff_toNat_le.mp hRawReq.1.2
     have hOiLeRS : oiS'.toNat ≤ rS'.toNat := UInt64.le_iff_toNat_le.mp hRawReq.2
-    have hEqOiRL : oiL' = rL' := by
-      have hrl := hRALEq hNb5.1; subst hrl
-      rw [checkedAdd64_ok_iff] at hAddOiL hAddRL
-      rw [hAddOiL.2.1, hAddRL.2.1, hNb5.1]
-    have hEqOiRS : oiS' = rS' := by
-      have hrs := hRASEq hNb5.2.1; subst hrs
-      rw [checkedAdd64_ok_iff] at hAddOiS hAddRS
-      rw [hAddOiS.2.1, hAddRS.2.1, hNb5.2.1]
     have hMode0 := bind_loadU64_ok hMode0
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨fee, s9, hFee, hMode0⟩
     have ⟨_, hA9, hSt9⟩ := computeMarginReq_spec qty _ _ fee s8 s9 (hSp8r.mono (by omega)) hFee
-    have hP89 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP78.2.2.2.2.2.1 hP78.2.2.2.2.2.2.1 hA9 hSt9
+    have hP89 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA9 hSt9
     have hP09 := (((hP05.trans hP56).trans hP67).trans hP78).trans hP89
     have hSp9r : StackRoom s9 512 := hSt9.room_after (need := 512) hSp8r
     -- Optional fee block
@@ -6320,12 +6454,12 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
           simp only [↓reduceIte, bind_ok_iff, loadU64_ok_iff, require_ok_iff, storeU64_ok_iff]
           exact ⟨_, s9, ⟨rfl, rfl⟩, _, s9, ⟨rfl, rfl⟩, (), s9, ⟨hReqF, rfl⟩, (), sa, hStL, (), sb, hStS, totF, sb, hAddF, (), sc, hCred, hEwma⟩
         have hPF := tradeCorePost_of_feeBlock dData mData fLData fSData qty execPrice _ _ fee true s9 s10
-          hd hm hfL hfS hDM hDFL hDFS hMFL hMFS (hSp9r.mono (by omega)) hP09.2.2.2.2.2.1 hP09.2.2.2.2.2.2.1 hBlkOk
+          hd hm hfL hfS hDM hDFL hDFS hMFL hMFS hLS (hSp9r.mono (by omega)) hBlkOk
         exact ⟨s10, hPF, hTail⟩
-      · exact ⟨s9, TradeCoreCorePost.refl 32 s9 hP09.2.2.2.2.2.1 hP09.2.2.2.2.2.2.1, hFeeZero⟩
+      · exact ⟨s9, TradeCoreCorePost.refl 32 s9, hFeeZero⟩
     rcases hAfterFee with ⟨s10, hP9_10, hMode0⟩
     have hP0_10 := hP09.trans hP9_10
-    have hSp10r : StackRoom s10 480 := hP9_10.2.1.room_after (need := 480) hSp9r
+    have hSp10r : StackRoom s10 480 := hP9_10.st.room_after (need := 480) hSp9r
     -- Flat-leg init + rawBasis + OI/raw/ADL stores -> `s11`
     have hOptInit : ∀ (fX : Ptr) (slotX : UInt64) (hfX : PflPtrValid fX) (hIdxX : slotX.toNat < 8)
         (sideV kOff : UInt64) (cond : Bool) (st st' : SvmState) (hRest : SolanaM Unit),
@@ -6336,7 +6470,10 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
           Program.addU64At mData MktOff.activeLegs 1
           hRest
         else hRest) st = .ok () st' →
-        ∃ st1, memEqOutside st1.mem st.mem (fun x => inSpan (mData + MktOff.activeLegs) 8 x ∨ PflMutableFootprint fX x) ∧
+        ∃ st1, memEqOutside st1.mem st.mem (fun x =>
+            inSpan (mData + MktOff.activeLegs) 8 x ∨
+            inSpan (Program.legPtrAt fX slotX + LegOff.side) 1 x ∨
+            inSpan (Program.legPtrAt fX slotX + LegOff.entryK) 8 x) ∧
           st1.stackSp = st.stackSp ∧ hRest st1 = .ok () st' := by
       intro fX slotX hfX hIdxX sideV kOff cond st st' hRest hStep
       rcases ite_sol_cases hStep with hT | hF
@@ -6349,8 +6486,8 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
         have hNWX := (hLpX.off_noWrap (off := LegOff.entryK) (w := 8) (by decide) (by decide)).2.1
         refine ⟨sc, fun x hx => ?_, hSpA, hT⟩
         rw [hMA x (fun h => hx (Or.inl h)),
-            mem_writeU64_outside_span _ _ x _ hNWX (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfX hIdxX (hLpX.inSpan_sub (by decide) h))))))))),
-            mem_writeU8_outside st _ x _ (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfX hIdxX (hLpX.inSpan_sub (by decide) h)))))))))]
+            mem_writeU64_outside_span _ _ x _ hNWX (fun h => hx (Or.inr (Or.inr h))),
+            mem_writeU8_outside st _ x _ (fun h => hx (Or.inr (Or.inl h)))]
       · exact ⟨st, memEqOutside_refl _ _, rfl, hF⟩
     rcases hOptInit fLData slotL hfL hIdxL SIDE_LONG.toUInt64 MktOff.kLong _ s10 s' _ hMode0 with ⟨s10a, hM10a, hSp10a, hMode0⟩
     rcases hOptInit fSData slotS hfS hIdxS SIDE_SHORT.toUInt64 MktOff.kShort _ s10a s' _ hMode0 with ⟨s10b, hM10b, hSp10b, hMode0⟩
@@ -6373,13 +6510,18 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
     have hSp11e : StackRoom (s11e.writeU64 (mData + MktOff.adlLong) adlL') 472 := hStAL.room_after (need := 472) hSp10d
     have ⟨hDerSNat, hAS, hStAS⟩ := deriveAdlU64_spec oiS' rS' adlS' _ s11g (hSp11e.mono (by omega)) hDerS
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨_, s11, hW6, hMode0⟩; rw [storeU64_ok_iff] at hW6; subst s11
-    -- Combine `s10 -> s11` via `TradeCoreCorePost` (stack writes absorbed into `MemStackOr`!)
-    have hM10_11 : memEqOutside (s11g.writeU64 (mData + MktOff.adlShort) adlS').mem s10.mem (MemStackOr (fun x =>
+    -- Combine `s10 -> s11` via `TradeCoreCorePost`
+    have hM10_11_fine : memEqOutside (s11g.writeU64 (mData + MktOff.adlShort) adlS').mem s10.mem (MemStackOr (fun x =>
         inSpan (mData + MktOff.oiLong) 8 x ∨ inSpan (mData + MktOff.oiShort) 8 x ∨
         inSpan (mData + MktOff.rawBasisLong) 8 x ∨ inSpan (mData + MktOff.rawBasisShort) 8 x ∨
         inSpan (mData + MktOff.adlLong) 8 x ∨ inSpan (mData + MktOff.adlShort) 8 x ∨
         inSpan (mData + MktOff.activeLegs) 8 x ∨
-        PflMutableFootprint fLData x ∨ PflMutableFootprint fSData x)) := fun x hx => by
+        (inSpan (Program.legPtrAt fLData slotL + LegOff.side) 1 x ∨
+         inSpan (Program.legPtrAt fLData slotL + LegOff.entryK) 8 x ∨
+         inSpan (Program.legPtrAt fLData slotL + LegOff.rawBasis) 8 x) ∨
+        (inSpan (Program.legPtrAt fSData slotS + LegOff.side) 1 x ∨
+         inSpan (Program.legPtrAt fSData slotS + LegOff.entryK) 8 x ∨
+         inSpan (Program.legPtrAt fSData slotS + LegOff.rawBasis) 8 x))) := fun x hx => by
       rw [mem_writeU64_outside_span s11g _ x _ (hNW_M MktOff.adlShort (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))),
           hAS x (fun h => hx (Or.inl h)),
           mem_writeU64_outside_span s11e _ x _ (hNW_M MktOff.adlLong (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))),
@@ -6388,10 +6530,45 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
           mem_writeU64_outside_span _ _ x _ (hNW_M MktOff.rawBasisLong (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inl h))))),
           mem_writeU64_outside_span _ _ x _ (hNW_M MktOff.oiShort (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inl h)))),
           mem_writeU64_outside_span _ _ x _ (hNW_M MktOff.oiLong (by decide)) (fun h => hx (Or.inr (Or.inl h))),
-          hMSLeg x (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxS (hLpS.inSpan_sub (by decide) h))))))))))))))))),
-          hMRLeg x (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxL (hLpL.inSpan_sub (by decide) h))))))))))))))))),
-          hM10b x (fun h => hx (Or.inr (h.elim (fun ha => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ha))))))) (fun hp => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr hp))))))))))),
-          hM10a x (fun h => hx (Or.inr (h.elim (fun ha => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ha))))))) (fun hp => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hp)))))))))))]
+          hMSLeg x (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))))))))),
+          hMRLeg x (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr (Or.inr h)))))))))))),
+          hM10b x (fun h => hx (Or.inr (h.elim (fun ha => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ha)))))))
+            (fun hp => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (hp.elim Or.inl (fun h => Or.inr (Or.inl h)))))))))))))),
+          hM10a x (fun h => hx (Or.inr (h.elim (fun ha => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ha)))))))
+            (fun hp => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (hp.elim Or.inl (fun h => Or.inr (Or.inl h))))))))))))))]
+    have hSubLpL : ∀ x, (inSpan (Program.legPtrAt fLData slotL + LegOff.side) 1 x ∨
+        inSpan (Program.legPtrAt fLData slotL + LegOff.entryK) 8 x ∨
+        inSpan (Program.legPtrAt fLData slotL + LegOff.rawBasis) 8 x) →
+        inSpan (Program.legPtrAt fLData slotL) PflOff.legStride x := fun x h => by
+      rcases h with h | h | h
+      · exact hLpL.inSpan_sub (by decide) h
+      · exact hLpL.inSpan_sub (by decide) h
+      · exact hLpL.inSpan_sub (by decide) h
+    have hSubLpS : ∀ x, (inSpan (Program.legPtrAt fSData slotS + LegOff.side) 1 x ∨
+        inSpan (Program.legPtrAt fSData slotS + LegOff.entryK) 8 x ∨
+        inSpan (Program.legPtrAt fSData slotS + LegOff.rawBasis) 8 x) →
+        inSpan (Program.legPtrAt fSData slotS) PflOff.legStride x := fun x h => by
+      rcases h with h | h | h
+      · exact hLpS.inSpan_sub (by decide) h
+      · exact hLpS.inSpan_sub (by decide) h
+      · exact hLpS.inSpan_sub (by decide) h
+    have hM10_11 : memEqOutside (s11g.writeU64 (mData + MktOff.adlShort) adlS').mem s10.mem (MemStackOr (fun x =>
+        inSpan (mData + MktOff.oiLong) 8 x ∨ inSpan (mData + MktOff.oiShort) 8 x ∨
+        inSpan (mData + MktOff.rawBasisLong) 8 x ∨ inSpan (mData + MktOff.rawBasisShort) 8 x ∨
+        inSpan (mData + MktOff.adlLong) 8 x ∨ inSpan (mData + MktOff.adlShort) 8 x ∨
+        inSpan (mData + MktOff.activeLegs) 8 x ∨
+        PflMutableFootprint fLData x ∨ PflMutableFootprint fSData x)) :=
+      memEqOutside_weaken hM10_11_fine fun x h => h.elim Or.inl fun hr => Or.inr (by
+        rcases hr with h | h | h | h | h | h | h | h | h
+        · exact Or.inl h
+        · exact Or.inr (Or.inl h)
+        · exact Or.inr (Or.inr (Or.inl h))
+        · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxL (hSubLpL x h))))))))))))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxS (hSubLpS x h)))))))))))))))
     -- Read back the 6 stored fields in `s11`
     have hR11 : ∀ (o : UInt64) (v : UInt64),
         (o = MktOff.oiLong ∧ v = oiL' ∨ o = MktOff.oiShort ∧ v = oiS' ∨
@@ -6424,7 +6601,13 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
       · rw [hWDisj (by decide) (by decide) (by decide), hFrame (by decide) hAS,
             SvmState.readU64_writeU64_same]
       · exact SvmState.readU64_writeU64_same _ _ _
-    have hP10_11 : TradeCoreCorePost dData mData fLData fSData 16 s10 (s11g.writeU64 (mData + MktOff.adlShort) adlS') := by
+    have ⟨hP0_11, hSlotL11, hSlotS11⟩ : TradeCoreCorePost dData mData fLData fSData 216 sClk (s11g.writeU64 (mData + MktOff.adlShort) adlS') ∧
+        ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU8 (Program.legPtrAt fLData slotL + LegOff.active) = 0 ∨
+         (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) =
+           (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.marketId)) ∧
+        ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+         (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) =
+           (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.marketId)) := by
       have hSt10_11 : StackStep s10 (s11g.writeU64 (mData + MktOff.adlShort) adlS') 16 := by
         have h1 := hStAL.trans hStAS
         unfold StackStep at h1 ⊢
@@ -6491,83 +6674,231 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
       have hMI := hEqM MktOff.insurance (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
       have hMF := hEqM MktOff.insFronted (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
       have hDI := hEqD DexOff.totalInsurance (by decide)
-      have hNav : ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.insurance)).toNat +
+      have hMid10_11 := hEqM MktOff.marketId (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      have hP2_10 := ((((((hSL.trans hSS.symm_pfl).trans hP45).trans hP56).trans hP67).trans hP78).trans hP89).trans hP9_10
+      have hSlotL10 : s10.readU8 (Program.legPtrAt fLData slotL + LegOff.active) = 0 ∨
+          s10.readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) = s10.readU64 (mData + MktOff.marketId) := by
+        rw [hP2_10.midEq]; exact (hP2_10.otherL slotL hIdxL).2 hSlotL2
+      have hSlotS10 : s10.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          s10.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s10.readU64 (mData + MktOff.marketId) := by
+        rw [hP2_10.midEq]; exact (hP2_10.otherS slotS hIdxS).2 hSlotS2
+      have hActL11 : (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU8 (Program.legPtrAt fLData slotL + LegOff.active) =
+          s10.readU8 (Program.legPtrAt fLData slotL + LegOff.active) :=
+        hLpL.memEqOutside_readU8 (by decide) hM10_11_fine fun hr => by
+          have hIn1 : inSpan (Program.legPtrAt fLData slotL + LegOff.active) 1 (Program.legPtrAt fLData slotL + LegOff.active) :=
+            ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+          rcases hr with h | h | h | h | h | h | h | (h | h | h) | h
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact spanValid_field_disj hLpL (by decide) (by decide) (by decide) hIn1 h
+          · exact spanValid_field_disj hLpL (by decide) (by decide) (by decide) hIn1 h
+          · exact spanValid_field_disj hLpL (by decide) (by decide) (by decide) hIn1 h
+          · exact not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hSubLpS _ h)) (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1))
+      have hMidL11 : (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) =
+          s10.readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) :=
+        hLpL.memEqOutside_readU64 (by decide) hM10_11_fine fun x hx hr => by
+          rcases hr with h | h | h | h | h | h | h | (h | h | h) | h
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact spanValid_field_disj hLpL (by decide) (by decide) (by decide) hx h
+          · exact spanValid_field_disj hLpL (by decide) (by decide) (by decide) hx h
+          · exact spanValid_field_disj hLpL (by decide) (by decide) (by decide) hx h
+          · exact not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hSubLpS x h)) (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx))
+      have hActS11 : (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU8 (Program.legPtrAt fSData slotS + LegOff.active) =
+          s10.readU8 (Program.legPtrAt fSData slotS + LegOff.active) :=
+        hLpS.memEqOutside_readU8 (by decide) hM10_11_fine fun hr => by
+          have hIn1 : inSpan (Program.legPtrAt fSData slotS + LegOff.active) 1 (Program.legPtrAt fSData slotS + LegOff.active) :=
+            ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+          rcases hr with h | h | h | h | h | h | h | h | (h | h | h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1)) (legPtrAt_inSpan_pfl hfL hIdxL (hSubLpL _ h))
+          · exact spanValid_field_disj hLpS (by decide) (by decide) (by decide) hIn1 h
+          · exact spanValid_field_disj hLpS (by decide) (by decide) (by decide) hIn1 h
+          · exact spanValid_field_disj hLpS (by decide) (by decide) (by decide) hIn1 h
+      have hMidS11 : (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) =
+          s10.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) :=
+        hLpS.memEqOutside_readU64 (by decide) hM10_11_fine fun x hx hr => by
+          rcases hr with h | h | h | h | h | h | h | h | (h | h | h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx)) (legPtrAt_inSpan_pfl hfL hIdxL (hSubLpL x h))
+          · exact spanValid_field_disj hLpS (by decide) (by decide) (by decide) hx h
+          · exact spanValid_field_disj hLpS (by decide) (by decide) (by decide) hx h
+          · exact spanValid_field_disj hLpS (by decide) (by decide) (by decide) hx h
+      have hOL11 : OtherMktLegsPres fLData (s10.readU64 (mData + MktOff.marketId)) s10 (s11g.writeU64 (mData + MktOff.adlShort) adlS') :=
+        OtherMktLegsPres.of_singleSlot hfL hIdxL hM10_11_fine
+          (fun j hj hne x hx hr => by
+            rcases hr with h | h | h | h | h | h | h | h | h
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdxL hne) (hSubLpL x h) hx
+            · exact not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hSubLpS x h)) (legPtrAt_inSpan_pfl hfL hj hx))
+          hSlotL10 (by rw [hActL11, hMidL11]; exact hSlotL10)
+      have hOS11 : OtherMktLegsPres fSData (s10.readU64 (mData + MktOff.marketId)) s10 (s11g.writeU64 (mData + MktOff.adlShort) adlS') :=
+        OtherMktLegsPres.of_singleSlot hfS hIdxS hM10_11_fine
+          (fun j hj hne x hx hr => by
+            rcases hr with h | h | h | h | h | h | h | h | h
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (legPtrAt_inSpan_pfl hfL hIdxL (hSubLpL x h))
+            · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfS hj hIdxS hne) (hSubLpS x h) hx)
+          hSlotS10 (by rw [hActS11, hMidS11]; exact hSlotS10)
+      have hFlatNb :
+          ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.rawBasisLong) = 0 →
+            (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.oiLong) = 0 ∧
+            (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.adlLong) = ADL_ONE) ∧
+          ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.rawBasisShort) = 0 →
+            (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.oiShort) = 0 ∧
+            (s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.adlShort) = ADL_ONE) := by
+        rw [hR11 MktOff.oiLong oiL' (Or.inl ⟨rfl, rfl⟩), hR11 MktOff.oiShort oiS' (Or.inr (Or.inl ⟨rfl, rfl⟩)),
+            hR11 MktOff.rawBasisLong rL' (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))),
+            hR11 MktOff.rawBasisShort rS' (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
+            hR11 MktOff.adlLong adlL' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
+            hR11 MktOff.adlShort adlS' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))))]
+        exact ⟨fun h0 => by
+            have hOi0 : oiL' = 0 := UInt64.toNat_inj.mp (by rw [h0] at hOiLeRL; have : (0 : UInt64).toNat = 0 := rfl; omega)
+            exact ⟨hOi0, UInt64.toNat_inj.mp (by rw [hDerLNat, h0]; unfold deriveAdlNat; simp)⟩,
+          fun h0 => by
+            have hOi0 : oiS' = 0 := UInt64.toNat_inj.mp (by rw [h0] at hOiLeRS; have : (0 : UInt64).toNat = 0 := rfl; omega)
+            exact ⟨hOi0, UInt64.toNat_inj.mp (by rw [hDerSNat, h0]; unfold deriveAdlNat; simp)⟩⟩
+      have hAdl11 : SvmMktAdlProRataInv mData (s11g.writeU64 (mData + MktOff.adlShort) adlS') := by
+        unfold SvmMktAdlProRataInv
+        rw [hR11 MktOff.oiLong oiL' (Or.inl ⟨rfl, rfl⟩), hR11 MktOff.oiShort oiS' (Or.inr (Or.inl ⟨rfl, rfl⟩)),
+            hR11 MktOff.rawBasisLong rL' (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))),
+            hR11 MktOff.rawBasisShort rS' (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
+            hR11 MktOff.adlLong adlL' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
+            hR11 MktOff.adlShort adlS' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))))), hDerLNat, hDerSNat]
+        exact ⟨hOiLeRL, hOiLeRS, deriveAdlNat_le_adlOne _ _, deriveAdlNat_le_adlOne _ _,
+               deriveAdlNat_mul_le _ _ hOiLeRL, deriveAdlNat_mul_le _ _ hOiLeRS,
+               fun hPos => deriveAdlNat_lt_succ hPos hOiLeRL,
+               fun hPos => deriveAdlNat_lt_succ hPos hOiLeRS⟩
+      have hP10_11_base : memEqOutside (s11g.writeU64 (mData + MktOff.adlShort) adlS').mem s10.mem
+          (MemStackOr (TradeCoreFootprint dData mData fLData fSData)) :=
+        memEqOutside_weaken hM10_11 (fun _ hx => hx.elim Or.inl fun hr => Or.inr (Or.inr (Or.inr (Or.inr (by
+          rcases hr with h | h | h | h | h | h | h | h | h
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))))))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))))))))))))))))))
+      have hNav10_11 : ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.insurance)).toNat +
           ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.insFronted)).toNat =
-          (s10.readU64 (mData + MktOff.insurance)).toNat + (s10.readU64 (mData + MktOff.insFronted)).toNat := by rw [hMI, hMF]
-      have hDNav : ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (dData + DexOff.totalInsurance)).toNat +
-          ((s11g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.insFronted)).toNat =
-          (s10.readU64 (dData + DexOff.totalInsurance)).toNat + (s10.readU64 (mData + MktOff.insFronted)).toNat := by rw [hDI, hMF]
-      have hFr := svmMktFrontingInv_of_fields_eq hEqMax hMI hMF
-      refine ⟨memEqOutside_weaken hM10_11 (fun _ hx => hx.elim Or.inl fun hr => Or.inr (Or.inr (Or.inr (Or.inr (by
-        rcases hr with h | h | h | h | h | h | h | h | h
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))))))))))))))))),
-        hSt10_11,
-        by rw [hEqD DexOff.totalCapital (by decide), hEqD DexOff.totalInsurance (by decide),
-               hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
-        ⟨hNav, hDNav, hEqMax, hFr, fronting_zero_preserves_ins hNav hDNav hEqMax hFr,
-         by rw [hEqM MktOff.rewardAccrued (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact Nat.le_refl _,
-         by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _⟩,
-        fun h0 => by rw [hEqDef]; exact h0,
-        fun _ => by
-          have hAL1 : adlL' = ADL_ONE := UInt64.toNat_inj.mp (by rw [hDerLNat, hEqOiRL]; unfold deriveAdlNat; simp)
-          have hAS1 : adlS' = ADL_ONE := UInt64.toNat_inj.mp (by rw [hDerSNat, hEqOiRS]; unfold deriveAdlNat; simp)
-          rw [hR11 MktOff.oiLong oiL' (Or.inl ⟨rfl, rfl⟩), hR11 MktOff.oiShort oiS' (Or.inr (Or.inl ⟨rfl, rfl⟩)),
-              hR11 MktOff.rawBasisLong rL' (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))),
-              hR11 MktOff.rawBasisShort rS' (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
-              hR11 MktOff.adlLong adlL' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
-              hR11 MktOff.adlShort adlS' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))))]
-          exact ⟨hEqOiRL, hEqOiRS, hAL1, hAS1⟩,
-        by unfold SvmMktAdlProRataInv
-           rw [hR11 MktOff.oiLong oiL' (Or.inl ⟨rfl, rfl⟩), hR11 MktOff.oiShort oiS' (Or.inr (Or.inl ⟨rfl, rfl⟩)),
-               hR11 MktOff.rawBasisLong rL' (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))),
-               hR11 MktOff.rawBasisShort rS' (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
-               hR11 MktOff.adlLong adlL' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
-               hR11 MktOff.adlShort adlS' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))))), hDerLNat, hDerSNat]
-           exact ⟨hOiLeRL, hOiLeRS, deriveAdlNat_le_adlOne _ _, deriveAdlNat_le_adlOne _ _,
-                  deriveAdlNat_mul_le _ _ hOiLeRL, deriveAdlNat_mul_le _ _ hOiLeRS,
-                  fun hPos => deriveAdlNat_lt_succ hPos hOiLeRL,
-                  fun hPos => deriveAdlNat_lt_succ hPos hOiLeRS⟩,
-        ⟨0, 0, 0, by
+          (s10.readU64 (mData + MktOff.insurance)).toNat + (s10.readU64 (mData + MktOff.insFronted)).toNat := by
+        rw [hMI, hMF]
+      have ⟨hNav0_11, hInsCap0_11⟩ := mktInsStepLaw_settle_trans hP0_10.navEq hNav10_11 hP0_10.insCap
+        (Or.inl (by rw [hMI]; exact Nat.le_refl _))
+      rcases hP0_10.p4 with ⟨g0, l0, hc0, hp0⟩
+      refine ⟨⟨fun x hx => (hP10_11_base x hx).trans (hP0_10.memOut x hx),
+        stackStep_mono (hP0_10.st.trans hSt10_11) (by omega),
+        by rw [hEqD DexOff.totalCapital (by decide), hDI, hEqD DexOff.totalResidual (by decide),
+               hEqD DexOff.totalRewards (by decide)]; exact hP0_10.cons4,
+        hNav0_11, by rw [hDI, hMF]; exact hP0_10.dNavEq, hEqMax.trans hP0_10.maxFrEq,
+        fun h => svmMktMaxFrontValid_of_fields_eq hEqMax hMF (hP0_10.maxFrValid h), hInsCap0_11,
+        Nat.le_trans hP0_10.rewMono (by rw [hEqM MktOff.rewardAccrued (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact Nat.le_refl _),
+        Nat.le_trans hP0_10.dRewMono (by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _),
+        fun h0 => by rw [hEqDef]; exact hP0_10.def0 h0, hMid10_11.trans hP0_10.midEq,
+        fun hNbClk hAdlClk => ⟨⟨fun _ => by
+            have hNb5 := (hP05.nbAdl hNbClk hAdlClk).1.1 hDef5
+            have hEqOiRL : oiL' = rL' := by
+              have hrl := hRALEq hNb5.1; subst hrl
+              rw [checkedAdd64_ok_iff] at hAddOiL hAddRL
+              rw [hAddOiL.2.1, hAddRL.2.1, hNb5.1]
+            have hEqOiRS : oiS' = rS' := by
+              have hrs := hRASEq hNb5.2.1; subst hrs
+              rw [checkedAdd64_ok_iff] at hAddOiS hAddRS
+              rw [hAddOiS.2.1, hAddRS.2.1, hNb5.2.1]
+            have hAL1 : adlL' = ADL_ONE := UInt64.toNat_inj.mp (by rw [hDerLNat, hEqOiRL]; unfold deriveAdlNat; simp)
+            have hAS1 : adlS' = ADL_ONE := UInt64.toNat_inj.mp (by rw [hDerSNat, hEqOiRS]; unfold deriveAdlNat; simp)
+            rw [hR11 MktOff.oiLong oiL' (Or.inl ⟨rfl, rfl⟩), hR11 MktOff.oiShort oiS' (Or.inr (Or.inl ⟨rfl, rfl⟩)),
+                hR11 MktOff.rawBasisLong rL' (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))),
+                hR11 MktOff.rawBasisShort rS' (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
+                hR11 MktOff.adlLong adlL' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
+                hR11 MktOff.adlShort adlS' (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))))]
+            exact ⟨hEqOiRL, hEqOiRS, hAL1, hAS1⟩, hFlatNb.1, hFlatNb.2⟩, hAdl11⟩,
+        ⟨g0, l0, hc0, by
           rw [hEqM MktOff.totalPosPnl (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
-              hEqM MktOff.realizedPool (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hMF]; omega⟩⟩
-    have hP0_11 := hP0_10.trans hP10_11
-    have hSp11r : StackRoom (s11g.writeU64 (mData + MktOff.adlShort) adlS') 464 := hP10_11.2.1.room_after (need := 464) hSp10r
+              hEqM MktOff.realizedPool (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hMF]; exact hp0⟩,
+        hP0_10.otherL.trans (by rw [← hP0_10.midEq]; exact hOL11),
+        hP0_10.otherS.trans (by rw [← hP0_10.midEq]; exact hOS11)⟩,
+        by rw [hActL11, hMidL11, hMid10_11]; exact hSlotL10,
+        by rw [hActS11, hMidS11, hMid10_11]; exact hSlotS10⟩
+    have hSp11r : StackRoom (s11g.writeU64 (mData + MktOff.adlShort) adlS') 464 := by
+      have h1 := hStAL.trans hStAS
+      have hSp10_11 : StackStep s10 (s11g.writeU64 (mData + MktOff.adlShort) adlS') 16 := by
+        unfold StackStep at h1 ⊢
+        exact ⟨by change s10.stackSp.toNat - 16 ≤ s11g.stackSp.toNat; rw [← hSp10a, ← hSp10b, ← hSpRLeg, ← hSpSLeg]; exact h1.1,
+               by change s11g.stackSp.toNat ≤ s10.stackSp.toNat; rw [← hSp10a, ← hSp10b, ← hSpRLeg, ← hSpSLeg]; exact h1.2⟩
+      exact hSp10_11.room_after (need := 464) hSp10r
     -- Final 4 calls: `syncLegMargins` × 2 + `requirePortfolioIm` × 2 + `log64`
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨_, s12, hSyL, hMode0⟩
-    have ⟨hMSyL, hStSyL, _⟩ := kernel_syncLegMargins_spec mData fLData slotL curSlot _ s12 hfL hIdxL (hSp11r.mono (by omega)) hSyL
-    have hP11_12 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP0_11.2.2.2.2.2.1 hP0_11.2.2.2.2.2.2.1
-      (memEqOutside_weaken hMSyL fun _ h => h.elim Or.inl (fun hp => Or.inr (Or.inl (syncLegFootprint_sub_pflMut hfL hIdxL hp)))) hStSyL
-    have hSp12r : StackRoom s12 424 := hStSyL.room_after (need := 424) hSp11r
+    have hP11_12 := tradeCorePost_of_syncL dData mData fLData fSData slotL curSlot _ s12
+      hd hm hfL hfS hIdxL hDFL hDFS hMFL hMFS hLS (hSp11r.mono (by omega)) hSlotL11 hSyL
+    have hSp12r : StackRoom s12 424 := hP11_12.st.room_after (need := 424) hSp11r
+    have hSlotS12 : s12.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+        s12.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s12.readU64 (mData + MktOff.marketId) := by
+      rw [hP11_12.midEq]; exact (hP11_12.otherS slotS hIdxS).2 hSlotS11
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨_, s13, hSyS, hMode0⟩
-    have ⟨hMSyS, hStSyS, _⟩ := kernel_syncLegMargins_spec mData fSData slotS curSlot s12 s13 hfS hIdxS (hSp12r.mono (by omega)) hSyS
-    have hP12_13 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP11_12.2.2.2.2.2.1 hP11_12.2.2.2.2.2.2.1
-      (memEqOutside_weaken hMSyS fun _ h => h.elim Or.inl (fun hp => Or.inr (Or.inr (syncLegFootprint_sub_pflMut hfS hIdxS hp)))) hStSyS
-    have hSp13r : StackRoom s13 384 := hStSyS.room_after (need := 384) hSp12r
+    have hP12_13 := (tradeCorePost_of_syncL dData mData fSData fLData slotS curSlot s12 s13
+      hd hm hfS hfL hIdxS hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (hSp12r.mono (by omega)) hSlotS12 hSyS).symm_pfl
+    have hSp13r : StackRoom s13 384 := hP12_13.st.room_after (need := 384) hSp12r
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨_, s14, hImL, hMode0⟩
     have ⟨hAImL, hStImL, _⟩ := kernel_requirePortfolioIm_spec fLData freshCtx curSlot s13 s14 hfL (hSp13r.mono (by omega)) hImL
-    have hP13_14 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP12_13.2.2.2.2.2.1 hP12_13.2.2.2.2.2.2.1 hAImL hStImL
+    have hP13_14 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hAImL hStImL
     have hSp14r : StackRoom s14 192 := hStImL.room_after (need := 192) hSp13r
     rw [bind_ok_iff] at hMode0; rcases hMode0 with ⟨_, s15, hImS, hLog⟩
     have ⟨hAImS, hStImS, _⟩ := kernel_requirePortfolioIm_spec fSData freshCtx curSlot s14 s15 hfS hSp14r hImS
-    have hP14_15 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP13_14.2.2.2.2.2.1 hP13_14.2.2.2.2.2.2.1 hAImS hStImS
+    have hP14_15 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hAImS hStImS
     exact hTailLog s15 (((((hP0_11.trans hP11_12).trans hP12_13).trans hP13_14).trans hP14_15).mono (by omega)) hLog
   · rcases ite_sol_cases hNot0 with hMode1 | hNot01
     · -- ===== MODE 1: Bilateral risk-reducing close =====
       have ⟨_, hMode1⟩ := bind_require_ok hMode1
-      rcases bind_pureM_ok (findLegLoop_pure fLData mid 0) hMode1 with ⟨slotL, _, hMode1⟩
-      rcases bind_pureM_ok (findLegLoop_pure fSData mid 0) hMode1 with ⟨slotS, _, hMode1⟩
+      rcases bind_pureM_ok (findLegLoop_pure fLData mid 0) hMode1 with ⟨slotL, hFindL, hMode1⟩
+      rcases bind_pureM_ok (findLegLoop_pure fSData mid 0) hMode1 with ⟨slotS, hFindS, hMode1⟩
       have ⟨hSlots, hMode1⟩ := bind_require_ok hMode1
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hSlots
       have hIdxL : slotL.toNat < 8 := UInt64.lt_iff_toNat_lt.mp hSlots.1
       have hIdxS : slotS.toNat < 8 := UInt64.lt_iff_toNat_lt.mp hSlots.2
+      have hSlotL0 : sClk.readU8 (Program.legPtrAt fLData slotL + LegOff.active) = 0 ∨
+          sClk.readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) = sClk.readU64 (mData + MktOff.marketId) :=
+        Or.inr (findLegLoop_found fLData mid 0 slotL sClk sClk hFindL hSlots.1).2.2
+      have hSlotS0 : sClk.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          sClk.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = sClk.readU64 (mData + MktOff.marketId) :=
+        Or.inr (findLegLoop_found fSData mid 0 slotS sClk sClk hFindS hSlots.2).2.2
       rcases bind_pureM_ok (pureM_prog_requireKeyEq _ _ _) hMode1 with ⟨_, _, hMode1⟩
       rcases bind_pureM_ok (pureM_prog_requireKeyEq _ _ _) hMode1 with ⟨_, _, hMode1⟩
       have hMode1 := bind_loadU8_ok hMode1; have hMode1 := bind_loadU8_ok hMode1
@@ -6579,39 +6910,17 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
       have hMode1 := bind_loadU64_ok hMode1; have hMode1 := bind_loadU64_ok hMode1
       have ⟨hPosReq, hMode1⟩ := bind_require_ok hMode1
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hPosReq
-      -- Because `rMktL > 0 && rMktS > 0` in `s2`, and `settleAndRefreshLeg` does NOT touch `rawBasisLong/Short`,
-      -- `0 < rMktL` already held in `sClk` and `s1`!
       have hOpenS2 : 0 < (s2.readU64 (mData + MktOff.rawBasisLong)).toNat := UInt64.lt_iff_toNat_lt.mp hPosReq.1.2
-      have hRawEqS : ∀ (fX : Ptr) (slotX sfX : UInt64) (hfX : PflPtrValid fX) (hIdxX : slotX.toNat < 8)
-          (hDFX : spansDisjoint dData DexOff.size fX PflOff.size) (hMFX : spansDisjoint mData MktOff.size fX PflOff.size)
-          (st st' : SvmState), StackRoom st 56 →
-          Program.settleAndRefreshLeg dData mData fX slotX curSlot false false st = .ok sfX st' →
-          st'.readU64 (mData + MktOff.rawBasisLong) = st.readU64 (mData + MktOff.rawBasisLong) := fun fX slotX sfX hfX hIdxX hDFX hMFX st st' hSp' hSet =>
-        let hM := (kernel_settleAndRefreshLeg_spec dData mData fX slotX curSlot sfX false false st st' hd hm hfX hIdxX hDM hDFX hMFX hSp' hSet).1
-        hm.memEqOutside_readU64 (off := MktOff.rawBasisLong) (by decide) hM fun x hx hr => by
-          rcases hr with h | h | h | h | h | h | h | h | h | h
-          · exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hx h
-          · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-          · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-          · exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hx h
-          · exact spanValid_disj_other_acct hm hd (by decide) (by decide) (spansDisjoint_symm hDM) hx h
-          · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-          · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-          · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-          · exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
-          · exact not_inSpan_of_spansDisjoint hMFX ((syncLegFootprint_sub_pflMut hfX hIdxX h).subset_pfl hfX) (hm.inSpan_sub (by decide) hx)
-      have hStL1 := (kernel_settleAndRefreshLeg_spec dData mData fLData slotL curSlot sfL false false sClk s1 hd hm hfL hIdxL hDM hDFL hMFL (hSpClk.mono (by omega)) hSetL).2.1
-      have hSp1r : StackRoom s1 624 := hStL1.room_after (need := 624) hSpClk
-      have hOpenS1 : 0 < (s1.readU64 (mData + MktOff.rawBasisLong)).toNat := by
-        rw [← hRawEqS fSData slotS sfS hfS hIdxS hDFS hMFS s1 s2 (hSp1r.mono (by omega)) hSetS]; exact hOpenS2
-      have hOpenS0 : 0 < (sClk.readU64 (mData + MktOff.rawBasisLong)).toNat := by
-        rw [← hRawEqS fLData slotL sfL hfL hIdxL hDFL hMFL sClk s1 (hSpClk.mono (by omega)) hSetL]; exact hOpenS1
       have hSL := tradeCorePost_of_settleL dData mData fLData fSData slotL curSlot sfL sClk s1
-        hd hm hfL hIdxL hDM hDFL hMFL (hSpClk.mono (by omega)) hPClk.2.2.2.2.2.1 hPClk.2.2.2.2.2.2.1 (Or.inr (Or.inl hOpenS0)) hSetL
+        hd hm hfL hfS hIdxL hDM hDFL hDFS hMFL hMFS hLS (hSpClk.mono (by omega)) hSlotL0 hSetL
+      have hSp1r : StackRoom s1 624 := hSL.st.room_after (need := 624) hSpClk
+      have hSlotS1 : s1.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          s1.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s1.readU64 (mData + MktOff.marketId) := by
+        rw [hSL.midEq]; exact (hSL.otherS slotS hIdxS).2 hSlotS0
       have hSS := tradeCorePost_of_settleL dData mData fSData fLData slotS curSlot sfS s1 s2
-        hd hm hfS hIdxS hDM hDFS hMFS (hSp1r.mono (by omega)) hSL.1.2.2.2.2.2.1 hSL.1.2.2.2.2.2.2.1 (Or.inr (Or.inl hOpenS1)) hSetS
-      have hP02 := hSL.1.trans hSS.1.symm_pfl
-      have hSp2r : StackRoom s2 568 := hSS.1.2.1.room_after (need := 568) hSp1r
+        hd hm hfS hfL hIdxS hDM hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (hSp1r.mono (by omega)) hSlotS1 hSetS
+      have hP02 := hSL.trans hSS.symm_pfl
+      have hSp2r : StackRoom s2 568 := hSS.st.room_after (need := 568) hSp1r
       -- `capL`, `capS`
       have hCapStep : ∀ (rLeg oiSide rSide : UInt64) (st : SvmState) (k : UInt64 → SolanaM Unit),
           StackRoom st 8 →
@@ -6632,35 +6941,38 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
           exact ⟨_, sq, WritesWithin.mulDiv64Ceil_stack_frame rLeg oiSide rSide q st sq hSpC.1 hSpC.2 hCeil,
             StackStep.of_mulDiv hSpC hSpq, fun hE => absurd (beq_iff_eq.mpr hE) heq, hK⟩
       rcases hCapStep _ _ _ s2 _ (hSp2r.mono (by omega)) hMode1 with ⟨capL, s3, hA3, hSt3, hCapLEq, hMode1⟩
-      have hP23 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP02.2.2.2.2.2.1 hP02.2.2.2.2.2.2.1 hA3 hSt3
+      have hP23 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA3 hSt3
       have hSp3r : StackRoom s3 560 := hSt3.room_after (need := 560) hSp2r
       rcases hCapStep _ _ _ s3 _ (hSp3r.mono (by omega)) hMode1 with ⟨capS, s4, hA4, hSt4, hCapSEq, hMode1⟩
-      have hP34 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP23.2.2.2.2.2.1 hP23.2.2.2.2.2.2.1 hA4 hSt4
+      have hP34 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA4 hSt4
       have hSp4r : StackRoom s4 552 := hSt4.room_after (need := 552) hSp3r
       dsimp only at hMode1
       have ⟨hQtyCap, hMode1⟩ := bind_require_ok hMode1
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hQtyCap
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨redL, s5, hRedL, hMode1⟩
       have ⟨hA5, hSt5, hRedLEq⟩ := proportionalRawRedU64_spec qty _ _ _ redL s4 s5 (hSp4r.mono (by omega)) hRedL
-      have hP45 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP34.2.2.2.2.2.1 hP34.2.2.2.2.2.2.1 hA5 hSt5
+      have hP45 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA5 hSt5
       have hSp5r : StackRoom s5 544 := hSt5.room_after (need := 544) hSp4r
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨redS, s6, hRedS, hMode1⟩
       have ⟨hA6, hSt6, hRedSEq⟩ := proportionalRawRedU64_spec qty _ _ _ redS s5 s6 (hSp5r.mono (by omega)) hRedS
-      have hP56 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP45.2.2.2.2.2.1 hP45.2.2.2.2.2.2.1 hA6 hSt6
+      have hP56 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA6 hSt6
       have hSp6r : StackRoom s6 536 := hSt6.room_after (need := 536) hSp5r
       have ⟨_, hMode1⟩ := bind_require_ok hMode1
       have ⟨hOiLeReq, hMode1⟩ := bind_require_ok hMode1
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hOiLeReq
       have hP06 := (((hP02.trans hP23).trans hP34).trans hP45).trans hP56
-      -- When `s6.readU8 deficitMode = 0`, `s2.readU8 deficitMode = 0` so `oiL = rMktL` & `oiS = rMktS` -> `redL = qty ∧ redS = qty`!
-      have hDefEq6 : s6.readU8 (mData + MktOff.deficitMode) = 0 →
+      -- When `SvmMktNoBankruptcyNoAdl mData s6` and `s6.readU8 deficitMode = 0`, `oiL = rMktL` & `oiS = rMktS` -> `redL = qty ∧ redS = qty`!
+      have hDefEq6 : SvmMktNoBankruptcyNoAdl mData s6 → s6.readU8 (mData + MktOff.deficitMode) = 0 →
           s2.readU64 (mData + MktOff.oiLong) - qty = s2.readU64 (mData + MktOff.rawBasisLong) - redL ∧
-          s2.readU64 (mData + MktOff.oiShort) - qty = s2.readU64 (mData + MktOff.rawBasisShort) - redS := fun hD6 => by
+          s2.readU64 (mData + MktOff.oiShort) - qty = s2.readU64 (mData + MktOff.rawBasisShort) - redS := fun hNb6 hD6 => by
         have hA26 : AccMemUnchanged s2 s6 := ((hA3.trans hA4).trans hA5).trans hA6
-        have hD2 : s2.readU8 (mData + MktOff.deficitMode) = 0 := by
-          rw [← hm.memEqOutside_readU8 (R := fun _ => False) (by decide) (memEqOutside_weaken hA26 (fun _ h => Or.inl h)) (fun h => h)]
-          exact hD6
-        have ⟨hOiEqL, hOiEqS, _, _⟩ := hP02.2.2.2.2.2.1 hD2
+        have hEq26 := fun {o : UInt64} (hf' : o.toNat + 8 ≤ MktOff.size.toNat) =>
+          hm.memEqOutside_readU64 (R := fun _ => False) (off := o) hf' (memEqOutside_weaken hA26 (fun _ h => Or.inl h)) (fun _ _ h => h)
+        have ⟨hOiEqL6, hOiEqS6, _, _⟩ := hNb6.1 hD6
+        have hOiEqL : s2.readU64 (mData + MktOff.oiLong) = s2.readU64 (mData + MktOff.rawBasisLong) := by
+          rw [← hEq26 (by decide), ← hEq26 (by decide)]; exact hOiEqL6
+        have hOiEqS : s2.readU64 (mData + MktOff.oiShort) = s2.readU64 (mData + MktOff.rawBasisShort) := by
+          rw [← hEq26 (by decide), ← hEq26 (by decide)]; exact hOiEqS6
         have hPosOiL : 0 < (s2.readU64 (mData + MktOff.oiLong)).toNat := by rw [hOiEqL]; exact hOpenS2
         have hPosOiS : 0 < (s2.readU64 (mData + MktOff.oiShort)).toNat := by
           rw [hOiEqS]; exact UInt64.lt_iff_toNat_lt.mp hPosReq.2
@@ -6803,15 +7115,39 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
         have hMI := hEqM MktOff.insurance (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
         have hMF := hEqM MktOff.insFronted (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
         have hDI := hEqD DexOff.totalInsurance (by decide)
-        have hNav : ((s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.insurance)).toNat +
-            ((s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.insFronted)).toNat =
-            (s6.readU64 (mData + MktOff.insurance)).toNat + (s6.readU64 (mData + MktOff.insFronted)).toNat := by rw [hMI, hMF]
-        have hDNav : ((s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (dData + DexOff.totalInsurance)).toNat +
-            ((s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.insFronted)).toNat =
-            (s6.readU64 (dData + DexOff.totalInsurance)).toNat + (s6.readU64 (mData + MktOff.insFronted)).toNat := by rw [hDI, hMF]
-        have hFr := svmMktFrontingInv_of_fields_eq hEqMax hMI hMF
         have hLeL := UInt64.le_iff_toNat_le.mp hOiLeReq.1
         have hLeS := UInt64.le_iff_toNat_le.mp hOiLeReq.2
+        have hFlatNb :
+            ((s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.rawBasisLong) = 0 →
+              (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.oiLong) = 0 ∧
+              (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.adlLong) = ADL_ONE) ∧
+            ((s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.rawBasisShort) = 0 →
+              (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.oiShort) = 0 ∧
+              (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.adlShort) = ADL_ONE) := by
+          rw [hR7 MktOff.oiLong _ (Or.inl ⟨rfl, rfl⟩), hR7 MktOff.oiShort _ (Or.inr (Or.inl ⟨rfl, rfl⟩)),
+              hR7 MktOff.rawBasisLong _ (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))),
+              hR7 MktOff.rawBasisShort _ (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
+              hR7 MktOff.adlLong _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
+              hR7 MktOff.adlShort _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))))]
+          exact ⟨fun h0 => by
+              have hOi0 : s2.readU64 (mData + MktOff.oiLong) - qty = 0 :=
+                UInt64.toNat_inj.mp (by rw [h0] at hLeL; dsimp only [qty]; have : (0 : UInt64).toNat = 0 := rfl; omega)
+              exact ⟨hOi0, UInt64.toNat_inj.mp (by rw [hDerLNat, h0]; unfold deriveAdlNat; simp)⟩,
+            fun h0 => by
+              have hOi0 : s2.readU64 (mData + MktOff.oiShort) - qty = 0 :=
+                UInt64.toNat_inj.mp (by rw [h0] at hLeS; dsimp only [qty]; have : (0 : UInt64).toNat = 0 := rfl; omega)
+              exact ⟨hOi0, UInt64.toNat_inj.mp (by rw [hDerSNat, h0]; unfold deriveAdlNat; simp)⟩⟩
+        have hAdl7 : SvmMktAdlProRataInv mData (s7g.writeU64 (mData + MktOff.adlShort) adlS') := by
+          unfold SvmMktAdlProRataInv
+          rw [hR7 MktOff.oiLong _ (Or.inl ⟨rfl, rfl⟩), hR7 MktOff.oiShort _ (Or.inr (Or.inl ⟨rfl, rfl⟩)),
+              hR7 MktOff.rawBasisLong _ (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))),
+              hR7 MktOff.rawBasisShort _ (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
+              hR7 MktOff.adlLong _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
+              hR7 MktOff.adlShort _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))))), hDerLNat, hDerSNat]
+          exact ⟨hLeL, hLeS, deriveAdlNat_le_adlOne _ _, deriveAdlNat_le_adlOne _ _,
+                 deriveAdlNat_mul_le _ _ hLeL, deriveAdlNat_mul_le _ _ hLeS,
+                 fun hPos => deriveAdlNat_lt_succ hPos hLeL,
+                 fun hPos => deriveAdlNat_lt_succ hPos hLeS⟩
         refine ⟨memEqOutside_weaken hM6_7 (fun _ hx => hx.elim Or.inl fun hr => Or.inr (Or.inr (Or.inr (Or.inr (by
           rcases hr with h | h | h | h | h | h
           · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
@@ -6821,14 +7157,16 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
           · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))
           · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))) ))))),
           hStAL.trans hStAS,
-          by rw [hEqD DexOff.totalCapital (by decide), hEqD DexOff.totalInsurance (by decide),
+          by rw [hEqD DexOff.totalCapital (by decide), hDI,
                  hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
-          ⟨hNav, hDNav, hEqMax, hFr, fronting_zero_preserves_ins hNav hDNav hEqMax hFr,
-           by rw [hEqM MktOff.rewardAccrued (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact Nat.le_refl _,
-           by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _⟩,
+          by rw [hMI, hMF], by rw [hDI, hMF], hEqMax, svmMktMaxFrontValid_of_fields_eq hEqMax hMF,
+          Or.inl (by rw [hMI]; exact Nat.le_refl _),
+          by rw [hEqM MktOff.rewardAccrued (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact Nat.le_refl _,
+          by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _,
           fun h0 => by rw [hEqDef]; exact h0,
-          fun h0 => by
-            rw [hEqDef] at h0; have ⟨hEL, hES⟩ := hDefEq6 h0
+          hEqM MktOff.marketId (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+          fun hNb6 _ => ⟨⟨fun h0 => by
+            rw [hEqDef] at h0; have ⟨hEL, hES⟩ := hDefEq6 hNb6 h0
             have hAL1 : adlL' = ADL_ONE := UInt64.toNat_inj.mp (by rw [hDerLNat, hEL]; unfold deriveAdlNat; simp)
             have hAS1 : adlS' = ADL_ONE := UInt64.toNat_inj.mp (by rw [hDerSNat, hES]; unfold deriveAdlNat; simp)
             rw [hR7 MktOff.oiLong _ (Or.inl ⟨rfl, rfl⟩), hR7 MktOff.oiShort _ (Or.inr (Or.inl ⟨rfl, rfl⟩)),
@@ -6836,121 +7174,204 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
                 hR7 MktOff.rawBasisShort _ (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
                 hR7 MktOff.adlLong _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
                 hR7 MktOff.adlShort _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))))]
-            exact ⟨hEL, hES, hAL1, hAS1⟩,
-          by unfold SvmMktAdlProRataInv
-             rw [hR7 MktOff.oiLong _ (Or.inl ⟨rfl, rfl⟩), hR7 MktOff.oiShort _ (Or.inr (Or.inl ⟨rfl, rfl⟩)),
-                 hR7 MktOff.rawBasisLong _ (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))),
-                 hR7 MktOff.rawBasisShort _ (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))),
-                 hR7 MktOff.adlLong _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))))),
-                 hR7 MktOff.adlShort _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))))), hDerLNat, hDerSNat]
-             exact ⟨hLeL, hLeS, deriveAdlNat_le_adlOne _ _, deriveAdlNat_le_adlOne _ _,
-                    deriveAdlNat_mul_le _ _ hLeL, deriveAdlNat_mul_le _ _ hLeS,
-                    fun hPos => deriveAdlNat_lt_succ hPos hLeL,
-                    fun hPos => deriveAdlNat_lt_succ hPos hLeS⟩,
+            exact ⟨hEL, hES, hAL1, hAS1⟩, hFlatNb.1, hFlatNb.2⟩, hAdl7⟩,
           ⟨0, 0, 0, by
             rw [hEqM MktOff.totalPosPnl (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
-                hEqM MktOff.realizedPool (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hMF]; omega⟩⟩
+                hEqM MktOff.realizedPool (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hMF]; omega⟩,
+          OtherMktLegsPres.of_allLegsUnchanged hfL hM6_7 (fun j hj x hx hr => by
+            rcases hr with h | h | h | h | h | h
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h)),
+          OtherMktLegsPres.of_allLegsUnchanged hfS hM6_7 (fun j hj x hx hr => by
+            rcases hr with h | h | h | h | h | h
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h)
+            · exact not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h))⟩
       have hP07 := hP06.trans hP6_7
-      have hSp7r : StackRoom (s7g.writeU64 (mData + MktOff.adlShort) adlS') 520 := hP6_7.2.1.room_after (need := 520) hSp6r
+      have hSp7r : StackRoom (s7g.writeU64 (mData + MktOff.adlShort) adlS') 520 := hP6_7.st.room_after (need := 520) hSp6r
+      have hSlotL7 : (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU8 (Program.legPtrAt fLData slotL + LegOff.active) = 0 ∨
+          (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) =
+            (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.marketId) := by
+        rw [hP07.midEq]; exact (hP07.otherL slotL hIdxL).2 hSlotL0
+      have hSlotS7 : (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) =
+            (s7g.writeU64 (mData + MktOff.adlShort) adlS').readU64 (mData + MktOff.marketId) := by
+        rw [hP07.midEq]; exact (hP07.otherS slotS hIdxS).2 hSlotS0
       -- Leg rawBasis stores + optional `SIDE_FLAT` / `activeLegs` decrements
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨_, s8a, hWL, hMode1⟩; rw [storeU64_ok_iff] at hWL
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨_, s8b, hWS, hMode1⟩; rw [storeU64_ok_iff] at hWS
       have hLpL := legPtrAt_spanValid hfL hIdxL; have hLpS := legPtrAt_spanValid hfS hIdxS
+      have hM7_8b_fine : memEqOutside s8b.mem (s7g.writeU64 (mData + MktOff.adlShort) adlS').mem (MemStackOr (fun x =>
+          inSpan (Program.legPtrAt fLData slotL + LegOff.rawBasis) 8 x ∨
+          inSpan (Program.legPtrAt fSData slotS + LegOff.rawBasis) 8 x)) := fun x hx => by
+        rw [hWS, hWL,
+            mem_writeU64_outside_span _ _ x _ (hLpS.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
+              (fun h => hx (Or.inr (Or.inr h))),
+            mem_writeU64_outside_span _ _ x _ (hLpL.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
+              (fun h => hx (Or.inr (Or.inl h)))]
       have hP7_8b : TradeCoreCorePost dData mData fLData fSData 0 (s7g.writeU64 (mData + MktOff.adlShort) adlS') s8b :=
-        TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP07.2.2.2.2.2.1 hP07.2.2.2.2.2.2.1
-          (fun x hx => by
-            rw [hWS, hWL,
-                mem_writeU64_outside_span _ _ x _ (hLpS.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
-                  (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxS (hLpS.inSpan_sub (by decide) h)))))))))),
-                mem_writeU64_outside_span _ _ x _ (hLpL.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
-                  (fun h => hx (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxL (hLpL.inSpan_sub (by decide) h))))))))))])
+        TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
+          (memEqOutside_weaken hM7_8b_fine fun x h => h.elim Or.inl fun hr => Or.inr (hr.elim
+            (fun h => Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxL (hLpL.inSpan_sub (by decide) h))))))))
+            (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxS (hLpS.inSpan_sub (by decide) h))))))))))
           (by unfold StackStep; rw [hWS, hWL, writeU64_stackSp, writeU64_stackSp]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩)
-      have hOptClr : ∀ (fX : Ptr) (slotX : UInt64) (hfX : PflPtrValid fX) (hIdxX : slotX.toNat < 8)
+          (OtherMktLegsPres.of_singleSlot hfL hIdxL hM7_8b_fine
+            (fun j hj hne x hx hr => hr.elim
+              (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdxL hne) (hLpL.inSpan_sub (by decide) h) hx)
+              (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) h)) (legPtrAt_inSpan_pfl hfL hj hx)))
+            hSlotL7 (by
+              have hIn1 : inSpan (Program.legPtrAt fLData slotL + LegOff.active) 1 (Program.legPtrAt fLData slotL + LegOff.active) :=
+                ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+              have hAct := hLpL.memEqOutside_readU8 (off := LegOff.active) (by decide) hM7_8b_fine fun hr => hr.elim
+                (fun h => spanValid_field_disj hLpL (by decide) (by decide) (by decide) hIn1 h)
+                (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) h))
+                  (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hIn1)))
+              have hMid := hLpL.memEqOutside_readU64 (off := LegOff.marketId) (by decide) hM7_8b_fine fun x hx hr => hr.elim
+                (fun h => spanValid_field_disj hLpL (by decide) (by decide) (by decide) hx h)
+                (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) h))
+                  (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) hx)))
+              rw [hAct, hMid]; exact hSlotL7))
+          (OtherMktLegsPres.of_singleSlot hfS hIdxS hM7_8b_fine
+            (fun j hj hne x hx hr => hr.elim
+              (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) h)))
+              (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfS hj hIdxS hne) (hLpS.inSpan_sub (by decide) h) hx))
+            hSlotS7 (by
+              have hIn1 : inSpan (Program.legPtrAt fSData slotS + LegOff.active) 1 (Program.legPtrAt fSData slotS + LegOff.active) :=
+                ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+              have hAct := hLpS.memEqOutside_readU8 (off := LegOff.active) (by decide) hM7_8b_fine fun hr => hr.elim
+                (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hIn1))
+                  (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) h)))
+                (fun h => spanValid_field_disj hLpS (by decide) (by decide) (by decide) hIn1 h)
+              have hMid := hLpS.memEqOutside_readU64 (off := LegOff.marketId) (by decide) hM7_8b_fine fun x hx hr => hr.elim
+                (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxS (hLpS.inSpan_sub (by decide) hx))
+                  (legPtrAt_inSpan_pfl hfL hIdxL (hLpL.inSpan_sub (by decide) h)))
+                (fun h => spanValid_field_disj hLpS (by decide) (by decide) (by decide) hx h)
+              rw [hAct, hMid]; exact hSlotS7))
+      have hOptClr : ∀ (fX fY : Ptr) (slotX : UInt64) (hfX : PflPtrValid fX) (hfY : PflPtrValid fY) (hIdxX : slotX.toNat < 8)
           (hDFX : spansDisjoint dData DexOff.size fX PflOff.size) (hMFX : spansDisjoint mData MktOff.size fX PflOff.size)
+          (hMFY : spansDisjoint mData MktOff.size fY PflOff.size) (hXY : spansDisjoint fX PflOff.size fY PflOff.size)
           (cond : Bool) (st st' : SvmState) (hRest : SolanaM Unit),
-          SvmMktNoBankruptcyNoAdl mData st → SvmMktAdlProRataInv mData st →
+          (st.readU8 (Program.legPtrAt fX slotX + LegOff.active) = 0 ∨
+           st.readU64 (Program.legPtrAt fX slotX + LegOff.marketId) = st.readU64 (mData + MktOff.marketId)) →
           (if cond = true then do
             storeU8 (Program.legPtrAt fX slotX) LegOff.side SIDE_FLAT
             Program.subU64At mData MktOff.activeLegs 1
             hRest
           else hRest) st = .ok () st' →
-          ∃ st1, TradeCoreCorePost dData mData fX (if fX = fLData then fSData else fLData) 0 st st1 ∧ hRest st1 = .ok () st' := by
-        intro fX slotX hfX hIdxX hDFX hMFX cond st st' hRest hNb' hAdl' hStep
+          ∃ st1, TradeCoreCorePost dData mData fX fY 0 st st1 ∧ hRest st1 = .ok () st' := by
+        intro fX fY slotX hfX hfY hIdxX hDFX hMFX hMFY hXY cond st st' hRest hSlotX hStep
         rcases ite_sol_cases hStep with hT | hF
         · rw [bind_ok_iff] at hT; rcases hT with ⟨_, sa, hW, hT⟩; rw [storeU8_ok_iff] at hW; subst sa
           rw [bind_ok_iff] at hT; rcases hT with ⟨_, st1, hSubA, hT⟩
           have ⟨hMA, hSpA, _⟩ := subU64At_step hm (by decide) hSubA
           have hLpX := legPtrAt_spanValid hfX hIdxX
-          have hMem1 : memEqOutside st1.mem st.mem (fun x => inSpan (mData + MktOff.activeLegs) 8 x ∨ PflMutableFootprint fX x) := fun x hx => by
-            rw [hMA x (fun h => hx (Or.inl h)),
-                mem_writeU8_outside st _ x _ (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfX hIdxX (hLpX.inSpan_sub (by decide) h)))))))))]
+          have hMem1Fine : memEqOutside st1.mem st.mem (MemStackOr (fun x =>
+              inSpan (mData + MktOff.activeLegs) 8 x ∨ inSpan (Program.legPtrAt fX slotX + LegOff.side) 1 x)) := fun x hx => by
+            rw [hMA x (fun h => hx (Or.inr (Or.inl h))),
+                mem_writeU8_outside st _ x _ (fun h => hx (Or.inr (Or.inr h)))]
           have hEqD : ∀ o : UInt64, o.toNat + 8 ≤ DexOff.size.toNat → st1.readU64 (dData + o) = st.readU64 (dData + o) := fun o hf' =>
-            readU64_eq_of_memEqRange (hd.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1 fun x hx =>
-              hMem1 x (by rintro (h | h); exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h; exact not_inSpan_of_spansDisjoint hDFX (h.subset_pfl hfX) (hd.inSpan_sub hf' hx))
+            hd.memEqOutside_readU64 (off := o) hf' hMem1Fine fun x hx hr => hr.elim
+              (fun h => spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h)
+              (fun h => not_inSpan_of_spansDisjoint hDFX (legPtrAt_inSpan_pfl hfX hIdxX (hLpX.inSpan_sub (by decide) h)) (hd.inSpan_sub hf' hx))
           have hEqM : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat →
               ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.activeLegs, size := 8 } = true →
               st1.readU64 (mData + o) = st.readU64 (mData + o) := fun o hf' hdj =>
-            readU64_eq_of_memEqRange (hm.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1 fun x hx =>
-              hMem1 x (by rintro (h | h); exact spanValid_field_disj hm hf' (by decide) hdj hx h; exact not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub hf' hx))
+            hm.memEqOutside_readU64 (off := o) hf' hMem1Fine fun x hx hr => hr.elim
+              (fun h => spanValid_field_disj hm hf' (by decide) hdj hx h)
+              (fun h => not_inSpan_of_spansDisjoint hMFX (legPtrAt_inSpan_pfl hfX hIdxX (hLpX.inSpan_sub (by decide) h)) (hm.inSpan_sub hf' hx))
           have hEqDef : st1.readU8 (mData + MktOff.deficitMode) = st.readU8 (mData + MktOff.deficitMode) := by
             have hInM : inSpan (mData + MktOff.deficitMode) 1 (mData + MktOff.deficitMode) :=
               ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
-            exact hMem1 _ (by rintro (h | h); exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h; exact not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub (by decide) hInM))
+            exact hm.memEqOutside_readU8 (by decide) hMem1Fine fun hr => hr.elim
+              (fun h => spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h)
+              (fun h => not_inSpan_of_spansDisjoint hMFX (legPtrAt_inSpan_pfl hfX hIdxX (hLpX.inSpan_sub (by decide) h)) (hm.inSpan_sub (by decide) hInM))
           have hEqMax : st1.readU16 (mData + MktOff.maxFrontBps) = st.readU16 (mData + MktOff.maxFrontBps) :=
-            DoStep.readU16_eq_of_mem_eq_outside (hm.off_noWrap (off := MktOff.maxFrontBps) (w := 2) (by decide) (by decide)).2.1 hMem1 fun x hx hr => by
-              rcases hr with h | h; exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h; exact not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub (by decide) hx)
+            hm.memEqOutside_readU16 (by decide) hMem1Fine fun x hx hr => hr.elim
+              (fun h => spanValid_field_disj hm (by decide) (by decide) (by decide) hx h)
+              (fun h => not_inSpan_of_spansDisjoint hMFX (legPtrAt_inSpan_pfl hfX hIdxX (hLpX.inSpan_sub (by decide) h)) (hm.inSpan_sub (by decide) hx))
           have hMI := hEqM MktOff.insurance (by decide) (by decide)
           have hMF := hEqM MktOff.insFronted (by decide) (by decide)
           have hDI := hEqD DexOff.totalInsurance (by decide)
-          have hNav : (st1.readU64 (mData + MktOff.insurance)).toNat + (st1.readU64 (mData + MktOff.insFronted)).toNat =
-              (st.readU64 (mData + MktOff.insurance)).toNat + (st.readU64 (mData + MktOff.insFronted)).toNat := by rw [hMI, hMF]
-          have hDNav : (st1.readU64 (dData + DexOff.totalInsurance)).toNat + (st1.readU64 (mData + MktOff.insFronted)).toNat =
-              (st.readU64 (dData + DexOff.totalInsurance)).toNat + (st.readU64 (mData + MktOff.insFronted)).toNat := by rw [hDI, hMF]
-          have hFr := svmMktFrontingInv_of_fields_eq hEqMax hMI hMF
-          refine ⟨st1, ⟨memEqOutside_weaken hMem1 (fun _ hr => Or.inr (Or.inr (Or.inr (Or.inr (hr.elim
+          refine ⟨st1, ⟨memEqOutside_weaken hMem1Fine (fun _ hr => hr.elim Or.inl fun h => Or.inr (Or.inr (Or.inr (Or.inr (h.elim
               (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))))
-              (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))))))))))))),
+              (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfX hIdxX (hLpX.inSpan_sub (by decide) h))))))))))))))))))))))))))))),
             by unfold StackStep; rw [hSpA]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
-            by rw [hEqD DexOff.totalCapital (by decide), hEqD DexOff.totalInsurance (by decide), hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
-            ⟨hNav, hDNav, hEqMax, hFr, fronting_zero_preserves_ins hNav hDNav hEqMax hFr,
-             by rw [hEqM MktOff.rewardAccrued (by decide) (by decide)]; exact Nat.le_refl _,
-             by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _⟩,
-            fun h0 => by rw [hEqDef]; exact h0,
-            fun h0 => by
-              rw [hEqDef] at h0; rw [hEqM MktOff.oiLong (by decide) (by decide), hEqM MktOff.oiShort (by decide) (by decide),
+            by rw [hEqD DexOff.totalCapital (by decide), hDI, hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
+            by rw [hMI, hMF], by rw [hDI, hMF], hEqMax, svmMktMaxFrontValid_of_fields_eq hEqMax hMF,
+            Or.inl (by rw [hMI]; exact Nat.le_refl _),
+            by rw [hEqM MktOff.rewardAccrued (by decide) (by decide)]; exact Nat.le_refl _,
+            by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _,
+            fun h0 => by rw [hEqDef]; exact h0, hEqM MktOff.marketId (by decide) (by decide),
+            fun hNb' hAdl' => ⟨by
+              unfold SvmMktNoBankruptcyNoAdl at hNb' ⊢
+              rw [hEqDef, hEqM MktOff.oiLong (by decide) (by decide), hEqM MktOff.oiShort (by decide) (by decide),
                   hEqM MktOff.rawBasisLong (by decide) (by decide), hEqM MktOff.rawBasisShort (by decide) (by decide),
-                  hEqM MktOff.adlLong (by decide) (by decide), hEqM MktOff.adlShort (by decide) (by decide)]; exact hNb' h0,
-            by unfold SvmMktAdlProRataInv at hAdl' ⊢
-               rw [hEqM MktOff.oiLong (by decide) (by decide), hEqM MktOff.oiShort (by decide) (by decide),
-                   hEqM MktOff.rawBasisLong (by decide) (by decide), hEqM MktOff.rawBasisShort (by decide) (by decide),
-                   hEqM MktOff.adlLong (by decide) (by decide), hEqM MktOff.adlShort (by decide) (by decide)]; exact hAdl',
-            ⟨0, 0, 0, by rw [hEqM MktOff.totalPosPnl (by decide) (by decide), hEqM MktOff.realizedPool (by decide) (by decide), hMF]; omega⟩⟩, hT⟩
-        · exact ⟨st, TradeCoreCorePost.refl 0 st hNb' hAdl', hF⟩
-      rcases hOptClr fLData slotL hfL hIdxL hDFL hMFL _ s8b s' _ hP7_8b.2.2.2.2.2.1 hP7_8b.2.2.2.2.2.2.1 hMode1 with ⟨s8c, hP8c, hMode1⟩
-      simp only [↓reduceIte] at hP8c
-      have hNeSL : fSData ≠ fLData := fun h => by
-        subst h; exact not_inSpan_of_spansDisjoint hLS (⟨Nat.le_refl _, by have : PflOff.size.toNat = 976 := rfl; omega⟩ : inSpan fSData PflOff.size fSData) ⟨Nat.le_refl _, by have : PflOff.size.toNat = 976 := rfl; omega⟩
-      rcases hOptClr fSData slotS hfS hIdxS hDFS hMFS _ s8c s' _ hP8c.2.2.2.2.2.1 hP8c.2.2.2.2.2.2.1 hMode1 with ⟨s8, hP8d, hMode1⟩
-      simp only [hNeSL, ↓reduceIte] at hP8d
+                  hEqM MktOff.adlLong (by decide) (by decide), hEqM MktOff.adlShort (by decide) (by decide)]; exact hNb',
+              by unfold SvmMktAdlProRataInv at hAdl' ⊢
+                 rw [hEqM MktOff.oiLong (by decide) (by decide), hEqM MktOff.oiShort (by decide) (by decide),
+                     hEqM MktOff.rawBasisLong (by decide) (by decide), hEqM MktOff.rawBasisShort (by decide) (by decide),
+                     hEqM MktOff.adlLong (by decide) (by decide), hEqM MktOff.adlShort (by decide) (by decide)]; exact hAdl'⟩,
+            ⟨0, 0, 0, by rw [hEqM MktOff.totalPosPnl (by decide) (by decide), hEqM MktOff.realizedPool (by decide) (by decide), hMF]; omega⟩,
+            OtherMktLegsPres.of_singleSlot hfX hIdxX hMem1Fine
+              (fun j hj hne x hx hr => hr.elim
+                (fun h => not_inSpan_of_spansDisjoint hMFX (legPtrAt_inSpan_pfl hfX hj hx) (hm.inSpan_sub (by decide) h))
+                (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfX hj hIdxX hne) (hLpX.inSpan_sub (by decide) h) hx))
+              hSlotX (by
+                have hIn1 : inSpan (Program.legPtrAt fX slotX + LegOff.active) 1 (Program.legPtrAt fX slotX + LegOff.active) :=
+                  ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+                have hAct := hLpX.memEqOutside_readU8 (off := LegOff.active) (by decide) hMem1Fine fun hr => hr.elim
+                  (fun h => not_inSpan_of_spansDisjoint hMFX (legPtrAt_inSpan_pfl hfX hIdxX (hLpX.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h))
+                  (fun h => spanValid_field_disj hLpX (by decide) (by decide) (by decide) hIn1 h)
+                have hMid := hLpX.memEqOutside_readU64 (off := LegOff.marketId) (by decide) hMem1Fine fun x hx hr => hr.elim
+                  (fun h => not_inSpan_of_spansDisjoint hMFX (legPtrAt_inSpan_pfl hfX hIdxX (hLpX.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h))
+                  (fun h => spanValid_field_disj hLpX (by decide) (by decide) (by decide) hx h)
+                rw [hAct, hMid]; exact hSlotX),
+            OtherMktLegsPres.of_allLegsUnchanged hfY hMem1Fine (fun j hj x hx hr => hr.elim
+              (fun h => not_inSpan_of_spansDisjoint hMFY (legPtrAt_inSpan_pfl hfY hj hx) (hm.inSpan_sub (by decide) h))
+              (fun h => not_inSpan_of_spansDisjoint hXY (legPtrAt_inSpan_pfl hfY hj hx) (legPtrAt_inSpan_pfl hfX hIdxX (hLpX.inSpan_sub (by decide) h))))⟩, hT⟩
+        · exact ⟨st, TradeCoreCorePost.refl 0 st, hF⟩
+      have hSlotL8b : s8b.readU8 (Program.legPtrAt fLData slotL + LegOff.active) = 0 ∨
+          s8b.readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) = s8b.readU64 (mData + MktOff.marketId) := by
+        rw [hP7_8b.midEq]; exact (hP7_8b.otherL slotL hIdxL).2 hSlotL7
+      have hSlotS8b : s8b.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          s8b.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s8b.readU64 (mData + MktOff.marketId) := by
+        rw [hP7_8b.midEq]; exact (hP7_8b.otherS slotS hIdxS).2 hSlotS7
+      rcases hOptClr fLData fSData slotL hfL hfS hIdxL hDFL hMFL hMFS hLS _ s8b s' _ hSlotL8b hMode1 with ⟨s8c, hP8c, hMode1⟩
+      have hSlotS8c : s8c.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          s8c.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s8c.readU64 (mData + MktOff.marketId) := by
+        rw [hP8c.midEq]; exact (hP8c.otherS slotS hIdxS).2 hSlotS8b
+      rcases hOptClr fSData fLData slotS hfS hfL hIdxS hDFS hMFS hMFL (spansDisjoint_symm hLS) _ s8c s' _ hSlotS8c hMode1 with ⟨s8, hP8d, hMode1⟩
       have hP08 := ((hP07.trans hP7_8b).trans hP8c).trans hP8d.symm_pfl
-      have hSp8r : StackRoom s8 520 := (hP7_8b.2.1.trans (hP8c.2.1.trans hP8d.2.1)).room_after (need := 520) hSp7r
+      have hSp8r : StackRoom s8 520 := (hP7_8b.st.trans (hP8c.st.trans hP8d.st)).room_after (need := 520) hSp7r
+      have hSlotL8 : s8.readU8 (Program.legPtrAt fLData slotL + LegOff.active) = 0 ∨
+          s8.readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) = s8.readU64 (mData + MktOff.marketId) := by
+        rw [hP08.midEq]; exact (hP08.otherL slotL hIdxL).2 hSlotL0
+      have hSlotS8 : s8.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          s8.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s8.readU64 (mData + MktOff.marketId) := by
+        rw [hP08.midEq]; exact (hP08.otherS slotS hIdxS).2 hSlotS0
       -- `syncLegMargins` × 2 + `applyExecSpread` + optional `requirePortfolioIm` + `freeLegIfEmpty` × 2 + `log64`
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨_, s9, hSyL, hMode1⟩
-      have ⟨hMSyL, hStSyL, _⟩ := kernel_syncLegMargins_spec mData fLData slotL curSlot s8 s9 hfL hIdxL (hSp8r.mono (by omega)) hSyL
-      have hP8_9 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP08.2.2.2.2.2.1 hP08.2.2.2.2.2.2.1
-        (memEqOutside_weaken hMSyL fun _ h => h.elim Or.inl (fun hp => Or.inr (Or.inl (syncLegFootprint_sub_pflMut hfL hIdxL hp)))) hStSyL
-      have hSp9r : StackRoom s9 480 := hStSyL.room_after (need := 480) hSp8r
+      have hP8_9 := tradeCorePost_of_syncL dData mData fLData fSData slotL curSlot s8 s9
+        hd hm hfL hfS hIdxL hDFL hDFS hMFL hMFS hLS (hSp8r.mono (by omega)) hSlotL8 hSyL
+      have hSp9r : StackRoom s9 480 := hP8_9.st.room_after (need := 480) hSp8r
+      have hSlotS9 : s9.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          s9.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s9.readU64 (mData + MktOff.marketId) := by
+        rw [hP8_9.midEq]; exact (hP8_9.otherS slotS hIdxS).2 hSlotS8
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨_, s10, hSyS, hMode1⟩
-      have ⟨hMSyS, hStSyS, _⟩ := kernel_syncLegMargins_spec mData fSData slotS curSlot s9 s10 hfS hIdxS (hSp9r.mono (by omega)) hSyS
-      have hP9_10 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP8_9.2.2.2.2.2.1 hP8_9.2.2.2.2.2.2.1
-        (memEqOutside_weaken hMSyS fun _ h => h.elim Or.inl (fun hp => Or.inr (Or.inr (syncLegFootprint_sub_pflMut hfS hIdxS hp)))) hStSyS
-      have hSp10r : StackRoom s10 440 := hStSyS.room_after (need := 440) hSp9r
+      have hP9_10 := (tradeCorePost_of_syncL dData mData fSData fLData slotS curSlot s9 s10
+        hd hm hfS hfL hIdxS hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (hSp9r.mono (by omega)) hSlotS9 hSyS).symm_pfl
+      have hSp10r : StackRoom s10 440 := hP9_10.st.room_after (need := 440) hSp9r
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨_, s11, hSpr, hMode1⟩
-      have ⟨hMSpr, hStSpr, _, _⟩ := kernel_applyExecSpread_spec mData fSData fLData qty execPrice _ s10 s11 hfS hfL (spansDisjoint_symm hLS) (hSp10r.mono (by omega)) hSpr
-      have hP10_11 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP9_10.2.2.2.2.2.1 hP9_10.2.2.2.2.2.2.1
-        (memEqOutside_weaken hMSpr fun _ h => h.elim Or.inl (fun hp => Or.inr (hp.elim
-          (fun hs => Or.inr (Or.inr (Or.inr (Or.inl hs)))) (fun hl => Or.inl (Or.inr (Or.inr (Or.inl hl))))))) hStSpr
-      have hSp11r : StackRoom s11 424 := hStSpr.room_after (need := 424) hSp10r
+      have hP10_11 := (tradeCorePost_of_spread dData mData fSData fLData qty execPrice _ s10 s11
+        hd hm hfS hfL hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (hSp10r.mono (by omega)) hSpr).symm_pfl
+      have hSp11r : StackRoom s11 424 := hP10_11.st.room_after (need := 424) hSp10r
       have hMode1 := bind_loadU64_ok hMode1
       have hOptIm : ∃ s12, TradeCoreCorePost dData mData fLData fSData 192 s11 s12 ∧
           (Program.freeLegIfEmpty fLData slotL >>= fun _ =>
@@ -6961,23 +7382,29 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
         · rcases ite_sol_cases hIm with hImS | hImL
           · rw [bind_ok_iff] at hImS; rcases hImS with ⟨_, s12, hI, hT⟩
             have ⟨hA, hSt, _⟩ := kernel_requirePortfolioIm_spec fSData freshCtx curSlot s11 s12 hfS (hSp11r.mono (by omega)) hI
-            exact ⟨s12, TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP10_11.2.2.2.2.2.1 hP10_11.2.2.2.2.2.2.1 hA hSt, hT⟩
+            exact ⟨s12, TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA hSt, hT⟩
           · rw [bind_ok_iff] at hImL; rcases hImL with ⟨_, s12, hI, hT⟩
             have ⟨hA, hSt, _⟩ := kernel_requirePortfolioIm_spec fLData freshCtx curSlot s11 s12 hfL (hSp11r.mono (by omega)) hI
-            exact ⟨s12, TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP10_11.2.2.2.2.2.1 hP10_11.2.2.2.2.2.2.1 hA hSt, hT⟩
-        · exact ⟨s11, TradeCoreCorePost.refl 192 s11 hP10_11.2.2.2.2.2.1 hP10_11.2.2.2.2.2.2.1, hSkip⟩
+            exact ⟨s12, TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA hSt, hT⟩
+        · exact ⟨s11, TradeCoreCorePost.refl 192 s11, hSkip⟩
       rcases hOptIm with ⟨s12, hP11_12, hMode1⟩
+      have hP0_12 := (((hP08.trans hP8_9).trans hP9_10).trans hP10_11).trans hP11_12
+      have hSlotL12 : s12.readU8 (Program.legPtrAt fLData slotL + LegOff.active) = 0 ∨
+          s12.readU64 (Program.legPtrAt fLData slotL + LegOff.marketId) = s12.readU64 (mData + MktOff.marketId) := by
+        rw [hP0_12.midEq]; exact (hP0_12.otherL slotL hIdxL).2 hSlotL0
+      have hSlotS12 : s12.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          s12.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s12.readU64 (mData + MktOff.marketId) := by
+        rw [hP0_12.midEq]; exact (hP0_12.otherS slotS hIdxS).2 hSlotS0
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨_, s13, hFrL, hMode1⟩
-      have ⟨hMFrL, hSpFrL, _, _⟩ := kernel_freeLegIfEmpty_spec fLData slotL s12 s13 hfL hIdxL hFrL
-      have hP12_13 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP11_12.2.2.2.2.2.1 hP11_12.2.2.2.2.2.2.1
-        (memEqOutside_weaken hMFrL fun _ hr => Or.inr (Or.inl (hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxL h)))))))))
-        (by unfold StackStep; rw [hSpFrL]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩ : StackStep s12 s13 0)
+      have hP12_13 := tradeCorePost_of_freeL dData mData fLData fSData slotL s12 s13
+        hd hm hfL hfS hIdxL hDFL hDFS hMFL hMFS hLS hSlotL12 hFrL
+      have hSlotS13 : s13.readU8 (Program.legPtrAt fSData slotS + LegOff.active) = 0 ∨
+          s13.readU64 (Program.legPtrAt fSData slotS + LegOff.marketId) = s13.readU64 (mData + MktOff.marketId) := by
+        rw [hP12_13.midEq]; exact (hP12_13.otherS slotS hIdxS).2 hSlotS12
       rw [bind_ok_iff] at hMode1; rcases hMode1 with ⟨_, s14, hFrS, hLog⟩
-      have ⟨hMFrS, hSpFrS, _, _⟩ := kernel_freeLegIfEmpty_spec fSData slotS s13 s14 hfS hIdxS hFrS
-      have hP13_14 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP12_13.2.2.2.2.2.1 hP12_13.2.2.2.2.2.2.1
-        (memEqOutside_weaken hMFrS fun _ hr => Or.inr (Or.inr (hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxS h)))))))))
-        (by unfold StackStep; rw [hSpFrS]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩ : StackStep s13 s14 0)
-      exact hTailLog s14 (((((((hP08.trans hP8_9).trans hP9_10).trans hP10_11).trans hP11_12).trans hP12_13).trans hP13_14).mono (by omega)) hLog
+      have hP13_14 := (tradeCorePost_of_freeL dData mData fSData fLData slotS s13 s14
+        hd hm hfS hfL hIdxS hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) hSlotS13 hFrS).symm_pfl
+      exact hTailLog s14 (((hP0_12.trans hP12_13).trans hP13_14).mono (by omega)) hLog
     · rcases ite_sol_cases hNot01 with hMode23 | hFail
       · -- ===== MODE 2 / 3: Position Hand-Off (OI / rawBasis / ADL bit-for-bit invariant!) =====
         have ⟨_, hMode23⟩ := bind_require_ok hMode23
@@ -7042,45 +7469,39 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
           · rcases bind_pureM_ok (checkOracleFresh_pure mData curSlot) hAct with ⟨_, _, hT⟩; exact hT
           · exact hWd
         have hMode23 := bind_loadU64_ok hMode23; have hMode23 := bind_loadU64_ok hMode23
-        have ⟨hOiPosB, hMode23⟩ := bind_require_ok hMode23
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hOiPosB
-        have hOiPos : 0 < (sClk.readU64 (mData + if (mode == 2) = true then MktOff.oiLong else MktOff.oiShort)).toNat :=
-          UInt64.lt_iff_toNat_lt.mp hOiPosB.1
-        have hOpenClk : 0 < (sClk.readU64 (mData + MktOff.rawBasisLong)).toNat ∨ 0 < (sClk.readU64 (mData + MktOff.rawBasisShort)).toNat := by
-          have hAdlClk := hPClk.2.2.2.2.2.2.1
-          by_cases hm2 : (mode == 2) = true
-          · simp only [hm2, ↓reduceIte] at hOiPos; exact Or.inl (Nat.lt_of_lt_of_le hOiPos hAdlClk.1)
-          · simp only [hm2, Bool.false_eq_true, ↓reduceIte] at hOiPos; exact Or.inr (Nat.lt_of_lt_of_le hOiPos hAdlClk.2.1)
-        rcases bind_pureM_ok (findLegLoop_pure fLData mid 0) hMode23 with ⟨slotSell, _, hMode23⟩
+        have ⟨_, hMode23⟩ := bind_require_ok hMode23
+        rcases bind_pureM_ok (findLegLoop_pure fLData mid 0) hMode23 with ⟨slotSell, hFindSell, hMode23⟩
         have ⟨hSlLt, hMode23⟩ := bind_require_ok hMode23
         have hIdxSell : slotSell.toNat < 8 := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hSlLt)
+        have hSlotSell0 : sClk.readU8 (Program.legPtrAt fLData slotSell + LegOff.active) = 0 ∨
+            sClk.readU64 (Program.legPtrAt fLData slotSell + LegOff.marketId) = sClk.readU64 (mData + MktOff.marketId) :=
+          Or.inr (findLegLoop_found fLData mid 0 slotSell sClk sClk hFindSell (of_decide_eq_true hSlLt)).2.2
         rcases bind_pureM_ok (pureM_prog_requireKeyEq _ _ _) hMode23 with ⟨_, _, hMode23⟩
         have hMode23 := bind_loadU8_ok hMode23; have ⟨_, hMode23⟩ := bind_require_ok hMode23
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨slotBuy, s1, hAlloc, hMode23⟩
-        have ⟨hIdxBuy, hSp1, hM1⟩ := findOrAllocLegSlot_spec fSData mktKeyPtr mid slotBuy sClk s1 hfS hAlloc
-        have hP01 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hPClk.2.2.2.2.2.1 hPClk.2.2.2.2.2.2.1
-          (memEqOutside_weaken hM1 fun _ hr => Or.inr (Or.inr (hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxBuy h)))))))))
-          (by unfold StackStep; rw [hSp1]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩ : StackStep sClk s1 0)
-        have hEqM1 : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat → s1.readU64 (mData + o) = sClk.readU64 (mData + o) := fun o hf' =>
-          readU64_eq_of_memEqRange (hNW_M o hf') fun x hx =>
-            hM1 x (fun hr => not_inSpan_of_spansDisjoint hMFS
-              ((hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxBuy h)))))) : PflMutableFootprint fSData x).subset_pfl hfS)
-              (hm.inSpan_sub hf' hx))
-        have hOpen1 : 0 < (s1.readU64 (mData + MktOff.rawBasisLong)).toNat ∨ 0 < (s1.readU64 (mData + MktOff.rawBasisShort)).toNat := by
-          rw [hEqM1 MktOff.rawBasisLong (by decide), hEqM1 MktOff.rawBasisShort (by decide)]; exact hOpenClk
+        have ⟨hIdxBuy, hP01', hMidBuy1⟩ := tradeCorePost_of_findOrAllocL dData mData fSData fLData mktKeyPtr slotBuy sClk s1
+          hd hm hfS hfL hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) hAlloc
+        have hP01 := hP01'.symm_pfl
+        have hSlotSell1 : s1.readU8 (Program.legPtrAt fLData slotSell + LegOff.active) = 0 ∨
+            s1.readU64 (Program.legPtrAt fLData slotSell + LegOff.marketId) = s1.readU64 (mData + MktOff.marketId) := by
+          rw [hP01.midEq]; exact (hP01.otherL slotSell hIdxSell).2 hSlotSell0
+        have hSlotBuy1 : s1.readU8 (Program.legPtrAt fSData slotBuy + LegOff.active) = 0 ∨
+            s1.readU64 (Program.legPtrAt fSData slotBuy + LegOff.marketId) = s1.readU64 (mData + MktOff.marketId) := by
+          rw [hP01.midEq]; exact Or.inr hMidBuy1
         have hMode23 := bind_loadU8_ok hMode23; have ⟨_, hMode23⟩ := bind_require_ok hMode23
-        have hSp1r : StackRoom s1 680 := hP01.2.1.room_after (need := 680) hSpClk
+        have hSp1r : StackRoom s1 680 := hP01.st.room_after (need := 680) hSpClk
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨sfSell, s2, hSetL, hMode23⟩
         have hSL := tradeCorePost_of_settleL dData mData fLData fSData slotSell curSlot sfSell s1 s2
-          hd hm hfL hIdxSell hDM hDFL hMFL (hSp1r.mono (by omega)) hP01.2.2.2.2.2.1 hP01.2.2.2.2.2.2.1 (Or.inr hOpen1) hSetL
-        have hSp2r : StackRoom s2 624 := hSL.1.2.1.room_after (need := 624) hSp1r
-        have hOpen2 : 0 < (s2.readU64 (mData + MktOff.rawBasisLong)).toNat ∨ 0 < (s2.readU64 (mData + MktOff.rawBasisShort)).toNat := by
-          rw [hSL.2.2.2.1, hSL.2.2.2.2.1]; exact hOpen1
+          hd hm hfL hfS hIdxSell hDM hDFL hDFS hMFL hMFS hLS (hSp1r.mono (by omega)) hSlotSell1 hSetL
+        have hSp2r : StackRoom s2 624 := hSL.st.room_after (need := 624) hSp1r
+        have hSlotBuy2 : s2.readU8 (Program.legPtrAt fSData slotBuy + LegOff.active) = 0 ∨
+            s2.readU64 (Program.legPtrAt fSData slotBuy + LegOff.marketId) = s2.readU64 (mData + MktOff.marketId) := by
+          rw [hSL.midEq]; exact (hSL.otherS slotBuy hIdxBuy).2 hSlotBuy1
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨sfBuy, s3, hSetS, hMode23⟩
         have hSS := tradeCorePost_of_settleL dData mData fSData fLData slotBuy curSlot sfBuy s2 s3
-          hd hm hfS hIdxBuy hDM hDFS hMFS (hSp2r.mono (by omega)) hSL.1.2.2.2.2.2.1 hSL.1.2.2.2.2.2.2.1 (Or.inr hOpen2) hSetS
-        have hP03 := (hP01.trans hSL.1).trans hSS.1.symm_pfl
-        have hSp3r : StackRoom s3 568 := hSS.1.2.1.room_after (need := 568) hSp2r
+          hd hm hfS hfL hIdxBuy hDM hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (hSp2r.mono (by omega)) hSlotBuy2 hSetS
+        have hP03 := (hP01.trans hSL).trans hSS.symm_pfl
+        have hSp3r : StackRoom s3 568 := hSS.st.room_after (need := 568) hSp2r
         have hMode23 := bind_loadU64_ok hMode23; have ⟨_, hMode23⟩ := bind_require_ok hMode23
         have hCap23 : ∀ (k : UInt64 → SolanaM Unit),
             (if (sClk.readU64 (mData + if (mode == 2) = true then MktOff.oiLong else MktOff.oiShort) ==
@@ -7103,72 +7524,97 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
             have ⟨_, _, _, _, _, hStq, hAccq, _, _⟩ := MathSpecs.mulDiv64Ceil_full_spec _ _ _ q s3 sq (hSp3r.mono (by omega)) hCeil
             exact ⟨c, sq, hAccq, hStq, hK⟩
         rcases hCap23 _ hMode23 with ⟨capSell, s4, hA34, hSt34, hMode23⟩
-        have hP34 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP03.2.2.2.2.2.1 hP03.2.2.2.2.2.2.1 hA34 hSt34
+        have hP34 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA34 hSt34
         have hSp4r : StackRoom s4 560 := hSt34.room_after (need := 560) hSp3r
         have ⟨_, hMode23⟩ := bind_require_ok hMode23
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨rawXfer, s5, hRed, hMode23⟩
         have ⟨hA5, hSt5, _⟩ := proportionalRawRedU64_spec qty _ _ _ rawXfer s4 s5 (hSp4r.mono (by omega)) hRed
-        have hP45 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP34.2.2.2.2.2.1 hP34.2.2.2.2.2.2.1 hA5 hSt5
+        have hP45 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA5 hSt5
+        have hP05 := (hP03.trans hP34).trans hP45
         have hSp5r : StackRoom s5 552 := hSt5.room_after (need := 552) hSp4r
+        have hSlotSell5 : s5.readU8 (Program.legPtrAt fLData slotSell + LegOff.active) = 0 ∨
+            s5.readU64 (Program.legPtrAt fLData slotSell + LegOff.marketId) = s5.readU64 (mData + MktOff.marketId) := by
+          rw [hP05.midEq]; exact (hP05.otherL slotSell hIdxSell).2 hSlotSell0
         have ⟨_, hMode23⟩ := bind_require_ok hMode23
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨_, s5a, hWrb, hMode23⟩; rw [storeU64_ok_iff] at hWrb
         have hLpSell := legPtrAt_spanValid hfL hIdxSell
+        have hM5_5a : memEqOutside s5a.mem s5.mem (MemStackOr (inSpan (Program.legPtrAt fLData slotSell + LegOff.rawBasis) 8)) := fun x hx => by
+          rw [hWrb]
+          exact mem_writeU64_outside_span s5 _ x _ (hLpSell.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
+            (fun h => hx (Or.inr h))
         have hP5_5a : TradeCoreCorePost dData mData fLData fSData 0 s5 s5a :=
-          TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP45.2.2.2.2.2.1 hP45.2.2.2.2.2.2.1
-            (fun x hx => by
-              rw [hWrb]
-              exact mem_writeU64_outside_span s5 _ x _ (hLpSell.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
-                (fun h => hx (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxSell (hLpSell.inSpan_sub (by decide) h)))))))))))
+          TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
+            (memEqOutside_weaken hM5_5a fun _ h => h.elim Or.inl fun h =>
+              Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxSell (hLpSell.inSpan_sub (by decide) h)))))))))
             (by unfold StackStep; rw [hWrb, writeU64_stackSp]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩)
+            (OtherMktLegsPres.of_singleSlot hfL hIdxSell hM5_5a
+              (fun j hj hne x hx h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdxSell hne) (hLpSell.inSpan_sub (by decide) h) hx)
+              hSlotSell5 (by
+                have hIn1 : inSpan (Program.legPtrAt fLData slotSell + LegOff.active) 1 (Program.legPtrAt fLData slotSell + LegOff.active) :=
+                  ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+                have hAct := hLpSell.memEqOutside_readU8 (off := LegOff.active) (by decide) hM5_5a fun h =>
+                  spanValid_field_disj hLpSell (by decide) (by decide) (by decide) hIn1 h
+                have hMid := hLpSell.memEqOutside_readU64 (off := LegOff.marketId) (by decide) hM5_5a fun x hx h =>
+                  spanValid_field_disj hLpSell (by decide) (by decide) (by decide) hx h
+                rw [hAct, hMid]; exact hSlotSell5))
+            (OtherMktLegsPres.of_allLegsUnchanged hfS hM5_5a fun j hj x hx h =>
+              not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (legPtrAt_inSpan_pfl hfL hIdxSell (hLpSell.inSpan_sub (by decide) h)))
         -- Helper for single `activeLegs` ± 1 + leg store
-        have hActiveLegStep : ∀ (fX : Ptr) (hfX : PflPtrValid fX)
+        have hActiveLegStep : ∀ (fX fY : Ptr) (hfX : PflPtrValid fX)
             (hDFX : spansDisjoint dData DexOff.size fX PflOff.size) (hMFX : spansDisjoint mData MktOff.size fX PflOff.size)
             (st st1 : SvmState),
             st1.stackSp = st.stackSp →
-            memEqOutside st1.mem st.mem (fun x => inSpan (mData + MktOff.activeLegs) 8 x ∨ PflMutableFootprint fX x) →
-            SvmMktNoBankruptcyNoAdl mData st → SvmMktAdlProRataInv mData st →
-            TradeCoreCorePost dData mData fX (if fX = fLData then fSData else fLData) 0 st st1 := by
-          intro fX hfX hDFX hMFX st st1 hSp' hMem1 hNb' hAdl'
+            memEqOutside st1.mem st.mem (MemStackOr (fun x => inSpan (mData + MktOff.activeLegs) 8 x ∨ PflMutableFootprint fX x)) →
+            OtherMktLegsPres fX (st.readU64 (mData + MktOff.marketId)) st st1 →
+            OtherMktLegsPres fY (st.readU64 (mData + MktOff.marketId)) st st1 →
+            TradeCoreCorePost dData mData fX fY 0 st st1 := by
+          intro fX fY hfX hDFX hMFX st st1 hSp' hMem1 hOLX hOLY
           have hEqD : ∀ o : UInt64, o.toNat + 8 ≤ DexOff.size.toNat → st1.readU64 (dData + o) = st.readU64 (dData + o) := fun o hf' =>
-            readU64_eq_of_memEqRange (hd.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1 fun x hx =>
-              hMem1 x (by rintro (h | h); exact spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h; exact not_inSpan_of_spansDisjoint hDFX (h.subset_pfl hfX) (hd.inSpan_sub hf' hx))
+            hd.memEqOutside_readU64 (off := o) hf' hMem1 fun x hx hr => hr.elim
+              (fun h => spanValid_disj_other_acct hd hm hf' (by decide) hDM hx h)
+              (fun h => not_inSpan_of_spansDisjoint hDFX (h.subset_pfl hfX) (hd.inSpan_sub hf' hx))
           have hEqM : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat →
               ({ off := o, size := 8 } : FieldSpan).disjoint { off := MktOff.activeLegs, size := 8 } = true →
               st1.readU64 (mData + o) = st.readU64 (mData + o) := fun o hf' hdj =>
-            readU64_eq_of_memEqRange (hm.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1 fun x hx =>
-              hMem1 x (by rintro (h | h); exact spanValid_field_disj hm hf' (by decide) hdj hx h; exact not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub hf' hx))
+            hm.memEqOutside_readU64 (off := o) hf' hMem1 fun x hx hr => hr.elim
+              (fun h => spanValid_field_disj hm hf' (by decide) hdj hx h)
+              (fun h => not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub hf' hx))
           have hEqDef : st1.readU8 (mData + MktOff.deficitMode) = st.readU8 (mData + MktOff.deficitMode) := by
             have hInM : inSpan (mData + MktOff.deficitMode) 1 (mData + MktOff.deficitMode) := ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
-            exact hMem1 _ (by rintro (h | h); exact spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h; exact not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub (by decide) hInM))
+            exact hm.memEqOutside_readU8 (by decide) hMem1 fun hr => hr.elim
+              (fun h => spanValid_field_disj hm (by decide) (by decide) (by decide) hInM h)
+              (fun h => not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub (by decide) hInM))
           have hEqMax : st1.readU16 (mData + MktOff.maxFrontBps) = st.readU16 (mData + MktOff.maxFrontBps) :=
-            DoStep.readU16_eq_of_mem_eq_outside (hm.off_noWrap (off := MktOff.maxFrontBps) (w := 2) (by decide) (by decide)).2.1 hMem1 fun x hx hr => by
-              rcases hr with h | h; exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h; exact not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub (by decide) hx)
+            hm.memEqOutside_readU16 (by decide) hMem1 fun x hx hr => hr.elim
+              (fun h => spanValid_field_disj hm (by decide) (by decide) (by decide) hx h)
+              (fun h => not_inSpan_of_spansDisjoint hMFX (h.subset_pfl hfX) (hm.inSpan_sub (by decide) hx))
           have hMI := hEqM MktOff.insurance (by decide) (by decide)
           have hMF := hEqM MktOff.insFronted (by decide) (by decide)
           have hDI := hEqD DexOff.totalInsurance (by decide)
-          have hNav : (st1.readU64 (mData + MktOff.insurance)).toNat + (st1.readU64 (mData + MktOff.insFronted)).toNat =
-              (st.readU64 (mData + MktOff.insurance)).toNat + (st.readU64 (mData + MktOff.insFronted)).toNat := by rw [hMI, hMF]
-          have hDNav : (st1.readU64 (dData + DexOff.totalInsurance)).toNat + (st1.readU64 (mData + MktOff.insFronted)).toNat =
-              (st.readU64 (dData + DexOff.totalInsurance)).toNat + (st.readU64 (mData + MktOff.insFronted)).toNat := by rw [hDI, hMF]
-          have hFr := svmMktFrontingInv_of_fields_eq hEqMax hMI hMF
-          exact ⟨memEqOutside_weaken hMem1 (fun _ hr => Or.inr (Or.inr (Or.inr (Or.inr (hr.elim
+          exact ⟨memEqOutside_weaken hMem1 (fun _ hr => hr.elim Or.inl fun h => Or.inr (Or.inr (Or.inr (Or.inr (h.elim
               (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))))
               (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))))))))))))),
             by unfold StackStep; rw [hSp']; exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
-            by rw [hEqD DexOff.totalCapital (by decide), hEqD DexOff.totalInsurance (by decide), hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
-            ⟨hNav, hDNav, hEqMax, hFr, fronting_zero_preserves_ins hNav hDNav hEqMax hFr,
-             by rw [hEqM MktOff.rewardAccrued (by decide) (by decide)]; exact Nat.le_refl _,
-             by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _⟩,
-            fun h0 => by rw [hEqDef]; exact h0,
-            fun h0 => by
-              rw [hEqDef] at h0; rw [hEqM MktOff.oiLong (by decide) (by decide), hEqM MktOff.oiShort (by decide) (by decide),
+            by rw [hEqD DexOff.totalCapital (by decide), hDI, hEqD DexOff.totalResidual (by decide), hEqD DexOff.totalRewards (by decide)],
+            by rw [hMI, hMF], by rw [hDI, hMF], hEqMax, svmMktMaxFrontValid_of_fields_eq hEqMax hMF,
+            Or.inl (by rw [hMI]; exact Nat.le_refl _),
+            by rw [hEqM MktOff.rewardAccrued (by decide) (by decide)]; exact Nat.le_refl _,
+            by rw [hEqD DexOff.totalRewards (by decide)]; exact Nat.le_refl _,
+            fun h0 => by rw [hEqDef]; exact h0, hEqM MktOff.marketId (by decide) (by decide),
+            fun hNb' hAdl' => ⟨by
+              unfold SvmMktNoBankruptcyNoAdl at hNb' ⊢
+              rw [hEqDef, hEqM MktOff.oiLong (by decide) (by decide), hEqM MktOff.oiShort (by decide) (by decide),
                   hEqM MktOff.rawBasisLong (by decide) (by decide), hEqM MktOff.rawBasisShort (by decide) (by decide),
-                  hEqM MktOff.adlLong (by decide) (by decide), hEqM MktOff.adlShort (by decide) (by decide)]; exact hNb' h0,
-            by unfold SvmMktAdlProRataInv at hAdl' ⊢
-               rw [hEqM MktOff.oiLong (by decide) (by decide), hEqM MktOff.oiShort (by decide) (by decide),
-                   hEqM MktOff.rawBasisLong (by decide) (by decide), hEqM MktOff.rawBasisShort (by decide) (by decide),
-                   hEqM MktOff.adlLong (by decide) (by decide), hEqM MktOff.adlShort (by decide) (by decide)]; exact hAdl',
-            ⟨0, 0, 0, by rw [hEqM MktOff.totalPosPnl (by decide) (by decide), hEqM MktOff.realizedPool (by decide) (by decide), hMF]; omega⟩⟩
+                  hEqM MktOff.adlLong (by decide) (by decide), hEqM MktOff.adlShort (by decide) (by decide)]; exact hNb',
+              by unfold SvmMktAdlProRataInv at hAdl' ⊢
+                 rw [hEqM MktOff.oiLong (by decide) (by decide), hEqM MktOff.oiShort (by decide) (by decide),
+                     hEqM MktOff.rawBasisLong (by decide) (by decide), hEqM MktOff.rawBasisShort (by decide) (by decide),
+                     hEqM MktOff.adlLong (by decide) (by decide), hEqM MktOff.adlShort (by decide) (by decide)]; exact hAdl'⟩,
+            ⟨0, 0, 0, by rw [hEqM MktOff.totalPosPnl (by decide) (by decide), hEqM MktOff.realizedPool (by decide) (by decide), hMF]; omega⟩,
+            hOLX, hOLY⟩
+        have hSlotSell5a : s5a.readU8 (Program.legPtrAt fLData slotSell + LegOff.active) = 0 ∨
+            s5a.readU64 (Program.legPtrAt fLData slotSell + LegOff.marketId) = s5a.readU64 (mData + MktOff.marketId) := by
+          rw [hP5_5a.midEq]; exact (hP5_5a.otherL slotSell hIdxSell).2 hSlotSell5
         have hAfterClr : ∃ s6, TradeCoreCorePost dData mData fLData fSData 0 s5a s6 ∧
             (do
               Program.syncLegMargins mData fLData slotSell curSlot
@@ -7201,20 +7647,40 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
           · rw [bind_ok_iff] at hT; rcases hT with ⟨_, sa, hW, hT⟩; rw [storeU8_ok_iff] at hW; subst sa
             rw [bind_ok_iff] at hT; rcases hT with ⟨_, s6, hSub, hT⟩
             have ⟨hMA, hSpA, _⟩ := subU64At_step hm (by decide) hSub
-            have hP := hActiveLegStep fLData hfL hDFL hMFL s5a s6 (by rw [hSpA, writeU8_stackSp]) (fun x hx => by
-              rw [hMA x (fun h => hx (Or.inl h)),
-                  mem_writeU8_outside _ _ x _ (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxSell (hLpSell.inSpan_sub (by decide) h)))))))))])
-              hP5_5a.2.2.2.2.2.1 hP5_5a.2.2.2.2.2.2.1
-            simp only [↓reduceIte] at hP; exact ⟨s6, hP, hT⟩
-          · exact ⟨s5a, TradeCoreCorePost.refl 0 s5a hP5_5a.2.2.2.2.2.1 hP5_5a.2.2.2.2.2.2.1, hF⟩
+            have hM5a_6 : memEqOutside s6.mem s5a.mem (MemStackOr (fun x =>
+                inSpan (mData + MktOff.activeLegs) 8 x ∨ inSpan (Program.legPtrAt fLData slotSell + LegOff.side) 1 x)) := fun x hx => by
+              rw [hMA x (fun h => hx (Or.inr (Or.inl h))), mem_writeU8_outside _ _ x _ (fun h => hx (Or.inr (Or.inr h)))]
+            refine ⟨s6, hActiveLegStep fLData fSData hfL hDFL hMFL s5a s6 (by rw [hSpA, writeU8_stackSp])
+              (memEqOutside_weaken hM5a_6 fun _ hr => hr.elim Or.inl fun h => Or.inr (h.elim Or.inl
+                (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxSell (hLpSell.inSpan_sub (by decide) h))))))))))
+              (OtherMktLegsPres.of_singleSlot hfL hIdxSell hM5a_6
+                (fun j hj hne x hx hr => hr.elim
+                  (fun h => not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h))
+                  (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdxSell hne) (hLpSell.inSpan_sub (by decide) h) hx))
+                hSlotSell5a (by
+                  have hIn1 : inSpan (Program.legPtrAt fLData slotSell + LegOff.active) 1 (Program.legPtrAt fLData slotSell + LegOff.active) :=
+                    ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+                  have hAct := hLpSell.memEqOutside_readU8 (off := LegOff.active) (by decide) hM5a_6 fun hr => hr.elim
+                    (fun h => not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxSell (hLpSell.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h))
+                    (fun h => spanValid_field_disj hLpSell (by decide) (by decide) (by decide) hIn1 h)
+                  have hMid := hLpSell.memEqOutside_readU64 (off := LegOff.marketId) (by decide) hM5a_6 fun x hx hr => hr.elim
+                    (fun h => not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hIdxSell (hLpSell.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h))
+                    (fun h => spanValid_field_disj hLpSell (by decide) (by decide) (by decide) hx h)
+                  rw [hAct, hMid]; exact hSlotSell5a))
+              (OtherMktLegsPres.of_allLegsUnchanged hfS hM5a_6 fun j hj x hx hr => hr.elim
+                (fun h => not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h))
+                (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) (legPtrAt_inSpan_pfl hfL hIdxSell (hLpSell.inSpan_sub (by decide) h)))), hT⟩
+          · exact ⟨s5a, TradeCoreCorePost.refl 0 s5a, hF⟩
         rcases hAfterClr with ⟨s6, hP5a_6, hMode23⟩
-        have hP06 := (((hP03.trans hP34).trans hP45).trans hP5_5a).trans hP5a_6
-        have hSp6r : StackRoom s6 552 := (hP5_5a.2.1.trans hP5a_6.2.1).room_after (need := 552) hSp5r
+        have hP06 := (hP05.trans hP5_5a).trans hP5a_6
+        have hSp6r : StackRoom s6 552 := (hP5_5a.st.trans hP5a_6.st).room_after (need := 552) hSp5r
+        have hSlotSell6 : s6.readU8 (Program.legPtrAt fLData slotSell + LegOff.active) = 0 ∨
+            s6.readU64 (Program.legPtrAt fLData slotSell + LegOff.marketId) = s6.readU64 (mData + MktOff.marketId) := by
+          rw [hP06.midEq]; exact (hP06.otherL slotSell hIdxSell).2 hSlotSell0
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨_, s7, hSyL, hMode23⟩
-        have ⟨hMSyL, hStSyL, _⟩ := kernel_syncLegMargins_spec mData fLData slotSell curSlot s6 s7 hfL hIdxSell (hSp6r.mono (by omega)) hSyL
-        have hP6_7 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP06.2.2.2.2.2.1 hP06.2.2.2.2.2.2.1
-          (memEqOutside_weaken hMSyL fun _ h => h.elim Or.inl (fun hp => Or.inr (Or.inl (syncLegFootprint_sub_pflMut hfL hIdxSell hp)))) hStSyL
-        have hSp7r : StackRoom s7 512 := hStSyL.room_after (need := 512) hSp6r
+        have hP6_7 := tradeCorePost_of_syncL dData mData fLData fSData slotSell curSlot s6 s7
+          hd hm hfL hfS hIdxSell hDFL hDFS hMFL hMFS hLS (hSp6r.mono (by omega)) hSlotSell6 hSyL
+        have hSp7r : StackRoom s7 512 := hP6_7.st.room_after (need := 512) hSp6r
         have hAfterSpr : ∃ s8, TradeCoreCorePost dData mData fLData fSData 16 s7 s8 ∧
             (do
               let markP ← loadU64 mData MktOff.markPrice
@@ -7242,19 +7708,17 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
               log64 EvtTag.trade ((mid <<< 8) ||| mode.toUInt64) qty execPrice __do_lift) s8 = .ok () s' := by
           rcases ite_sol_cases hMode23 with hS2 | hS3
           · rw [bind_ok_iff] at hS2; rcases hS2 with ⟨_, s8, hSpr, hT⟩
-            have ⟨hM, hSt, _, _⟩ := kernel_applyExecSpread_spec mData fSData fLData qty execPrice true s7 s8 hfS hfL (spansDisjoint_symm hLS) (hSp7r.mono (by omega)) hSpr
-            exact ⟨s8, TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP6_7.2.2.2.2.2.1 hP6_7.2.2.2.2.2.2.1
-              (memEqOutside_weaken hM fun _ h => h.elim Or.inl (fun hp => Or.inr (hp.elim (fun hs => Or.inr (Or.inr (Or.inr (Or.inl hs)))) (fun hl => Or.inl (Or.inr (Or.inr (Or.inl hl))))))) hSt, hT⟩
+            exact ⟨s8, (tradeCorePost_of_spread dData mData fSData fLData qty execPrice true s7 s8
+              hd hm hfS hfL hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (hSp7r.mono (by omega)) hSpr).symm_pfl, hT⟩
           · rw [bind_ok_iff] at hS3; rcases hS3 with ⟨_, s8, hSpr, hT⟩
-            have ⟨hM, hSt, _, _⟩ := kernel_applyExecSpread_spec mData fLData fSData qty execPrice true s7 s8 hfL hfS hLS (hSp7r.mono (by omega)) hSpr
-            exact ⟨s8, TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP6_7.2.2.2.2.2.1 hP6_7.2.2.2.2.2.2.1
-              (memEqOutside_weaken hM fun _ h => h.elim Or.inl (fun hp => Or.inr (hp.elim (fun hl => Or.inl (Or.inr (Or.inr (Or.inl hl)))) (fun hs => Or.inr (Or.inr (Or.inr (Or.inl hs))))))) hSt, hT⟩
+            exact ⟨s8, tradeCorePost_of_spread dData mData fLData fSData qty execPrice true s7 s8
+              hd hm hfL hfS hDFL hDFS hMFL hMFS hLS (hSp7r.mono (by omega)) hSpr, hT⟩
         rcases hAfterSpr with ⟨s8, hP7_8, hMode23⟩
-        have hSp8r : StackRoom s8 496 := hP7_8.2.1.room_after (need := 496) hSp7r
+        have hSp8r : StackRoom s8 496 := hP7_8.st.room_after (need := 496) hSp7r
         have hMode23 := bind_loadU64_ok hMode23; have hMode23 := bind_loadU64_ok hMode23
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨fee, s9, hFee, hMode23⟩
         have ⟨_, hA9, hSt9⟩ := computeMarginReq_spec qty _ _ fee s8 s9 (hSp8r.mono (by omega)) hFee
-        have hP8_9 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP7_8.2.2.2.2.2.1 hP7_8.2.2.2.2.2.2.1 hA9 hSt9
+        have hP8_9 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA9 hSt9
         have hP09 := ((hP06.trans hP6_7).trans hP7_8).trans hP8_9
         have hSp9r : StackRoom s9 480 := hSt9.room_after (need := 480) hSp8r
         -- Optional buyer fee block
@@ -7297,13 +7761,15 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
               simp only [Bool.false_eq_true, ↓reduceIte, bind_ok_iff, loadU64_ok_iff, require_ok_iff, storeU64_ok_iff]
               exact ⟨_, s9, ⟨rfl, rfl⟩, (), s9, ⟨hReqF, rfl⟩, (), sa, hStS, (), sb, hCred, hEwma⟩
             exact ⟨s10, tradeCorePost_of_feeBlock dData mData fLData fSData qty execPrice _ _ fee false s9 s10
-              hd hm hfL hfS hDM hDFL hDFS hMFL hMFS (hSp9r.mono (by omega)) hP09.2.2.2.2.2.1 hP09.2.2.2.2.2.2.1 hBlkOk, hTail⟩
-          · exact ⟨s9, TradeCoreCorePost.refl 32 s9 hP09.2.2.2.2.2.1 hP09.2.2.2.2.2.2.1, hZero⟩
+              hd hm hfL hfS hDM hDFL hDFS hMFL hMFS hLS (hSp9r.mono (by omega)) hBlkOk, hTail⟩
+          · exact ⟨s9, TradeCoreCorePost.refl 32 s9, hZero⟩
         rcases hAfterFee23 with ⟨s10, hP9_10, hMode23⟩
-        have hSp10r : StackRoom s10 448 := hP9_10.2.1.room_after (need := 448) hSp9r
+        have hP1_10 := ((((((((hSL.trans hSS.symm_pfl).trans hP34).trans hP45).trans hP5_5a).trans hP5a_6).trans hP6_7).trans hP7_8).trans hP8_9).trans hP9_10
+        have hSlotBuy10 : s10.readU8 (Program.legPtrAt fSData slotBuy + LegOff.active) = 0 ∨
+            s10.readU64 (Program.legPtrAt fSData slotBuy + LegOff.marketId) = s10.readU64 (mData + MktOff.marketId) := by
+          rw [hP1_10.midEq]; exact (hP1_10.otherS slotBuy hIdxBuy).2 hSlotBuy1
+        have hSp10r : StackRoom s10 448 := hP9_10.st.room_after (need := 448) hSp9r
         -- Optional buyer flat-leg init
-        have hNeSL : fSData ≠ fLData := fun h => by
-          subst h; exact not_inSpan_of_spansDisjoint hLS (⟨Nat.le_refl _, by have : PflOff.size.toNat = 976 := rfl; omega⟩ : inSpan fSData PflOff.size fSData) ⟨Nat.le_refl _, by have : PflOff.size.toNat = 976 := rfl; omega⟩
         have hAfterBuyInit : ∃ s11, TradeCoreCorePost dData mData fLData fSData 0 s10 s11 ∧
             (do
               Program.addU64At (Program.legPtrAt fSData slotBuy) LegOff.rawBasis rawXfer
@@ -7322,31 +7788,80 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
             rw [bind_ok_iff] at hT; rcases hT with ⟨_, s11, hAddA, hTail⟩
             have ⟨hMA, hSpA, _⟩ := addU64At_step hm (by decide) hAddA
             have hLpBuy := legPtrAt_spanValid hfS hIdxBuy
-            have hP := hActiveLegStep fSData hfS hDFS hMFS s10 s11 (by rw [hSpA, writeU64_stackSp, writeU8_stackSp]) (fun x hx => by
-              rw [hMA x (fun h => hx (Or.inl h)),
+            have hM10_11 : memEqOutside s11.mem s10.mem (MemStackOr (fun x =>
+                inSpan (mData + MktOff.activeLegs) 8 x ∨
+                inSpan (Program.legPtrAt fSData slotBuy + LegOff.side) 1 x ∨
+                inSpan (Program.legPtrAt fSData slotBuy + LegOff.entryK) 8 x)) := fun x hx => by
+              rw [hMA x (fun h => hx (Or.inr (Or.inl h))),
                   mem_writeU64_outside_span _ _ x _ (hLpBuy.off_noWrap (off := LegOff.entryK) (w := 8) (by decide) (by decide)).2.1
-                    (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxBuy (hLpBuy.inSpan_sub (by decide) h))))))))),
-                  mem_writeU8_outside s10 _ x _ (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxBuy (hLpBuy.inSpan_sub (by decide) h)))))))))] )
-              hP9_10.2.2.2.2.2.1 hP9_10.2.2.2.2.2.2.1
-            simp only [hNeSL, ↓reduceIte] at hP; exact ⟨s11, hP.symm_pfl, hTail⟩
-          · exact ⟨s10, TradeCoreCorePost.refl 0 s10 hP9_10.2.2.2.2.2.1 hP9_10.2.2.2.2.2.2.1, hF⟩
+                    (fun h => hx (Or.inr (Or.inr (Or.inr h)))),
+                  mem_writeU8_outside s10 _ x _ (fun h => hx (Or.inr (Or.inr (Or.inl h))))]
+            have hSubBuy : ∀ x, (inSpan (Program.legPtrAt fSData slotBuy + LegOff.side) 1 x ∨
+                inSpan (Program.legPtrAt fSData slotBuy + LegOff.entryK) 8 x) →
+                inSpan (Program.legPtrAt fSData slotBuy) PflOff.legStride x := fun x h =>
+              h.elim (fun h => hLpBuy.inSpan_sub (by decide) h) (fun h => hLpBuy.inSpan_sub (by decide) h)
+            have hP := hActiveLegStep fSData fLData hfS hDFS hMFS s10 s11 (by rw [hSpA, writeU64_stackSp, writeU8_stackSp])
+              (memEqOutside_weaken hM10_11 fun x hr => hr.elim Or.inl fun h => Or.inr (h.elim Or.inl
+                (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxBuy (hSubBuy x h))))))))))
+              (OtherMktLegsPres.of_singleSlot hfS hIdxBuy hM10_11
+                (fun j hj hne x hx hr => hr.elim
+                  (fun h => not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hj hx) (hm.inSpan_sub (by decide) h))
+                  (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfS hj hIdxBuy hne) (hSubBuy x h) hx))
+                hSlotBuy10 (by
+                  have hIn1 : inSpan (Program.legPtrAt fSData slotBuy + LegOff.active) 1 (Program.legPtrAt fSData slotBuy + LegOff.active) :=
+                    ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+                  have hAct := hLpBuy.memEqOutside_readU8 (off := LegOff.active) (by decide) hM10_11 fun hr => hr.elim
+                    (fun h => not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxBuy (hLpBuy.inSpan_sub (by decide) hIn1)) (hm.inSpan_sub (by decide) h))
+                    (fun h => h.elim
+                      (fun h => spanValid_field_disj hLpBuy (by decide) (by decide) (by decide) hIn1 h)
+                      (fun h => spanValid_field_disj hLpBuy (by decide) (by decide) (by decide) hIn1 h))
+                  have hMid := hLpBuy.memEqOutside_readU64 (off := LegOff.marketId) (by decide) hM10_11 fun x hx hr => hr.elim
+                    (fun h => not_inSpan_of_spansDisjoint hMFS (legPtrAt_inSpan_pfl hfS hIdxBuy (hLpBuy.inSpan_sub (by decide) hx)) (hm.inSpan_sub (by decide) h))
+                    (fun h => h.elim
+                      (fun h => spanValid_field_disj hLpBuy (by decide) (by decide) (by decide) hx h)
+                      (fun h => spanValid_field_disj hLpBuy (by decide) (by decide) (by decide) hx h))
+                  rw [hAct, hMid]; exact hSlotBuy10))
+              (OtherMktLegsPres.of_allLegsUnchanged hfL hM10_11 fun j hj x hx hr => hr.elim
+                (fun h => not_inSpan_of_spansDisjoint hMFL (legPtrAt_inSpan_pfl hfL hj hx) (hm.inSpan_sub (by decide) h))
+                (fun h => not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxBuy (hSubBuy x h)) (legPtrAt_inSpan_pfl hfL hj hx)))
+            exact ⟨s11, hP.symm_pfl, hTail⟩
+          · exact ⟨s10, TradeCoreCorePost.refl 0 s10, hF⟩
         rcases hAfterBuyInit with ⟨s11, hP10_11, hMode23⟩
-        have hSp11r : StackRoom s11 448 := hP10_11.2.1.room_after (need := 448) hSp10r
+        have hSlotBuy11 : s11.readU8 (Program.legPtrAt fSData slotBuy + LegOff.active) = 0 ∨
+            s11.readU64 (Program.legPtrAt fSData slotBuy + LegOff.marketId) = s11.readU64 (mData + MktOff.marketId) := by
+          rw [hP10_11.midEq]; exact (hP10_11.otherS slotBuy hIdxBuy).2 hSlotBuy10
+        have hSp11r : StackRoom s11 448 := hP10_11.st.room_after (need := 448) hSp10r
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨_, s12, hAddRB, hMode23⟩
         have hLpBuy := legPtrAt_spanValid hfS hIdxBuy
         have ⟨hMRB, hSpRB, _⟩ := addU64At_step hLpBuy (by decide) hAddRB
-        have hP11_12 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP10_11.2.2.2.2.2.1 hP10_11.2.2.2.2.2.2.1
+        have hMRB_m : memEqOutside s12.mem s11.mem (MemStackOr (inSpan (Program.legPtrAt fSData slotBuy + LegOff.rawBasis) 8)) :=
+          memEqOutside_weaken hMRB fun _ h => Or.inr h
+        have hP11_12 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
           (memEqOutside_weaken hMRB fun _ h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfS hIdxBuy (hLpBuy.inSpan_sub (by decide) h)))))))))
           (by unfold StackStep; rw [hSpRB]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩ : StackStep s11 s12 0)
-        have hSp12r : StackRoom s12 448 := hP11_12.2.1.room_after (need := 448) hSp11r
+          (OtherMktLegsPres.of_allLegsUnchanged hfL hMRB_m fun j hj x hx h =>
+            not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hIdxBuy (hLpBuy.inSpan_sub (by decide) h)) (legPtrAt_inSpan_pfl hfL hj hx))
+          (OtherMktLegsPres.of_singleSlot hfS hIdxBuy hMRB_m
+            (fun j hj hne x hx h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfS hj hIdxBuy hne) (hLpBuy.inSpan_sub (by decide) h) hx)
+            hSlotBuy11 (by
+              have hIn1 : inSpan (Program.legPtrAt fSData slotBuy + LegOff.active) 1 (Program.legPtrAt fSData slotBuy + LegOff.active) :=
+                ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩
+              have hAct := hLpBuy.memEqOutside_readU8 (off := LegOff.active) (by decide) hMRB_m fun h =>
+                spanValid_field_disj hLpBuy (by decide) (by decide) (by decide) hIn1 h
+              have hMid := hLpBuy.memEqOutside_readU64 (off := LegOff.marketId) (by decide) hMRB_m fun x hx h =>
+                spanValid_field_disj hLpBuy (by decide) (by decide) (by decide) hx h
+              rw [hAct, hMid]; exact hSlotBuy11))
+        have hSlotBuy12 : s12.readU8 (Program.legPtrAt fSData slotBuy + LegOff.active) = 0 ∨
+            s12.readU64 (Program.legPtrAt fSData slotBuy + LegOff.marketId) = s12.readU64 (mData + MktOff.marketId) := by
+          rw [hP11_12.midEq]; exact (hP11_12.otherS slotBuy hIdxBuy).2 hSlotBuy11
+        have hSp12r : StackRoom s12 448 := hP11_12.st.room_after (need := 448) hSp11r
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨_, s13, hSyS, hMode23⟩
-        have ⟨hMSyS, hStSyS, _⟩ := kernel_syncLegMargins_spec mData fSData slotBuy curSlot s12 s13 hfS hIdxBuy (hSp12r.mono (by omega)) hSyS
-        have hP12_13 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP11_12.2.2.2.2.2.1 hP11_12.2.2.2.2.2.2.1
-          (memEqOutside_weaken hMSyS fun _ h => h.elim Or.inl (fun hp => Or.inr (Or.inr (syncLegFootprint_sub_pflMut hfS hIdxBuy hp)))) hStSyS
-        have hSp13r : StackRoom s13 408 := hStSyS.room_after (need := 408) hSp12r
+        have hP12_13 := (tradeCorePost_of_syncL dData mData fSData fLData slotBuy curSlot s12 s13
+          hd hm hfS hfL hIdxBuy hDFS hDFL hMFS hMFL (spansDisjoint_symm hLS) (hSp12r.mono (by omega)) hSlotBuy12 hSyS).symm_pfl
+        have hSp13r : StackRoom s13 408 := hP12_13.st.room_after (need := 408) hSp12r
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨_, s14, hImS, hMode23⟩
         have ⟨hAImS, hStImS, _⟩ := kernel_requirePortfolioIm_spec fSData freshCtx curSlot s13 s14 hfS (hSp13r.mono (by omega)) hImS
-        have hP13_14 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP12_13.2.2.2.2.2.1 hP12_13.2.2.2.2.2.2.1 hAImS hStImS
+        have hP13_14 := TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hAImS hStImS
         have hSp14r : StackRoom s14 216 := hStImS.room_after (need := 216) hSp13r
         have hAfterOptImL : ∃ s15, TradeCoreCorePost dData mData fLData fSData 192 s14 s15 ∧
             (Program.freeLegIfEmpty fLData slotSell >>= fun _ =>
@@ -7356,16 +7871,18 @@ theorem kernel_tradeCore_core_spec (dData mData fLData fSData argsPtr : UInt64) 
           · rcases ite_sol_cases h1 with hI | h0'
             · rw [bind_ok_iff] at hI; rcases hI with ⟨_, s15, hImL, hTail⟩
               have ⟨hA, hSt, _⟩ := kernel_requirePortfolioIm_spec fLData freshCtx curSlot s14 s15 hfL (hSp14r.mono (by omega)) hImL
-              exact ⟨s15, TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hP13_14.2.2.2.2.2.1 hP13_14.2.2.2.2.2.2.1 hA hSt, hTail⟩
-            · exact ⟨s14, TradeCoreCorePost.refl 192 s14 hP13_14.2.2.2.2.2.1 hP13_14.2.2.2.2.2.2.1, h0'⟩
-          · exact ⟨s14, TradeCoreCorePost.refl 192 s14 hP13_14.2.2.2.2.2.1 hP13_14.2.2.2.2.2.2.1, h0⟩
+              exact ⟨s15, TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hA hSt, hTail⟩
+            · exact ⟨s14, TradeCoreCorePost.refl 192 s14, h0'⟩
+          · exact ⟨s14, TradeCoreCorePost.refl 192 s14, h0⟩
         rcases hAfterOptImL with ⟨s15, hP14_15, hMode23⟩
+        have hP0_15 := ((((((hP09.trans hP9_10).trans hP10_11).trans hP11_12).trans hP12_13).trans hP13_14).trans hP14_15)
+        have hSlotSell15 : s15.readU8 (Program.legPtrAt fLData slotSell + LegOff.active) = 0 ∨
+            s15.readU64 (Program.legPtrAt fLData slotSell + LegOff.marketId) = s15.readU64 (mData + MktOff.marketId) := by
+          rw [hP0_15.midEq]; exact (hP0_15.otherL slotSell hIdxSell).2 hSlotSell0
         rw [bind_ok_iff] at hMode23; rcases hMode23 with ⟨_, s16, hFrL, hLog⟩
-        have ⟨hMFrL, hSpFrL, _, _⟩ := kernel_freeLegIfEmpty_spec fLData slotSell s15 s16 hfL hIdxSell hFrL
-        have hP15_16 := TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS hP14_15.2.2.2.2.2.1 hP14_15.2.2.2.2.2.2.1
-          (memEqOutside_weaken hMFrL fun _ hr => Or.inr (Or.inl (hr.elim Or.inl (fun h => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdxSell h)))))))))
-          (by unfold StackStep; rw [hSpFrL]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩ : StackStep s15 s16 0)
-        exact hTailLog s16 (((((((hP09.trans hP9_10).trans hP10_11).trans hP11_12).trans hP12_13).trans hP13_14).trans hP14_15).trans hP15_16 |>.mono (by omega)) hLog
+        have hP15_16 := tradeCorePost_of_freeL dData mData fLData fSData slotSell s15 s16
+          hd hm hfL hfS hIdxSell hDFL hDFS hMFL hMFS hLS hSlotSell15 hFrL
+        exact hTailLog s16 ((hP0_15.trans hP15_16).mono (by omega)) hLog
       · rw [bind_ok_iff] at hFail; rcases hFail with ⟨_, _, hErr, _⟩
         unfold SolanaM.fail at hErr; cases hErr
 
@@ -7383,8 +7900,6 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
     (hMFS : spansDisjoint mData MktOff.size fSeller PflOff.size)
     (hBS : spansDisjoint fBuyer PflOff.size fSeller PflOff.size)
     (hSp : StackRoom s 2232)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s)
-    (hAdl : SvmMktAdlProRataInv mData s)
     (hok : Program.tradeNettedCore dData mData fBuyer fSeller argsPtr s = .ok () s') :
     TradeCoreCorePost dData mData fBuyer fSeller 2232 s s' := by
   have hStackWrite : ∀ (subArgs off : UInt64) (w : UInt64) (st : SvmState),
@@ -7416,11 +7931,11 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
   have hok := bind_loadU64_ok hok
   rw [bind_ok_iff] at hok; rcases hok with ⟨closeB, s1, hCB, hok⟩
   have ⟨hA1, hSt1⟩ := kernel_legCloseCapU64_spec mData fBuyer _ SIDE_SHORT closeB s s1 (hSp.mono (by omega)) hCB
-  have hP01 := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hNb hAdl hA1 hSt1
+  have hP01 := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hA1 hSt1
   have hSp1r : StackRoom s1 2224 := hSt1.room_after (need := 2224) hSp
   rw [bind_ok_iff] at hok; rcases hok with ⟨closeS, s2, hCS, hok⟩
   have ⟨hA2, hSt2⟩ := kernel_legCloseCapU64_spec mData fSeller _ SIDE_LONG closeS s1 s2 (hSp1r.mono (by omega)) hCS
-  have hP12 := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hP01.2.2.2.2.2.1 hP01.2.2.2.2.2.2.1 hA2 hSt2
+  have hP12 := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hA2 hSt2
   have hP02 := hP01.trans hP12
   have hSp2r : StackRoom s2 2216 := hSt2.room_after (need := 2216) hSp1r
   rw [bind_ok_iff] at hok; rcases hok with ⟨subArgs, s3a, hAlloc, hok⟩
@@ -7445,7 +7960,7 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
   have hSt23 : StackStep s2 s3 40 := by
     have hSpEq : s3.stackSp = s2.stackSp - 40 := by rw [hW3, hW2, hW1]; rfl
     unfold StackStep; rw [hSpEq, hSubNat]; have := hSp2r.1; omega
-  have hP23 := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hP02.2.2.2.2.2.1 hP02.2.2.2.2.2.2.1 hA23 hSt23
+  have hP23 := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hA23 hSt23
   have hP03 := hP02.trans hP23
   have hSp3r : StackRoom s3 2176 := hSt23.room_after (need := 2176) hSp2r
   -- Final phase 3 helper: `if rem2 > 0 then storeU64 8 0 >> storeU64 16 rem2 >> tradeCore fBuyer fSeller else pure ()`
@@ -7468,10 +7983,10 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
       have hStW : StackStep st sb 0 := by
         have hSpEq : sb.stackSp = st.stackSp := by rw [hW2, hW1]; rfl
         unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-      have hPa := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPst.2.2.2.2.2.1 hPst.2.2.2.2.2.2.1 hA hStW
+      have hPa := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hA hStW
       have hP0b := hPst.trans hPa
       have hPTC := kernel_tradeCore_core_spec dData mData fBuyer fSeller (s2.stackSp - 40) sb s'
-        hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hStW.room_after (need := 720) hSpSt) hP0b.2.2.2.2.2.1 hP0b.2.2.2.2.2.2.1 hTC
+        hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hStW.room_after (need := 720) hSpSt) hTC
       exact (hP0b.trans hPTC).mono (by omega)
     · rw [pure_ok_iff] at hZero; rcases hZero with ⟨_, hs'⟩; subst s'
       exact hPst.mono (by omega)
@@ -7514,11 +8029,11 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
     rcases ite_sol_cases hStep with hPos | hZero
     · rw [bind_ok_iff] at hPos; rcases hPos with ⟨remS, sa, hRS, hPos⟩
       have ⟨hAa, hSta⟩ := kernel_legCloseCapU64_spec mData fSeller _ SIDE_LONG remS st sa (hSpSt.mono (by omega)) hRS
-      have hPsa := hPst.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPst.2.2.2.2.2.1 hPst.2.2.2.2.2.2.1 hAa hSta)
+      have hPsa := hPst.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAa hSta)
       have hSpa : StackRoom sa 1448 := hSta.room_after (need := 1448) hSpSt
       rw [bind_ok_iff] at hPos; rcases hPos with ⟨remB, sb, hRB, hPos⟩
       have ⟨hAb, hStb⟩ := kernel_legCloseCapU64_spec mData fBuyer _ SIDE_SHORT remB sa sb (hSpa.mono (by omega)) hRB
-      have hPsb := hPsa.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPsa.2.2.2.2.2.1 hPsa.2.2.2.2.2.2.1 hAb hStb)
+      have hPsb := hPsa.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAb hStb)
       have hSpb : StackRoom sb 1440 := hStb.room_after (need := 1440) hSpa
       rcases ite_sol_cases hPos with hS | hNotS
       · rw [bind_ok_iff] at hS; rcases hS with ⟨_, sc, hW1, hS⟩; rw [storeU64_ok_iff] at hW1
@@ -7531,12 +8046,12 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
         have hStW : StackStep sb sd 0 := by
           have hSpEq : sd.stackSp = sb.stackSp := by rw [hW2, hW1]; rfl
           unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-        have hPsd := hPsb.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPsb.2.2.2.2.2.1 hPsb.2.2.2.2.2.2.1 hAw hStW)
+        have hPsd := hPsb.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAw hStW)
         have hSpd : StackRoom sd 1440 := hStW.room_after (need := 1440) hSpb
         have hPTC := (kernel_tradeCore_core_spec dData mData fSeller fBuyer (s2.stackSp - 40) sd se
-          hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSpd.mono (by omega)) hPsd.2.2.2.2.2.1 hPsd.2.2.2.2.2.2.1 hTC).symm_pfl
+          hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSpd.mono (by omega)) hTC).symm_pfl
         have hPse : TradeCoreCorePost dData mData fBuyer fSeller 1512 s se := (hPsd.trans hPTC).mono (by omega)
-        exact hPhase3 _ se hPse (hPTC.2.1.room_after (need := 720) hSpd) hTail
+        exact hPhase3 _ se hPse (hPTC.st.room_after (need := 720) hSpd) hTail
       · rcases ite_sol_cases hNotS with hB | hSkip
         · rw [bind_ok_iff] at hB; rcases hB with ⟨_, sc, hW1, hB⟩; rw [storeU64_ok_iff] at hW1
           rw [bind_ok_iff] at hB; rcases hB with ⟨_, sd, hW2, hB⟩; rw [storeU64_ok_iff] at hW2
@@ -7548,12 +8063,12 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
           have hStW : StackStep sb sd 0 := by
             have hSpEq : sd.stackSp = sb.stackSp := by rw [hW2, hW1]; rfl
             unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-          have hPsd := hPsb.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPsb.2.2.2.2.2.1 hPsb.2.2.2.2.2.2.1 hAw hStW)
+          have hPsd := hPsb.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAw hStW)
           have hSpd : StackRoom sd 1440 := hStW.room_after (need := 1440) hSpb
           have hPTC := kernel_tradeCore_core_spec dData mData fBuyer fSeller (s2.stackSp - 40) sd se
-            hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hSpd.mono (by omega)) hPsd.2.2.2.2.2.1 hPsd.2.2.2.2.2.2.1 hTC
+            hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hSpd.mono (by omega)) hTC
           have hPse : TradeCoreCorePost dData mData fBuyer fSeller 1512 s se := (hPsd.trans hPTC).mono (by omega)
-          exact hPhase3 _ se hPse (hPTC.2.1.room_after (need := 720) hSpd) hTail
+          exact hPhase3 _ se hPse (hPTC.st.room_after (need := 720) hSpd) hTail
         · exact hPhase3 rem1 sb (hPsb.mono (by omega)) (hSpb.mono (by omega)) hSkip
     · exact hPhase3 rem1 st (hPst.mono (by omega)) (hSpSt.mono (by omega)) hZero
   -- Phase 1: optional `cBoth > 0` (`mode 1` close) followed by `hPhase2`
@@ -7570,11 +8085,11 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
     have hStW : StackStep s3 s4c 0 := by
       have hSpEq : s4c.stackSp = s3.stackSp := by rw [hW3, hW2, hW1]; rfl
       unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-    have hP04c := hP03.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hP03.2.2.2.2.2.1 hP03.2.2.2.2.2.2.1 hAw hStW)
+    have hP04c := hP03.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAw hStW)
     have hSp4c : StackRoom s4c 2176 := hStW.room_after (need := 2176) hSp3r
     have hPTC1 := (kernel_tradeCore_core_spec dData mData fSeller fBuyer (s2.stackSp - 40) s4c s4
-      hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSp4c.mono (by omega)) hP04c.2.2.2.2.2.1 hP04c.2.2.2.2.2.2.1 hTC1).symm_pfl
-    exact hPhase2 _ s4 ((hP04c.trans hPTC1).mono (by omega)) (hPTC1.2.1.room_after (need := 1456) hSp4c) hTail
+      hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSp4c.mono (by omega)) hTC1).symm_pfl
+    exact hPhase2 _ s4 ((hP04c.trans hPTC1).mono (by omega)) (hPTC1.st.room_after (need := 1456) hSp4c) hTail
   · exact hPhase2 _ s3 (hP03.mono (by omega)) (hSp3r.mono (by omega)) hNoBoth
 
 /-! ===========================================================================
@@ -7583,25 +8098,27 @@ theorem kernel_tradeNettedCore_core_spec (dData mData fBuyer fSeller argsPtr : U
                 `kernel_tradeNettedCore_spec`)
     =========================================================================== -/
 
-/-! #### 5A. Private Caller-Stack Frame Preservation (`CallerFramePres`) -/
+/-! #### 5A. Caller-Stack Frame Preservation (`CallerFramePres`) -/
 
-private def CallerFramePres (n : Nat) (s s' : SvmState) : Prop :=
+/-- Caller-stack frame preservation: `stackSp` decreases by at most `n` bytes and all
+    caller-owned stack bytes in `[s.stackSp, STACK_MEM_HI)` are byte-for-byte unchanged. -/
+def CallerFramePres (n : Nat) (s s' : SvmState) : Prop :=
   StackStep s s' n ∧
   ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat → x.toNat < STACK_MEM_HI.toNat → s'.mem x = s.mem x
 
-private theorem CallerFramePres.refl (s : SvmState) (n : Nat) : CallerFramePres n s s :=
+theorem CallerFramePres.refl (s : SvmState) (n : Nat) : CallerFramePres n s s :=
   ⟨StackStep.refl s n, fun _ _ _ => rfl⟩
 
-private theorem CallerFramePres.mono {n1 n2 : Nat} {s s' : SvmState}
+theorem CallerFramePres.mono {n1 n2 : Nat} {s s' : SvmState}
     (h : CallerFramePres n1 s s') (hle : n1 ≤ n2) : CallerFramePres n2 s s' :=
   ⟨stackStep_mono h.1 hle, h.2⟩
 
-private theorem CallerFramePres.trans {n1 n2 : Nat} {s s1 s2 : SvmState}
+theorem CallerFramePres.trans {n1 n2 : Nat} {s s1 s2 : SvmState}
     (h1 : CallerFramePres n1 s s1) (h2 : CallerFramePres n2 s1 s2) :
     CallerFramePres (n1 + n2) s s2 :=
   ⟨h1.1.trans h2.1, fun x hx1 hx2 => (h2.2 x (Nat.le_trans h1.1.2 hx1) hx2).trans (h1.2 x hx1 hx2)⟩
 
-private theorem CallerFramePres.readU64_eq {n : Nat} {s s' : SvmState} {p : UInt64}
+theorem CallerFramePres.readU64_eq {n : Nat} {s s' : SvmState} {p : UInt64}
     (h : CallerFramePres n s s')
     (hLo : s.stackSp.toNat ≤ p.toNat) (hHi : p.toNat + 8 ≤ STACK_MEM_HI.toNat) :
     s'.readU64 p = s.readU64 p := by
@@ -7612,18 +8129,18 @@ private theorem CallerFramePres.readU64_eq {n : Nat} {s s' : SvmState} {p : UInt
     rw [h8] at hx
     exact h.2 x (by omega) (by omega)
 
-private theorem CallerFramePres.readU8_eq {n : Nat} {s s' : SvmState} {p : UInt64}
+theorem CallerFramePres.readU8_eq {n : Nat} {s s' : SvmState} {p : UInt64}
     (h : CallerFramePres n s s')
     (hLo : s.stackSp.toNat ≤ p.toNat) (hHi : p.toNat < STACK_MEM_HI.toNat) :
     s'.readU8 p = s.readU8 p := h.2 p hLo hHi
 
-private theorem CallerFramePres.of_accWrite {s s' : SvmState} {R : UInt64 → Prop}
+theorem CallerFramePres.of_accWrite {s s' : SvmState} {R : UInt64 → Prop}
     (hSp : s'.stackSp = s.stackSp) (hMem : memEqOutside s'.mem s.mem R)
     (hR : ∀ x, R x → STACK_MEM_HI.toNat ≤ x.toNat) : CallerFramePres 0 s s' :=
   ⟨by unfold StackStep; rw [hSp]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
     fun x _ hx => hMem x (fun hr => absurd (hR x hr) (by omega))⟩
 
-private theorem CallerFramePres.of_storeU64 {b len o v : UInt64} {s s' : SvmState}
+theorem CallerFramePres.of_storeU64 {b len o v : UInt64} {s s' : SvmState}
     (hv : SpanValid b len) (hfit : o.toNat + 8 ≤ len.toNat)
     (h : storeU64 b o v s = .ok () s') : CallerFramePres 0 s s' := by
   rw [storeU64_ok_iff] at h; subst s'
@@ -7632,7 +8149,7 @@ private theorem CallerFramePres.of_storeU64 {b len o v : UInt64} {s s' : SvmStat
     mem_writeU64_outside_span s (b + o) x v hNW fun hin =>
       by have := (hv.inSpan_sub hfit hin).1; have := hv.1; omega⟩
 
-private theorem CallerFramePres.of_storeU8 {b len o : UInt64} {v : UInt8} {s s' : SvmState}
+theorem CallerFramePres.of_storeU8 {b len o : UInt64} {v : UInt8} {s s' : SvmState}
     (hv : SpanValid b len) (hfit : o.toNat + 1 ≤ len.toNat)
     (h : storeU8 b o v s = .ok () s') : CallerFramePres 0 s s' := by
   rw [storeU8_ok_iff] at h; subst s'
@@ -7640,14 +8157,14 @@ private theorem CallerFramePres.of_storeU8 {b len o : UInt64} {v : UInt8} {s s' 
     mem_writeU8_outside s (b + o) x v fun hin =>
       by have := (hv.inSpan_sub (w := 1) hfit hin).1; have := hv.1; omega⟩
 
-private theorem CallerFramePres.of_addU64At {b len o v : UInt64} {s s' : SvmState}
+theorem CallerFramePres.of_addU64At {b len o v : UInt64} {s s' : SvmState}
     (hv : SpanValid b len) (hfit : o.toNat + 8 ≤ len.toNat)
     (h : Program.addU64At b o v s = .ok () s') : CallerFramePres 0 s s' := by
   have ⟨hm, sp, _⟩ := addU64At_step hv hfit h
   exact CallerFramePres.of_accWrite sp hm fun x hx =>
     Nat.le_trans hv.1 (hv.inSpan_sub hfit hx).1
 
-private theorem CallerFramePres.of_subU64At {b len o v : UInt64} {s s' : SvmState}
+theorem CallerFramePres.of_subU64At {b len o v : UInt64} {s s' : SvmState}
     (hv : SpanValid b len) (hfit : o.toNat + 8 ≤ len.toNat)
     (h : Program.subU64At b o v s = .ok () s') : CallerFramePres 0 s s' := by
   have ⟨hm, sp, _⟩ := subU64At_step hv hfit h
@@ -8287,7 +8804,7 @@ private theorem cf_freeLegIfEmpty {fD slot : UInt64} {s s' : SvmState}
     · exact Nat.le_trans hf.1 (hf.inSpan_sub (by decide) h1).1
     · exact Nat.le_trans hf.1 (hf.inSpan_sub (by decide) (legPtrAt_inSpan_legs hf hIdx h2)).1)
 
-private theorem cf_tradeCore {dData mData fLData fSData argsPtr : UInt64} {s s' : SvmState}
+theorem cf_tradeCore {dData mData fLData fSData argsPtr : UInt64} {s s' : SvmState}
     (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
     (hSp : StackRoom s 720)
     (hok : Program.tradeCore dData mData fLData fSData argsPtr s = .ok () s') :
@@ -8776,6 +9293,142 @@ private theorem cf_tradeCore {dData mData fLData fSData argsPtr : UInt64} {s s' 
       · rw [bind_ok_iff] at hFail; rcases hFail with ⟨_, _, hErr, _⟩
         unfold SolanaM.fail at hErr; cases hErr
 
+theorem cf_tradeNettedCore {dData mData fBuyer fSeller argsPtr : UInt64} {s s' : SvmState}
+    (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfB : PflPtrValid fBuyer) (hfS : PflPtrValid fSeller)
+    (hSp : StackRoom s 2232)
+    (hok : Program.tradeNettedCore dData mData fBuyer fSeller argsPtr s = .ok () s') :
+    CallerFramePres 2232 s s' := by
+  unfold Program.tradeNettedCore at hok
+  have hok := bind_loadU64_ok hok; have hok := bind_loadU8_ok hok
+  have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
+  have ⟨_, hok⟩ := bind_require_ok hok; have hok := bind_loadU64_ok hok
+  rw [bind_ok_iff] at hok; rcases hok with ⟨closeB, s1, hCB, hok⟩
+  have c1 := cf_legCloseCapU64 (hSp.mono (by omega)) hCB
+  have hSp1 : StackRoom s1 2224 := c1.1.room_after (need := 2224) hSp
+  rw [bind_ok_iff] at hok; rcases hok with ⟨closeS, s2, hCS, hok⟩
+  have c2 := cf_legCloseCapU64 (hSp1.mono (by omega)) hCS
+  have hSp2 : StackRoom s2 2216 := c2.1.room_after (need := 2216) hSp1
+  rw [bind_ok_iff] at hok; rcases hok with ⟨subArgs, s3a, hAlloc, hok⟩
+  rw [stackAlloc_ok_iff] at hAlloc; rcases hAlloc with ⟨hSubEq, hs3a⟩; subst s3a
+  have hAlign40 : ((40 : UInt64) + 7) &&& 0xFFFFFFFFFFFFFFF8 = 40 := by decide
+  rw [hAlign40] at hSubEq; subst hSubEq
+  have h40 : (40 : UInt64).toNat = 40 := rfl
+  have hSubNat : (s2.stackSp - 40).toNat = s2.stackSp.toNat - 40 := by
+    rw [u64_sub_toNat_noWrap (by have := hSp2.1; omega), h40]
+  have hHi := STACK_MEM_HI.toNat_lt
+  have hSubBound : (s2.stackSp - 40).toNat + 40 ≤ STACK_MEM_HI.toNat := by have := hSp2.1; have := hSp2.2; omega
+  -- Helper predicate: preserves `[s2.stackSp, STACK_MEM_HI)` (which contains `[s.stackSp, STACK_MEM_HI)`)
+  let P (n : Nat) (st1 st2 : SvmState) : Prop :=
+    StackStep st1 st2 n ∧ ∀ x : UInt64, s2.stackSp.toNat ≤ x.toNat → x.toNat < STACK_MEM_HI.toNat → st2.mem x = st1.mem x
+  have hPTrans : ∀ {n1 n2 : Nat} {a b c : SvmState}, P n1 a b → P n2 b c → P (n1 + n2) a c :=
+    fun h1 h2 => ⟨h1.1.trans h2.1, fun x hx1 hx2 => (h2.2 x hx1 hx2).trans (h1.2 x hx1 hx2)⟩
+  have hPMono : ∀ {n1 n2 : Nat} {a b : SvmState}, P n1 a b → n1 ≤ n2 → P n2 a b :=
+    fun h hle => ⟨stackStep_mono h.1 hle, h.2⟩
+  have hPOfCf : ∀ {n : Nat} {a b : SvmState}, a.stackSp.toNat ≤ s2.stackSp.toNat → CallerFramePres n a b → P n a b :=
+    fun hle h => ⟨h.1, fun x hx1 hx2 => h.2 x (Nat.le_trans hle hx1) hx2⟩
+  have hPW64 : ∀ {off v : UInt64} {a b : SvmState}, off.toNat + 8 ≤ 40 →
+      storeU64 (s2.stackSp - 40) off v a = .ok () b → P 0 a b := by
+    intro off v a b hfit hw; rw [storeU64_ok_iff] at hw; subst b
+    have hAdd : (s2.stackSp - 40 + off).toNat = (s2.stackSp - 40).toNat + off.toNat := u64_add_toNat_noWrap (by omega)
+    refine ⟨StackStep.refl a 0, fun x hx _ => mem_writeU64_outside_span a _ x v (by omega) fun hin => ?_⟩
+    unfold inSpan at hin; have : (8 : UInt64).toNat = 8 := rfl; have := hSp2.1; omega
+  have hPW8 : ∀ {off : UInt64} {v : UInt8} {a b : SvmState}, off.toNat + 1 ≤ 40 →
+      storeU8 (s2.stackSp - 40) off v a = .ok () b → P 0 a b := by
+    intro off v a b hfit hw; rw [storeU8_ok_iff] at hw; subst b
+    have hAdd : (s2.stackSp - 40 + off).toNat = (s2.stackSp - 40).toNat + off.toNat := u64_add_toNat_noWrap (by omega)
+    refine ⟨StackStep.refl a 0, fun x hx _ => mem_writeU8_outside a _ x v fun hin => ?_⟩
+    unfold inSpan at hin; have : (1 : UInt64).toNat = 1 := rfl; have := hSp2.1; omega
+  have hP2_3a : P 40 s2 { s2 with stackSp := s2.stackSp - 40 } :=
+    ⟨⟨by change s2.stackSp.toNat - 40 ≤ (s2.stackSp - 40).toNat; omega,
+      by change (s2.stackSp - 40).toNat ≤ s2.stackSp.toNat; omega⟩, fun _ _ _ => rfl⟩
+  rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3b, hW1, hok⟩
+  rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3c, hW2, hok⟩
+  rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3, hW3, hok⟩
+  have hP2_3 : P 40 s2 s3 := hPMono (hPTrans (hPTrans (hPTrans hP2_3a (hPW64 (by decide) hW1)) (hPW64 (by decide) hW2)) (hPW64 (by decide) hW3)) (by omega)
+  have hSp3 : StackRoom s3 2176 := hP2_3.1.room_after (need := 2176) hSp2
+  have hPhase3 : ∀ (rem2 : UInt64) (st : SvmState), P 1496 s2 st → StackRoom st 720 →
+      (if rem2 > 0 then do
+        storeU64 (s2.stackSp - 40) 8 0
+        storeU64 (s2.stackSp - 40) 16 rem2
+        Program.tradeCore dData mData fBuyer fSeller (s2.stackSp - 40)
+      else pure ()) st = .ok () s' → P 2216 s2 s' := fun rem2 st hPst hSpSt hStep => by
+    rcases ite_sol_cases hStep with hPos | hZero
+    · rw [bind_ok_iff] at hPos; rcases hPos with ⟨_, sa, w1, hPos⟩
+      rw [bind_ok_iff] at hPos; rcases hPos with ⟨_, sb, w2, hTC⟩
+      have hPst_b : P 1496 s2 sb := hPMono (hPTrans (hPTrans hPst (hPW64 (by decide) w1)) (hPW64 (by decide) w2)) (by omega)
+      have hSpb : StackRoom sb 720 := ((hPW64 (by decide) w1).1.trans (hPW64 (by decide) w2).1).room_after (need := 720) hSpSt
+      exact hPMono (hPTrans hPst_b (hPOfCf hPst_b.1.2 (cf_tradeCore hd hm hfB hfS hSpb hTC))) (by omega)
+    · rw [pure_ok_iff] at hZero; rcases hZero with ⟨_, hs'⟩; subst s'; exact hPMono hPst (by omega)
+  have hPhase2 : ∀ (rem1 : UInt64) (st : SvmState), P 760 s2 st → StackRoom st 1456 →
+      (if rem1 > 0 then do
+        let remS ← Program.legCloseCapU64 mData fSeller (s.readU64 (mData + MktOff.marketId)) SIDE_LONG
+        let remB ← Program.legCloseCapU64 mData fBuyer (s.readU64 (mData + MktOff.marketId)) SIDE_SHORT
+        if remS > 0 then do
+          storeU64 (s2.stackSp - 40) 8 2
+          storeU64 (s2.stackSp - 40) 16 (if rem1 < remS then rem1 else remS)
+          Program.tradeCore dData mData fSeller fBuyer (s2.stackSp - 40)
+          if rem1 - (if rem1 < remS then rem1 else remS) > 0 then do
+            storeU64 (s2.stackSp - 40) 8 0
+            storeU64 (s2.stackSp - 40) 16 (rem1 - (if rem1 < remS then rem1 else remS))
+            Program.tradeCore dData mData fBuyer fSeller (s2.stackSp - 40)
+          else pure ()
+        else if remB > 0 then do
+          storeU64 (s2.stackSp - 40) 8 3
+          storeU64 (s2.stackSp - 40) 16 (if rem1 < remB then rem1 else remB)
+          Program.tradeCore dData mData fBuyer fSeller (s2.stackSp - 40)
+          if rem1 - (if rem1 < remB then rem1 else remB) > 0 then do
+            storeU64 (s2.stackSp - 40) 8 0
+            storeU64 (s2.stackSp - 40) 16 (rem1 - (if rem1 < remB then rem1 else remB))
+            Program.tradeCore dData mData fBuyer fSeller (s2.stackSp - 40)
+          else pure ()
+        else if rem1 > 0 then do
+          storeU64 (s2.stackSp - 40) 8 0
+          storeU64 (s2.stackSp - 40) 16 rem1
+          Program.tradeCore dData mData fBuyer fSeller (s2.stackSp - 40)
+        else pure ()
+      else if rem1 > 0 then do
+        storeU64 (s2.stackSp - 40) 8 0
+        storeU64 (s2.stackSp - 40) 16 rem1
+        Program.tradeCore dData mData fBuyer fSeller (s2.stackSp - 40)
+      else pure ()) st = .ok () s' → P 2216 s2 s' := fun rem1 st hPst hSpSt hStep => by
+    rcases ite_sol_cases hStep with hPos | hZero
+    · rw [bind_ok_iff] at hPos; rcases hPos with ⟨remS, sa, hRS, hPos⟩
+      have ca := hPOfCf hPst.1.2 (cf_legCloseCapU64 (hSpSt.mono (by omega)) hRS)
+      have hPa := hPTrans hPst ca; have hSpa : StackRoom sa 1448 := ca.1.room_after (need := 1448) hSpSt
+      rw [bind_ok_iff] at hPos; rcases hPos with ⟨remB, sb, hRB, hPos⟩
+      have cb := hPOfCf hPa.1.2 (cf_legCloseCapU64 (hSpa.mono (by omega)) hRB)
+      have hPb := hPTrans hPa cb; have hSpb : StackRoom sb 1440 := cb.1.room_after (need := 1440) hSpa
+      rcases ite_sol_cases hPos with hS | hNotS
+      · rw [bind_ok_iff] at hS; rcases hS with ⟨_, sc, w1, hS⟩
+        rw [bind_ok_iff] at hS; rcases hS with ⟨_, sd, w2, hS⟩
+        rw [bind_ok_iff] at hS; rcases hS with ⟨_, se, hTC, hTail⟩
+        have hPd := hPTrans (hPTrans hPb (hPW64 (by decide) w1)) (hPW64 (by decide) w2)
+        have hSpd : StackRoom sd 1440 := ((hPW64 (by decide) w1).1.trans (hPW64 (by decide) w2).1).room_after (need := 1440) hSpb
+        have ce := hPOfCf hPd.1.2 (cf_tradeCore hd hm hfS hfB (hSpd.mono (by omega)) hTC)
+        exact hPhase3 _ se (hPMono (hPTrans hPd ce) (by omega)) (ce.1.room_after (need := 720) hSpd) hTail
+      · rcases ite_sol_cases hNotS with hB | hSkip
+        · rw [bind_ok_iff] at hB; rcases hB with ⟨_, sc, w1, hB⟩
+          rw [bind_ok_iff] at hB; rcases hB with ⟨_, sd, w2, hB⟩
+          rw [bind_ok_iff] at hB; rcases hB with ⟨_, se, hTC, hTail⟩
+          have hPd := hPTrans (hPTrans hPb (hPW64 (by decide) w1)) (hPW64 (by decide) w2)
+          have hSpd : StackRoom sd 1440 := ((hPW64 (by decide) w1).1.trans (hPW64 (by decide) w2).1).room_after (need := 1440) hSpb
+          have ce := hPOfCf hPd.1.2 (cf_tradeCore hd hm hfB hfS (hSpd.mono (by omega)) hTC)
+          exact hPhase3 _ se (hPMono (hPTrans hPd ce) (by omega)) (ce.1.room_after (need := 720) hSpd) hTail
+        · exact hPhase3 rem1 sb (hPMono hPb (by omega)) (hSpb.mono (by omega)) hSkip
+    · exact hPhase3 rem1 st (hPMono hPst (by omega)) (hSpSt.mono (by omega)) hZero
+  have hP2_end : P 2216 s2 s' := by
+    rcases ite_sol_cases hok with hBoth | hNoBoth
+    · rw [bind_ok_iff] at hBoth; rcases hBoth with ⟨_, s4a, w1, hBoth⟩
+      rw [bind_ok_iff] at hBoth; rcases hBoth with ⟨_, s4b, w2, hBoth⟩
+      rw [bind_ok_iff] at hBoth; rcases hBoth with ⟨_, s4c, w3, hBoth⟩
+      rw [bind_ok_iff] at hBoth; rcases hBoth with ⟨_, s4, hTC1, hTail⟩
+      have hP4c := hPTrans (hPTrans (hPTrans hP2_3 (hPW64 (by decide) w1)) (hPW8 (by decide) w2)) (hPW64 (by decide) w3)
+      have hSp4c : StackRoom s4c 2176 := (((hPW64 (by decide) w1).1.trans (hPW8 (by decide) w2).1).trans (hPW64 (by decide) w3).1).room_after (need := 2176) hSp3
+      have c4 := hPOfCf hP4c.1.2 (cf_tradeCore hd hm hfS hfB (hSp4c.mono (by omega)) hTC1)
+      exact hPhase2 _ s4 (hPMono (hPTrans hP4c c4) (by omega)) (c4.1.room_after (need := 1456) hSp4c) hTail
+    · exact hPhase2 _ s3 (hPMono hP2_3 (by omega)) (hSp3.mono (by omega)) hNoBoth
+  exact ((c1.trans c2).trans hP2_end).mono (by omega)
+
 /-! #### 5B. Svm-Level Portfolio Capital, Leg Cleanliness, & Loss Potential -/
 
 /-- Svm-level total portfolio capital `freeCapital + totalLockedMm` (matches `Spec.acctPflTotalCap`). -/
@@ -8914,6 +9567,44 @@ theorem svmPflMktLossSum_eq_of_slots {mData fData : UInt64} {s s' : SvmState}
   rw [hAll 0 (by decide), hAll 1 (by decide), hAll 2 (by decide), hAll 3 (by decide),
       hAll 4 (by decide), hAll 5 (by decide), hAll 6 (by decide), hAll 7 (by decide)]
 
+/-- If `OtherMktLegsPres fData mid s s'` holds, then for ANY other market `mOther`
+    whose `marketId ≠ mid` and whose `marketId, kLong, kShort` are unchanged between `s` and `s'`,
+    `svmPflMktLossSum mOther fData s' = svmPflMktLossSum mOther fData s`. -/
+theorem OtherMktLegsPres.preserves_other_lossSum
+    {fData mOther : Ptr} {mid : UInt64} {s s' : SvmState}
+    (hOth : OtherMktLegsPres fData mid s s')
+    (hNe : s.readU64 (mOther + MktOff.marketId) ≠ mid)
+    (hMidEq : s'.readU64 (mOther + MktOff.marketId) = s.readU64 (mOther + MktOff.marketId))
+    (hKLEq : s'.readU64 (mOther + MktOff.kLong) = s.readU64 (mOther + MktOff.kLong))
+    (hKSEq : s'.readU64 (mOther + MktOff.kShort) = s.readU64 (mOther + MktOff.kShort)) :
+    svmPflMktLossSum mOther fData s' = svmPflMktLossSum mOther fData s := by
+  apply svmPflMktLossSum_eq_of_slots
+  intro j hj
+  by_cases hOtherLeg : s.readU8 (Program.legPtrAt fData j + LegOff.active) ≠ 0 ∧
+      s.readU64 (Program.legPtrAt fData j + LegOff.marketId) ≠ mid
+  · have hBytes := (hOth j hj).1 hOtherLeg
+    exact svmLegLossAt_eq_of_fields hMidEq hKLEq hKSEq
+      (legBytes_readU8_eq (by decide) hBytes)
+      (legBytes_readU8_eq (by decide) hBytes)
+      (legBytes_readU64_eq (by decide) hBytes)
+      (legBytes_readU64_eq (by decide) hBytes)
+      (legBytes_readU64_eq (by decide) hBytes)
+  · have hOr : s.readU8 (Program.legPtrAt fData j + LegOff.active) = 0 ∨
+        s.readU64 (Program.legPtrAt fData j + LegOff.marketId) = mid := by
+      by_cases hA : s.readU8 (Program.legPtrAt fData j + LegOff.active) = 0
+      · exact Or.inl hA
+      · exact Or.inr (Classical.byContradiction fun hne => hOtherLeg ⟨hA, hne⟩)
+    have hOr' := (hOth j hj).2 hOr
+    have hZ : svmLegLossAt mOther fData j s = 0 := by
+      rcases hOr with h0 | hM
+      · exact svmLegLossAt_zero_of_inactive h0
+      · unfold svmLegLossAt; dsimp only; rw [hM]; simp [Ne.symm hNe]
+    have hZ' : svmLegLossAt mOther fData j s' = 0 := by
+      rcases hOr' with h0 | hM
+      · exact svmLegLossAt_zero_of_inactive h0
+      · unfold svmLegLossAt; dsimp only; rw [hM, hMidEq]; simp [Ne.symm hNe]
+    rw [hZ, hZ']
+
 theorem svmPflLegsClean_of_single_slot {fData idx : UInt64} {s s' : SvmState}
     (hClean : SvmPflLegsClean fData s)
     (hOther : ∀ j : UInt64, j.toNat < 8 → j ≠ idx →
@@ -8972,26 +9663,32 @@ theorem TradeCoreCapPost.symm_pfl {mData fLData fSData : Ptr} {mode : UInt8}
   rcases h with ⟨hq, hm, hcl, hclS, hclL, sS, sL, fS, fL, spS, spL, hfS, hfL, hRew, hSp, hCapS, hCapL, hLeS, hLeL, hTelS, hTelL⟩
   exact ⟨hq, hm, hcl, hclL, hclS, sL, sS, fL, fS, spL, spS, hfL, hfS, by omega, by omega, hCapL, hCapS, hLeL, hLeS, hTelL, hTelS⟩
 
-/-- **Unified `TradeCorePost`**: combines `TradeCoreCorePost` (4-bucket conservation, fronting-NAV
-    invariants, S1(a), 1-ULP ADL pro-rata, P4 value conservation) with `TradeCoreCapPost`
-    (Item 2 exact per-portfolio capital/fee/spread/settlement-loss bounds). -/
-def TradeCorePost (dData mData fLData fSData : Ptr) (nStack : Nat)
-    (mode : UInt8) (qty execPrice : Nat) (allowWideClose : UInt8) (s s' : SvmState) : Prop :=
-  TradeCoreCorePost dData mData fLData fSData nStack s s' ∧
-  TradeCoreCapPost mData fLData fSData mode qty execPrice allowWideClose s s'
+/-- **Unified `TradeCorePost`**: single unconditional postcondition bundle consumed directly by
+    BOTH Op 11 (`HandlerFramesB`) AND Op 23 (`HandlerFramesC`). Combines:
+    - `core`: `TradeCoreCorePost` (4-bucket conservation, `SvmMktMaxFrontValid` + origination-cap
+      disjunction, implication-form `SvmMktNoBankruptcyNoAdl ∧ SvmMktAdlProRataInv`, P4 value
+      conservation, and `OtherMktLegsPres` for both portfolios);
+    - `cap`: `TradeCoreCapPost` (exact fee, spread, settlement-loss, `svmPflTotalCap`, and
+      `SvmPflLegsClean` bounds);
+    - `cf`: `CallerFramePres` (stack-frame preservation for caller buffers such as `argsPtr`/`ctxBuf`). -/
+structure TradeCorePost (dData mData fLData fSData : Ptr) (nStack : Nat)
+    (mode : UInt8) (qty execPrice : Nat) (allowWideClose : UInt8) (s s' : SvmState) : Prop where
+  core : TradeCoreCorePost dData mData fLData fSData nStack s s'
+  cap  : TradeCoreCapPost mData fLData fSData mode qty execPrice allowWideClose s s'
+  cf   : CallerFramePres nStack s s'
 
 theorem TradeCorePost.mono {dData mData fLData fSData : Ptr} {n1 n2 : Nat}
     {mode : UInt8} {qty execPrice : Nat} {allowWideClose : UInt8} {s s' : SvmState}
     (h : TradeCorePost dData mData fLData fSData n1 mode qty execPrice allowWideClose s s')
     (hle : n1 ≤ n2) :
     TradeCorePost dData mData fLData fSData n2 mode qty execPrice allowWideClose s s' :=
-  ⟨h.1.mono hle, h.2⟩
+  ⟨h.core.mono hle, h.cap, h.cf.mono hle⟩
 
 theorem TradeCorePost.symm_pfl {dData mData fLData fSData : Ptr} {n : Nat}
     {mode : UInt8} {qty execPrice : Nat} {allowWideClose : UInt8} {s s' : SvmState}
     (h : TradeCorePost dData mData fSData fLData n mode qty execPrice allowWideClose s s') :
     TradeCorePost dData mData fLData fSData n mode qty execPrice allowWideClose s s' :=
-  ⟨h.1.symm_pfl, h.2.symm_pfl⟩
+  ⟨h.core.symm_pfl, h.cap.symm_pfl, h.cf⟩
 
 /-! #### 5D. Exact Proofs of `kernel_tradeCore_cap_spec`, `kernel_tradeNettedCore_cap_spec`,
               `kernel_tradeCore_spec`, and `kernel_tradeNettedCore_spec` -/
@@ -12128,12 +12825,12 @@ private theorem tradeCoreCorePost_preserves_mkt_cfg {dData mData fLData fSData :
     s'.readU64 (mData + MktOff.markPrice) = s.readU64 (mData + MktOff.markPrice) ∧
     s'.readU64 (mData + MktOff.tradeFeeBps) = s.readU64 (mData + MktOff.tradeFeeBps) ∧
     s'.readU64 (mData + MktOff.maxMoveBps) = s.readU64 (mData + MktOff.maxMoveBps) :=
-  ⟨TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.1,
-   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.1,
-   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.1,
-   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.1,
-   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.1,
-   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.1⟩
+  ⟨TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.memOut,
+   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.memOut,
+   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.memOut,
+   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.memOut,
+   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.memOut,
+   TradeCoreFootprint.preserves_mkt_readU64 hd hm hfL hfS hDM hMFL hMFS (by decide) (by decide) hCore.memOut⟩
 
 /-- Stack-local `writeU64` within `[subArgs, subArgs + 40)` preserves account memory. -/
 private theorem netted_stackStore64 (subArgs off v : UInt64) (st : SvmState)
@@ -12369,9 +13066,9 @@ private theorem netted_phase3_cap
     have hStW : StackStep st sb 0 := by
       have hSpEq : sb.stackSp = st.stackSp := by rw [hW2, hW1]; rfl
       unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-    have hP0b := hPst.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPst.2.2.2.2.2.1 hPst.2.2.2.2.2.2.1 hAw hStW)
+    have hP0b := hPst.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAw hStW)
     have hCore := kernel_tradeCore_core_spec dData mData fBuyer fSeller subArgs sb s'
-      hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hStW.room_after (need := 720) hSpSt) hP0b.2.2.2.2.2.1 hP0b.2.2.2.2.2.2.1 hTC
+      hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hStW.room_after (need := 720) hSpSt) hTC
     have hCap := kernel_tradeCore_cap_spec dData mData fBuyer fSeller subArgs sb s'
       hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hStW.room_after (need := 720) hSpSt) hTC
     have hAdd16 : (subArgs + 16).toNat = subArgs.toNat + 16 := u64_add_toNat_noWrap (by omega)
@@ -12386,7 +13083,7 @@ private theorem netted_phase3_cap
     rw [hM8, hQ16, hE24] at hCap
     have hCfg := tradeCoreCorePost_preserves_mkt_cfg hd hm hfB hfS hDM hMFB hMFS hP0b
     exact netted_phase_preAcc hm hfB hfS hAw (netted_cap_to_phase (Or.inr ⟨Or.inl rfl, rfl, rfl⟩)
-      (by rw [hCfg.2.2.2.1]) (by rw [hCfg.2.2.2.2.1]) (by rw [hCfg.2.2.2.2.2]) hCore.2.2.2.1.2.2.2.2.2.1 hCap)
+      (by rw [hCfg.2.2.2.1]) (by rw [hCfg.2.2.2.2.1]) (by rw [hCfg.2.2.2.2.2]) hCore.rewMono hCap)
   · simp only [hPos, ↓reduceIte, pure_ok_iff] at hStep; rcases hStep with ⟨_, hs'⟩; subst s'
     have hR0 : rem2.toNat = 0 := by have : ¬ (0 < rem2.toNat) := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
     rw [hR0]; exact netted_phase_zero mData fBuyer fSeller execPrice allowWide _ _ _ st true false
@@ -12456,14 +13153,14 @@ private theorem netted_phase23_cap
     rw [bind_ok_iff] at hStep; rcases hStep with ⟨remS, sa, hRS, hStep⟩
     have ⟨hAa, hSta⟩ := kernel_legCloseCapU64_spec mData fSeller _ SIDE_LONG remS st sa (hSpSt.mono (by omega)) hRS
     have hCfa := cf_legCloseCapU64 (hSpSt.mono (by omega)) hRS
-    have hPsa := hPst.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPst.2.2.2.2.2.1 hPst.2.2.2.2.2.2.1 hAa hSta)
+    have hPsa := hPst.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAa hSta)
     have hSpa : StackRoom sa 1448 := hSta.room_after (need := 1448) hSpSt
     have hExSa : sa.readU64 (subArgs + 24) = execPrice :=
       (hCfa.readU64_eq (by omega) (by omega)).trans hExSt
     rw [bind_ok_iff] at hStep; rcases hStep with ⟨remB, sb, hRB, hStep⟩
     have ⟨hAb, hStb⟩ := kernel_legCloseCapU64_spec mData fBuyer _ SIDE_SHORT remB sa sb (hSpa.mono (by omega)) hRB
     have hCfb := cf_legCloseCapU64 (hSpa.mono (by omega)) hRB
-    have hPsb := hPsa.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPsa.2.2.2.2.2.1 hPsa.2.2.2.2.2.2.1 hAb hStb)
+    have hPsb := hPsa.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAb hStb)
     have hSpb : StackRoom sb 1440 := hStb.room_after (need := 1440) hSpa
     have hSpLeB : sb.stackSp.toNat ≤ subArgs.toNat := Nat.le_trans hStb.2 (Nat.le_trans hSta.2 hSpLe)
     have hExSb : sb.readU64 (subArgs + 24) = execPrice :=
@@ -12486,10 +13183,10 @@ private theorem netted_phase23_cap
       have hStW : StackStep sb sd 0 := by
         have hSpEq : sd.stackSp = sb.stackSp := by rw [hW2, hW1]; rfl
         unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-      have hPsd := hPsb.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPsb.2.2.2.2.2.1 hPsb.2.2.2.2.2.2.1 hAw hStW)
+      have hPsd := hPsb.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAw hStW)
       have hSpd : StackRoom sd 1440 := hStW.room_after (need := 1440) hSpb
       have hCore := (kernel_tradeCore_core_spec dData mData fSeller fBuyer subArgs sd se
-        hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSpd.mono (by omega)) hPsd.2.2.2.2.2.1 hPsd.2.2.2.2.2.2.1 hTC).symm_pfl
+        hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSpd.mono (by omega)) hTC).symm_pfl
       have hCap := (kernel_tradeCore_cap_spec dData mData fSeller fBuyer subArgs sd se
         hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSpd.mono (by omega)) hTC).symm_pfl
       have hCf := cf_tradeCore hd hm hfS hfB (hSpd.mono (by omega)) hTC
@@ -12503,11 +13200,11 @@ private theorem netted_phase23_cap
       rw [hM8, hQ16, hE24] at hCap
       have hCfg := tradeCoreCorePost_preserves_mkt_cfg hd hm hfB hfS hDM hMFB hMFS hPsd
       have hPh2 := netted_phase_preAcc hm hfB hfS (hAstb.trans hAw) (netted_cap_to_phase (allowWide := allowWide) (Or.inr ⟨Or.inr (Or.inl rfl), rfl, rfl⟩)
-        (by rw [hCfg.2.2.2.1]) (by rw [hCfg.2.2.2.2.1]) (by rw [hCfg.2.2.2.2.2]) hCore.2.2.2.1.2.2.2.2.2.1 hCap)
+        (by rw [hCfg.2.2.2.1]) (by rw [hCfg.2.2.2.2.1]) (by rw [hCfg.2.2.2.2.2]) hCore.rewMono hCap)
       have hPse : TradeCoreCorePost dData mData fBuyer fSeller 1512 s se := (hPsd.trans hCore).mono (by omega)
       have hExSe : se.readU64 (subArgs + 24) = execPrice :=
         (hCf.readU64_eq (by have := hStW.2; omega) (by omega)).trans hE24
-      have hPh3 := netted_phase3_cap (allowWide := allowWide) hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSubBound hPse (hCore.2.1.room_after (need := 720) hSpd) hExSe hTail
+      have hPh3 := netted_phase3_cap (allowWide := allowWide) hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSubBound hPse (hCore.st.room_after (need := 720) hSpd) hExSe hTail
       exact ⟨se, cHo.toNat, (rem1 - cHo).toNat, by rw [u64_sub_toNat_noWrap hCHoLe]; omega, hPh2, hPh3⟩
     · simp only [hS, ↓reduceIte] at hStep
       by_cases hB : remB > 0
@@ -12527,10 +13224,10 @@ private theorem netted_phase23_cap
         have hStW : StackStep sb sd 0 := by
           have hSpEq : sd.stackSp = sb.stackSp := by rw [hW2, hW1]; rfl
           unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-        have hPsd := hPsb.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hPsb.2.2.2.2.2.1 hPsb.2.2.2.2.2.2.1 hAw hStW)
+        have hPsd := hPsb.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAw hStW)
         have hSpd : StackRoom sd 1440 := hStW.room_after (need := 1440) hSpb
         have hCore := kernel_tradeCore_core_spec dData mData fBuyer fSeller subArgs sd se
-          hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hSpd.mono (by omega)) hPsd.2.2.2.2.2.1 hPsd.2.2.2.2.2.2.1 hTC
+          hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hSpd.mono (by omega)) hTC
         have hCap := kernel_tradeCore_cap_spec dData mData fBuyer fSeller subArgs sd se
           hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS (hSpd.mono (by omega)) hTC
         have hCf := cf_tradeCore hd hm hfB hfS (hSpd.mono (by omega)) hTC
@@ -12544,11 +13241,11 @@ private theorem netted_phase23_cap
         rw [hM8, hQ16, hE24] at hCap
         have hCfg := tradeCoreCorePost_preserves_mkt_cfg hd hm hfB hfS hDM hMFB hMFS hPsd
         have hPh2 := netted_phase_preAcc hm hfB hfS (hAstb.trans hAw) (netted_cap_to_phase (allowWide := allowWide) (Or.inr ⟨Or.inr (Or.inr rfl), rfl, rfl⟩)
-          (by rw [hCfg.2.2.2.1]) (by rw [hCfg.2.2.2.2.1]) (by rw [hCfg.2.2.2.2.2]) hCore.2.2.2.1.2.2.2.2.2.1 hCap)
+          (by rw [hCfg.2.2.2.1]) (by rw [hCfg.2.2.2.2.1]) (by rw [hCfg.2.2.2.2.2]) hCore.rewMono hCap)
         have hPse : TradeCoreCorePost dData mData fBuyer fSeller 1512 s se := (hPsd.trans hCore).mono (by omega)
         have hExSe : se.readU64 (subArgs + 24) = execPrice :=
           (hCf.readU64_eq (by have := hStW.2; omega) (by omega)).trans hE24
-        have hPh3 := netted_phase3_cap (allowWide := allowWide) hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSubBound hPse (hCore.2.1.room_after (need := 720) hSpd) hExSe hTail
+        have hPh3 := netted_phase3_cap (allowWide := allowWide) hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSubBound hPse (hCore.st.room_after (need := 720) hSpd) hExSe hTail
         exact ⟨se, cHo.toNat, (rem1 - cHo).toNat, by rw [u64_sub_toNat_noWrap hCHoLe]; omega, hPh2, hPh3⟩
       · simp only [hB, ↓reduceIte] at hStep
         have hPh3 := netted_phase3_cap (rem2 := rem1) (allowWide := allowWide) hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSubBound
@@ -12573,8 +13270,6 @@ theorem kernel_tradeNettedCore_cap_spec (dData mData fBuyer fSeller argsPtr : UI
     (hMFS : spansDisjoint mData MktOff.size fSeller PflOff.size)
     (hBS : spansDisjoint fBuyer PflOff.size fSeller PflOff.size)
     (hSp : StackRoom s 2232)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s)
-    (hAdl : SvmMktAdlProRataInv mData s)
     (hok : Program.tradeNettedCore dData mData fBuyer fSeller argsPtr s = .ok () s') :
     TradeCoreCapPost mData fBuyer fSeller 4
       (s.readU64 (argsPtr + 16)).toNat
@@ -12591,11 +13286,11 @@ theorem kernel_tradeNettedCore_cap_spec (dData mData fBuyer fSeller argsPtr : UI
   let execPrice := s.readU64 (argsPtr + 24)
   rw [bind_ok_iff] at hok; rcases hok with ⟨closeB, s1, hCB, hok⟩
   have ⟨hA1, hSt1⟩ := kernel_legCloseCapU64_spec mData fBuyer _ SIDE_SHORT closeB s s1 (hSp.mono (by omega)) hCB
-  have hP01 := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hNb hAdl hA1 hSt1
+  have hP01 := TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hA1 hSt1
   have hSp1r : StackRoom s1 2224 := hSt1.room_after (need := 2224) hSp
   rw [bind_ok_iff] at hok; rcases hok with ⟨closeS, s2, hCS, hok⟩
   have ⟨hA2, hSt2⟩ := kernel_legCloseCapU64_spec mData fSeller _ SIDE_LONG closeS s1 s2 (hSp1r.mono (by omega)) hCS
-  have hP02 := hP01.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hP01.2.2.2.2.2.1 hP01.2.2.2.2.2.2.1 hA2 hSt2)
+  have hP02 := hP01.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hA2 hSt2)
   have hSp2r : StackRoom s2 2216 := hSt2.room_after (need := 2216) hSp1r
   rw [bind_ok_iff] at hok; rcases hok with ⟨subArgs, s3a, hAlloc, hok⟩
   rw [stackAlloc_ok_iff] at hAlloc; rcases hAlloc with ⟨hSubEq, hs3a⟩; subst s3a
@@ -12626,7 +13321,7 @@ theorem kernel_tradeNettedCore_cap_spec (dData mData fBuyer fSeller argsPtr : UI
   have hA03 : AccMemUnchanged s s3 := (hA1.trans hA2).trans hA23
   have hSp3Eq : s3.stackSp = subArgs := by rw [hW3, hW2, hW1]; rfl
   have hSt23 : StackStep s2 s3 40 := by unfold StackStep; rw [hSp3Eq, hSubNat]; have := hSp2r.1; omega
-  have hP03 := hP02.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hP02.2.2.2.2.2.1 hP02.2.2.2.2.2.2.1 hA23 hSt23)
+  have hP03 := hP02.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hA23 hSt23)
   have hSp3r : StackRoom s3 2176 := hSt23.room_after (need := 2176) hSp2r
   have hExec3 : s3.readU64 (subArgs + 24) = execPrice := by
     rw [hW3, hW2]
@@ -12655,10 +13350,10 @@ theorem kernel_tradeNettedCore_cap_spec (dData mData fBuyer fSeller argsPtr : UI
     have hStW : StackStep s3 s4c 0 := by
       have hSpEq : s4c.stackSp = s3.stackSp := by rw [hW3, hW2, hW1]; rfl
       unfold StackStep; rw [hSpEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-    have hP04c := hP03.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hP03.2.2.2.2.2.1 hP03.2.2.2.2.2.2.1 hAw hStW)
+    have hP04c := hP03.trans (TradeCoreCorePost.of_accMem hd hm hfB hfS hDFB hDFS hMFB hMFS hAw hStW)
     have hSp4c : StackRoom s4c 2176 := hStW.room_after (need := 2176) hSp3r
     have hCore1 := (kernel_tradeCore_core_spec dData mData fSeller fBuyer subArgs s4c s4
-      hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSp4c.mono (by omega)) hP04c.2.2.2.2.2.1 hP04c.2.2.2.2.2.2.1 hTC1).symm_pfl
+      hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSp4c.mono (by omega)) hTC1).symm_pfl
     have hCap1 := (kernel_tradeCore_cap_spec dData mData fSeller fBuyer subArgs s4c s4
       hd hm hfS hfB hDM hDFS hDFB hMFS hMFB (spansDisjoint_symm hBS) (hSp4c.mono (by omega)) hTC1).symm_pfl
     have hCf1 := cf_tradeCore hd hm hfS hfB (hSp4c.mono (by omega)) hTC1
@@ -12682,13 +13377,13 @@ theorem kernel_tradeNettedCore_cap_spec (dData mData fBuyer fSeller argsPtr : UI
     rw [hM8, hAw9, hQ16, hE24] at hCap1
     have hCfg1 := tradeCoreCorePost_preserves_mkt_cfg hd hm hfB hfS hDM hMFB hMFS hP04c
     have hPh1 := netted_phase_preAcc hm hfB hfS hAw (netted_cap_to_phase (Or.inl ⟨rfl, rfl, rfl, rfl⟩)
-      (by rw [hCfg1.2.2.2.1]) (by rw [hCfg1.2.2.2.2.1]) (by rw [hCfg1.2.2.2.2.2]) hCore1.2.2.2.1.2.2.2.2.2.1 hCap1)
+      (by rw [hCfg1.2.2.2.1]) (by rw [hCfg1.2.2.2.2.1]) (by rw [hCfg1.2.2.2.2.2]) hCore1.rewMono hCap1)
     have hSp4cEq : s4c.stackSp = subArgs := by rw [hW3, hW2, hW1]; exact hSp3Eq
-    have hSpLe4 : s4.stackSp.toNat ≤ subArgs.toNat := by have := hCore1.2.1.2; rw [hSp4cEq] at this; exact this
+    have hSpLe4 : s4.stackSp.toNat ≤ subArgs.toNat := by have := hCore1.st.2; rw [hSp4cEq] at this; exact this
     have hEx4 : s4.readU64 (subArgs + 24) = execPrice :=
       (hCf1.readU64_eq (by rw [hSp4cEq, hSubOff 24 (by decide)]; omega) (by rw [hSubOff 24 (by decide)]; omega)).trans hE24
     rcases netted_phase23_cap hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSubBound
-        ((hP04c.trans hCore1).mono (by omega)) (hCore1.2.1.room_after (need := 1456) hSp4c) hSpLe4 hEx4 hTail with
+        ((hP04c.trans hCore1).mono (by omega)) (hCore1.st.room_after (need := 1456) hSp4c) hSpLe4 hEx4 hTail with
       ⟨sB, q2, q3, hSum23, hPh2, hPh3⟩
     exact netted_combine_phases hm hfB hfS hQtyPos hA03
       (by rw [u64_sub_toNat_noWrap hCBothLe] at hSum23; dsimp only [qty] at hCBothLe hSum23; omega) hPh1 hPh2 hPh3
@@ -12703,9 +13398,12 @@ theorem kernel_tradeNettedCore_cap_spec (dData mData fBuyer fSeller argsPtr : UI
       (by rw [u64_sub_toNat_noWrap hCBothLe, hCB0] at hSum23; dsimp only [qty] at hSum23; omega)
       (netted_phase_zero mData fBuyer fSeller execPrice allowWide _ _ _ s3 false true) hPh2 hPh3
 
-/-- **Unified Kernel Spec of `Program.tradeCore`**: combines `TradeCoreCorePost` (4-bucket
-    conservation, fronting-NAV invariants, S1(a), 1-ULP ADL pro-rata, P4 value conservation)
-    with `TradeCoreCapPost` (Item 2 exact per-portfolio capital/fee/spread/settlement-loss bounds). -/
+/-- **Unified Kernel Spec of `Program.tradeCore`**: ONE unconditional proof consumed directly
+    by BOTH Op 11 (`HandlerFramesB`) AND Op 23 (`HandlerFramesC`). Combines `TradeCoreCorePost`
+    (4-bucket conservation, `SvmMktMaxFrontValid` + origination-cap disjunction, implication-form
+    `SvmMktNoBankruptcyNoAdl ∧ SvmMktAdlProRataInv`, P4 value conservation, `OtherMktLegsPres`),
+    `TradeCoreCapPost` (exact fee/spread/settlement-loss/`svmPflTotalCap`/`SvmPflLegsClean`), and
+    `CallerFramePres` (caller stack preservation). -/
 theorem kernel_tradeCore_spec (dData mData fLData fSData argsPtr : UInt64) (s s' : SvmState)
     (hd : DexPtrValid dData) (hm : MktPtrValid mData)
     (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
@@ -12716,8 +13414,6 @@ theorem kernel_tradeCore_spec (dData mData fLData fSData argsPtr : UInt64) (s s'
     (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
     (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
     (hSp : StackRoom s 720)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s)
-    (hAdl : SvmMktAdlProRataInv mData s)
     (hok : Program.tradeCore dData mData fLData fSData argsPtr s = .ok () s') :
     TradeCorePost dData mData fLData fSData 720
       (s.readU8 (argsPtr + 8))
@@ -12725,13 +13421,14 @@ theorem kernel_tradeCore_spec (dData mData fLData fSData argsPtr : UInt64) (s s'
       (s.readU64 (argsPtr + 24)).toNat
       (s.readU8 (argsPtr + 9)) s s' :=
   ⟨kernel_tradeCore_core_spec dData mData fLData fSData argsPtr s s'
-     hd hm hfL hfS hDM hDFL hDFS hMFL hMFS hLS hSp hNb hAdl hok,
+     hd hm hfL hfS hDM hDFL hDFS hMFL hMFS hLS hSp hok,
    kernel_tradeCore_cap_spec dData mData fLData fSData argsPtr s s'
-     hd hm hfL hfS hDM hDFL hDFS hMFL hMFS hLS hSp hok⟩
+     hd hm hfL hfS hDM hDFL hDFS hMFL hMFS hLS hSp hok,
+   cf_tradeCore hd hm hfL hfS hSp hok⟩
 
 /-- **Unified Kernel Spec of `Program.tradeNettedCore`** (Mode 4 atomic auto-netting + flip):
-    combines `TradeCoreCorePost` with `TradeCoreCapPost` (Item 2 exact per-portfolio
-    capital/fee/spread/settlement-loss bounds across all 3 phases). -/
+    ONE unconditional proof consumed directly by BOTH Op 11 (`HandlerFramesB`) AND Op 23
+    (`HandlerFramesC`), bundling `TradeCoreCorePost`, `TradeCoreCapPost`, and `CallerFramePres`. -/
 theorem kernel_tradeNettedCore_spec (dData mData fBuyer fSeller argsPtr : UInt64) (s s' : SvmState)
     (hd : DexPtrValid dData) (hm : MktPtrValid mData)
     (hfB : PflPtrValid fBuyer) (hfS : PflPtrValid fSeller)
@@ -12742,16 +13439,15 @@ theorem kernel_tradeNettedCore_spec (dData mData fBuyer fSeller argsPtr : UInt64
     (hMFS : spansDisjoint mData MktOff.size fSeller PflOff.size)
     (hBS : spansDisjoint fBuyer PflOff.size fSeller PflOff.size)
     (hSp : StackRoom s 2232)
-    (hNb : SvmMktNoBankruptcyNoAdl mData s)
-    (hAdl : SvmMktAdlProRataInv mData s)
     (hok : Program.tradeNettedCore dData mData fBuyer fSeller argsPtr s = .ok () s') :
     TradeCorePost dData mData fBuyer fSeller 2232 4
       (s.readU64 (argsPtr + 16)).toNat
       (s.readU64 (argsPtr + 24)).toNat
       (s.readU8 (argsPtr + 9)) s s' :=
   ⟨kernel_tradeNettedCore_core_spec dData mData fBuyer fSeller argsPtr s s'
-     hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSp hNb hAdl hok,
+     hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSp hok,
    kernel_tradeNettedCore_cap_spec dData mData fBuyer fSeller argsPtr s s'
-     hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSp hNb hAdl hok⟩
+     hd hm hfB hfS hDM hDFB hDFS hMFB hMFS hBS hSp hok,
+   cf_tradeNettedCore hd hm hfB hfS hSp hok⟩
 
 end Percolator.Verify.KernelSpecs

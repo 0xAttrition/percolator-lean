@@ -28,22 +28,22 @@ Every trace-level safety promise below is proved directly on the compiled Lean 4
 
 ### Flagship Scenario A — Good Market Users & Insurance Immune to Bad Market Blow-Up (Cross-Margin + Bounded Fronting)
 
-- **Plain-English Promise:** A blow-up, bankruptcy, or ADL cascade in an adversarial or failing market `R` can **never** leak bad debt, trigger ADL, cause bankruptcy haircuts, or drain insurance LP NAV in a healthy market `G` — even when traders cross-margin across `G` and `R` from the same portfolio and even when `G` has bounded insurance fronting (`maxFrontBps_G > 0`) enabled.
-- **Concrete Scenario:** A cross-margined trader goes long a healthy Good Market `G` (even with `maxFrontBps_G > 0` active) and short an adversarial/failing Bad Market `R` from the same shared `Portfolio`. Market `R` blows up, goes bankrupt, triggers ADL on `R`, and wipes 100% of the trader's shared `freeCap` to `$0`. Meanwhile, the trader's negative PnL in `G` is covered by `G`'s per-leg `lockedMm` / `posPnl` firewall (their collateral committed to `G`). Result: `G` suffers **`$0` shortfall**, `G`'s traders suffer **`$0` ADL** (`adlLong = adlShort = ADL_ONE`, `oi = rawBasis`) and **`$0` bankruptcy haircut**, and `G`'s insurance LPs suffer **`$0` NAV loss** (`I_G + F_G` per-share NAV is strictly non-decreasing, cash `I_G` NAV is strictly non-decreasing whenever `maxFrontBps_G = 0`, and any fronted PnL is repaid 100% senior before `R_G`).
+- **Plain-English Promise:** A blow-up, bankruptcy, or ADL cascade in an adversarial or failing market `R` can **never** leak bad debt, trigger ADL, cause bankruptcy haircuts, or drain insurance in a healthy market `G` — even when traders cross-margin across `G` and `R` from the same portfolio and even when `G` has bounded insurance fronting (`maxFrontBps_G > 0`) enabled.
+- **Concrete Scenario:** A cross-margined trader goes long a healthy Good Market `G` (even with `maxFrontBps_G > 0` active) and short an adversarial/failing Bad Market `R` from the same shared `Portfolio`. Market `R` blows up, goes bankrupt, triggers ADL on `R`, and wipes 100% of the trader's shared `freeCap` to `$0`. Meanwhile, the trader's negative PnL in `G` is covered by `G`'s per-leg `lockedMm` / `posPnl` firewall (their collateral committed to `G`). Result: `G` suffers **`$0` shortfall**, `G`'s traders suffer **`$0` ADL** (`adlLong = adlShort = ADL_ONE`, `oi = rawBasis`) and **`$0` bankruptcy haircut**, and `G`'s insurance suffers **`$0` loss** (`I_G + F_G` is non-decreasing, `I_G` is protected by `insuranceAuth` + the `1 − maxFrontBps_G / 10,000` cash floor, any fronted PnL is repaid 100% senior before `R_G`, and standalone `InsuranceModule` LPs obey the unconditional `1 − maxFrontBps / 10,000` cash floor even through panic withdrawals + resolution!).
 - **Proofs That Cover It:**
-  - [`Promises.good_market_users_and_insurance_immune_to_bad_market_blowup`](Percolator/Verify/Promises.lean#L2906) / [`Composition.mainnet_good_market_users_and_insurance_immune_to_bad_market_blowup`](Percolator/Verify/Composition.lean)
-  - [`Promises.cross_market_rug_isolation`](Percolator/Verify/Promises.lean#L2385), [`Promises.adl_only_on_own_market_bankruptcy_and_value_bounded`](Percolator/Verify/Promises.lean#L2527), [`Promises.lp_no_dilution_or_self_trade_drain`](Percolator/Verify/Promises.lean#L2689)
-  - *Honest caveats:* (1) Losing in `R` *can* drain a shared trader's `freeCap` and push their `G` leg below MM, triggering a *solvent* liquidation in `G`; `G`'s `lockedMm` firewall still prevents `R` from creating bad debt or ADL in `G`. (2) Combined `I_G + F_G` LP NAV monotonicity when `maxFrontBps_G > 0` assumes `MktNeverResolvedOnTrace` for `G` (if `G` itself were to go bankrupt and resolve with unpaid `insFronted`, `ResolveMarket` writes off uncollected fronting on `G` only).
+  - [`Promises.good_market_users_and_insurance_immune_to_bad_market_blowup`](Percolator/Verify/Promises.lean) / [`Composition.mainnet_good_market_users_and_insurance_immune_to_bad_market_blowup`](Percolator/Verify/Composition.lean)
+  - [`Promises.cross_market_rug_isolation`](Percolator/Verify/Promises.lean), [`Promises.adl_only_on_own_market_bankruptcy_and_value_bounded`](Percolator/Verify/Promises.lean), [`Promises.lp_no_dilution_or_self_trade_drain`](Percolator/Verify/Promises.lean), [`T11.insurance_lp_unconditional_cash_floor`](Percolator/Verify/T11InsuranceModule.lean)
+  - *Honest caveats:* (1) Losing in `R` *can* drain a shared trader's `freeCap` and push their `G` leg below MM, triggering a *solvent* liquidation in `G`; `G`'s `lockedMm` firewall still prevents `R` from creating bad debt or ADL in `G`. (2) If `G` itself were to suffer catastrophic own-market bankruptcy and resolve with unpaid `insFronted`, `InsuranceModule` LPs' worst-case cash loss is unconditionally capped at `≤ maxFrontBps_G / 10,000` (and `$0` when `maxFrontBps_G = 0` or `sumShortfall_G = 0`).
 
-### Flagship Scenario B — Instant Cross-Margin Profit Reuse via Bounded Insurance Fronting
+### Flagship Scenario B — Instant Cross-Margin Profit Reuse via Bounded Insurance Fronting (With Unblocked LP Withdrawals)
 
-- **Plain-English Promise:** On a healthy market with bounded insurance fronting enabled (`maxFrontBps > 0`), winning traders can immediately pull realized profit into their shared cross-margin `freeCap` in 1 step and redeploy it on another market without waiting for losers to crank — while insurance exposure stays strictly capped by `maxFrontBps`, repayments are 100% senior before `R_m`, and LP shares can never be diluted or race-exited while fronting is outstanding.
-- **Concrete Scenario:** A trader wins on Market `G` (`posPnl > 0`) before losers on `G` have settled into `realizedPool`, and wants to immediately reuse that profit as shared cross-margin `freeCap` on Market `H` in 1 transaction. Because `G` is active, non-deficit (`deficitMode = 0`), non-ADL'd (`adlLong = adlShort = ADL_ONE`), outside ramp cooldown (`RAMP_FRONT_COOLDOWN = 150` slots), and has `maxFrontBps > 0`, `realizeWinnerPnl` fronts the missing cash from `Mkt.insurance` up to `⌊(I + insFronted) * maxFrontBps / 10,000⌋`, crediting 100% of `posPnl` into `pfl.capital` while preserving `I + insFronted` and `C + I + R + F = V`. On every subsequent loser settlement, `creditMarketFromLoser` repays `insFronted` **100% senior** (`repay = min(capDeb, insFronted)`) back into `Mkt.insurance` before crediting `Mkt.realizedPool`. Meanwhile, non-donate `DepositInsurance`, `WithdrawInsurance`, and `TombstoneMarket` all require `insFronted == 0` (`PErr.nonzeroState = 119`), ruling out LP dilution and front-run exits while cash is fronted.
+- **Plain-English Promise:** On a healthy market with bounded insurance fronting enabled (`maxFrontBps > 0`), winning traders can immediately pull realized profit into their shared cross-margin `freeCap` in 1 step and redeploy it on another market without waiting for losers to crank — while fronting exposure is capped by `maxFrontBps`, repayments are 100% senior before `R_m`, and **insurance LPs are NEVER locked in while fronting is outstanding** (Core `Op 9` allows `insuranceAuth` to withdraw up to unencumbered `Mkt.insurance` at any time, and external `InsuranceModule` pays cash-only pro-rata `⌊b · I / S⌋` while pricing deposits at `I + F`!).
+- **Concrete Scenario:** A trader wins on Market `G` (`posPnl > 0`) before losers on `G` have settled into `realizedPool`, and immediately reuses that profit as shared cross-margin `freeCap` on Market `H` in 1 transaction (`realizeWinnerPnl` fronts up to `⌊(I + F) · maxFrontBps / 10,000⌋`). While `insFronted > 0`, another insurance LP panics and withdraws 100% of their receipt shares on `InsuranceModule`, and a new LP deposits fresh USDC! Result: (a) the exiting LP immediately receives their unencumbered cash-only pro-rata share `⌊b · I / S⌋` in 1 tx (never locked, because `DEAD_INS_SHARES = 1_000` keeps `S ≥ 1_000 > 0`), (b) the new LP mints shares at combined `I + F` (zero dilution to staying LPs), (c) staying LPs' cash per share `I / S` AND combined NAV `(I + F) / S` BOTH stay non-decreasing (and cash floor stays unconditionally `≥ (1 − maxFrontBps / 10,000)` even if the market later goes bankrupt and resolves!), and (d) any permissionless `RefreshLeg` on losers repays `insFronted` **100% senior** back into `Mkt.insurance` before `Mkt.realizedPool`.
 - **Proofs That Cover It:**
-  - [`Promises.fronted_profit_reusable_across_markets`](Percolator/Verify/Promises.lean#L3033) / [`Composition.mainnet_fronted_profit_reusable_across_markets`](Percolator/Verify/Composition.lean)
-  - [`KernelSpecs.kernel_realizeFrontedPnl_spec`](Percolator/Verify/KernelSpecs.lean#L1859), [`KernelSpecs.kernel_realizeWinnerPnl_spec`](Percolator/Verify/KernelSpecs.lean#L2076), [`KernelSpecs.kernel_creditMarketFromLoser_spec`](Percolator/Verify/KernelSpecs.lean#L1363)
-  - End-to-end LiteSVM adversarial test: [`boring_17_ins_fronting_lp_nav_sweep_and_freeze_flag`](svm-runner/src/boring_tests.rs#L7881)
-  - *Honest caveats:* Fronting automatically pauses during ramp cooldown (`150` slots), deficit mode, ADL, or wind-down; non-donate LP deposits/withdrawals wait until losers crank and repay `insFronted` to `0`; if a market with `maxFrontBps > 0` suffers catastrophic own-market bankruptcy and resolves before losers cover `insFronted`, uncollected fronted cash is written off from `I_m` (bounded by `maxFrontBps` and isolated strictly to that market).
+  - [`Promises.fronted_profit_reusable_across_markets`](Percolator/Verify/Promises.lean) / [`Composition.mainnet_fronted_profit_reusable_across_markets`](Percolator/Verify/Composition.lean)
+  - [`T11.insurance_lp_unconditional_cash_floor`](Percolator/Verify/T11InsuranceModule.lean), [`T11.deposit_at_combined_nav_preserves_both`](Percolator/Verify/T11InsuranceModule.lean), [`T11.withdraw_cash_only_preserves_both`](Percolator/Verify/T11InsuranceModule.lean)
+  - End-to-end LiteSVM adversarial test: [`boring_17_ins_fronting_lp_nav_sweep_and_freeze_flag`](svm-runner/src/boring_tests.rs)
+  - *Honest caveats:* Fronting automatically pauses during ramp cooldown (`150` slots), deficit mode, ADL, or wind-down; exiting LPs who withdraw while `insFronted > 0` take cash-only pro-rata `⌊b · I / S⌋` (forfeiting their slice of uncollected `F` to staying LPs, or they can crank `RefreshLeg` on losers first to pull `F` back into `I`).
 
 ---
 
@@ -130,13 +130,14 @@ Every single promise below is presented in **Plain-English Promise → Concrete 
   - [`Liveness.can_always_exit_stale_market_bounded`](Percolator/Verify/Liveness.lean#L3566), [`Liveness.unrelated_dead_market_never_blocks_exit`](Percolator/Verify/Liveness.lean#L3591)
   - *Honest caveat:* Covers stale-oracle wind-down and flat 1-tx withdrawal; closing an open position on a *live, fresh* market still requires a counterparty or waiting until the oracle becomes stale.
 
-### 11. Provide Insurance / LP / Vault / AMM / Rewards
-- **Plain-English Promise:** Non-signing insurance LPs keep exact share counts (`shₙ = sh₀`), strict fronting cap (`Fₙ × 10,000 ≤ (Iₙ + Fₙ) × maxFrontBps`), unconditionally non-decreasing **cash** NAV when `maxFrontBps = 0`, and non-decreasing **combined `I + F`** NAV for any non-resolved market even when `maxFrontBps > 0`. Peripheral `PercolatorVault`, `OracleAmmMatcher`, and `RewardModule` enforce `DEAD_PV_SHARES = 1_000` anti-inflation, full `edgeBps` quoting, and Gavel `xy=k` batch-auction solvency.
-- **Concrete Scenario:** An attacker attempts an ERC-4626 first-depositor donation attack against `DepositInsurance` or `PercolatorVault`, tries to dilute or front-run-exit an insurance pool while fronting is active, tries to round-trip profit on LP mint/burn, tries to shave `edgeBps` off `OracleAmmMatcher` non-reducing quotes, or tries to over-drain `RewardModule`'s batch auction. Result: `MIN_FIRST_INS_DEPOSIT` and `DEAD_PV_SHARES = 1_000` defeat share inflation; non-donate LP ops reject `insFronted ≠ 0`; round-trip LP profit is `≤ 0`; AMM non-reducing quotes include full `edgeBps`; and `RewardModule`'s Gavel `xy=k` batch auction conserves `paid + rollover = Q`.
+### 11. Provide Insurance (`InsuranceModule`) / LP / Vault / AMM / Rewards
+- **Plain-English Promise:** Insurance LP share accounting lives in the standalone zero-key [`Percolator.InsuranceModule`](Percolator/InsuranceModule.lean) (`insurance_module.so`), while Core DEX simply enforces birth-frozen `Mkt.insuranceAuth` custody: permissionless deposit at any time (`Op 8`) and `insuranceAuth`-signed withdrawal up to unencumbered `Mkt.insurance` at any time (`Op 9`). Insurance LPs are **never locked in while `insFronted > 0`** (even for 100% of their receipt shares), deposits at `I + F` and cash-only withdrawals at `I` both keep staying LPs' cash floor `I / S` and combined NAV `(I + F) / S` non-decreasing, and every non-signing LP's worst-case cash value is **unconditionally bounded by `(I₀ + F₀) · (10,000 − maxFrontBps) · Sₙ ≤ Iₙ · 10,000 · S₀`** (worst-case loss `≤ maxFrontBps / 10,000` even through panic withdrawals, new deposits, AND bankruptcy + resolution; `0%` loss when `maxFrontBps = 0` or `sumShortfall = 0`). Peripheral `PercolatorVault`, `OracleAmmMatcher`, and `RewardModule` enforce `DEAD_PV_SHARES = 1_000` anti-inflation, full `edgeBps` quoting, and Gavel `xy=k` batch-auction solvency.
+- **Concrete Scenario:** An attacker runs an ERC-4626 donation attack on `InsuranceModule` or `PercolatorVault`, tries to dilute LPs by depositing while `insFronted > 0`, triggers a panic bank-run where 99% of other LPs withdraw cash while `insFronted > 0` right before the market goes bankrupt and resolves, or tries to withdraw Core `Mkt.insurance` without `insuranceAuth` signing. Result: `DEAD_INS_SHARES = 1_000` defeats donation inflation and guarantees `totalShares ≥ 1_000` forever; unsigned Core `Op 9` reverts; deposits at `I + F` and cash-only withdrawals at `I` never dilute staying LPs (`round-trip ≤ 0`); and the staying LP's redeemable cash floor NEVER drops below `(1 − maxFrontBps / 10,000)` of their starting NAV!
 - **Proofs That Cover It:**
-  - [`Promises.lp_no_dilution_or_self_trade_drain`](Percolator/Verify/Promises.lean#L2689) / [`Composition.mainnet_lp_no_dilution_or_self_trade_drain`](Percolator/Verify/Composition.lean#L444)
+  - [`Promises.lp_no_dilution_or_self_trade_drain`](Percolator/Verify/Promises.lean) / [`Composition.mainnet_lp_no_dilution_or_self_trade_drain`](Percolator/Verify/Composition.lean)
+  - [`T11InsuranceModule.lean`](Percolator/Verify/T11InsuranceModule.lean) (`compiled_initPool_checks`, `compiled_deposit_pricing_and_cpi`, `compiled_withdraw_cash_only_and_auth`, `insurance_lp_unconditional_cash_floor`)
   - [`T6ShareMath.lean`](Percolator/Verify/T6ShareMath.lean), [`T7BlackoutAndT8AmmEdge.lean`](Percolator/Verify/T7BlackoutAndT8AmmEdge.lean), [`T9RewardModule.lean`](Percolator/Verify/T9RewardModule.lean)
-  - *Honest caveats:* (1) Insurance LP monotonicity is proved across the full DEX trace; `PercolatorVault`, `OracleAmmMatcher`, and `RewardModule` are proved as standalone program specs. (2) When `maxFrontBps > 0`, combined `I + F` NAV monotonicity assumes `MktNeverResolvedOnTrace` (a market that goes bankrupt and resolves writes off uncollected fronting). (3) AMM LPs still face directional and stale-quote LVR by design.
+  - *Honest caveats:* (1) Core `insuranceAuth` custody & cash floor are proved across the full DEX trace; `InsuranceModule` (`T11`), `PercolatorVault` (`T6`), `OracleAmmMatcher` (`T7T8`), and `RewardModule` (`T9`) are proved as standalone compiled program specs + coupled trace laws. (2) Insurance LP yield comes from external fee/reward donations into permissionless Core `Op 8 DepositInsurance`. (3) AMM LPs still face directional and stale-quote LVR by design.
 
 ### 12. No Admin / Frozen Rules
 - **Plain-English Promise:** All DEX and market birth parameters (including `maxFrontBps`, `tradeFeeBps`, `imBps`, `mmBps`, `maxMoveBps`, `oracleAuth`, `rewardRecipient`, `fundingCfg`) are permanently immutable once created. Closed `MAGIC_CLOSED` (`DEAD`) accounts can never be revived, and every deleted admin opcode across Core DEX (`1, 3, 20, ≥ 24`), `OracleAdapter` (`≥ 2`), and `OracleAmmMatcher` (`1, 3`) unconditionally reverts with `PErr.invalidInstruction`.
@@ -179,49 +180,51 @@ Every single promise below is presented in **Plain-English Promise → Concrete 
 
 ---
 
-## 4. Proof Suite Map (`Percolator/Verify/` — 18 Modules)
+## 4. Proof Suite Map (`Percolator/Verify/` — 19 Modules, 52,218 LoC)
 
 Built directly on native `LeanSVM.Verify` (`lean-svm` `03d9f4f`: W1–W9, `HandlerFootprint`, `ProgramTrace`, `DoStep`, `MathSpecs`, `SharePool`, `SplTokenSpecs`, `ChainLiveness`, and `Hygiene.auditRecordLinkage` — **2,751** audited SDK theorems), with automatic build-enforced auditing via [`Percolator/Verify/HygieneCheck.lean`](Percolator/Verify/HygieneCheck.lean):
 
 | Module | LoC | Public Thms | Role |
 |---|---:|---:|---|
-| [`Assumptions.lean`](Percolator/Verify/Assumptions.lean) | 504 | 35 | `PercolatorTCB`, `DeploymentFacts`, W1 `Ed25519CryptoAssumptions`, 128 B / 368 B `FieldSpan` layouts, dead-op rejection |
-| [`MainnetFacts.lean`](Percolator/Verify/MainnetFacts.lean) | 344 | 13 | Concrete 0-hyp `mainnetDeploymentFacts`, 1-hyp `mainnetPercolatorTCB`, v2.2 ELF SHA-256 constants, W4 `LoaderLinkedTrace` freeze helpers |
-| [`Spec.lean`](Percolator/Verify/Spec.lean) | 1,683 | 49 | 4-bucket `ChainDexConserved` (`C+I+R+F = V ≤ T`), `ChainMktFrontingInv`, `AdlScaleBound` (Item 5), byte-linked `SettleRecord.linkedToChain` & `OracleMarkClamped` (Item 1), `BoundedStepEvent` with trade bounds (Item 2), `ChainStepSummary` |
-| [`KernelSpecs.lean`](Percolator/Verify/KernelSpecs.lean) | 12,757 | 119 | Compiled specs for all shared internal kernels (`creditMarketFromLoser`, `realizeFrontedPnl`, `realizeWinnerPnl`, 100%-to-rewards `creditTradeFee`, `computeBuiltInFunding`, `settleFirewallLoss`, `applyAdlToSide`, `settleAndRefreshLeg`, `tradeCore` + `tradeCore_cap_spec`) |
-| [`HandlerFramesA.lean`](Percolator/Verify/HandlerFramesA.lean) | 6,538 | 8 | Compiled `ChainStepSummary` + market lifecycle for Ops `0, 2, 4, 5, 6, 7, 8, 9` (with `insFronted == 0` LP gates & fronting invariant) |
-| [`HandlerFramesB.lean`](Percolator/Verify/HandlerFramesB.lean) | 16,468 | 8 | Compiled `ChainStepSummary` + market lifecycle for Ops `10–17` (byte-linked `SettleRecord`, bounded trades, S1(a) Mode 0/1 `Liquidate`, `ResolveMarket` fronting write-off) |
-| [`HandlerFramesC.lean`](Percolator/Verify/HandlerFramesC.lean) | 10,401 | 8 | Compiled `ChainStepSummary` + market lifecycle for Ops `18, 19, 21, 22, 23` (`insFronted == 0` tombstone gate, W2 `CpiPolicyAgave` Op 23 + bounded multi-leg matcher trades + 0-hyp realloc witness) + dead ops |
+| [`Assumptions.lean`](Percolator/Verify/Assumptions.lean) | 498 | 34 | `PercolatorTCB`, `DeploymentFacts`, W1 `Ed25519CryptoAssumptions`, 128 B / 400 B `FieldSpan` layouts, dead-op rejection |
+| [`MainnetFacts.lean`](Percolator/Verify/MainnetFacts.lean) | 346 | 13 | Concrete 0-hyp `mainnetDeploymentFacts`, 1-hyp `mainnetPercolatorTCB`, all 9 certified ELF SHA-256 constants, W4 `LoaderLinkedTrace` freeze helpers |
+| [`Spec.lean`](Percolator/Verify/Spec.lean) | 1,946 | 72 | 4-bucket `ChainDexConserved` (`C+I+R+F = V ≤ T`), `ChainMktMaxFrontValid` & `MktInsStepLaw`, `AdlScaleBound`, byte-linked `SettleRecord.linkedToChain` & `OracleMarkClamped`, `BoundedStepEvent` with trade bounds, shared `require*Acct_ok` & list helpers, `ChainStepSummary` |
+| [`KernelSpecs.lean`](Percolator/Verify/KernelSpecs.lean) | 13,453 | 138 | Unified unconditional compiled specs for all shared internal kernels (`creditMarketFromLoser`, `realizeFrontedPnl`, `realizeWinnerPnl`, 100%-to-rewards `creditTradeFee`, `computeBuiltInFunding`, `settleFirewallLoss`, `applyAdlToSide`, `settleAndRefreshLeg`, single unified `tradeCore`/`tradeNettedCore` + `OtherMktLegsPres`) |
+| [`HandlerFramesA.lean`](Percolator/Verify/HandlerFramesA.lean) | 3,748 | 8 | Compiled `ChainStepSummary` + market lifecycle for Ops `0, 2, 4, 5, 6, 7, 8, 9` (simplified 7-account Core Op 8/9 + `MktInsStepLaw` via `HandlerFootprint` & `Spec.require*Acct_ok`) |
+| [`HandlerFramesB.lean`](Percolator/Verify/HandlerFramesB.lean) | 12,646 | 8 | Compiled `ChainStepSummary` + market lifecycle for Ops `10–17` (calls unified `KernelSpecs.kernel_tradeCore_spec`/`kernel_tradeNettedCore_spec`, merged Mode 0/1 `Liquidate` commit proof, byte-linked `SettleRecord`, `ResolveMarket` fronting write-off) |
+| [`HandlerFramesC.lean`](Percolator/Verify/HandlerFramesC.lean) | 6,354 | 8 | Compiled `ChainStepSummary` + market lifecycle for Ops `18, 19, 21, 22, 23` (calls unified `KernelSpecs` for multi-leg Op 23 under W2 `CpiPolicyAgave` + 0-hyp realloc witness) + dead ops |
 | [`HandlerFrames.lean`](Percolator/Verify/HandlerFrames.lean) | 299 | 1 | Master 21-op + dead-op `dispatch_chainStepSummary` discharging `PercolatorDispatchStepSummary` |
-| [`T2OutflowAuth.lean`](Percolator/Verify/T2OutflowAuth.lean) | 562 | 7 | Compiled 4-site SPL outflow authorization (`Op 7, 9, 12, 21`) & S1(a) `Op 12` mode separation |
+| [`T2OutflowAuth.lean`](Percolator/Verify/T2OutflowAuth.lean) | 584 | 7 | Compiled 4-site SPL outflow authorization (`Op 7, 9, 12, 21`, incl. `insuranceAuth`-signed Op 9) & S1(a) `Op 12` mode separation |
 | [`T5OracleAuth.lean`](Percolator/Verify/T5OracleAuth.lean) | 840 | 12 | Compiled `handleUpdateOracle` speed-limit, 3-arg `checkFundingCfg`, survival slots, dead ops in `OracleAdapter` / `OracleAmmMatcher` |
 | [`T6ShareMath.lean`](Percolator/Verify/T6ShareMath.lean) | 198 | 8 | `PercolatorVault` anti-inflation (`DEAD_PV_SHARES = 1_000`), no round-trip profit (via `LeanSVM.Verify.SharePool`), owner-gated withdraw |
 | [`T7BlackoutAndT8AmmEdge.lean`](Percolator/Verify/T7BlackoutAndT8AmmEdge.lean) | 1,106 | 27 | K=4 blackout (`< 381 bps`), compiled `oracleAmmQuoteBody` full-edge & Pyth-staleness bounds (`T8G/H/I`) |
 | [`T9RewardModule.lean`](Percolator/Verify/T9RewardModule.lean) | 673 | 6 | `RewardModule` Gavel `xy=k` batch auction conservation, solvency, quiet-epoch cap & `SplTokenSpecs` SPL transfer proof |
 | [`T10Rounding.lean`](Percolator/Verify/T10Rounding.lean) | 588 | 17 | Compiled rounding monotonicity via `LeanSVM.Verify.MathSpecs` + 100%-to-rewards `creditTradeFee` conservation |
-| [`Liveness.lean`](Percolator/Verify/Liveness.lean) | 3,604 | 11 | Constructive 1-tx `SanitizedTx` withdrawal (via `LeanSVM.Verify.ChainLiveness`), bounded outage exit (`≤ OI₀ + 4` txs), dead-market non-interference |
-| [`Promises.lean`](Percolator/Verify/Promises.lean) | 3,404 | 46 | Constructive `InitDex` genesis (`initDex_establishes_chainGlobalInv`), single-pass trace folds, all 13 product-action promises + Flagship Scenarios A & B, W1 `SanitizedTx` & W4 `LoaderLinkedTrace` lifts (via `ProgramTrace`) |
-| [`Composition.lean`](Percolator/Verify/Composition.lean) | 934 | 26 | Mainnet-parameter instantiation of all 13 promises, Flagship Scenarios A & B, constructive genesis, W1/W4 lifts, Prizes 1–3 bounty corollary & 0-hyp non-vacuity witnesses |
-| [`HygieneCheck.lean`](Percolator/Verify/HygieneCheck.lean) | 25 | — | Build-enforced `Hygiene.auditNamespace "Percolator.Verify."` (`3,166` kernel theorems) + `auditRecordLinkage` on `SettleRecord`, `MktValueEvent`, and `MatcherTradeLeg` |
-| **Total (`Percolator/Verify/`)** | **60,928** | **401** | **18 modules · 1,229 decls (`3,166` audited kernel theorems) · 0 `sorry`, 0 warnings, 0 unconstrained existentials, pure `[propext, Classical.choice, Quot.sound]`** |
+| [`T11InsuranceModule.lean`](Percolator/Verify/T11InsuranceModule.lean) | 864 | 9 | Standalone `InsuranceModule` compiled handler specs (incl. byte-level SHA-256 PDA check), `DEAD_INS_SHARES = 1_000`, `I + F` deposit / cash-only unblocked withdraw, and unconditional LP worst-case cash-floor trace theorem |
+| [`Liveness.lean`](Percolator/Verify/Liveness.lean) | 3,615 | 11 | Constructive 1-tx `SanitizedTx` withdrawal (via `LeanSVM.Verify.ChainLiveness`), bounded outage exit (`≤ OI₀ + 4` txs), dead-market non-interference |
+| [`Promises.lean`](Percolator/Verify/Promises.lean) | 3,478 | 49 | Constructive `InitDex` genesis (`initDex_establishes_chainGlobalInv`), single-pass trace folds, all 13 product-action promises + Flagship Scenarios A & B + `T11` LP cash floor, W1 `SanitizedTx` & W4 `LoaderLinkedTrace` lifts (via `ProgramTrace`) |
+| [`Composition.lean`](Percolator/Verify/Composition.lean) | 957 | 26 | Mainnet-parameter instantiation of all 13 promises, Flagship Scenarios A & B, constructive genesis, W1/W4 lifts, Prizes 1–3 bounty corollary & 0-hyp non-vacuity witnesses |
+| [`HygieneCheck.lean`](Percolator/Verify/HygieneCheck.lean) | 25 | — | Build-enforced `Hygiene.auditNamespace "Percolator.Verify."` (`3,032` kernel theorems) + `auditRecordLinkage` on `SettleRecord`, `MktValueEvent`, and `MatcherTradeLeg` |
+| **Total (`Percolator/Verify/`)** | **52,218** | **454** | **19 modules · 1,126 decls (`3,032` audited kernel theorems) · 0 `sorry`, 0 warnings, 0 unconstrained existentials, pure `[propext, Classical.choice, Quot.sound]`** |
 
 ---
 
-## 5. Certified v2.2 Program Suite (8 sBPF v3 Binaries, 0 B Heap, 0 B `.rodata`)
+## 5. Certified Program Suite (9 sBPF v3 Binaries, 0 B Heap, 0 B `.rodata`)
 
-All 8 binaries below are compiled and `--certify`-verified (`validateProgramRefinement = true`, 0 unverified peephole rewrites) in `build/*.so` and pinned in [`Percolator/Verify/MainnetFacts.lean`](Percolator/Verify/MainnetFacts.lean#L103-L110):
+All 9 binaries below are compiled and `--certify`-verified (`validateProgramRefinement = true`, 0 unverified peephole rewrites) in `build/*.so` and pinned in [`Percolator/Verify/MainnetFacts.lean`](Percolator/Verify/MainnetFacts.lean):
 
-| Program | Certified `.so` Size | sBPF Slots (`.text/8`) | Heap | `--certify` (`validateProgramRefinement`) | Certified v2.2 ELF SHA-256 |
+| Program | Certified `.so` Size | sBPF Slots (`.text/8`) | Heap | `--certify` (`validateProgramRefinement`) | Certified ELF SHA-256 |
 |---|---:|---:|---:|---|---|
-| **[`Percolator.Program`](Percolator/Program.lean)** (Core DEX) | **102,904 B** | 12,821 | 0 B | **CERTIFIED** (0 unverified rewrites) | `38e545d5a4735aae…` |
+| **[`Percolator.Program`](Percolator/Program.lean)** (Core DEX) | **99,656 B** | 12,415 | 0 B | **CERTIFIED** (0 unverified rewrites) | `a78a9a4b8bd04feb…` |
+| **[`Percolator.InsuranceModule`](Percolator/InsuranceModule.lean)** (Insurance LP Pool) | **13,248 B** | 1,614 | 0 B | **CERTIFIED** (0 unverified rewrites) | `b24ddc8957df90b3…` |
 | **[`Percolator.Matcher`](Percolator/Matcher.lean)** (CPI-Out PropAMM) | **6,416 B** | 760 | 0 B | **CERTIFIED** (0 unverified rewrites) | `ca9ca4fe52ceddff…` |
-| **[`Percolator.LimitMatcher`](Percolator/LimitMatcher.lean)** (Orderbook) | **14,832 B** | 1,812 | 0 B | **CERTIFIED** (0 unverified rewrites) | `c53875352ae7e39c…` |
-| **[`Percolator.OracleAmmMatcher`](Percolator/OracleAmmMatcher.lean)** (Oracle AMM) | **23,672 B** | 2,917 | 0 B | **CERTIFIED** (0 unverified rewrites) | `98f73507a0fae358…` |
-| **[`Percolator.OracleAdapter`](Percolator/OracleAdapter.lean)** (Oracle Bridge) | **18,656 B** | 2,290 | 0 B | **CERTIFIED** (0 unverified rewrites) | `b5128cc9823e791c…` |
-| **[`Percolator.EwmaOracle`](Percolator/EwmaOracle.lean)** (After-Hours / Terminal) | **21,984 B** | 2,706 | 0 B | **CERTIFIED** (0 unverified rewrites) | `b50a1feac92b3f7c…` |
-| **[`Percolator.PercolatorVault`](Percolator/PercolatorVault.lean)** (LP Vault) | **29,640 B** | 3,663 | 0 B | **CERTIFIED** (0 unverified rewrites) | `65da374f1ccdc33a…` |
-| **[`Percolator.RewardModule`](Percolator/RewardModule.lean)** (Gavel Buy & Burn) | **21,856 B** | 2,690 | 0 B | **CERTIFIED** (0 unverified rewrites) | `31be16fdd2a0af4e…` |
-| **Total (9 program files, 8,603 LoC, 61 inline pub thms)** | **8 certified ELFs** | — | **0 B** | **8 / 8 CERTIFIED** | Verified bit-for-bit in `MainnetFacts.lean` |
+| **[`Percolator.LimitMatcher`](Percolator/LimitMatcher.lean)** (Orderbook) | **14,832 B** | 1,812 | 0 B | **CERTIFIED** (0 unverified rewrites) | `9c7e547784b217b6…` |
+| **[`Percolator.OracleAmmMatcher`](Percolator/OracleAmmMatcher.lean)** (Oracle AMM) | **23,672 B** | 2,917 | 0 B | **CERTIFIED** (0 unverified rewrites) | `6f82e04db47f3f98…` |
+| **[`Percolator.OracleAdapter`](Percolator/OracleAdapter.lean)** (Oracle Bridge) | **18,656 B** | 2,290 | 0 B | **CERTIFIED** (0 unverified rewrites) | `a35086265adcff3c…` |
+| **[`Percolator.EwmaOracle`](Percolator/EwmaOracle.lean)** (After-Hours / Terminal) | **21,984 B** | 2,706 | 0 B | **CERTIFIED** (0 unverified rewrites) | `b5dc8e816279a406…` |
+| **[`Percolator.PercolatorVault`](Percolator/PercolatorVault.lean)** (LP Vault) | **29,640 B** | 3,663 | 0 B | **CERTIFIED** (0 unverified rewrites) | `bbc4dfddac1eb52c…` |
+| **[`Percolator.RewardModule`](Percolator/RewardModule.lean)** (Gavel Buy & Burn) | **21,856 B** | 2,690 | 0 B | **CERTIFIED** (0 unverified rewrites) | `328296e026c2c210…` |
+| **Total (10 program files)** | **9 certified ELFs** | — | **0 B** | **9 / 9 CERTIFIED** | Verified bit-for-bit in `MainnetFacts.lean` |
 
 ---
 
@@ -237,31 +240,31 @@ All 8 binaries below are compiled and `--certify`-verified (`validateProgramRefi
               └───────────────────────────┐  │  ┌───────────────────────────┘
                                           ▼  ▼  ▼  CPI-Out (`MRET`) · TradeWithMatcher
 ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-│      percolator-lean Core v2.2 (102,904 B · 21 live ops · sBPF v3 · 0 heap · 0 KEYS)    │
+│      percolator-lean Core (99,656 B · 21 live ops · sBPF v3 · 0 heap · 0 KEYS)          │
 │ • Realizable 8-Leg Cross-Margin        • Per-Leg `lockedMm` Firewall                    │
 │ • 4-Bucket Exact C+I+R+F = V ≤ T       • Bounded Insurance Fronting (`maxFrontBps`)     │
 │ • S1(a) Pure ADL iff `shortfall > 0`   • 100% Senior Loser Repayment of `insFronted`    │
-│ • 100% Trade Fees → Reward Pool (0% DEX/Ins) • Built-In Deadband + `tradeFeeBps` Funding │
+│ • Simple `insuranceAuth` Op 8/9 Custody• 100% Trade Fees → Reward Pool (0% DEX/Ins)     │
 │ • Same-Slot Coherent Freshness (`k`/ADL)• Order-Independent Deficit Escrow              │
 │ • Mode-4 Atomic Netting / Flip         • K+1=5 Exact-Ceil Compounded Oracle Envelope    │
 └─────────────────────────▲─────────────────────────────────────▲─────────────────────────┘
                           │ CPI                                 │ CPI
 ┌─────────────────────────┴──────────┐  ┌───────────────────────┴─────────────────────────┐
-│ Percolator.OracleAdapter (18.7KB)  │  │ Percolator.PercolatorVault (29.6KB) &           │
-│ • Pyth V2 / Chainlink / SB 128b    │  │ Percolator.RewardModule (21.9KB)                │
-│ • Birth-Only EWMA + Outlier Clamp  │  │ • Zero-Key PDA Vault (1k Dead Shares, SHA256)   │
+│ Percolator.OracleAdapter (18.7KB)  │  │ InsuranceModule (13.2KB) · PercolatorVault (29.6KB)│
+│ • Pyth V2 / Chainlink / SB 128b    │  │ & RewardModule (21.9KB)                         │
+│ • Birth-Only EWMA + Outlier Clamp  │  │ • Zero-Key Insurance LP Pool (1k Dead, Unblocked)│
 │ • 0 Admin Keys (Op 2/3/4 Removed)  │  │ • Gavel xy=k Batch Buy & Burn (`BidReceipt`)    │
 └────────────────────────────────────┘  └─────────────────────────────────────────────────┘
 ```
 
-### Compact v2.2 Account Layouts (`Percolator/Layout.lean`)
+### Account Layouts (`Percolator/Layout.lean` & `Percolator/InsuranceModule.lean`)
 
 | Account | Magic | Size | Key Fields |
 |---|---|---:|---|
 | **`Dex`** | `PDEX` | **128 B** | `quoteMint`, `vaultPda`, `vaultBump`, `decimals`, `allowFreeze`, `nextMarketId`, `nextPortfolioId`, `vaultBalance (V)`, `totalCapital (C)`, `totalInsurance (I)`, `totalResidual (R)`, `totalRewards (F)` |
-| **`Market`** | `MKTP` | **368 B** | `status`, `deficitMode`, **`maxFrontBps@6` (u16 birth-frozen `0..10,000`)**, `marketId`, `dex`, `oracleAuth`, `markPrice`, `lastOracleSlot`, `windDownSlot`, `lastRampSlot`, immutable risk params (`imBps`, `mmBps`, `liqFeeBps`, `tradeFeeBps`, `maxMoveBps`, `maxOi`, `exitWindow`, `maxStaleness`, `minMm > 0`, `rewardRecipient`, `fundingCfg`), `premiumEwma`, `realizedPool`, `insurance`, `totalPosPnl`, `totalInsShares`, `oiLong/Short`, `rawBasisLong/Short`, `adlLong/Short`, `kLong/Short`, `resolvedNum/Den`, `activeLegs`, `rewardAccrued`, **`insFronted@360` (u64 senior fronted USDC)** |
+| **`Market`** | `MKTP` | **400 B** | `status`, `deficitMode`, **`maxFrontBps@6` (u16 birth-frozen `0..10,000`)**, `marketId`, `dex`, `oracleAuth`, `markPrice`, `lastOracleSlot`, `windDownSlot`, `lastRampSlot`, immutable risk params (`imBps`, `mmBps`, `liqFeeBps`, `tradeFeeBps`, `maxMoveBps`, `maxOi`, `exitWindow`, `maxStaleness`, `minMm > 0`, `rewardRecipient`, `fundingCfg`), `premiumEwma`, `realizedPool`, `insurance`, `totalPosPnl`, `oiLong/Short`, `rawBasisLong/Short`, `adlLong/Short`, `kLong/Short`, `resolvedNum/Den`, `activeLegs`, `rewardAccrued`, **`insFronted@360`**, **`insuranceAuth@368` (32 B birth-frozen PDA/wallet)** |
 | **`Portfolio`** | `PFLO` | **976 B** | 144 B header (`legCount`, `portfolioId`, `totalLockedMm`, `dex`, `owner`, `capital`, `totalMm`, `totalIm`, `matcherCtx`) + **8 × 104 B `Leg` slots** |
-| **`InsReceipt`** | `INSR` | **88 B** | `marketId`, `owner`, `market`, `shares`, `lastDepositBucket` |
+| **`InsPool` / `InsReceipt`** | `INSP` / `INSR` | **152 B / 88 B** | External `InsuranceModule` zero-key LP pool (`totalShares ≥ 1_000`, `cooldownSlots`, `percolatorProg`, `dex`, `market`, `quoteMint`) + per-LP receipt (`shares`, `pool`, `owner`, `lastDepositBucket`) |
 | **`OracleAdapter`** | `ORAC` | **312 B** | Zero-admin oracle feed/EWMA config (`Op 2/3/4` removed) |
 | **`LimitBookCtx`** | `MRET` | **896 B** | 144 B `MatcherReturn` + `owner`, `percolatorProg`, `dex`, `paused` + **8 × 80 B `OrderSlot`** |
 | **`OracleAmmCtx`** | `MRET` | **1,712 B** | 144 B `MatcherReturn` + global spreads/skew/impact/EV+ params, `allowedMarkets[8]`, `percolatorProg` + **8 × 176 B `AmmSlotOff`** |
@@ -272,13 +275,13 @@ All 8 binaries below are compiled and `--certify`-verified (`validateProgramRefi
 | Op | Instruction | Purpose |
 |---:|---|---|
 | 0 | `InitDex` | Initialize `Dex` (128 B), reject hostile Token-2022 extensions (`6`/`12`/`14`), create/initialize `DexVault` PDA; constructively establishes `ChainGlobalInv` |
-| 2 | `CreateMarket` | Permissionlessly create isolated `Market` (368 B) enforcing `maxFrontBps ≤ 10,000`, `minMm > 0`, exact-ceil `K+1=5` solvency envelope, `MAX_MKT_NOTIONAL`, anti-stranding `rewardRecipient ≠ 0` when `tradeFeeBps > 0`, and `tradeFeeBps` funding guard |
+| 2 | `CreateMarket` | Permissionlessly create isolated `Market` (400 B) enforcing `maxFrontBps ≤ 10,000`, optional birth-frozen `insuranceAuth@368`, `minMm > 0`, exact-ceil `K+1=5` solvency envelope, `MAX_MKT_NOTIONAL`, anti-stranding `rewardRecipient ≠ 0` when `tradeFeeBps > 0`, and `tradeFeeBps` funding guard |
 | 4 | `UpdateOracle` | Rate-limited (`curSlot > lastOracleSlot`), clamped mark price + built-in funding step + runtime `checkFundingCfg` guard |
 | 5 | `InitPortfolio` | Initialize 8-leg shared cross-margin `Portfolio` (976 B, EOA or PDA owner) |
 | 6 | `DepositCollateral` | Permissionlessly deposit quote SPL tokens into any portfolio's shared `capital` |
 | 7 | `WithdrawCollateral` | Owner-signed 1-tx withdrawal enforcing same-slot coherent leg freshness + `freeCap' + totalLockedMm >= totalIm` |
-| 8 | `DepositInsurance` | Mint isolated LP shares for `I_m` (`MIN_FIRST_INS_DEPOSIT`; non-donate requires `insFronted == 0`), or permanently donate (`donate=1`) |
-| 9 | `WithdrawInsurance` | Burn LP shares for pro-rata `I_m` (requires `insFronted == 0`; immediate when flat; live while `OI > 0` when `adl == ADL_ONE` after 160-slot cooldown; allows worthless share burn post-tombstone) |
+| 8 | `DepositInsurance` | Permissionless cash deposit into `Mkt.insurance` at any time (even when `insFronted > 0`; called directly for donations or via `InsuranceModule` CPI) |
+| 9 | `WithdrawInsurance` | `Mkt.insuranceAuth`-signed withdrawal up to unencumbered `Mkt.insurance` at any time (even when `insFronted > 0`; called via `InsuranceModule` PDA signer) |
 | 10 | `RefreshLeg` | Permissionless `O(1)` settle (`allowBankrupt = false`), senior `insFronted` repayment on losses, backed or bounded-fronted `posPnl` realization (escrowed in deficit mode), firewall sync |
 | 11 | `Trade` | Bilateral open (`mode=0`), proportional reduce (`mode=1`), same-side hand-off (`mode=2/3`), or atomic netting/flip (`mode=4`) routing 100% of trade fees to `Market.rewardAccrued` |
 | 12 | `Liquidate` | Permissionless liquidation enforcing S1(a) `mode == 1 ∨ shortfall > 0`: `mode=0` Pure-ADL bankruptcy fallback (`shortfall > 0`) or `mode=1` zero-ADL solvent takeover (`shortfall == 0`) |

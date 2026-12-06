@@ -6,8 +6,9 @@
         with v2 Simplified `sweepResolvedDust`, `≤ oi₀ + 4` Real `Program.dispatch` Trace)**, and
   **4c (Cross-Market Noninterference via `LeanSVM.Verify.ReadsWithin`)**:
 
-  Updated for 100%-trade-fees-to-rewards compact ABI (`MktOff.size = 368`,
-  `MktOff.rewardAccrued = 304`, `MktOff.rewardRecipient = 312`, `MktOff.insFronted = 360`) and slimmed onto
+  Updated for 100%-trade-fees-to-rewards compact ABI (`MktOff.size = 400`,
+  `MktOff.rewardAccrued = 304`, `MktOff.rewardRecipient = 312`, `MktOff.insFronted = 360`,
+  `MktOff.insuranceAuth = 368`) and slimmed onto
   `LeanSVM.Verify.ChainLiveness`, `DoStep`, `MathSpecs`, and `SplTokenSpecs`.
   STRICTLY PURE KERNEL LEAN: `[propext, Classical.choice, Quot.sound]` ONLY —
   ZERO `sorry`, ZERO `bv_decide`, ZERO `maxHeartbeats` bumps, ZERO warnings!
@@ -1255,27 +1256,27 @@ private theorem legFreshAgainstMkt_of_memEqHi {s1 s2 : SvmState} {lp : Ptr} {mkt
     (hPidHi : STACK_MEM_HI.toNat ≤ progId.toNat) (hPidNW : progId.toNat + 32 ≤ 2 ^ 64)
     (hEq : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → s2.mem x = s1.mem x) :
     LegFreshAgainstMkt s2 lp mkt progId curSlot := by
-  have hLS : PflOff.legStride.toNat = 104 := rfl; have hMS : MktOff.size.toNat = 368 := rfl
+  have hLS : PflOff.legStride.toNat = 104 := rfl; have hMS : MktOff.size.toNat = 400 := rfl
   have hMD := dataPtr_toNat_of_lt (a := mkt) (by omega)
   have hU64 : ∀ (b off : UInt64), STACK_MEM_HI.toNat ≤ b.toNat → b.toNat + off.toNat + 8 ≤ 2 ^ 64 → s2.readU64 (b + off) = s1.readU64 (b + off) :=
     fun b off hb hnw => readU64_of_eqHi hEq (by rw [u64_add_toNat_noWrap (by omega)]; omega) (by rw [u64_add_toNat_noWrap (by omega)]; omega)
   have hU8 : ∀ (b off : UInt64), STACK_MEM_HI.toNat ≤ b.toNat → b.toNat + off.toNat < 2 ^ 64 → s2.mem (b + off) = s1.mem (b + off) :=
     fun b off hb hnw => hEq (b + off) (by rw [u64_add_toNat_noWrap (by omega)]; omega)
   have hSide := hU8 lp LegOff.side hLpHi (by have : LegOff.side.toNat = 1 := rfl; omega)
-  have hKOff : (if s1.mem (lp + LegOff.side) == SIDE_LONG then MktOff.kLong else MktOff.kShort).toNat + 8 ≤ 368 := by split <;> decide
-  have hAOff : (if s1.mem (lp + LegOff.side) == SIDE_LONG then MktOff.adlLong else MktOff.adlShort).toNat + 8 ≤ 368 := by split <;> decide
+  have hKOff : (if s1.mem (lp + LegOff.side) == SIDE_LONG then MktOff.kLong else MktOff.kShort).toNat + 8 ≤ 400 := by split <;> decide
+  have hAOff : (if s1.mem (lp + LegOff.side) == SIDE_LONG then MktOff.adlLong else MktOff.adlShort).toNat + 8 ≤ 400 := by split <;> decide
   have hRawB := hU64 lp LegOff.rawBasis hLpHi (by have : LegOff.rawBasis.toNat + 8 ≤ 104 := (by decide); omega)
   have hAdlS := hU64 (AccountView.dataPtr mkt) (if s1.mem (lp + LegOff.side) == SIDE_LONG then MktOff.adlLong else MktOff.adlShort) (by omega) (by omega)
-  have hMarkP := hU64 (AccountView.dataPtr mkt) MktOff.markPrice (by omega) (by have : MktOff.markPrice.toNat + 8 ≤ 368 := (by decide); omega)
-  have hMmBps := hU64 (AccountView.dataPtr mkt) MktOff.mmBps (by omega) (by have : MktOff.mmBps.toNat + 8 ≤ 368 := (by decide); omega)
-  have hMinMm := hU64 (AccountView.dataPtr mkt) MktOff.minMm (by omega) (by have : MktOff.minMm.toNat + 8 ≤ 368 := (by decide); omega)
+  have hMarkP := hU64 (AccountView.dataPtr mkt) MktOff.markPrice (by omega) (by have : MktOff.markPrice.toNat + 8 ≤ 400 := (by decide); omega)
+  have hMmBps := hU64 (AccountView.dataPtr mkt) MktOff.mmBps (by omega) (by have : MktOff.mmBps.toNat + 8 ≤ 400 := (by decide); omega)
+  have hMinMm := hU64 (AccountView.dataPtr mkt) MktOff.minMm (by omega) (by have : MktOff.minMm.toNat + 8 ≤ 400 := (by decide); omega)
   exact
     { mktOwner := by unfold accOwner; rw [readPubkey_of_eqHi hEq (by rw [ownerPtr_toNat_of_lt (by omega)]; omega) (by rw [ownerPtr_toNat_of_lt (by omega)]; omega), readPubkey_of_eqHi hEq hPidHi hPidNW]; exact hF.mktOwner
       mktDataLen := (hU64 mkt ABI.accDataLenOffset hMktHi (by have : ABI.accDataLenOffset.toNat = 80 := rfl; omega)).trans hF.mktDataLen
       mktMagic := (readU32_of_eqHi hEq (by rw [u64_add_toNat_noWrap (by have : MktOff.magic.toNat = 0 := rfl; omega)]; omega) (by rw [u64_add_toNat_noWrap (by have : MktOff.magic.toNat = 0 := rfl; omega)]; have : MktOff.magic.toNat = 0 := rfl; omega)).trans hF.mktMagic
       notBankrupt := (hU8 lp LegOff.bankruptMark hLpHi (by have : LegOff.bankruptMark.toNat < 104 := (by decide); omega)).trans hF.notBankrupt
       entryKEq := by dsimp only; rw [hSide, hU64 lp LegOff.entryK hLpHi (by have : LegOff.entryK.toNat + 8 ≤ 104 := (by decide); omega), hU64 (AccountView.dataPtr mkt) _ (by omega) (by omega)]; exact hF.entryKEq
-      postOracOk := by rw [hU64 (AccountView.dataPtr mkt) MktOff.lastOracleSlot (by omega) (by have : MktOff.lastOracleSlot.toNat + 8 ≤ 368 := (by decide); omega), hU8 lp LegOff.postOracle hLpHi (by have : LegOff.postOracle.toNat < 104 := (by decide); omega)]; exact hF.postOracOk
+      postOracOk := by rw [hU64 (AccountView.dataPtr mkt) MktOff.lastOracleSlot (by omega) (by have : MktOff.lastOracleSlot.toNat + 8 ≤ 400 := (by decide); omega), hU8 lp LegOff.postOracle hLpHi (by have : LegOff.postOracle.toNat < 104 := (by decide); omega)]; exact hF.postOracOk
       effRawNoOv := by dsimp only; rw [hSide, hRawB, hAdlS]; exact hF.effRawNoOv
       marginNoOv1 := by dsimp only; rw [hSide, hRawB, hAdlS, hMarkP]; exact hF.marginNoOv1
       marginNoOv2 := by dsimp only; rw [hSide, hRawB, hAdlS, hMarkP, hMmBps]; exact hF.marginNoOv2
@@ -1383,7 +1384,7 @@ private theorem checkAllLegsFreshLoop_succeeds
             ((hFcPres 0 (by decide)).trans hFc0) ((hFcPres 8 (by decide)).trans hFc8)
             ((hFcPres 16 (by decide)).trans hFc16) ((hFcPres 24 (by decide)).trans hFc24)
             ((hFcPres 32 (by decide)).trans hFc32)
-            (trailAccChain_of_memEqHi hChain (fun a ha => by have := hTrailHi a ha; have : MktOff.size.toNat = 368 := rfl; omega) hS1HiEq)
+            (trailAccChain_of_memEqHi hChain (fun a ha => by have := hTrailHi a ha; have : MktOff.size.toNat = 400 := rfl; omega) hS1HiEq)
             (activeLegsFresh_of_memEqHi hAF hFHi hFNW hPidHi hPidNW hTrailHi hS1HiEq)
         refine ⟨s2, ?_, hS2Lo, by omega, fun x hx => (hS2Eq x hx).trans (hS1HiEq x hx), hCpi2.trans hCpi1, hCid2.trans hCid1, hAl2.trans hAl1⟩
         unfold Program.checkAllLegsFreshLoop; simp only [hNotGe, ↓reduceDIte]
@@ -1554,7 +1555,7 @@ theorem op7_withdraw_succeeds_active
   have hChainFc : TrailAccChain sFc5 trailEff trailAccs := by
     by_cases ht : trailAccs.length > 0
     · simp only [ht, ↓reduceIte, trailEff]
-      exact trailAccChain_of_memEqHi hTrailChain (fun a ha => by have := hTrailHi a ha; have : MktOff.size.toNat = 368 := rfl; omega) hFcHiEq
+      exact trailAccChain_of_memEqHi hTrailChain (fun a ha => by have := hTrailHi a ha; have : MktOff.size.toNat = 400 := rfl; omega) hFcHiEq
     · cases trailAccs with | nil => exact .nil _ | cons _ _ => simp at ht
   obtain ⟨sFresh, hFreshOk, hFreshSpLo, hFreshSpHi, hFreshHiEq, hFreshCpi, hFreshCid, hFreshAl⟩ :=
     checkAllLegsFreshLoop_succeeds (AccountView.dataPtr pfl) freshCtx progId trailEff s.slot trailAccs 8 (Nat.le_refl _)
@@ -2167,7 +2168,7 @@ theorem p7_chain_withdraw_tx_exists
   have hSepStack : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
   have hStackHiN : STACK_MEM_HI.toNat = 0x300000000 := (by decide)
   have hMaxInc : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-  have hDexSzN : DexOff.size.toNat = 128 := rfl; have hPflSzN : PflOff.size.toNat = 976 := rfl; have hMktSzN : MktOff.size.toNat = 368 := rfl
+  have hDexSzN : DexOff.size.toNat = 128 := rfl; have hPflSzN : PflOff.size.toNat = 976 := rfl; have hMktSzN : MktOff.size.toNat = 400 := rfl
   have hVSize165 : vaultTok.data.size = 165 := hReady.vaultInit.2.1; have hDSize165 : destTok.data.size = 165 := hReady.destInit.2.1
   have hPidVal : readPubkey sPre pidPtr = progId := serializeTx_progId_eq c metas [u] ix progId hB
   have hInfo : ∀ j (hj : j < metas.length), ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO specs j).toNat ∧
@@ -2387,12 +2388,12 @@ theorem p7_sanitized_withdraw_tx_exists
 
 /-! ===========================================================================
     SECTION 5: P8 BOUNDED OUTAGE EXIT (`Op 14 → k × Op 15 → Op 16 → Op 17 → Op 7`)
-               & 4c CROSS-MARKET NONINTERFERENCE (Compact 368 B `MktOff`)
+               & 4c CROSS-MARKET NONINTERFERENCE (Compact 400 B `MktOff`)
     =========================================================================== -/
 
 /-- **Stage 1 (`op14_startWindDown_succeeds` — Constructive on Compiled `Program.handleStartWindDown`)**:
     Whenever an active market's oracle is stale (`s.slot - mkt.lastOracleSlot > mkt.maxStaleness`),
-    executing compiled `Program.handleStartWindDown input s` on compact `368 B` `MktOff`
+    executing compiled `Program.handleStartWindDown input s` on compact `400 B` `MktOff`
     **UNCONDITIONALLY SUCCEEDS** (100% permissionless — any caller may sign!), transitioning:
       - `mkt.status := STATUS_WINDDOWN` (offset 4),
       - `mkt.windDownSlot := s.slot` (offset 96)! -/
@@ -2436,7 +2437,7 @@ theorem op14_startWindDown_succeeds {input : Ptr} {s : SvmState}
       (step_ld8 (step_req (beq_iff_eq.mpr hActive) (step_ok hClk (step_ld64 (step_ld64 (step_req ?_
         (step_st8 ((storeU64_ok_iff ..).mpr rfl)))))))))))
     rw [hLastEq, hMaxEq]; simp [hGeLast, hStale]
-  · have hMktSz : MktOff.size.toNat = 368 := rfl
+  · have hMktSz : MktOff.size.toNat = 400 := rfl
     have hStOff : MktOff.status.toNat = 4 := rfl; have hWdOff : MktOff.windDownSlot.toNat = 96 := rfl
     have h1 := u64_add_toNat_noWrap (a := AccountView.dataPtr mkt) (b := MktOff.status) (by omega)
     have h2 := u64_add_toNat_noWrap (a := AccountView.dataPtr mkt) (b := MktOff.windDownSlot) (by omega)
@@ -2470,21 +2471,21 @@ private theorem PreservesOi.trans {mData : Ptr} {c1 c2 : Nat} {s0 s1 s2 : SvmSta
 private theorem PreservesOi.readU64_oiLong {mData : Ptr} {cost : Nat} {s s' : SvmState}
     (hNW : mData.toNat + MktOff.size.toNat < 2 ^ 64) (h : PreservesOi mData cost s s') :
     s'.readU64 (mData + MktOff.oiLong) = s.readU64 (mData + MktOff.oiLong) := by
-  have : MktOff.oiLong.toNat = 208 := rfl; have : MktOff.size.toNat = 368 := rfl
+  have : MktOff.oiLong.toNat = 208 := rfl; have : MktOff.size.toNat = 400 := rfl
   have ha := u64_add_toNat_noWrap (a := mData) (b := MktOff.oiLong) (by omega)
   exact readU64_eq_of_memEqRange (by omega) (fun x hx => h.2.2 x (Or.inl hx))
 
 private theorem PreservesOi.readU64_oiShort {mData : Ptr} {cost : Nat} {s s' : SvmState}
     (hNW : mData.toNat + MktOff.size.toNat < 2 ^ 64) (h : PreservesOi mData cost s s') :
     s'.readU64 (mData + MktOff.oiShort) = s.readU64 (mData + MktOff.oiShort) := by
-  have : MktOff.oiShort.toNat = 216 := rfl; have : MktOff.size.toNat = 368 := rfl
+  have : MktOff.oiShort.toNat = 216 := rfl; have : MktOff.size.toNat = 400 := rfl
   have ha := u64_add_toNat_noWrap (a := mData) (b := MktOff.oiShort) (by omega)
   exact readU64_eq_of_memEqRange (by omega) (fun x hx => h.2.2 x (Or.inr hx))
 
 private theorem inOiFields_bounds {mData x : UInt64}
     (hNW : mData.toNat + MktOff.size.toNat < 2 ^ 64) (hx : inOiFields mData x) :
     mData.toNat + 208 ≤ x.toNat ∧ x.toNat < mData.toNat + 224 := by
-  have : MktOff.size.toNat = 368 := rfl; have : MktOff.oiLong.toNat = 208 := rfl
+  have : MktOff.size.toNat = 400 := rfl; have : MktOff.oiLong.toNat = 208 := rfl
   have : MktOff.oiShort.toNat = 216 := rfl; have : (8 : UInt64).toNat = 8 := rfl
   have := u64_add_toNat_noWrap (a := mData) (b := MktOff.oiLong) (by omega)
   have := u64_add_toNat_noWrap (a := mData) (b := MktOff.oiShort) (by omega)
@@ -2585,29 +2586,29 @@ private theorem WritesOiSafe.mulDiv64Ceil {mData : Ptr} (hMktHi : STACK_MEM_HI.t
   PreservesOi.of_mulDiv_frame hMktHi hMktNW hlo hhi hsp hmem
 
 private theorem WritesOiSafe.storeU64_mkt {mData : Ptr} (hMktNW : mData.toNat + MktOff.size.toNat < 2 ^ 64)
-    (off v : UInt64) (ho : off.toNat + 8 ≤ 368) (hne : off.toNat + 8 ≤ 208 ∨ 224 ≤ off.toNat) :
+    (off v : UInt64) (ho : off.toNat + 8 ≤ 400) (hne : off.toNat + 8 ≤ 208 ∨ 224 ≤ off.toNat) :
     WritesOiSafe mData 0 (storeU64 mData off v) := fun _ _ _ _ _ h => by
-  rw [storeU64_ok_iff] at h; rw [h]; have : MktOff.size.toNat = 368 := rfl
+  rw [storeU64_ok_iff] at h; rw [h]; have : MktOff.size.toNat = 400 := rfl
   exact PreservesOi.of_writeU64_outside (by rw [u64_add_toNat_noWrap (by omega)]; omega) fun x hx hin => by
     have := inOiFields_bounds hMktNW hx; have := u64_add_toNat_noWrap (a := mData) (b := off) (by omega)
     have := hin.1; have := hin.2; have : (8 : UInt64).toNat = 8 := rfl; rcases hne with h' | h' <;> omega
 
 private theorem WritesOiSafe.storeU8_mkt {mData : Ptr} (hMktNW : mData.toNat + MktOff.size.toNat < 2 ^ 64)
-    (off : UInt64) (v : UInt8) (ho : off.toNat + 1 ≤ 368) (hne : off.toNat < 208 ∨ 224 ≤ off.toNat) :
+    (off : UInt64) (v : UInt8) (ho : off.toNat + 1 ≤ 400) (hne : off.toNat < 208 ∨ 224 ≤ off.toNat) :
     WritesOiSafe mData 0 (storeU8 mData off v) := fun _ _ _ _ _ h => by
-  rw [storeU8_ok_iff] at h; rw [h]; have : MktOff.size.toNat = 368 := rfl
+  rw [storeU8_ok_iff] at h; rw [h]; have : MktOff.size.toNat = 400 := rfl
   exact PreservesOi.of_writeU8_outside fun x hx heq => by
     subst heq; have := inOiFields_bounds hMktNW hx; have := u64_add_toNat_noWrap (a := mData) (b := off) (by omega)
     rcases hne with h' | h' <;> omega
 
 private theorem WritesOiSafe.addU64At_mkt {mData : Ptr} (hMktNW : mData.toNat + MktOff.size.toNat < 2 ^ 64)
-    (off d : UInt64) (ho : off.toNat + 8 ≤ 368) (hne : off.toNat + 8 ≤ 208 ∨ 224 ≤ off.toNat) :
+    (off d : UInt64) (ho : off.toNat + 8 ≤ 400) (hne : off.toNat + 8 ≤ 208 ∨ 224 ≤ off.toNat) :
     WritesOiSafe mData 0 (Program.addU64At mData off d) := fun s _ _ _ hhi h => by
   rcases (prog_addU64At_ok_iff ..).mp h with ⟨_, hs⟩; rw [hs]
   exact WritesOiSafe.storeU64_mkt hMktNW off _ ho hne s () _ (Nat.zero_le _) hhi rfl
 
 private theorem WritesOiSafe.subU64At_mkt {mData : Ptr} (hMktNW : mData.toNat + MktOff.size.toNat < 2 ^ 64)
-    (off d : UInt64) (ho : off.toNat + 8 ≤ 368) (hne : off.toNat + 8 ≤ 208 ∨ 224 ≤ off.toNat) :
+    (off d : UInt64) (ho : off.toNat + 8 ≤ 400) (hne : off.toNat + 8 ≤ 208 ∨ 224 ≤ off.toNat) :
     WritesOiSafe mData 0 (Program.subU64At mData off d) := fun s _ _ _ hhi h => by
   rcases (prog_subU64At_ok_iff ..).mp h with ⟨_, hs⟩; rw [hs]
   exact WritesOiSafe.storeU64_mkt hMktNW off _ ho hne s () _ (Nat.zero_le _) hhi rfl
@@ -2617,7 +2618,7 @@ private theorem WritesOiSafe.storeU64_disj {mData base len p : Ptr}
     (hDisj : spansDisjoint base len mData MktOff.size)
     (off v : UInt64) (hpLo : base.toNat ≤ p.toNat) (hpHi : p.toNat + off.toNat + 8 ≤ base.toNat + len.toNat) :
     WritesOiSafe mData 0 (storeU64 p off v) := fun _ _ _ _ _ h => by
-  rw [storeU64_ok_iff] at h; rw [h]; have : MktOff.size.toNat = 368 := rfl; have : (8 : UInt64).toNat = 8 := rfl
+  rw [storeU64_ok_iff] at h; rw [h]; have : MktOff.size.toNat = 400 := rfl; have : (8 : UInt64).toNat = 8 := rfl
   have ha := u64_add_toNat_noWrap (a := p) (b := off) (by omega)
   exact PreservesOi.of_writeU64_outside (by omega) fun x hx hin => by
     have := inOiFields_bounds hMktNW hx; have := hin.1; have := hin.2; rcases hDisj with h' | h' <;> omega
@@ -2627,7 +2628,7 @@ private theorem WritesOiSafe.storeU8_disj {mData base len p : Ptr}
     (hDisj : spansDisjoint base len mData MktOff.size)
     (off : UInt64) (v : UInt8) (hpLo : base.toNat ≤ p.toNat) (hpHi : p.toNat + off.toNat + 1 ≤ base.toNat + len.toNat) :
     WritesOiSafe mData 0 (storeU8 p off v) := fun _ _ _ _ _ h => by
-  rw [storeU8_ok_iff] at h; rw [h]; have : MktOff.size.toNat = 368 := rfl
+  rw [storeU8_ok_iff] at h; rw [h]; have : MktOff.size.toNat = 400 := rfl
   have ha := u64_add_toNat_noWrap (a := p) (b := off) (by omega)
   exact PreservesOi.of_writeU8_outside fun x hx heq => by
     subst heq; have := inOiFields_bounds hMktNW hx; rcases hDisj with h' | h' <;> omega
@@ -3052,7 +3053,7 @@ theorem op15_forceClosePair_strict_progress
       (s'.readU64 (mData + MktOff.oiShort)).toNat < oiS0.toNat := by
   intro mData oiL0 oiS0
   have hMDataNW : mData.toNat + MktOff.size.toNat < 2 ^ 64 := hMktNW
-  have hMktSz : MktOff.size.toNat = 368 := rfl; have hPflSz : PflOff.size.toNat = 976 := rfl
+  have hMktSz : MktOff.size.toNat = 400 := rfl; have hPflSz : PflOff.size.toNat = 976 := rfl
   unfold Program.handleForceClosePair at hOk
   rcases (do_bind_ok_iff ..).mp hOk with ⟨_, _, hP, k⟩; rw [hParse] at hP; cases hP
   rcases (do_bind_pure_ok_iff (pureM_prog_requireWritable _) ..).mp k with ⟨_, _, k⟩
@@ -3199,19 +3200,19 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
                (s.readU64 (mData + MktOff.insurance)).toNat < 2 ^ 64) :
     ∃ s', Program.sweepResolvedDust dData mData s = .ok () s' ∧
       ∀ x, inResFields mData x → s'.mem x = s.mem x := by
-  have : DexOff.size.toNat = 128 := rfl; have : MktOff.size.toNat = 368 := rfl; have : (8 : UInt64).toNat = 8 := rfl
+  have : DexOff.size.toNat = 128 := rfl; have : MktOff.size.toNat = 400 := rfl; have : (8 : UInt64).toNat = 8 := rfl
   have hMktDisj64 : ∀ (o1 o2 : UInt64) (st : SvmState) (v : UInt64),
-      o1.toNat + 8 ≤ 368 → o2.toNat + 8 ≤ 368 → (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
+      o1.toNat + 8 ≤ 400 → o2.toNat + 8 ≤ 400 → (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
       (st.writeU64 (mData + o1) v).readU64 (mData + o2) = st.readU64 (mData + o2) := fun o1 o2 st v h1 h2 hd => by
     have := u64_add_toNat_noWrap (a := mData) (b := o1) (by omega); have := u64_add_toNat_noWrap (a := mData) (b := o2) (by omega)
     exact readU64_eq_of_memEqRange (by omega) fun x hx => mem_writeU64_outside_span st _ x v (by omega)
       fun hin => by have := hx.1; have := hx.2; have := hin.1; have := hin.2; rcases hd with h | h <;> omega
-  have hDexDisjMkt64 : ∀ (od om : UInt64) (st : SvmState) (v : UInt64), od.toNat + 8 ≤ 128 → om.toNat + 8 ≤ 368 →
+  have hDexDisjMkt64 : ∀ (od om : UInt64) (st : SvmState) (v : UInt64), od.toNat + 8 ≤ 128 → om.toNat + 8 ≤ 400 →
       (st.writeU64 (dData + od) v).readU64 (mData + om) = st.readU64 (mData + om) := fun od om st v h1 h2 => by
     have := u64_add_toNat_noWrap (a := dData) (b := od) (by omega); have := u64_add_toNat_noWrap (a := mData) (b := om) (by omega)
     exact readU64_eq_of_memEqRange (by omega) fun x hx => mem_writeU64_outside_span st _ x v (by omega)
       fun hin => by have := hx.1; have := hx.2; have := hin.1; have := hin.2; rcases hDisjDM with h | h <;> omega
-  have hMktDisjDex64 : ∀ (om od : UInt64) (st : SvmState) (v : UInt64), om.toNat + 8 ≤ 368 → od.toNat + 8 ≤ 128 →
+  have hMktDisjDex64 : ∀ (om od : UInt64) (st : SvmState) (v : UInt64), om.toNat + 8 ≤ 400 → od.toNat + 8 ≤ 128 →
       (st.writeU64 (mData + om) v).readU64 (dData + od) = st.readU64 (dData + od) := fun om od st v h1 h2 => by
     have := u64_add_toNat_noWrap (a := mData) (b := om) (by omega); have := u64_add_toNat_noWrap (a := dData) (b := od) (by omega)
     exact readU64_eq_of_memEqRange (by omega) fun x hx => mem_writeU64_outside_span st _ x v (by omega)
@@ -3223,7 +3224,7 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
     exact readU64_eq_of_memEqRange (by omega) fun x hx => mem_writeU64_outside_span st _ x v (by omega)
       fun hin => by have := hx.1; have := hx.2; have := hin.1; have := hin.2; rcases hd with h | h <;> omega
   have hNotResMkt : ∀ (o : UInt64) (st : SvmState) (v : UInt64),
-      o.toNat + 8 ≤ 368 → (o.toNat ≥ 5 ∧ (o.toNat + 8 ≤ 272 ∨ 288 ≤ o.toNat)) →
+      o.toNat + 8 ≤ 400 → (o.toNat ≥ 5 ∧ (o.toNat + 8 ≤ 272 ∨ 288 ≤ o.toNat)) →
       ∀ x, inResFields mData x → (st.writeU64 (mData + o) v).mem x = st.mem x := fun o st v ho hsep x hx => by
     have := u64_add_toNat_noWrap (a := mData) (b := o) (by omega)
     apply mem_writeU64_outside_span st _ x v (by omega); intro hin; have := hin.1; have := hin.2
@@ -3243,19 +3244,19 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
       have := h1.1; have := h1.2; rcases hDisjDM with h | h <;> omega
     · have : MktOff.resolvedDen.toNat = 280 := rfl; have := u64_add_toNat_noWrap (a := mData) (b := MktOff.resolvedDen) (by omega)
       have := h2.1; have := h2.2; rcases hDisjDM with h | h <;> omega
-  have hOrphan : ∀ (st : SvmState) (totSh : UInt64),
+  have hOrphan : ∀ (st : SvmState) (hasInsAuth : Bool),
       (st.readU64 (mData + MktOff.insurance)).toNat ≤ (st.readU64 (dData + DexOff.totalInsurance)).toNat →
       (st.readU64 (mData + MktOff.rewardAccrued)).toNat + (st.readU64 (mData + MktOff.insurance)).toNat < 2 ^ 64 →
       (st.readU64 (dData + DexOff.totalRewards)).toNat + (st.readU64 (mData + MktOff.insurance)).toNat < 2 ^ 64 →
       ∃ st', (do
         if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
           storeU64 mData MktOff.insFronted 0
-          if totSh == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+          if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
             let orphanIns ← loadU64 mData MktOff.insurance
             if orphanIns > 0 then
               storeU64 mData MktOff.insurance 0; Program.subU64At dData DexOff.totalInsurance orphanIns
               Program.addU64At mData MktOff.rewardAccrued orphanIns; Program.addU64At dData DexOff.totalRewards orphanIns) st = .ok () st' ∧
-        ∀ x, inResFields mData x → st'.mem x = st.mem x := fun st totSh hIGe hROv hTROv => by
+        ∀ x, inResFields mData x → st'.mem x = st.mem x := fun st hasInsAuth hIGe hROv hTROv => by
     by_cases hSt : (st.readU8 (mData + MktOff.status) == STATUS_RESOLVED) = true
     · let st0 := st.writeU64 (mData + MktOff.insFronted) 0
       have hSt0Res : ∀ x, inResFields mData x → st0.mem x = st.mem x :=
@@ -3268,8 +3269,14 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
         hMktDisj64 MktOff.insFronted MktOff.rewardAccrued st 0 (by decide) (by decide) (by decide)
       have hSt0TRew : st0.readU64 (dData + DexOff.totalRewards) = st.readU64 (dData + DexOff.totalRewards) :=
         hMktDisjDex64 MktOff.insFronted DexOff.totalRewards st 0 (by decide) (by decide)
-      by_cases hSh : (totSh == 0) = true
-      · by_cases hNz : (!decide (readPubkey st0 (mData + MktOff.rewardRecipient) = Pubkey.zero)) = true
+      cases hasInsAuth with
+      | true =>
+        refine ⟨st0, step_ld8 ?_, hSt0Res⟩
+        simp only [hSt, ↓reduceIte]
+        refine step_st64 ?_
+        simp only [Bool.not_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte]; rfl
+      | false =>
+        by_cases hNz : (!decide (readPubkey st0 (mData + MktOff.rewardRecipient) = Pubkey.zero)) = true
         · let orph := st0.readU64 (mData + MktOff.insurance)
           by_cases hPos : orph > 0
           · let u1 := st0.writeU64 (mData + MktOff.insurance) 0
@@ -3292,7 +3299,7 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
               ((hNotResMkt MktOff.insurance st0 0 (by decide) (by decide) x hx).trans (hSt0Res x hx))))⟩
             simp only [hSt, ↓reduceIte]
             refine step_st64 ?_
-            simp only [hSh, Bool.true_and]
+            simp only [Bool.not_false, Bool.true_and]
             refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_
             dsimp only [st0] at hNz; simp only [hNz, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph, st0] at hPos; simp only [hPos, ↓reduceIte]
             exact step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by change orph.toNat ≤ (u1.readU64 (dData + DexOff.totalInsurance)).toNat; dsimp only [orph]; rw [hu1I, hSt0Ins]; exact hIGe, rfl⟩)
@@ -3301,29 +3308,24 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
           · refine ⟨st0, step_ld8 ?_, hSt0Res⟩
             simp only [hSt, ↓reduceIte]
             refine step_st64 ?_
-            simp only [hSh, Bool.true_and]
+            simp only [Bool.not_false, Bool.true_and]
             refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_
             dsimp only [st0] at hNz; simp only [hNz, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph, st0] at hPos; simp only [hPos, ↓reduceIte]; rfl
         · refine ⟨st0, step_ld8 ?_, hSt0Res⟩
           simp only [hSt, ↓reduceIte]
           refine step_st64 ?_
-          simp only [hSh, Bool.true_and]
+          simp only [Bool.not_false, Bool.true_and]
           refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_
           have hNzF : (!decide (readPubkey st0 (mData + MktOff.rewardRecipient) = Pubkey.zero)) = false := by
             cases h : (!decide (readPubkey st0 (mData + MktOff.rewardRecipient) = Pubkey.zero)) <;> simp_all
           dsimp only [st0] at hNzF; simp only [hNzF, Bool.false_eq_true, ↓reduceIte]; rfl
-      · refine ⟨st0, step_ld8 ?_, hSt0Res⟩
-        have hShF : (totSh == 0) = false := by cases h : (totSh == 0) <;> simp_all
-        simp only [hSt, ↓reduceIte]
-        refine step_st64 ?_
-        simp only [hShF, Bool.false_and, Bool.false_eq_true, ↓reduceIte]; rfl
     · refine ⟨st, step_ld8 ?_, fun _ _ => rfl⟩
       have hStF : (st.readU8 (mData + MktOff.status) == STATUS_RESOLVED) = false := by
         cases h : (st.readU8 (mData + MktOff.status) == STATUS_RESOLVED) <;> simp_all
       simp only [hStF, Bool.false_eq_true, ↓reduceIte]; rfl
   unfold Program.sweepResolvedDust
   by_cases hPnl0 : (s.readU64 (mData + MktOff.totalPosPnl) == 0) = true
-  · let totSh := s.readU64 (mData + MktOff.totalInsShares)
+  · let hasInsAuth : Bool := !decide (readPubkey s (mData + MktOff.insuranceAuth) = Pubkey.zero)
     let dust := s.readU64 (mData + MktOff.realizedPool)
     by_cases hDust : dust > 0
     · let s1 := s.writeU64 (mData + MktOff.realizedPool) 0
@@ -3348,7 +3350,7 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
           Program.addU64At mData MktOff.insurance dust; Program.addU64At dData DexOff.totalInsurance dust
           if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
             storeU64 mData MktOff.insFronted 0
-            if totSh == 0 && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+            if !hasInsAuth && !(← Program.pubkeyIsZero (mData + MktOff.rewardRecipient)) then
               let orphanIns ← loadU64 mData MktOff.insurance
               if orphanIns > 0 then
                 storeU64 mData MktOff.insurance 0; Program.subU64At dData DexOff.totalInsurance orphanIns
@@ -3369,7 +3371,7 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
         have hs4TRew : s4.readU64 (dData + DexOff.totalRewards) = s.readU64 (dData + DexOff.totalRewards) :=
           (hDexDisjDex64 DexOff.totalInsurance DexOff.totalRewards s3 _ (by decide) (by decide) (by decide)).trans
             ((hMktDisjDex64 MktOff.insurance DexOff.totalRewards s2 _ (by decide) (by decide)).trans hs2TRew)
-        obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s4 totSh
+        obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s4 hasInsAuth
           (by rw [hs4Ins, hs4TIns, u64_add_toNat_noWrap hInsOv, u64_add_toNat_noWrap hTInsOv]; omega)
           (by rw [hs4Rew, hs4Ins, u64_add_toNat_noWrap hInsOv]; omega)
           (by rw [hs4TRew, hs4Ins, u64_add_toNat_noWrap hInsOv]; omega)
@@ -3377,13 +3379,16 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
           (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by rw [hs3TIns]; exact hTInsOv, rfl⟩) hOrph),
           fun x hx => (hOrphF x hx).trans ((hNotResDex DexOff.totalInsurance s3 _ (by decide) x hx).trans
             ((hNotResMkt MktOff.insurance s2 _ (by decide) (by decide) x hx).trans (hS2Res x hx)))⟩
-      by_cases hShPos : totSh > 0
+      by_cases hAuthT : hasInsAuth = true
       · obtain ⟨s5, hTail, hRes⟩ := hToIns
         refine ⟨s5, step_ld64 ?_, hRes⟩
-        simp only [hPnl0, ↓reduceIte]; refine step_ld64 (step_ld64 ?_); dsimp only [dust] at hDust; simp only [hDust, ↓reduceIte]
+        simp only [hPnl0, ↓reduceIte]
+        refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) (step_ld64 ?_)
+        dsimp only [dust] at hDust; simp only [hDust, ↓reduceIte]
         refine step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by rw [hs1Res]; exact hResGe, rfl⟩) ?_)
-        dsimp only [totSh] at hShPos; simp only [hShPos, ↓reduceIte]; exact hTail
-      · by_cases hNz : (!decide (readPubkey s2 (mData + MktOff.rewardRecipient) = Pubkey.zero)) = true
+        dsimp only [hasInsAuth] at hAuthT hTail; simp only [hAuthT, ↓reduceIte] at hTail ⊢; exact hTail
+      · have hAuthF : hasInsAuth = false := Bool.eq_false_iff.mpr hAuthT
+        by_cases hNz : (!decide (readPubkey s2 (mData + MktOff.rewardRecipient) = Pubkey.zero)) = true
         · have hDustN : dust.toNat = (s.readU64 (mData + MktOff.realizedPool)).toNat := rfl
           let s3 := s2.writeU64 (mData + MktOff.rewardAccrued) (s2.readU64 (mData + MktOff.rewardAccrued) + dust)
           let s4 := s3.writeU64 (dData + DexOff.totalRewards) (s3.readU64 (dData + DexOff.totalRewards) + dust)
@@ -3400,15 +3405,17 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
               ((SvmState.readU64_writeU64_same s2 _ _).trans (by rw [hs2Rew]))
           have hs4TRew : s4.readU64 (dData + DexOff.totalRewards) = s.readU64 (dData + DexOff.totalRewards) + dust :=
             (SvmState.readU64_writeU64_same s3 _ _).trans (by rw [hs3TRew])
-          obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s4 totSh
+          obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s4 hasInsAuth
             (by rw [hs4Ins, hs4TIns]; exact hInsGe)
             (by rw [hs4Rew, hs4Ins, u64_add_toNat_noWrap (by omega), hDustN]; exact hRewOv)
             (by rw [hs4TRew, hs4Ins, u64_add_toNat_noWrap (by omega), hDustN]; exact hTRewOv)
           refine ⟨s5, step_ld64 ?_, fun x hx => (hOrphF x hx).trans ((hNotResDex DexOff.totalRewards s3 _ (by decide) x hx).trans
             ((hNotResMkt MktOff.rewardAccrued s2 _ (by decide) (by decide) x hx).trans (hS2Res x hx)))⟩
-          simp only [hPnl0, ↓reduceIte]; refine step_ld64 (step_ld64 ?_); dsimp only [dust] at hDust; simp only [hDust, ↓reduceIte]
+          simp only [hPnl0, ↓reduceIte]
+          refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) (step_ld64 ?_)
+          dsimp only [dust] at hDust; simp only [hDust, ↓reduceIte]
           refine step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by rw [hs1Res]; exact hResGe, rfl⟩) ?_)
-          dsimp only [totSh] at hShPos; simp only [hShPos, ↓reduceIte]
+          dsimp only [hasInsAuth] at hAuthF hOrph; simp only [hAuthF, Bool.false_eq_true, ↓reduceIte] at hOrph ⊢
           refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_; dsimp only [s2, s1, dust] at hNz; simp only [hNz, ↓reduceIte]
           exact step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by rw [hs2Rew]; omega, rfl⟩)
             (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by rw [hs3TRew]; omega, rfl⟩) hOrph)
@@ -3416,14 +3423,18 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
           have hNzF : (!decide (readPubkey s2 (mData + MktOff.rewardRecipient) = Pubkey.zero)) = false := by
             cases h : (!decide (readPubkey s2 (mData + MktOff.rewardRecipient) = Pubkey.zero)) <;> simp_all
           refine ⟨s5, step_ld64 ?_, hRes⟩
-          simp only [hPnl0, ↓reduceIte]; refine step_ld64 (step_ld64 ?_); dsimp only [dust] at hDust; simp only [hDust, ↓reduceIte]
+          simp only [hPnl0, ↓reduceIte]
+          refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) (step_ld64 ?_)
+          dsimp only [dust] at hDust; simp only [hDust, ↓reduceIte]
           refine step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by rw [hs1Res]; exact hResGe, rfl⟩) ?_)
-          dsimp only [totSh] at hShPos; simp only [hShPos, ↓reduceIte]
+          dsimp only [hasInsAuth] at hAuthF hTail; simp only [hAuthF, Bool.false_eq_true, ↓reduceIte] at hTail ⊢
           refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_
           dsimp only [s2, s1, dust] at hNzF; simp only [hNzF, Bool.false_eq_true, ↓reduceIte]; exact hTail
-    · obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s totSh hInsGe (by omega) (by omega)
+    · obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s hasInsAuth hInsGe (by omega) (by omega)
       refine ⟨s5, step_ld64 ?_, hOrphF⟩
-      simp only [hPnl0, ↓reduceIte]; refine step_ld64 (step_ld64 ?_); dsimp only [dust] at hDust; simp only [hDust, ↓reduceIte]; exact hOrph
+      simp only [hPnl0, ↓reduceIte]
+      refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) (step_ld64 ?_)
+      dsimp only [dust] at hDust; simp only [hDust, ↓reduceIte]; exact hOrph
   · refine ⟨s, step_ld64 ?_, fun _ _ => rfl⟩
     have hF : (s.readU64 (mData + MktOff.totalPosPnl) == 0) = false := by
       cases h : (s.readU64 (mData + MktOff.totalPosPnl) == 0) <;> simp_all
@@ -3487,7 +3498,7 @@ theorem op16_resolveMarket_succeeds {input : Ptr} {s : SvmState}
   let s1 := s.writeU64 (mData + MktOff.resolvedNum) resNum
   let s2 := s1.writeU64 (mData + MktOff.resolvedDen) totPnl
   let s3 := s2.writeU8 (mData + MktOff.status) STATUS_RESOLVED
-  have : DexOff.size.toNat = 128 := rfl; have : MktOff.size.toNat = 368 := rfl; have : (8 : UInt64).toNat = 8 := rfl
+  have : DexOff.size.toNat = 128 := rfl; have : MktOff.size.toNat = 400 := rfl; have : (8 : UInt64).toNat = 8 := rfl
   have cSt : MktOff.status.toNat = 4 := rfl; have cRN : MktOff.resolvedNum.toNat = 272 := rfl; have cRD : MktOff.resolvedDen.toNat = 280 := rfl
   have aSt := u64_add_toNat_noWrap (a := mData) (b := MktOff.status) (by omega)
   have aRN := u64_add_toNat_noWrap (a := mData) (b := MktOff.resolvedNum) (by omega)
@@ -3498,7 +3509,7 @@ theorem op16_resolveMarket_succeeds {input : Ptr} {s : SvmState}
     have h2 : s2.mem x = s1.mem x := mem_writeU64_outside_span s1 _ x totPnl (by omega) (fun h => hx (Or.inr (Or.inr h)))
     have h1 : s1.mem x = s.mem x := mem_writeU64_outside_span s _ x resNum (by omega) (fun h => hx (Or.inr (Or.inl h)))
     exact h3.trans (h2.trans h1)
-  have hS3Mkt64 : ∀ (o : UInt64), o.toNat + 8 ≤ 368 → (5 ≤ o.toNat ∧ (o.toNat + 8 ≤ 272 ∨ 288 ≤ o.toNat)) →
+  have hS3Mkt64 : ∀ (o : UInt64), o.toNat + 8 ≤ 400 → (5 ≤ o.toNat ∧ (o.toNat + 8 ≤ 272 ∨ 288 ≤ o.toNat)) →
       s3.readU64 (mData + o) = s.readU64 (mData + o) := fun o ho hsep => by
     have ao := u64_add_toNat_noWrap (a := mData) (b := o) (by omega)
     exact readU64_eq_of_memEqRange (by omega) fun x hx => hS3Out x fun hr => by
@@ -3585,7 +3596,7 @@ theorem can_always_exit_stale_market_bounded
     wind-down/bankrupt market `mktDead` (`ReadsWithin R m`, `WritesWithin W m`, where
     `R x → ¬ inSpan (AccountView.dataPtr mktDead) MktOff.size x`):
     if `m` succeeds in a state `s₁` with `mktDead` healthy, then `m` produces the **EXACT SAME
-    SUCCESSFUL RESULT** in ANY state `s₂` where `mktDead`'s compact `368`-byte account data
+    SUCCESSFUL RESULT** in ANY state `s₂` where `mktDead`'s compact `400`-byte account data
     has been arbitrarily corrupted, stalled, wound down, or bankrupted — and preserves every
     non-`W` byte identically! -/
 theorem unrelated_dead_market_never_blocks_exit

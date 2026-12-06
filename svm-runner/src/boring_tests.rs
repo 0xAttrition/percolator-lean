@@ -122,7 +122,7 @@ impl BoringEnv {
         set_slot(&mut self.svm, self.slot);
     }
 
-    fn create_market(
+    fn create_market_with_ins_auth(
         &mut self,
         init_price: u64,
         exit_window: u64,
@@ -131,9 +131,9 @@ impl BoringEnv {
         liq_fee_bps: u64,
         trade_fee_bps: u64,
         max_move_bps: u64,
+        max_front_bps: Option<u16>,
+        insurance_auth: Option<Address>,
     ) -> Address {
-        // Clamp legacy test max_move_bps into the exact Solana K+1=5 compounding leader-window budget
-        // (`k5MoveBps + liqAtP5 <= mmBps`, where `k5 = 5*m + ceil(12*m^2/10000)` and `liqAtP5 = liq + ceil(liq*k5/10000)`).
         let mut safe_move = max_move_bps.min(1500);
         loop {
             let k5 = 5 * safe_move + (12 * safe_move * safe_move + 9999) / 10_000;
@@ -145,9 +145,10 @@ impl BoringEnv {
             safe_move -= 1;
         }
         let mkt = create_prog_acc(&mut self.svm, &self.prog_id, MKT_SIZE);
+        let reward_recipient = if trade_fee_bps > 0 { Some(self.admin.pubkey()) } else { None };
         send_ok(
             &mut self.svm,
-            ix_create_market(
+            ix_create_market_full_ins(
                 self.prog_id,
                 self.dex,
                 mkt,
@@ -155,20 +156,104 @@ impl BoringEnv {
                 self.oracle.pubkey(),
                 self.admin.pubkey(),
                 init_price,
-                exit_window,
-                50, // max_staleness
                 im_bps,
                 mm_bps,
                 liq_fee_bps,
                 trade_fee_bps,
                 safe_move,
                 1_000_000 * POS_SCALE,
+                exit_window,
+                50, // max_staleness
+                1,
+                reward_recipient,
+                0,
+                max_front_bps,
+                insurance_auth,
             ),
             &self.payer,
             &[&self.payer, &self.admin],
         );
         self.markets.push(mkt);
         mkt
+    }
+
+    fn create_market_with_ins_module(
+        &mut self,
+        ins_prog: Address,
+        cooldown_slots: u64,
+        init_price: u64,
+        exit_window: u64,
+        im_bps: u64,
+        mm_bps: u64,
+        liq_fee_bps: u64,
+        trade_fee_bps: u64,
+        max_move_bps: u64,
+        max_front_bps: Option<u16>,
+    ) -> (Address, Address) {
+        let mut safe_move = max_move_bps.min(1500);
+        loop {
+            let k5 = 5 * safe_move + (12 * safe_move * safe_move + 9999) / 10_000;
+            let liq_p5 = liq_fee_bps + (liq_fee_bps * k5 + 9999) / 10_000;
+            if k5 + liq_p5 <= mm_bps && mm_bps + safe_move <= im_bps {
+                break;
+            }
+            if safe_move <= 1 { break; }
+            safe_move -= 1;
+        }
+        let mkt = create_prog_acc(&mut self.svm, &self.prog_id, MKT_SIZE);
+        let (pool, bump) = derive_ins_pool(&ins_prog, &mkt);
+        create_prog_acc_at(&mut self.svm, pool, &ins_prog, INS_POOL_SIZE);
+        let reward_recipient = if trade_fee_bps > 0 { Some(self.admin.pubkey()) } else { None };
+        send_ok(
+            &mut self.svm,
+            ix_create_market_full_ins(
+                self.prog_id,
+                self.dex,
+                mkt,
+                self.mint,
+                self.oracle.pubkey(),
+                self.admin.pubkey(),
+                init_price,
+                im_bps,
+                mm_bps,
+                liq_fee_bps,
+                trade_fee_bps,
+                safe_move,
+                1_000_000 * POS_SCALE,
+                exit_window,
+                50, // max_staleness
+                1,
+                reward_recipient,
+                0,
+                max_front_bps,
+                Some(pool),
+            ),
+            &self.payer,
+            &[&self.payer, &self.admin],
+        );
+        send_ok(
+            &mut self.svm,
+            ix_ins_init_pool(ins_prog, pool, mkt, self.dex, self.mint, self.prog_id, bump, cooldown_slots),
+            &self.payer,
+            &[&self.payer],
+        );
+        self.markets.push(mkt);
+        (mkt, pool)
+    }
+
+    fn create_market(
+        &mut self,
+        init_price: u64,
+        exit_window: u64,
+        im_bps: u64,
+        mm_bps: u64,
+        liq_fee_bps: u64,
+        trade_fee_bps: u64,
+        max_move_bps: u64,
+    ) -> Address {
+        self.create_market_with_ins_auth(
+            init_price, exit_window, im_bps, mm_bps, liq_fee_bps, trade_fee_bps, max_move_bps, None, None,
+        )
     }
 
     fn touch_oracle(&mut self, mkt: Address) {
@@ -1146,13 +1231,13 @@ pub fn test_boring_matcher_amm_single_signer_fills(elf: &[u8], matcher_elf: &[u8
     e.check("t12-final");
 }
 
-/// 13. Boring Insurance LP lifecycle: LP1 deposits, earns trading fees, LP2 joins at higher NAV,
-///     OI-gated withdraw rejection (`Custom(118)`), then pro-rata redemption to the exact micro-USDC!
-pub fn test_boring_insurance_lp_deposit_fee_yield_withdraw(elf: &[u8]) {
+/// 13. Insurance LP E2E: BOTH Direct Core `Op 8/9` (`insuranceAuth` guards) AND standalone
+///     `InsuranceModule` (`insurance_module.so`) `DEAD_INS_SHARES = 1_000` anti-inflation,
+///     pro-rata yield, cooldown enforcement, full 100% LP share burn, and `CloseReceipt` rent reclaim!
+pub fn test_boring_insurance_lp_deposit_fee_yield_withdraw(elf: &[u8], ins_mod_elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
-    // 50 bps per side = 1.00% total notional fee -> routed 100% to rewardAccrued ($0 to insurance!);
-    // insurance LP NAV yield comes from direct `donate = true` donations (never from trade fees!).
-    let btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 50, 400);
+    let ins_prog = Keypair::new().pubkey();
+    e.svm.add_program(ins_prog, ins_mod_elf).expect("insurance_module ELF load failed");
 
     let lp1 = Keypair::new();
     let lp2 = Keypair::new();
@@ -1164,18 +1249,59 @@ pub fn test_boring_insurance_lp_deposit_fee_yield_withdraw(elf: &[u8]) {
     let lp2_tok = create_tok_acc(&mut e.svm, &e.mint, &lp2.pubkey(), 1_000 * POS_SCALE);
     let donor_tok = create_tok_acc(&mut e.svm, &e.mint, &donor.pubkey(), 1_000 * POS_SCALE);
     let rew_tok = create_tok_acc(&mut e.svm, &e.mint, &e.admin.pubkey(), 0);
-    let r1 = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    let r2 = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
 
-    // LP1 deposits $100 -> 100_000_000 shares
+    // Part A: Direct Core Op 8 / Op 9 (`insuranceAuth` wallet vs unauthorized signer & overdraft!)
+    let direct_mkt = e.create_market_with_ins_auth(100 * POS_SCALE, 10, 1000, 500, 100, 0, 400, None, Some(lp1.pubkey()));
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, btc, r1, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp1],
+        ix_deposit_insurance(e.prog_id, e.dex, direct_mkt, donor.pubkey(), donor_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 25 * POS_SCALE),
+        &e.payer, &[&e.payer, &donor],
+    );
+    assert_eq!(read_u64(&e.svm, &direct_mkt, MKT_INSURANCE), 25 * POS_SCALE);
+    send_err_custom(
+        &mut e.svm,
+        ix_withdraw_insurance(e.prog_id, e.dex, direct_mkt, lp2.pubkey(), lp2_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 5 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp2], 102,
+        "Core Op 9 rejects unauthorized signer",
+    );
+    send_err_custom(
+        &mut e.svm,
+        ix_withdraw_insurance(e.prog_id, e.dex, direct_mkt, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 26 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp1], 108,
+        "Core Op 9 rejects amount > unencumbered Mkt.insurance",
+    );
+    let lp1_pre_dir = token_amount(&e.svm, &lp1_tok);
+    send_ok(
+        &mut e.svm,
+        ix_withdraw_insurance(e.prog_id, e.dex, direct_mkt, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 25 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp1],
+    );
+    assert_eq!(token_amount(&e.svm, &lp1_tok) - lp1_pre_dir, 25 * POS_SCALE, "Authorized insuranceAuth withdrew 100% unencumbered I_m");
+    assert_eq!(read_u64(&e.svm, &direct_mkt, MKT_INSURANCE), 0);
+
+    // Part B: Full Standalone `InsuranceModule` (`insurance_module.so`) E2E with 160-slot cooldown!
+    let (btc, pool) = e.create_market_with_ins_module(ins_prog, 160, 100 * POS_SCALE, 10, 1000, 500, 100, 50, 400, None);
+    let r1 = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    let r2 = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
+
+    // First deposit <= DEAD_INS_SHARES (1_000) MUST fail Custom(103)!
+    send_err_custom(
+        &mut e.svm,
+        ix_ins_deposit(ins_prog, pool, r1, lp1.pubkey(), e.dex, btc, lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, DEAD_INS_SHARES),
+        &e.payer, &[&e.payer, &lp1], 103,
+        "First InsuranceModule deposit <= DEAD_INS_SHARES rejected",
+    );
+
+    // LP1 deposits $100 -> totalShares = 100_000_000, r1.shares = 99_999_000 (1_000 dead shares permanently locked!)
+    let lp1_tok_0 = token_amount(&e.svm, &lp1_tok);
+    send_ok(
+        &mut e.svm,
+        ix_ins_deposit(ins_prog, pool, r1, lp1.pubkey(), e.dex, btc, lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 100 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp1],
     );
     assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 100 * POS_SCALE);
-    assert_eq!(read_u64(&e.svm, &r1, 80), 100 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES), 100 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &r1, INS_REC_SHARES), 100 * POS_SCALE - DEAD_INS_SHARES);
 
     // Alice & Bob open 20 BTC @ $100 ($2,000 notional -> $10 fee each = $20 total fee into rewardAccrued, $0 to insurance!)
     let alice = e.create_trader(2_000 * POS_SCALE, 500 * POS_SCALE);
@@ -1183,84 +1309,93 @@ pub fn test_boring_insurance_lp_deposit_fee_yield_withdraw(elf: &[u8]) {
     e.trade(btc, &alice, &bob, 0, 20 * POS_SCALE);
     assert_eq!(read_u64(&e.svm, &btc, MKT_REWARD_ACCRUED), 20 * POS_SCALE, "100% of trade fees ($20) routed to rewardAccrued!");
     assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 100 * POS_SCALE, "Insurance MUST NEVER receive trade fees!");
-    // Direct `donate = true` of $20 lifts LP1 NAV $1.00 -> $1.20/share (0 shares minted!)
+
+    // Direct Core Op 8 donation of $20 lifts NAV $1.00 -> $1.20/share (0 shares minted!)
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance_ext(e.prog_id, e.dex, btc, btc, donor.pubkey(), donor_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 20 * POS_SCALE, true),
-        &e.payer,
-        &[&e.payer, &donor],
+        ix_deposit_insurance(e.prog_id, e.dex, btc, donor.pubkey(), donor_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 20 * POS_SCALE),
+        &e.payer, &[&e.payer, &donor],
     );
-    assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 120 * POS_SCALE, "Insurance grew $100 -> $120 from direct donate=1");
+    assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 120 * POS_SCALE, "Insurance grew $100 -> $120 from direct Core Op 8 donation");
     e.check("t13-open-fees");
 
-    // LP1 cannot withdraw while OI > 0 -> NonzeroOi (118)
+    // LP1 cannot withdraw inside 160-slot cooldown -> IErr.cooldownActive (505)
     send_err_custom(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, btc, r1, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp1],
-        118,
-        "insurance withdraw blocked while OI > 0",
+        ix_ins_withdraw(ins_prog, pool, r1, lp1.pubkey(), e.dex, btc, lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 50 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp1], 505,
+        "InsuranceModule withdraw blocked inside cooldown",
     );
 
-    // LP2 deposits $60 at NAV $1.20/share -> mints exact 50 shares (totalShares = 150, ins = $180)
+    // LP2 deposits $60 at NAV $1.20/share -> mints exact 50_000_000 shares (totalShares = 150M, ins = $180)
+    let lp2_tok_0 = token_amount(&e.svm, &lp2_tok);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, btc, r2, lp2.pubkey(), lp2_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 60 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp2],
+        ix_ins_deposit(ins_prog, pool, r2, lp2.pubkey(), e.dex, btc, lp2_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 60 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp2],
     );
-    assert_eq!(read_u64(&e.svm, &r2, 80), 50 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &r2, INS_REC_SHARES), 50 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES), 150 * POS_SCALE);
     assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 180 * POS_SCALE);
     e.check("t13-lp2-join");
 
     // Open another 10 BTC @ $100 -> +$10 fee ($5 each) -> rewardAccrued = $30, ins stays $180;
-    // direct donate = $10 -> ins = $190; then close all 30 BTC (fee-free closes) -> OI = 0!
+    // direct Core Op 8 donate = $10 -> ins = $190; then close all 30 BTC -> OI = 0!
     e.trade(btc, &alice, &bob, 0, 10 * POS_SCALE);
     assert_eq!(read_u64(&e.svm, &btc, MKT_REWARD_ACCRUED), 30 * POS_SCALE);
     assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 180 * POS_SCALE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance_ext(e.prog_id, e.dex, btc, btc, donor.pubkey(), donor_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE, true),
-        &e.payer,
-        &[&e.payer, &donor],
+        ix_deposit_insurance(e.prog_id, e.dex, btc, donor.pubkey(), donor_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE),
+        &e.payer, &[&e.payer, &donor],
     );
     assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 190 * POS_SCALE);
     e.trade(btc, &alice, &bob, 1, 30 * POS_SCALE);
     assert_eq!(e.oi_long(btc), 0);
-    assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 190 * POS_SCALE);
 
-    // LP1 burns 100/150 shares -> floor(100 * 190 / 150) = $126.666666 (principal $100 + $26.666666 yield!)
+    // Advance past 160-slot cooldown: BOTH LP1 and LP2 burn 100% of their receipt shares!
+    e.advance_slot(176);
+    let r1_sh = read_u64(&e.svm, &r1, INS_REC_SHARES);
+    let r2_sh = read_u64(&e.svm, &r2, INS_REC_SHARES);
+    let exp_p1 = ((r1_sh as u128) * (190 * POS_SCALE as u128) / (150 * POS_SCALE as u128)) as u64;
     send_ok(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, btc, r1, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp1],
+        ix_ins_withdraw(ins_prog, pool, r1, lp1.pubkey(), e.dex, btc, lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, r1_sh),
+        &e.payer, &[&e.payer, &lp1],
     );
-    // LP2 burns remaining 50/50 shares -> exact $63.333334 (principal $60 + $3.333334 yield!)
+    let ins_after_1 = read_u64(&e.svm, &btc, MKT_INSURANCE);
+    let sh_after_1 = read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES);
+    let exp_p2 = ((r2_sh as u128) * (ins_after_1 as u128) / (sh_after_1 as u128)) as u64;
     send_ok(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, btc, r2, lp2.pubkey(), lp2_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp2],
+        ix_ins_withdraw(ins_prog, pool, r2, lp2.pubkey(), e.dex, btc, lp2_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, r2_sh),
+        &e.payer, &[&e.payer, &lp2],
     );
-    assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 0);
-    assert_eq!(token_amount(&e.svm, &lp1_tok), 1_000 * POS_SCALE + 26_666_666);
-    assert_eq!(token_amount(&e.svm, &lp2_tok), 1_000 * POS_SCALE + 3_333_334);
+    assert_eq!(read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES), DEAD_INS_SHARES, "DEAD_INS_SHARES permanently stays >= 1_000");
+    assert_eq!(read_u64(&e.svm, &r1, INS_REC_SHARES), 0);
+    assert_eq!(read_u64(&e.svm, &r2, INS_REC_SHARES), 0);
+    assert_eq!(token_amount(&e.svm, &lp1_tok), lp1_tok_0 - 100 * POS_SCALE + exp_p1);
+    assert_eq!(token_amount(&e.svm, &lp2_tok), lp2_tok_0 - 60 * POS_SCALE + exp_p2);
+    assert!(exp_p1 > 126 * POS_SCALE && exp_p2 > 63 * POS_SCALE, "Both LPs realized full pro-rata yield!");
+
+    // CloseReceipt reclaims 100% rent for both empty receipts!
+    let lp1_lam_0 = e.svm.get_account(&lp1.pubkey()).unwrap().lamports;
+    send_ok(&mut e.svm, ix_ins_close_receipt(ins_prog, r1, lp1.pubkey()), &e.payer, &[&e.payer, &lp1]);
+    send_ok(&mut e.svm, ix_ins_close_receipt(ins_prog, r2, lp2.pubkey()), &e.payer, &[&e.payer, &lp2]);
+    assert_eq!(e.svm.get_account(&lp1.pubkey()).unwrap().lamports - lp1_lam_0, 10_000_000);
 
     // RewardRecipient (`e.admin`) claims 100% of accrued trade fees ($30)!
     send_ok(
         &mut e.svm,
         ix_claim_reward(e.prog_id, e.dex, btc, e.admin.pubkey(), e.mint, e.dex_vault, rew_tok, TOKEN_PROGRAM_ID, 0),
-        &e.payer,
-        &[&e.payer, &e.admin],
+        &e.payer, &[&e.payer, &e.admin],
     );
     assert_eq!(token_amount(&e.svm, &rew_tok), 30 * POS_SCALE);
     assert_eq!(read_u64(&e.svm, &btc, MKT_REWARD_ACCRUED), 0);
 
     e.withdraw_all(&alice);
     e.withdraw_all(&bob);
-    assert_eq!(token_amount(&e.svm, &e.dex_vault), 0);
+    assert_eq!(token_amount(&e.svm, &e.dex_vault), read_u64(&e.svm, &btc, MKT_INSURANCE));
     e.check("t13-final");
 }
 
@@ -1269,15 +1404,14 @@ pub fn test_boring_insurance_lp_deposit_fee_yield_withdraw(elf: &[u8]) {
 ///     ResolveMarket -> reverse-order ClaimResolved -> LP withdraws -> TombstoneMarket + CloseAccount!
 pub fn test_boring_market_winddown_exit_orders_and_tombstone(elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
-    let btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 0, 400);
-
     let lp = Keypair::new();
     e.svm.airdrop(&lp.pubkey(), 10_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp.pubkey(), 1_000 * POS_SCALE);
-    let receipt = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    let btc = e.create_market_with_ins_auth(100 * POS_SCALE, 10, 1000, 500, 100, 0, 400, None, Some(lp.pubkey()));
+
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, btc, receipt, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
+        ix_deposit_insurance(e.prog_id, e.dex, btc, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
         &e.payer,
         &[&e.payer, &lp],
     );
@@ -1337,10 +1471,10 @@ pub fn test_boring_market_winddown_exit_orders_and_tombstone(elf: &[u8]) {
     assert_eq!(e.capital(&carol), 103 * POS_SCALE); // +$3 on 1 BTC
     assert_eq!(e.capital(&bob),   191 * POS_SCALE); // -$9 on 3 BTC
 
-    // Everyone exits 100% cleanly (LP + all 3 traders)
+    // Everyone exits 100% cleanly (insuranceAuth + all 3 traders)
     send_ok(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, btc, receipt, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
+        ix_withdraw_insurance(e.prog_id, e.dex, btc, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
         &e.payer,
         &[&e.payer, &lp],
     );
@@ -1355,48 +1489,46 @@ pub fn test_boring_market_winddown_exit_orders_and_tombstone(elf: &[u8]) {
     send_ok(&mut e.svm, ix_tombstone_market(e.prog_id, btc), &e.payer, &[&e.payer]);
     let dest = Keypair::new().pubkey();
     send_ok(&mut e.svm, ix_close_account(e.prog_id, btc, e.admin.pubkey(), dest), &e.payer, &[&e.payer, &e.admin]);
-    send_ok(&mut e.svm, ix_close_account(e.prog_id, receipt, lp.pubkey(), dest), &e.payer, &[&e.payer, &lp]);
     send_ok(&mut e.svm, ix_close_account(e.prog_id, alice.pfl, alice.kp.pubkey(), dest), &e.payer, &[&e.payer, &alice.kp]);
-    assert_eq!(e.svm.get_account(&dest).unwrap().lamports, 30_000_000);
+    assert_eq!(e.svm.get_account(&dest).unwrap().lamports, 20_000_000);
 }
 
 /// 15. Security regression suite for the 2026-11-26 mainnet exploit & all sibling vectors:
-///     (a) Exact mainnet replay: `InitPortfolio` -> same-tx `[CloseAccount, refund, DepositInsurance]` -> REJECTED!
-///     (b) Same-type revival: `InsReceipt` -> same-tx `[CloseAccount, refund, DepositInsurance]` -> REJECTED!
-///     (c) `CloseAccount` writes `MAGIC_CLOSED ("DEAD")` and zeroes every residual byte `4..size`!
-///     (d) Exact-size enforcement: oversized 952B `InsReceipt` / 952B `Market` -> REJECTED!
+///     (a) Exact mainnet replay: `InitPortfolio` -> same-tx `[CloseAccount, refund, InsuranceModule::Deposit]` -> REJECTED!
+///     (b) Same-type revival: `InsReceipt` -> same-tx `[CloseReceipt, refund, Deposit]` -> REJECTED!
+///     (c) `CloseAccount` & `CloseReceipt` write `MAGIC_CLOSED ("DEAD")` and zero every residual byte `4..size`!
+///     (d) Exact-size enforcement: oversized `976 B` `InsReceipt` / `976 B` `Market` -> REJECTED!
 ///     (e) Dirty-memory defense-in-depth: pre-filled `magic == 0` accounts with attacker pubkey/shares/capital
-///         bytes get 100% zeroed by `DepositInsurance` & `InitPortfolio` (`shares == 1`, `capital == 0`)!
-///     (f) `WithdrawInsurance` rejects any receipt with `shares > totalInsShares` (`Custom(119)`)!
-pub fn test_security_revival_and_dirty_init_regressions(elf: &[u8]) {
+///         bytes get 100% zeroed by `InsuranceModule::Deposit` & `InitPortfolio`!
+///     (f) `InsuranceModule::Withdraw` rejects any receipt with `shares > pool.totalShares` (`Custom(119)`)!
+pub fn test_security_revival_and_dirty_init_regressions(elf: &[u8], ins_mod_elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
-    let btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 0, 400);
+    let ins_prog = Keypair::new().pubkey();
+    e.svm.add_program(ins_prog, ins_mod_elf).expect("insurance_module ELF load failed");
+    let (btc, pool) = e.create_market_with_ins_module(ins_prog, 0, 100 * POS_SCALE, 10, 1000, 500, 100, 0, 400, None);
 
-    // Seed 70 USDC into BTC insurance (exact mainnet bounty setup!)
+    // Seed 70 USDC into BTC insurance via InsuranceModule
     let seed_lp = Keypair::new();
     e.svm.airdrop(&seed_lp.pubkey(), 10_000_000_000).unwrap();
     let seed_tok = create_tok_acc(&mut e.svm, &e.mint, &seed_lp.pubkey(), 70 * POS_SCALE);
-    let seed_rec = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    let seed_rec = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(
-            e.prog_id, e.dex, btc, seed_rec, seed_lp.pubkey(), seed_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID,
-            70 * POS_SCALE,
+        ix_ins_deposit(
+            ins_prog, pool, seed_rec, seed_lp.pubkey(), e.dex, btc, seed_tok,
+            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 70 * POS_SCALE,
         ),
-        &e.payer,
-        &[&e.payer, &seed_lp],
+        &e.payer, &[&e.payer, &seed_lp],
     );
     assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 70 * POS_SCALE);
-    assert_eq!(read_u64(&e.svm, &btc, MKT_TOTAL_INS_SHARES), 70 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES), 70 * POS_SCALE);
 
-    // Attacker creates a 952-byte Portfolio (writing attacker pubkey bytes at 56..87, overlapping InsOff.shares 80..87!)
     let attacker = e.create_trader(10 * POS_SCALE, 0);
     let dest = Keypair::new().pubkey();
 
-    // Helper: SystemProgram::Transfer(from, to, lamports)
     let sys_transfer = |from: Address, to: Address, lamports: u64| {
         let mut d = vec![0u8; 12];
-        d[0..4].copy_from_slice(&2u32.to_le_bytes()); // SystemInstruction::Transfer = 2
+        d[0..4].copy_from_slice(&2u32.to_le_bytes());
         d[4..12].copy_from_slice(&lamports.to_le_bytes());
         Instruction {
             program_id: SYSTEM_PROGRAM_ID,
@@ -1405,56 +1537,52 @@ pub fn test_security_revival_and_dirty_init_regressions(elf: &[u8]) {
         }
     };
 
-    // (a) Exact mainnet exploit replay: same-tx [CloseAccount(pfl), refund rent, DepositInsurance(receipt=pfl, 1)]
-    //     MUST BE HARD-REJECTED (both exact-size mismatch AND MAGIC_CLOSED != 0)!
+    // (a) Mainnet exploit replay: same-tx [CloseAccount(pfl), refund rent, InsuranceModule::Deposit(receipt=pfl, 1)]
+    //     MUST BE HARD-REJECTED (wrong owner + exact-size mismatch + MAGIC_CLOSED != 0)!
     send_ixs_err(
         &mut e.svm,
         &[
             ix_close_account(e.prog_id, attacker.pfl, attacker.kp.pubkey(), dest),
             sys_transfer(e.payer.pubkey(), attacker.pfl, 10_000_000),
-            ix_deposit_insurance(
-                e.prog_id, e.dex, btc, attacker.pfl, attacker.kp.pubkey(), attacker.tok,
-                e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1,
+            ix_ins_deposit(
+                ins_prog, pool, attacker.pfl, attacker.kp.pubkey(), e.dex, btc, attacker.tok,
+                e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1,
             ),
         ],
-        &e.payer,
-        &[&e.payer, &attacker.kp],
-        "mainnet exploit replay: Portfolio -> CloseAccount + refund -> DepositInsurance",
+        &e.payer, &[&e.payer, &attacker.kp],
+        "mainnet exploit replay: Portfolio -> CloseAccount + refund -> InsuranceModule::Deposit",
     );
 
-    // (b) Same-type revival: close a real 88-byte InsReceipt + refund rent + re-DepositInsurance in SAME tx!
-    let atk_rec = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    // (b) Same-type revival: close a real 88-byte InsReceipt + refund rent + re-Deposit in SAME tx!
+    let atk_rec = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(
-            e.prog_id, e.dex, btc, atk_rec, attacker.kp.pubkey(), attacker.tok,
-            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1_000,
+        ix_ins_deposit(
+            ins_prog, pool, atk_rec, attacker.kp.pubkey(), e.dex, btc, attacker.tok,
+            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000,
         ),
-        &e.payer,
-        &[&e.payer, &attacker.kp],
+        &e.payer, &[&e.payer, &attacker.kp],
     );
     send_ok(
         &mut e.svm,
-        ix_withdraw_insurance(
-            e.prog_id, e.dex, btc, atk_rec, attacker.kp.pubkey(), attacker.tok,
-            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1_000,
+        ix_ins_withdraw(
+            ins_prog, pool, atk_rec, attacker.kp.pubkey(), e.dex, btc, attacker.tok,
+            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000,
         ),
-        &e.payer,
-        &[&e.payer, &attacker.kp],
+        &e.payer, &[&e.payer, &attacker.kp],
     );
     send_ixs_err(
         &mut e.svm,
         &[
-            ix_close_account(e.prog_id, atk_rec, attacker.kp.pubkey(), dest),
+            ix_ins_close_receipt(ins_prog, atk_rec, attacker.kp.pubkey()),
             sys_transfer(e.payer.pubkey(), atk_rec, 10_000_000),
-            ix_deposit_insurance(
-                e.prog_id, e.dex, btc, atk_rec, attacker.kp.pubkey(), attacker.tok,
-                e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1,
+            ix_ins_deposit(
+                ins_prog, pool, atk_rec, attacker.kp.pubkey(), e.dex, btc, attacker.tok,
+                e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1,
             ),
         ],
-        &e.payer,
-        &[&e.payer, &attacker.kp],
-        "same-tx InsReceipt revival after CloseAccount must fail (MAGIC_CLOSED != 0)",
+        &e.payer, &[&e.payer, &attacker.kp],
+        "same-tx InsReceipt revival after CloseReceipt must fail (MAGIC_CLOSED != 0)",
     );
 
     // (c) Verify CloseAccount permanently writes MAGIC_CLOSED ("DEAD") and zeroes ALL bytes `4..size`!
@@ -1462,41 +1590,43 @@ pub fn test_security_revival_and_dirty_init_regressions(elf: &[u8]) {
         &mut e.svm,
         &[
             ix_close_account(e.prog_id, attacker.pfl, attacker.kp.pubkey(), dest),
-            sys_transfer(e.payer.pubkey(), attacker.pfl, 10_000_000), // keep alive to inspect closed bytes!
+            sys_transfer(e.payer.pubkey(), attacker.pfl, 10_000_000),
         ],
-        &e.payer,
-        &[&e.payer, &attacker.kp],
+        &e.payer, &[&e.payer, &attacker.kp],
     );
     let closed_acc = e.svm.get_account(&attacker.pfl).unwrap();
-    assert_eq!(
-        &closed_acc.data[0..4],
-        &0x44454144u32.to_le_bytes(),
-        "CloseAccount must write permanent MAGIC_CLOSED (0x44454144)"
-    );
-    assert!(
-        closed_acc.data[4..PFL_SIZE].iter().all(|&b| b == 0),
-        "CloseAccount must zero EVERY byte in 4..PFL_SIZE"
-    );
-    // Attempting to InitPortfolio on the closed+refunded account MUST fail!
+    assert_eq!(&closed_acc.data[0..4], &0x44454144u32.to_le_bytes(), "CloseAccount must write permanent MAGIC_CLOSED");
+    assert!(closed_acc.data[4..PFL_SIZE].iter().all(|&b| b == 0), "CloseAccount must zero EVERY byte in 4..PFL_SIZE");
     send_err(
         &mut e.svm,
         ix_init_portfolio(e.prog_id, e.dex, attacker.pfl, attacker.kp.pubkey()),
-        &e.payer,
-        &[&e.payer, &attacker.kp],
+        &e.payer, &[&e.payer, &attacker.kp],
         "InitPortfolio on closed+refunded account must fail",
     );
 
-    // (d) Exact-size enforcement: oversized 952-byte Market and oversized 952-byte InsReceipt MUST fail!
-    let big_ins = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
+    // Also verify CloseReceipt permanently writes MAGIC_CLOSED and zeroes ALL bytes `4..INS_REC_SIZE`!
+    send_ixs_ok(
+        &mut e.svm,
+        &[
+            ix_ins_close_receipt(ins_prog, atk_rec, attacker.kp.pubkey()),
+            sys_transfer(e.payer.pubkey(), atk_rec, 10_000_000),
+        ],
+        &e.payer, &[&e.payer, &attacker.kp],
+    );
+    let closed_rec = e.svm.get_account(&atk_rec).unwrap();
+    assert_eq!(&closed_rec.data[0..4], &0x44454144u32.to_le_bytes(), "CloseReceipt must write permanent MAGIC_CLOSED");
+    assert!(closed_rec.data[4..INS_REC_SIZE].iter().all(|&b| b == 0), "CloseReceipt must zero EVERY byte in 4..INS_REC_SIZE");
+
+    // (d) Exact-size enforcement: oversized 976-byte Market and oversized 976-byte InsReceipt MUST fail!
+    let big_ins = create_prog_acc(&mut e.svm, &ins_prog, PFL_SIZE);
     send_err(
         &mut e.svm,
-        ix_deposit_insurance(
-            e.prog_id, e.dex, btc, big_ins, attacker.kp.pubkey(), attacker.tok,
-            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1,
+        ix_ins_deposit(
+            ins_prog, pool, big_ins, attacker.kp.pubkey(), e.dex, btc, attacker.tok,
+            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1,
         ),
-        &e.payer,
-        &[&e.payer, &attacker.kp],
-        "oversized 952B InsReceipt rejected",
+        &e.payer, &[&e.payer, &attacker.kp],
+        "oversized 976B InsReceipt rejected",
     );
     let big_mkt = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
     send_err(
@@ -1505,46 +1635,42 @@ pub fn test_security_revival_and_dirty_init_regressions(elf: &[u8]) {
             e.prog_id, e.dex, big_mkt, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
             100 * POS_SCALE, 10, 50, 1000, 500, 100, 0, 75, 1_000_000 * POS_SCALE,
         ),
-        &e.payer,
-        &[&e.payer, &e.admin],
+        &e.payer, &[&e.payer, &e.admin],
         "oversized 976B Market rejected",
     );
 
     // (e) Defense-in-depth: pre-dirty `magic == 0` buffers with the exact mainnet exploit value!
     let dirty_rec = Keypair::new().pubkey();
-    let mut dirty_ins_data = vec![0xFFu8; INS_SIZE];
+    let mut dirty_ins_data = vec![0xFFu8; INS_REC_SIZE];
     dirty_ins_data[0..4].copy_from_slice(&0u32.to_le_bytes()); // magic == 0
-    dirty_ins_data[80..88].copy_from_slice(&8_536_876_367_605_870_429u64.to_le_bytes());
+    dirty_ins_data[INS_REC_SHARES..INS_REC_SHARES + 8].copy_from_slice(&8_536_876_367_605_870_429u64.to_le_bytes());
     e.svm.set_account(
         dirty_rec,
-        Account { lamports: 10_000_000, data: dirty_ins_data, owner: e.prog_id, executable: false, rent_epoch: 0 },
+        Account { lamports: 10_000_000, data: dirty_ins_data, owner: ins_prog, executable: false, rent_epoch: 0 },
     ).unwrap();
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(
-            e.prog_id, e.dex, btc, dirty_rec, attacker.kp.pubkey(), attacker.tok,
-            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1,
+        ix_ins_deposit(
+            ins_prog, pool, dirty_rec, attacker.kp.pubkey(), e.dex, btc, attacker.tok,
+            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1,
         ),
-        &e.payer,
-        &[&e.payer, &attacker.kp],
+        &e.payer, &[&e.payer, &attacker.kp],
     );
-    assert_eq!(read_u64(&e.svm, &dirty_rec, 80), 1, "Fresh DepositInsurance MUST zero dirty shares -> exact 1 share!");
+    assert_eq!(read_u64(&e.svm, &dirty_rec, INS_REC_SHARES), 1, "Fresh InsuranceModule::Deposit MUST zero dirty shares -> exact 1 share!");
     send_err_custom(
         &mut e.svm,
-        ix_withdraw_insurance(
-            e.prog_id, e.dex, btc, dirty_rec, attacker.kp.pubkey(), attacker.tok,
-            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 70 * POS_SCALE + 1,
+        ix_ins_withdraw(
+            ins_prog, pool, dirty_rec, attacker.kp.pubkey(), e.dex, btc, attacker.tok,
+            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 70 * POS_SCALE + 1,
         ),
-        &e.payer,
-        &[&e.payer, &attacker.kp],
-        108,
+        &e.payer, &[&e.payer, &attacker.kp], 108,
         "attacker with 1 legitimate share cannot withdraw 70 USDC pot",
     );
 
-    // Same dirty-buffer defense-in-depth on InitPortfolio (bytes 88..95 pre-filled with 999 USDC phantom capital!)
+    // Same dirty-buffer defense-in-depth on InitPortfolio
     let dirty_pfl = Keypair::new().pubkey();
     let mut dirty_pfl_data = vec![0xAAu8; PFL_SIZE];
-    dirty_pfl_data[0..4].copy_from_slice(&0u32.to_le_bytes()); // magic == 0
+    dirty_pfl_data[0..4].copy_from_slice(&0u32.to_le_bytes());
     dirty_pfl_data[88..96].copy_from_slice(&(999 * POS_SCALE).to_le_bytes());
     e.svm.set_account(
         dirty_pfl,
@@ -1553,8 +1679,7 @@ pub fn test_security_revival_and_dirty_init_regressions(elf: &[u8]) {
     send_ok(
         &mut e.svm,
         ix_init_portfolio(e.prog_id, e.dex, dirty_pfl, attacker.kp.pubkey()),
-        &e.payer,
-        &[&e.payer, &attacker.kp],
+        &e.payer, &[&e.payer, &attacker.kp],
     );
     let init_pfl_acc = e.svm.get_account(&dirty_pfl).unwrap();
     assert_eq!(read_u64(&e.svm, &dirty_pfl, 16), 0, "InitPortfolio must zero dirty totalLockedMm");
@@ -1564,23 +1689,20 @@ pub fn test_security_revival_and_dirty_init_regressions(elf: &[u8]) {
     assert!(init_pfl_acc.data[112..144].iter().all(|&b| b == 0), "InitPortfolio must zero dirty matcherCtx");
     assert!(init_pfl_acc.data[144..PFL_SIZE].iter().all(|&b| b == 0), "InitPortfolio must zero all 8 leg slots");
 
-    // (f) WithdrawInsurance explicitly rejects any receipt with `shares > totalInsShares` (Custom(119))!
+    // (f) InsuranceModule::Withdraw explicitly rejects any receipt with `shares > pool.totalShares` (Custom(119))!
     let mut bogus_acc = e.svm.get_account(&dirty_rec).unwrap();
-    bogus_acc.data[80..88].copy_from_slice(&(70 * POS_SCALE + 2).to_le_bytes());
+    bogus_acc.data[INS_REC_SHARES..INS_REC_SHARES + 8].copy_from_slice(&(70 * POS_SCALE + 2).to_le_bytes());
     e.svm.set_account(dirty_rec, bogus_acc).unwrap();
     send_err_custom(
         &mut e.svm,
-        ix_withdraw_insurance(
-            e.prog_id, e.dex, btc, dirty_rec, attacker.kp.pubkey(), attacker.tok,
-            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 70 * POS_SCALE + 1,
+        ix_ins_withdraw(
+            ins_prog, pool, dirty_rec, attacker.kp.pubkey(), e.dex, btc, attacker.tok,
+            e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 70 * POS_SCALE + 1,
         ),
-        &e.payer,
-        &[&e.payer, &attacker.kp],
-        119,
-        "WithdrawInsurance rejects receipt.shares > m.totalInsShares",
+        &e.payer, &[&e.payer, &attacker.kp], 119,
+        "InsuranceModule::Withdraw rejects receipt.shares > pool.totalShares",
     );
 
-    // Seed LP's 70 USDC insurance pot is 100% untouched!
     assert_eq!(token_amount(&e.svm, &e.dex_vault), 70 * POS_SCALE + 1);
 }
 
@@ -1593,13 +1715,15 @@ pub fn test_security_revival_and_dirty_init_regressions(elf: &[u8]) {
 ///     (e) SPL self-transfers (`destTok == vaultPda`, `liqTok == vaultPda`, `ownerTok == vaultPda`) REJECTED!
 ///     (f) Stale cross-leg spread payer in `Trade(mode=1, execPrice != markP)` REJECTED!
 ///     (g) Worthless `InsReceipt` (`shares > 0, ins == 0`) still burnable & rent-reclaimable AFTER `TombstoneMarket`!
-pub fn test_audited_security_regressions(elf: &[u8], matcher_elf: &[u8]) {
+pub fn test_audited_security_regressions(elf: &[u8], matcher_elf: &[u8], ins_mod_elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
     let matcher_prog = Keypair::new().pubkey();
     e.svm.add_program(matcher_prog, matcher_elf).expect("matcher ELF load failed");
+    let ins_prog = Keypair::new().pubkey();
+    e.svm.add_program(ins_prog, ins_mod_elf).expect("insurance_module ELF load failed");
 
     let btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 0, 400);
-    let eth = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 0, 400);
+    let (eth, eth_pool) = e.create_market_with_ins_module(ins_prog, 0, 100 * POS_SCALE, 10, 1000, 500, 100, 0, 400, None);
     let alice = e.create_trader(1_000 * POS_SCALE, 200 * POS_SCALE);
     let bob   = e.create_trader(1_000 * POS_SCALE, 200 * POS_SCALE);
 
@@ -1711,61 +1835,56 @@ pub fn test_audited_security_regressions(elf: &[u8], matcher_elf: &[u8]) {
         "InitDex must reject quoteMint with active freeze authority",
     );
 
-    // (d) Insurance share-pool hardening:
-    //     1. Dust first-LP deposit (`amount = 1 < 1_000_000`) on empty pool MUST fail!
-    let r_dust = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    send_err(
+    // (d) InsuranceModule share-pool hardening:
+    //     1. Dust first-LP deposit (`amount = 1 <= DEAD_INS_SHARES`) on empty pool MUST fail!
+    let r_dust = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    send_err_custom(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, eth, r_dust, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1),
-        &e.payer,
-        &[&e.payer, &lp_owner],
-        "First insurance LP deposit < MIN_FIRST_INS_DEPOSIT must fail",
+        ix_ins_deposit(ins_prog, eth_pool, r_dust, lp_owner.pubkey(), e.dex, eth, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1),
+        &e.payer, &[&e.payer, &lp_owner], 103,
+        "First InsuranceModule LP deposit <= DEAD_INS_SHARES must fail",
     );
-    //     2. Donate $10 into ETH (`totSh == 0, ins == $10`), then LP deposits $5 (`>= MIN_FIRST_INS_DEPOSIT`):
-    //        - Deposit MUST succeed (proves 1-atom permissionless donation CANNOT DoS future LPs!)
-    //        - $10 donation is locked behind 10M unowned dead shares (`totSh = 15M`, `lpShares = 5M`)
-    //        - Immediate full withdraw of all 5M shares pays EXACTLY $5 (0 donated funds captured!),
-    //          leaving the $10 donation intact in ETH insurance!
+    //     2. Direct Core Op 8 donation of $10 into ETH (`totSh == 0, ins == $10`), then LP deposits $5:
+    //        - Deposit MUST succeed (1-atom permissionless donation CANNOT DoS future LPs!)
+    //        - $10 donation + 1_000 DEAD_INS_SHARES are permanently locked (`totSh = 15M`, `lpShares = 5M - 1_000`)
+    //        - Immediate full withdraw recovers ONLY `5M - 1_000` (0 donated funds captured!),
+    //          leaving the $10 donation + dead residual intact in ETH insurance!
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance_ext(e.prog_id, e.dex, eth, eth, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE, true),
-        &e.payer,
-        &[&e.payer, &lp_owner],
+        ix_deposit_insurance(e.prog_id, e.dex, eth, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp_owner],
     );
     let lp_tok_before_dep = token_amount(&e.svm, &lp_tok);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, eth, r_dust, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 5 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp_owner],
+        ix_ins_deposit(ins_prog, eth_pool, r_dust, lp_owner.pubkey(), e.dex, eth, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp_owner],
     );
-    assert_eq!(read_u64(&e.svm, &r_dust, 80), 5 * POS_SCALE, "LP must receive exactly 5M shares");
-    assert_eq!(read_u64(&e.svm, &eth, MKT_TOTAL_INS_SHARES), 15 * POS_SCALE, "totSh must lock 10M donated dead shares + 5M LP shares");
+    assert_eq!(read_u64(&e.svm, &r_dust, INS_REC_SHARES), 5 * POS_SCALE - DEAD_INS_SHARES, "LP must receive 5M - DEAD_INS_SHARES");
+    assert_eq!(read_u64(&e.svm, &eth_pool, INS_POOL_TOTAL_SHARES), 15 * POS_SCALE, "totSh must lock 10M donated dead shares + 5M deposit");
     send_ok(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, eth, r_dust, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 5 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp_owner],
+        ix_ins_withdraw(ins_prog, eth_pool, r_dust, lp_owner.pubkey(), e.dex, eth, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE - DEAD_INS_SHARES),
+        &e.payer, &[&e.payer, &lp_owner],
     );
-    assert_eq!(token_amount(&e.svm, &lp_tok), lp_tok_before_dep, "LP withdrawing all shares must recover ONLY its $5 deposit (0 stolen donation!)");
-    assert_eq!(read_u64(&e.svm, &eth, MKT_INSURANCE), 10 * POS_SCALE, "$10 donated insurance must remain 100% locked in market!");
-    assert_eq!(read_u64(&e.svm, &eth, MKT_TOTAL_INS_SHARES), 10 * POS_SCALE, "10M dead shares remain locking the $10 donation");
+    assert_eq!(token_amount(&e.svm, &lp_tok), lp_tok_before_dep - DEAD_INS_SHARES, "LP withdrawing all shares recovers ONLY its own deposit minus DEAD_INS_SHARES (0 stolen donation!)");
+    assert_eq!(read_u64(&e.svm, &eth, MKT_INSURANCE), 10 * POS_SCALE + DEAD_INS_SHARES, "$10 donated insurance + dead shares remain 100% locked!");
+    assert_eq!(read_u64(&e.svm, &eth_pool, INS_POOL_TOTAL_SHARES), 10 * POS_SCALE + DEAD_INS_SHARES);
     //     3. Positive test: a second LP deposits $10 after the first LP exits -> mints exact 10M shares & recovers exact $10!
+    let lp_tok_before_2nd = token_amount(&e.svm, &lp_tok);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, eth, r_dust, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp_owner],
+        ix_ins_deposit(ins_prog, eth_pool, r_dust, lp_owner.pubkey(), e.dex, eth, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp_owner],
     );
-    assert_eq!(read_u64(&e.svm, &r_dust, 80), 10 * POS_SCALE, "2nd LP must receive exact 10M shares");
+    assert_eq!(read_u64(&e.svm, &r_dust, INS_REC_SHARES), 10 * POS_SCALE, "2nd LP must receive exact 10M shares");
     send_ok(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, eth, r_dust, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp_owner],
+        ix_ins_withdraw(ins_prog, eth_pool, r_dust, lp_owner.pubkey(), e.dex, eth, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp_owner],
     );
-    assert_eq!(token_amount(&e.svm, &lp_tok), lp_tok_before_dep, "2nd LP recovers exact $10 principal");
-    assert_eq!(read_u64(&e.svm, &eth, MKT_INSURANCE), 10 * POS_SCALE, "$10 donation still intact after 2nd LP round-trip");
+    assert_eq!(token_amount(&e.svm, &lp_tok), lp_tok_before_2nd, "2nd LP recovers exact $10 principal");
+    assert_eq!(read_u64(&e.svm, &eth, MKT_INSURANCE), 10 * POS_SCALE + DEAD_INS_SHARES, "$10 donation still intact after 2nd LP round-trip");
 
     // (e) SPL self-transfer (`destTok == vaultPda`, `ownerTok == vaultPda`) MUST FAIL!
     send_err_custom(
@@ -1785,66 +1904,65 @@ pub fn test_audited_security_regressions(elf: &[u8], matcher_elf: &[u8]) {
         "DepositCollateral must reject ownerTok == vaultPda self-transfer",
     );
 
-    // (g) Drained pool (`totSh > 0, ins == 0`) blocks new LP deposit revival, AND worthless shares
-    //     remain burnable + rent-reclaimable EVEN AFTER permissionless TombstoneMarket!
-    let dead_mkt = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 0, 400);
-    let r_lp1 = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    // (g) Drained pool (`totSh > 0, ins == 0`) blocks new LP deposit revival (`IErr.poolWipedOut = 508`),
+    //     AND worthless shares remain burnable + rent-reclaimable EVEN AFTER permissionless TombstoneMarket!
+    let (dead_mkt, dead_pool) = e.create_market_with_ins_module(ins_prog, 0, 100 * POS_SCALE, 10, 1000, 500, 100, 0, 400, None);
+    let r_lp1 = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, dead_mkt, r_lp1, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 5 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp_owner],
+        ix_ins_deposit(ins_prog, dead_pool, r_lp1, lp_owner.pubkey(), e.dex, dead_mkt, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp_owner],
     );
-    // Simulate market insurance drained to 0 while LP1 still holds 5_000_000 worthless shares
-    // (keep 4-bucket conservation coherent by transferring $5 from dead_mkt.insurance to btc.insurance).
+    // Simulate market insurance drained to 0 while LP1 still holds worthless shares
     let mut dm = e.svm.get_account(&dead_mkt).unwrap();
-    dm.data[MKT_INSURANCE..MKT_INSURANCE + 8].copy_from_slice(&0u64.to_le_bytes()); // MktOff.insurance = 0 (totSh still 5M!)
+    dm.data[MKT_INSURANCE..MKT_INSURANCE + 8].copy_from_slice(&0u64.to_le_bytes());
     e.svm.set_account(dead_mkt, dm).unwrap();
     let mut bm = e.svm.get_account(&btc).unwrap();
     let old_bi = u64::from_le_bytes(bm.data[MKT_INSURANCE..MKT_INSURANCE + 8].try_into().unwrap());
     bm.data[MKT_INSURANCE..MKT_INSURANCE + 8].copy_from_slice(&(old_bi + 5 * POS_SCALE).to_le_bytes());
     e.svm.set_account(btc, bm).unwrap();
 
-    // New LP2 attempting to deposit into drained pool (`totSh > 0, ins == 0`) MUST FAIL!
-    let r_lp2 = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    // New LP2 attempting to deposit into drained pool (`totSh > 0, nav == 0`) MUST FAIL Custom(508)!
+    let r_lp2 = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
     send_err_custom(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, dead_mkt, r_lp2, alice.kp.pubkey(), alice.tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &alice.kp],
-        119,
-        "DepositInsurance must reject drained pool with nonzero dead shares (totSh>0, ins=0)",
+        ix_ins_deposit(ins_prog, dead_pool, r_lp2, alice.kp.pubkey(), e.dex, dead_mkt, alice.tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10 * POS_SCALE),
+        &e.payer, &[&e.payer, &alice.kp], 508,
+        "InsuranceModule::Deposit must reject drained pool with nonzero dead shares (totSh>0, nav=0)",
     );
 
-    // Advance past `maxStaleness = 50` -> permissionless StartWindDown -> ResolveMarket -> TombstoneMarket succeeds even while r_lp1 has shares!
+    // Advance past `maxStaleness = 50` -> permissionless StartWindDown -> ResolveMarket -> TombstoneMarket succeeds!
     e.advance_slot(55);
     send_ok(&mut e.svm, ix_start_wind_down(e.prog_id, dead_mkt, e.admin.pubkey()), &e.payer, &[&e.payer, &e.admin]);
     send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, dead_mkt), &e.payer, &[&e.payer]);
     send_ok(&mut e.svm, ix_tombstone_market(e.prog_id, dead_mkt), &e.payer, &[&e.payer]);
 
-    // LP1 burns worthless shares (`payout == 0`) EVEN ON TOMBSTONED MARKET, then closes InsReceipt for 100% rent!
+    // LP1 burns worthless shares (`payout == 0`) EVEN ON TOMBSTONED MARKET, then calls CloseReceipt for 100% rent!
     let tok_before = token_amount(&e.svm, &lp_tok);
+    let lp1_sh = read_u64(&e.svm, &r_lp1, INS_REC_SHARES);
     send_ok(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, dead_mkt, r_lp1, lp_owner.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 5 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp_owner],
+        ix_ins_withdraw(ins_prog, dead_pool, r_lp1, lp_owner.pubkey(), e.dex, dead_mkt, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, lp1_sh),
+        &e.payer, &[&e.payer, &lp_owner],
     );
     assert_eq!(token_amount(&e.svm, &lp_tok), tok_before, "Worthless share burn must pay 0");
-    assert_eq!(read_u64(&e.svm, &r_lp1, 80), 0, "InsReceipt shares must now be 0");
-    let dest = Keypair::new().pubkey();
-    e.svm.set_account(dest, Account { lamports: 1_000_000, data: vec![], owner: SYSTEM_PROGRAM_ID, executable: false, rent_epoch: 0 }).unwrap();
-    send_ok(&mut e.svm, ix_close_account(e.prog_id, r_lp1, lp_owner.pubkey(), dest), &e.payer, &[&e.payer, &lp_owner]);
-    assert_eq!(e.svm.get_account(&dest).unwrap().lamports, 11_000_000, "LP1 must reclaim 100% InsReceipt rent after tombstone!");
+    assert_eq!(read_u64(&e.svm, &r_lp1, INS_REC_SHARES), 0, "InsReceipt shares must now be 0");
+    let lp_lam_pre = e.svm.get_account(&lp_owner.pubkey()).unwrap().lamports;
+    send_ok(&mut e.svm, ix_ins_close_receipt(ins_prog, r_lp1, lp_owner.pubkey()), &e.payer, &[&e.payer, &lp_owner]);
+    assert_eq!(e.svm.get_account(&lp_owner.pubkey()).unwrap().lamports - lp_lam_pre, 10_000_000, "LP1 must reclaim 100% InsReceipt rent after tombstone!");
 
     e.check("t16-final");
 }
 
 /// Test 17: K+1=5 / S1(a) birth validation, bounded insurance fronting (`maxFrontBps`), hedged
-/// cross-margin reuse, senior repayment (`creditMarketFromLoser`), donated-only market reward sweep,
-/// removed Op 20, and InitDex allowFreeze opt-in.
-pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8]) {
+/// cross-margin reuse, standalone `InsuranceModule` LP deposit at `I+F` (zero dilution) AND
+/// 100% cash-only LP withdrawal WHILE `insFronted > 0` (zero lock-in + staying LP cash floor
+/// `>= 1 - maxFrontBps/10_000`), Direct Core Op 9 while `insFronted > 0`, senior repayment
+/// (`creditMarketFromLoser`), donated-only market reward sweep, removed Op 20, and InitDex allowFreeze!
+pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8], ins_mod_elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
+    let ins_prog = Keypair::new().pubkey();
+    e.svm.add_program(ins_prog, ins_mod_elf).expect("insurance_module ELF load failed");
 
     // 1. Birth-parameter validation: Gap #1 K+1=5 compounding + S1(a) mandatory minMm > 0 + maxFrontBps <= 10000
     let mkt_a = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
@@ -1877,20 +1995,15 @@ pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8]) {
         "CreateMarket with maxFrontBps > 10000 MUST fail Custom(103)",
     );
 
-    // 2. Bounded insurance fronting (`maxFrontBps = 5000`), hedged cross-margin reuse without
-    //    refreshing the loser, LP deposit/withdraw lock (`Custom(119)`), cap enforcement, and
-    //    senior repayment via `creditMarketFromLoser` before `R_m`!
-    let mkt_front = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
-    send_ok(
-        &mut e.svm,
-        ix_create_market_full_ext(
-            e.prog_id, e.dex, mkt_front, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
-            100 * POS_SCALE, 1000, 500, 100, 0, 75, 1_000_000 * POS_SCALE, 10, 50, 1,
-            None, 0, Some(5_000),
-        ),
-        &e.payer, &[&e.payer, &e.admin],
+    // 2. Bounded insurance fronting (`maxFrontBps = 5000`) with `InsuranceModule` (`pool_pda` as `insuranceAuth`):
+    //    - Hedged cross-margin reuse without refreshing the loser
+    //    - LP deposit at combined NAV `I + F` WHILE `insFronted > 0` (ZERO dilution!)
+    //    - LP withdraw 100% of shares for cash-only pro-rata payout WHILE `insFronted > 0` (NEVER locked in!)
+    //    - Staying LP cash floor `>= (1 - maxFrontBps / 10_000)` preserved!
+    //    - Senior repayment via `creditMarketFromLoser` before `R_m`!
+    let (mkt_front, front_pool) = e.create_market_with_ins_module(
+        ins_prog, 0, 100 * POS_SCALE, 10, 1000, 500, 100, 0, 75, Some(5_000),
     );
-    e.markets.push(mkt_front);
     assert_eq!(read_u16(&e.svm, &mkt_front, MKT_MAX_FRONT_BPS), 5_000, "Mkt.maxFrontBps == 5000");
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 0, "Mkt.insFronted starts at 0");
 
@@ -1908,26 +2021,34 @@ pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8]) {
 
     let lp1 = Keypair::new();
     let lp2 = Keypair::new();
+    let lp3 = Keypair::new();
     let rew_auth = Keypair::new();
-    e.svm.airdrop(&lp1.pubkey(), 1_000_000_000).unwrap();
-    e.svm.airdrop(&lp2.pubkey(), 1_000_000_000).unwrap();
-    e.svm.airdrop(&rew_auth.pubkey(), 1_000_000_000).unwrap();
+    for kp in [&lp1, &lp2, &lp3, &rew_auth] {
+        e.svm.airdrop(&kp.pubkey(), 1_000_000_000).unwrap();
+    }
     let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &lp1.pubkey(), 200 * POS_SCALE);
     let lp2_tok = create_tok_acc(&mut e.svm, &e.mint, &lp2.pubkey(), 200 * POS_SCALE);
+    let lp3_tok = create_tok_acc(&mut e.svm, &e.mint, &lp3.pubkey(), 200 * POS_SCALE);
     let rew_tok = create_tok_acc(&mut e.svm, &e.mint, &rew_auth.pubkey(), 0);
 
-    // LP1 deposits $10 insurance on mkt_front -> 50% fronting cap = $5.00
-    let r_lp1 = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    let r_lp2 = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    // LP1 deposits $5 and LP2 deposits $5 on mkt_front -> I = $10, totalShares = 10M, 50% fronting cap = $5.00
+    let r_lp1 = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    let r_lp2 = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    let r_lp3 = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(
-            e.prog_id, e.dex, mkt_front, r_lp1, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault,
-            TOKEN_PROGRAM_ID, 10 * POS_SCALE,
-        ),
+        ix_ins_deposit(ins_prog, front_pool, r_lp1, lp1.pubkey(), e.dex, mkt_front, lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE),
         &e.payer, &[&e.payer, &lp1],
     );
+    send_ok(
+        &mut e.svm,
+        ix_ins_deposit(ins_prog, front_pool, r_lp2, lp2.pubkey(), e.dex, mkt_front, lp2_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp2],
+    );
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 10 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &front_pool, INS_POOL_TOTAL_SHARES), 10 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &r_lp1, INS_REC_SHARES), 5 * POS_SCALE - DEAD_INS_SHARES);
+    assert_eq!(read_u64(&e.svm, &r_lp2, INS_REC_SHARES), 5 * POS_SCALE);
 
     // Alice ($20 cap) goes Long 2.0 vs Bob ($50 cap) Short 2.0 on mkt_front at $100 (IM=$20, MM=$10 -> 0 excess IM!)
     let alice = e.create_trader(100 * POS_SCALE, 20 * POS_SCALE);
@@ -1975,33 +2096,88 @@ pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8]) {
     assert_eq!(find_leg(&e, alice.pfl, mkt_other), (2, 200_000), "Alice opened Short 0.2 on mkt_other using fronted profit!");
     e.check("t17-after-cross-margin-reuse");
 
-    // Advance 176 slots past anti-JIT cooldown (160 slots) and refresh oracles so ONLY insFronted > 0 blocks LP ops!
-    e.advance_slot(176);
-    e.touch_oracle(mkt_front);
-    e.touch_oracle(mkt_other);
-
-    // insFronted > 0 blocks BOTH non-donate DepositInsurance AND WithdrawInsurance with PErr.nonzeroState (119)!
-    send_err_custom(
+    // =========================================================================
+    // 2a. ZERO LOCK-IN & ZERO DILUTION WHILE `insFronted = $4.00 > 0`!
+    // =========================================================================
+    // (i) LP3 deposits $5 WHILE `insFronted = $4 > 0` (`I = $6, F = $4, NAV = I + F = $10, S = 10M`):
+    //     Mints exact `floor(5M * 10M / 10M) = 5_000_000` shares (ZERO dilution of LP1/LP2!)
+    send_ok(
         &mut e.svm,
-        ix_deposit_insurance(
-            e.prog_id, e.dex, mkt_front, r_lp2, lp2.pubkey(), lp2_tok, e.mint, e.dex_vault,
-            TOKEN_PROGRAM_ID, 5 * POS_SCALE,
-        ),
-        &e.payer, &[&e.payer, &lp2], 119,
-        "Non-donate DepositInsurance MUST fail Custom(119) while insFronted > 0",
+        ix_ins_deposit(ins_prog, front_pool, r_lp3, lp3.pubkey(), e.dex, mkt_front, lp3_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp3],
     );
-    send_err_custom(
-        &mut e.svm,
-        ix_withdraw_insurance(
-            e.prog_id, e.dex, mkt_front, r_lp1, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault,
-            TOKEN_PROGRAM_ID, 10 * POS_SCALE,
-        ),
-        &e.payer, &[&e.payer, &lp1], 119,
-        "WithdrawInsurance MUST fail Custom(119) while insFronted > 0",
-    );
+    assert_eq!(read_u64(&e.svm, &r_lp3, INS_REC_SHARES), 5 * POS_SCALE, "LP3 priced at combined NAV I+F ($10): exact 5M shares (zero dilution!)");
+    assert_eq!(read_u64(&e.svm, &front_pool, INS_POOL_TOTAL_SHARES), 15 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 11 * POS_SCALE, "I_m grew $6 -> $11 while F = $4");
 
-    // maxFrontBps = 5000 cap check: floor((6 + 4) * 5000 / 10000) = $5.00 -> only $1.00 remaining headroom!
-    // Calmly step mkt_front $102.00 -> $103.00 (+$2.00 more gain for Alice > $1.00 remaining cap)
+    // (ii) LP2 panic-withdraws 100% of their 5_000_000 shares WHILE `insFronted = $4 > 0` (NEVER locked in!):
+    //      Cash-only pro-rata payout = `floor(5M * 11M / 15M) = 3_666_666` (`<= I_m`)!
+    let lp2_pre = token_amount(&e.svm, &lp2_tok);
+    let cash_before = read_u64(&e.svm, &mkt_front, MKT_INSURANCE);
+    let tot_sh_before = read_u64(&e.svm, &front_pool, INS_POOL_TOTAL_SHARES);
+    send_ok(
+        &mut e.svm,
+        ix_ins_withdraw(ins_prog, front_pool, r_lp2, lp2.pubkey(), e.dex, mkt_front, lp2_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp2],
+    );
+    let lp2_out = token_amount(&e.svm, &lp2_tok) - lp2_pre;
+    assert_eq!(lp2_out, 3_666_666, "LP2 withdrew 100% of shares while insFronted > 0 for exact cash-only pro-rata payout!");
+    assert_eq!(read_u64(&e.svm, &r_lp2, INS_REC_SHARES), 0, "LP2 burned 100% of receipt shares while insFronted > 0!");
+    let cash_after = read_u64(&e.svm, &mkt_front, MKT_INSURANCE);
+    let tot_sh_after = read_u64(&e.svm, &front_pool, INS_POOL_TOTAL_SHARES);
+    // Staying LPs' cash-per-share ratio is monotonically non-decreasing AND >= (1 - maxFrontBps/10_000) = 0.50!
+    assert!(
+        (cash_after as u128) * (tot_sh_before as u128) >= (cash_before as u128) * (tot_sh_after as u128),
+        "Staying LP cash-per-share MUST NOT decrease after another LP panic-withdraws!",
+    );
+    assert!(
+        cash_after * 10_000 >= (10_000 - 5_000) * tot_sh_after,
+        "Staying LP cash floor >= (1 - maxFrontBps/10_000) = 50% preserved!",
+    );
+    assert_eq!(cash_after, 7_333_334);
+    assert_eq!(tot_sh_after, 10 * POS_SCALE);
+    e.check("t17-after-front-lp-deposit-and-panic-withdraw");
+
+    // (iii) Direct Core Op 9 (`insuranceAuth` wallet) ALSO works while `insFronted > 0` up to unencumbered `I`!
+    {
+        let dir_auth = Keypair::new();
+        e.svm.airdrop(&dir_auth.pubkey(), 1_000_000_000).unwrap();
+        let dir_tok = create_tok_acc(&mut e.svm, &e.mint, &dir_auth.pubkey(), 50 * POS_SCALE);
+        let mkt_dir = e.create_market_with_ins_auth(100 * POS_SCALE, 10, 1000, 500, 100, 0, 75, Some(5_000), Some(dir_auth.pubkey()));
+        send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, mkt_dir, dir_auth.pubkey(), dir_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE), &e.payer, &[&e.payer, &dir_auth]);
+        let d_a = e.create_trader(100 * POS_SCALE, 20 * POS_SCALE);
+        let d_b = e.create_trader(100 * POS_SCALE, 50 * POS_SCALE);
+        e.trade(mkt_dir, &d_a, &d_b, 0, 2 * POS_SCALE);
+        let mut dp = 100 * POS_SCALE;
+        for _ in 0..4 {
+            dp += 250_000;
+            e.advance_slot(2);
+            send_ok(&mut e.svm, ix_update_oracle(e.prog_id, mkt_dir, e.oracle.pubkey(), dp, 0, 0), &e.payer, &[&e.payer, &e.oracle]);
+        }
+        e.refresh(mkt_dir, &d_a);
+        assert_eq!(read_u64(&e.svm, &mkt_dir, MKT_INS_FRONTED), 2 * POS_SCALE);
+        assert_eq!(read_u64(&e.svm, &mkt_dir, MKT_INSURANCE), 8 * POS_SCALE);
+        // Unauthorized signer fails Custom(102); amount > unencumbered $8 fails Custom(108); $8 succeeds even while insFronted == $2!
+        send_err_custom(&mut e.svm, ix_withdraw_insurance(e.prog_id, e.dex, mkt_dir, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, POS_SCALE), &e.payer, &[&e.payer, &lp1], 102, "Core Op 9 unauthorized rejected while insFronted > 0");
+        send_err_custom(&mut e.svm, ix_withdraw_insurance(e.prog_id, e.dex, mkt_dir, dir_auth.pubkey(), dir_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 9 * POS_SCALE), &e.payer, &[&e.payer, &dir_auth], 108, "Core Op 9 > unencumbered I rejected while insFronted > 0");
+        let dir_pre = token_amount(&e.svm, &dir_tok);
+        send_ok(&mut e.svm, ix_withdraw_insurance(e.prog_id, e.dex, mkt_dir, dir_auth.pubkey(), dir_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 8 * POS_SCALE), &e.payer, &[&e.payer, &dir_auth]);
+        assert_eq!(token_amount(&e.svm, &dir_tok) - dir_pre, 8 * POS_SCALE, "Core Op 9 withdrew 100% unencumbered $8 while insFronted == $2!");
+        assert_eq!(read_u64(&e.svm, &mkt_dir, MKT_INSURANCE), 0);
+        // Settle d_b -> senior repayment restores $2 to mkt_dir.insurance!
+        e.refresh(mkt_dir, &d_b);
+        assert_eq!(read_u64(&e.svm, &mkt_dir, MKT_INS_FRONTED), 0);
+        assert_eq!(read_u64(&e.svm, &mkt_dir, MKT_INSURANCE), 2 * POS_SCALE, "Senior repayment restored $2 to I_m after Core Op 9 withdrew unencumbered $8!");
+        // Touch mkt_front / mkt_other oracles so they remain fresh
+        e.touch_oracle(mkt_front);
+        e.touch_oracle(mkt_other);
+    }
+
+    // =========================================================================
+    // 2b. `maxFrontBps = 5000` CAP + DIRECT DONATION + 100% SENIOR REPAYMENT!
+    // =========================================================================
+    // On `mkt_front`, `I = 7_333_334`, `F = 4_000_000` -> NAV = `11_333_334` -> 50% cap = `5_666_667` -> remaining headroom = `1_666_667`.
+    // Step `mkt_front` $102.00 -> $103.00 (+$2.00 gain for Alice > $1.666667 headroom -> stays in totalPosPnl!)
     for _ in 0..4 {
         cur_p += 250_000;
         e.advance_slot(2);
@@ -2012,24 +2188,18 @@ pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8]) {
         );
     }
     e.refresh(mkt_front, &alice);
-    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 4 * POS_SCALE, "Cap blocks fronting $6 > $5 maxFrontBps limit");
-    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 6 * POS_SCALE, "I_m untouched at $6");
+    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 4 * POS_SCALE, "Cap blocks fronting $6 > $5.666667 maxFrontBps limit");
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_TOTAL_POS_PNL), 2 * POS_SCALE, "$2.00 stays pending in totalPosPnl");
 
-    // Permanent donation (`donate=true`) IS still allowed while insFronted > 0:
-    // Donating $2 lifts NAV ($10 -> $12) so 50% cap becomes $6 -> $2 headroom unlocks Alice's $2 pending posPnl!
+    // Direct Core Op 8 donation of $1 lifts NAV (`11.333334 -> 12.333334`) -> 50% cap becomes `$6.166667` -> unlocks Alice's $2!
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance_ext(
-            e.prog_id, e.dex, mkt_front, mkt_front, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault,
-            TOKEN_PROGRAM_ID, 2 * POS_SCALE, true,
-        ),
+        ix_deposit_insurance(e.prog_id, e.dex, mkt_front, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1 * POS_SCALE),
         &e.payer, &[&e.payer, &lp1],
     );
-    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 8 * POS_SCALE, "donate=1 lifts I_m $6 -> $8");
     e.refresh(mkt_front, &alice);
-    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 6 * POS_SCALE, "insFronted reaches exact 50% cap $6");
-    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 6 * POS_SCALE, "I_m == $6");
+    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 6 * POS_SCALE, "insFronted reaches $6 within 50% cap");
+    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 6_333_334);
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_TOTAL_POS_PNL), 0, "Pending $2 realized into Alice freeCap");
     assert_eq!(pfl_total_capital(&e.svm, &alice.pfl), 26 * POS_SCALE, "Alice totalCapital == $26");
     e.check("t17-after-cap-and-donate");
@@ -2047,7 +2217,7 @@ pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8]) {
     }
     e.refresh(mkt_front, &bob);
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 0, "Senior repayment cleared insFronted to 0!");
-    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 12 * POS_SCALE, "I_m repaid senior: $6 + $6 = $12!");
+    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 12_333_334, "I_m repaid senior: $6.333334 + $6 = $12.333334!");
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_REALIZED_POOL), 1 * POS_SCALE, "Overflow $1 credited to R_m after senior repay!");
     assert_eq!(pfl_total_capital(&e.svm, &bob.pfl), 43 * POS_SCALE, "Bob paid exact $7 ($50 -> $43)");
     e.check("t17-after-senior-repay");
@@ -2055,35 +2225,24 @@ pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8]) {
     // Alice realizes her final $1.00 directly from R_m (0 fronting!)
     e.refresh(mkt_front, &alice);
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_REALIZED_POOL), 0, "Alice pulled $1 from R_m");
-    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 0, "insFronted remains 0");
+    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 0);
     assert_eq!(pfl_total_capital(&e.svm, &alice.pfl), 27 * POS_SCALE, "Alice totalCapital == $27");
 
-    // insFronted == 0 unlocks BOTH non-donate DepositInsurance AND WithdrawInsurance!
-    send_ok(
-        &mut e.svm,
-        ix_deposit_insurance(
-            e.prog_id, e.dex, mkt_front, r_lp2, lp2.pubkey(), lp2_tok, e.mint, e.dex_vault,
-            TOKEN_PROGRAM_ID, 6 * POS_SCALE,
-        ),
-        &e.payer, &[&e.payer, &lp2],
-    );
-    let lp1_tok_before = token_amount(&e.svm, &lp1_tok);
-    send_ok(
-        &mut e.svm,
-        ix_withdraw_insurance(
-            e.prog_id, e.dex, mkt_front, r_lp1, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault,
-            TOKEN_PROGRAM_ID, 10 * POS_SCALE,
-        ),
-        &e.payer, &[&e.payer, &lp1],
-    );
-    assert_eq!(
-        token_amount(&e.svm, &lp1_tok) - lp1_tok_before,
-        12 * POS_SCALE,
-        "LP1 withdrew full $12 ($10 principal + $2 donation) with ZERO loss after senior repay!",
-    );
+    // Staying LPs (LP1 + LP3) withdraw 100% of their shares and earn > $6.16 each (> $5.00 principal:
+    // capturing BOTH the $1 donation AND LP2's early panic-exit discount from senior repayment!)
+    let lp1_pre = token_amount(&e.svm, &lp1_tok);
+    let lp3_pre = token_amount(&e.svm, &lp3_tok);
+    let r1_sh = read_u64(&e.svm, &r_lp1, INS_REC_SHARES);
+    let r3_sh = read_u64(&e.svm, &r_lp3, INS_REC_SHARES);
+    send_ok(&mut e.svm, ix_ins_withdraw(ins_prog, front_pool, r_lp1, lp1.pubkey(), e.dex, mkt_front, lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, r1_sh), &e.payer, &[&e.payer, &lp1]);
+    send_ok(&mut e.svm, ix_ins_withdraw(ins_prog, front_pool, r_lp3, lp3.pubkey(), e.dex, mkt_front, lp3_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, r3_sh), &e.payer, &[&e.payer, &lp3]);
+    let lp1_got = token_amount(&e.svm, &lp1_tok) - lp1_pre;
+    let lp3_got = token_amount(&e.svm, &lp3_tok) - lp3_pre;
+    assert!(lp1_got > 6_160_000 && lp3_got > 6_160_000, "Staying LPs captured senior repayment + early-exit bonus: lp1={}, lp3={}", lp1_got, lp3_got);
+    assert_eq!(read_u64(&e.svm, &front_pool, INS_POOL_TOTAL_SHARES), DEAD_INS_SHARES);
     e.check("t17-after-front-unlock");
 
-    // 3. Donated-only resolved market: orphan donated insurance (totalInsShares == 0, rewardRecipient != 0)
+    // 3. Donated-only resolved market: orphan donated insurance (insuranceAuth == 0, rewardRecipient != 0)
     //    sweeps cleanly to m.rewardAccrued (F) -> ClaimReward -> TombstoneMarket!
     //    Removed Op 20 (SweepSurplus) unconditionally fails Custom(123).
     let dust_mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
@@ -2099,7 +2258,7 @@ pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8]) {
     e.markets.push(dust_mkt);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance_ext(e.prog_id, e.dex, dust_mkt, dust_mkt, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 7 * POS_SCALE, true),
+        ix_deposit_insurance(e.prog_id, e.dex, dust_mkt, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 7 * POS_SCALE),
         &e.payer, &[&e.payer, &lp1],
     );
     e.advance_slot(55);
@@ -2882,16 +3041,14 @@ pub fn test_20_pr8_bankrupt_settlement_blocked_regression(elf: &[u8], matcher_el
     let lp_kp = Keypair::new();
     e.svm.airdrop(&lp_kp.pubkey(), 1_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp_kp.pubkey(), 300 * POS_SCALE);
-    let r_lp = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, mkt, r_lp, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE),
+        ix_deposit_insurance(e.prog_id, e.dex, mkt, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE),
         &e.payer, &[&e.payer, &lp_kp],
     );
-    let r_lp_early = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, mkt_early, r_lp_early, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE),
+        ix_deposit_insurance(e.prog_id, e.dex, mkt_early, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE),
         &e.payer, &[&e.payer, &lp_kp],
     );
 
@@ -2995,10 +3152,9 @@ pub fn test_21_issue107_partial_liq_post_fee_solvency(elf: &[u8]) {
     let lp_kp = Keypair::new();
     e.svm.airdrop(&lp_kp.pubkey(), 1_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp_kp.pubkey(), 100 * POS_SCALE);
-    let r_lp = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, btc, r_lp, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
+        ix_deposit_insurance(e.prog_id, e.dex, btc, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
         &e.payer, &[&e.payer, &lp_kp],
     );
 
@@ -3229,10 +3385,9 @@ pub fn test_24_issue113_windowed_ins_draw_and_5slot_censorship(elf: &[u8]) {
     let lp_kp = Keypair::new();
     e.svm.airdrop(&lp_kp.pubkey(), 1_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp_kp.pubkey(), 100 * POS_SCALE);
-    let r_lp = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, mkt, r_lp, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 23 * POS_SCALE),
+        ix_deposit_insurance(e.prog_id, e.dex, mkt, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 23 * POS_SCALE),
         &e.payer, &[&e.payer, &lp_kp],
     );
     let keeper = Keypair::new();
@@ -3420,8 +3575,7 @@ pub fn test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(
     let lp_kp = Keypair::new();
     e.svm.airdrop(&lp_kp.pubkey(), 1_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp_kp.pubkey(), 200 * POS_SCALE);
-    let r_lp = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, mkt, r_lp, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, mkt, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
 
     // Open two pairs @ $100:
     //   Pair 1 (alice Long 1.0 [$25 cap] vs bob Short 1.0 [$50 cap]): will voluntarily close at $82 via direct mode=4!
@@ -3764,10 +3918,8 @@ pub fn test_26_percolator_product_ux_outage_matrix(
     let lp_kp = Keypair::new();
     e.svm.airdrop(&lp_kp.pubkey(), 1_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp_kp.pubkey(), 500 * POS_SCALE);
-    let r_btc = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    let r_eth = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, btc, r_btc, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 200 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
-    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, eth, r_eth, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 200 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, btc, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 200 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, eth, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 200 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
 
     let mm = e.create_trader(50_000 * POS_SCALE, 20_000 * POS_SCALE);
 
@@ -4467,8 +4619,7 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
     let lp_kp = Keypair::new();
     e.svm.airdrop(&lp_kp.pubkey(), 1_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp_kp.pubkey(), 500 * POS_SCALE);
-    let r_lp = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m1, r_lp, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 200 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m1, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 200 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
     let bk_l = e.create_trader(200 * POS_SCALE, 100 * POS_SCALE);
     let win_s = e.create_trader(500 * POS_SCALE, 200 * POS_SCALE);
     let taker = e.create_trader(500 * POS_SCALE, 400 * POS_SCALE);
@@ -4503,8 +4654,7 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
     );
     send_ok(&mut e.svm, m2_ix, &e.payer, &[&e.payer, &e.admin]);
     e.markets.push(m2);
-    let r_lp2 = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m2, r_lp2, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m2, lp_kp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &lp_kp]);
     let u2l = e.create_trader(200 * POS_SCALE, 100 * POS_SCALE);
     let u2s = e.create_trader(200 * POS_SCALE, 100 * POS_SCALE);
     e.trade(m2, &u2l, &u2s, 0, 5 * POS_SCALE);
@@ -5229,8 +5379,7 @@ pub fn test_30_user_pov_adversarial_counterexamples(elf: &[u8], limit_matcher_el
             &e.payer, &[&e.payer, &coal],
         );
         e.markets.push(m_coal);
-        let r_coal = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-        send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m_coal, r_coal, coal.pubkey(), coal_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 500 * POS_SCALE), &e.payer, &[&e.payer, &coal]);
+        send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m_coal, coal.pubkey(), coal_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 500 * POS_SCALE), &e.payer, &[&e.payer, &coal]);
 
         let w1 = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
         let w2 = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
@@ -5452,10 +5601,12 @@ pub fn test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(
 
 /// 32. Issue #117 Regression: Self-Dealt Over-Collateralized OI Cannot Pin Insurance LP (Even on
 ///     Burned-Admin `marketAdmin == 0` Markets!), While Same-Slot/MEV JIT Fee-Sniping Is Blocked!
-pub fn test_32_issue117_active_oi_insurance_withdraw_liveness(elf: &[u8]) {
+pub fn test_32_issue117_active_oi_insurance_withdraw_liveness(elf: &[u8], ins_mod_elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
-    // Create BTC/USD market with 50 bps trade fee (yield into insurance) — born 100% adminless!
-    let btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 50, 400);
+    let ins_prog = Keypair::new().pubkey();
+    e.svm.add_program(ins_prog, ins_mod_elf).expect("insurance_module ELF load failed");
+    // Create BTC/USD market with 50 bps trade fee & InsuranceModule pool (160-slot anti-JIT cooldown) — born 100% adminless!
+    let (btc, pool) = e.create_market_with_ins_module(ins_prog, 160, 100 * POS_SCALE, 10, 1000, 500, 100, 50, 400, None);
     send_err_custom(
         &mut e.svm,
         Instruction { program_id: e.prog_id, accounts: vec![AccountMeta::new(btc, false), AccountMeta::new_readonly(e.admin.pubkey(), true)], data: vec![3, 0] },
@@ -5465,17 +5616,18 @@ pub fn test_32_issue117_active_oi_insurance_withdraw_liveness(elf: &[u8]) {
         "Removed Op 3 UpdateMarketAuth MUST fail invalidInstruction (123)",
     );
 
-    // 1. Honest LP deposits $23 insurance on the burned-admin market.
+    // 1. Honest LP deposits $23 insurance via standalone InsuranceModule on the burned-admin market.
     let lp = Keypair::new();
     e.svm.airdrop(&lp.pubkey(), 10_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp.pubkey(), 100 * POS_SCALE);
-    let r_lp = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    let r_lp = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, btc, r_lp, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 23 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp],
+        ix_ins_deposit(ins_prog, pool, r_lp, lp.pubkey(), e.dex, btc, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 23 * POS_SCALE),
+        &e.payer, &[&e.payer, &lp],
     );
+    let lp_sh = read_u64(&e.svm, &r_lp, INS_REC_SHARES);
+    assert_eq!(lp_sh, 23 * POS_SCALE - DEAD_INS_SHARES);
 
     // 2. Attacker opens a balanced, heavily over-collateralized self-dealt pair (pinning OI > 0 forever!).
     let atk_l = e.create_trader(5_000 * POS_SCALE, 5_000 * POS_SCALE);
@@ -5484,66 +5636,58 @@ pub fn test_32_issue117_active_oi_insurance_withdraw_liveness(elf: &[u8]) {
     assert!(e.oi_long(btc) > 0 && read_u64(&e.svm, &btc, MKT_OI_SHORT) > 0);
     assert_eq!(read_u64(&e.svm, &btc, MKT_REWARD_ACCRUED), POS_SCALE);
     assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 23 * POS_SCALE);
-    // Direct `donate = true` of $1.00 lifts insurance NAV ($23 -> $24) without minting shares!
+    // Direct Core Op 8 donation of $1.00 lifts insurance NAV ($23 -> $24) without minting shares!
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance_ext(e.prog_id, e.dex, btc, btc, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, POS_SCALE, true),
-        &e.payer,
-        &[&e.payer, &lp],
+        ix_deposit_insurance(e.prog_id, e.dex, btc, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, POS_SCALE),
+        &e.payer, &[&e.payer, &lp],
     );
     assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), 24 * POS_SCALE);
 
-    // 3. Anti-JIT-fee-sniping check: within < 160 slots of DepositInsurance while OI > 0,
-    //    WithdrawInsurance MUST reject with PErr.nonzeroOi (118)!
+    // 3. Anti-JIT cooldown check: within < 160 slots of Deposit, InsuranceModule::Withdraw MUST reject Custom(505)!
     send_err_custom(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, btc, r_lp, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 23 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp],
-        118,
-        "Issue #117 anti-JIT cooldown blocks immediate active-OI insurance withdrawal",
+        ix_ins_withdraw(ins_prog, pool, r_lp, lp.pubkey(), e.dex, btc, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, lp_sh),
+        &e.payer, &[&e.payer, &lp], 505,
+        "Issue #117 anti-JIT cooldown blocks immediate active-OI insurance withdrawal (IErr.cooldownActive=505)",
     );
 
-    // 4. Separate JIT attacker deposits $100, trades, and tries same-window WithdrawInsurance -> REJECTED (118)!
+    // 4. Separate JIT attacker deposits $100, trades, and tries same-window Withdraw -> REJECTED (505)!
     let jit = Keypair::new();
     e.svm.airdrop(&jit.pubkey(), 10_000_000_000).unwrap();
     let jit_tok = create_tok_acc(&mut e.svm, &e.mint, &jit.pubkey(), 200 * POS_SCALE);
-    let r_jit = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
+    let r_jit = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
     send_ok(
         &mut e.svm,
-        ix_deposit_insurance(e.prog_id, e.dex, btc, r_jit, jit.pubkey(), jit_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &jit],
+        ix_ins_deposit(ins_prog, pool, r_jit, jit.pubkey(), e.dex, btc, jit_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 100 * POS_SCALE),
+        &e.payer, &[&e.payer, &jit],
     );
-    let jit_sh = read_u64(&e.svm, &r_jit, 80);
+    let jit_sh = read_u64(&e.svm, &r_jit, INS_REC_SHARES);
     e.trade(btc, &atk_l, &atk_s, 0, 2 * POS_SCALE); // +$2.00 fee
     send_err_custom(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, btc, r_jit, jit.pubkey(), jit_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, jit_sh),
-        &e.payer,
-        &[&e.payer, &jit],
-        118,
+        ix_ins_withdraw(ins_prog, pool, r_jit, jit.pubkey(), e.dex, btc, jit_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, jit_sh),
+        &e.payer, &[&e.payer, &jit], 505,
         "JIT fee-sniping insurance withdrawal MUST be rejected during 160-slot cooldown",
     );
 
-    // 5. Advance 176 slots (> 10 buckets of 16 slots) while oracle stays FRESH and attacker's
-    //    over-collateralized OI stays pinned on this burned-admin (marketAdmin == 0) market!
+    // 5. Advance 176 slots (> 160-slot cooldown) while oracle stays FRESH and attacker's
+    //    over-collateralized OI stays pinned on this burned-admin market!
     e.advance_slot(176);
     e.touch_oracle(btc);
     assert!(e.oi_long(btc) > 0, "attacker OI is still pinned!");
     let lp_before = read_u64(&e.svm, &lp_tok, 64);
     send_ok(
         &mut e.svm,
-        ix_withdraw_insurance(e.prog_id, e.dex, btc, r_lp, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 23 * POS_SCALE),
-        &e.payer,
-        &[&e.payer, &lp],
+        ix_ins_withdraw(ins_prog, pool, r_lp, lp.pubkey(), e.dex, btc, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, lp_sh),
+        &e.payer, &[&e.payer, &lp],
     );
     let lp_after = read_u64(&e.svm, &lp_tok, 64);
     let lp_payout = lp_after - lp_before;
-    assert!(lp_payout >= 24 * POS_SCALE, "honest LP exited in 1 tx on burned-admin active-OI market with full principal + fees, got {}", lp_payout);
-    assert_eq!(read_u64(&e.svm, &r_lp, 80), 0);
+    assert!(lp_payout >= 23_998_000, "honest LP exited in 1 tx on burned-admin active-OI market with full principal + donation yield (minus 1_000 dead shares), got {}", lp_payout);
+    assert_eq!(read_u64(&e.svm, &r_lp, INS_REC_SHARES), 0);
     e.check("t32-issue117-active-oi-ins-withdraw");
-    println!("       [t32] Issue #117 Active-OI Insurance Withdraw Liveness PASSED: JIT sniper blocked (118), honest LP exited burned-admin pinned-OI market with ${:.6} in 1 tx!", lp_payout as f64 / 1e6);
+    println!("       [t32] Issue #117 Active-OI Insurance Withdraw Liveness PASSED: JIT sniper blocked (505), honest LP exited burned-admin pinned-OI market with ${:.6} in 1 tx!", lp_payout as f64 / 1e6);
 }
 
 // =========================================================================
@@ -5707,14 +5851,17 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     adapter_elf: &[u8],
     pv_elf: &[u8],
     oracle_amm_elf: &[u8],
+    ins_mod_elf: &[u8],
 ) {
     let mut e = BoringEnv::new(elf);
     let adp_prog = Address::new_unique();
     let pv_prog = Address::new_unique();
     let amm_prog = Address::new_unique();
+    let ins_prog = Address::new_unique();
     e.svm.add_program(adp_prog, adapter_elf).unwrap();
     e.svm.add_program(pv_prog, pv_elf).unwrap();
     e.svm.add_program(amm_prog, oracle_amm_elf).unwrap();
+    e.svm.add_program(ins_prog, ins_mod_elf).unwrap();
 
     // 1. Create live Pyth V2 OracleAdapter-backed BTC/USD ($100), ETH/USD ($50), and permissionless SCAM/USD ($100)
     let pyth_prog_id = Address::from_str_const("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
@@ -5747,7 +5894,10 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     let btc_adp = btc_adp_kp.pubkey();
     let (btc_pda, btc_bump) = Address::find_program_address(&[b"orac", btc_adp.as_ref()], &adp_prog);
     let m_btc = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
-    send_ok(&mut e.svm, ix_create_market(e.prog_id, e.dex, m_btc, e.mint, btc_pda, e.admin.pubkey(), 100 * POS_SCALE, 10, 500, 1000, 500, 50, 0, 75, 1_000_000 * POS_SCALE), &e.payer, &[&e.payer, &e.admin]);
+    let (btc_ins_pool, btc_ins_bump) = derive_ins_pool(&ins_prog, &m_btc);
+    create_prog_acc_at(&mut e.svm, btc_ins_pool, &ins_prog, INS_POOL_SIZE);
+    send_ok(&mut e.svm, ix_create_market_full_ins(e.prog_id, e.dex, m_btc, e.mint, btc_pda, e.admin.pubkey(), 100 * POS_SCALE, 1000, 500, 50, 0, 75, 1_000_000 * POS_SCALE, 10, 500, 1, None, 0, None, Some(btc_ins_pool)), &e.payer, &[&e.payer, &e.admin]);
+    send_ok(&mut e.svm, ix_ins_init_pool(ins_prog, btc_ins_pool, m_btc, e.dex, e.mint, e.prog_id, btc_ins_bump, 160), &e.payer, &[&e.payer]);
     e.markets.push(m_btc);
     let mut ib = vec![0u8; 60];
     ib[0] = 0; ib[1] = btc_bump; ib[2] = 1;
@@ -5763,7 +5913,10 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     let eth_adp = eth_adp_kp.pubkey();
     let (eth_pda, eth_bump) = Address::find_program_address(&[b"orac", eth_adp.as_ref()], &adp_prog);
     let m_eth = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
-    send_ok(&mut e.svm, ix_create_market(e.prog_id, e.dex, m_eth, e.mint, eth_pda, e.admin.pubkey(), 50 * POS_SCALE, 10, 500, 1000, 500, 50, 0, 75, 1_000_000 * POS_SCALE), &e.payer, &[&e.payer, &e.admin]);
+    let (eth_ins_pool, eth_ins_bump) = derive_ins_pool(&ins_prog, &m_eth);
+    create_prog_acc_at(&mut e.svm, eth_ins_pool, &ins_prog, INS_POOL_SIZE);
+    send_ok(&mut e.svm, ix_create_market_full_ins(e.prog_id, e.dex, m_eth, e.mint, eth_pda, e.admin.pubkey(), 50 * POS_SCALE, 1000, 500, 50, 0, 75, 1_000_000 * POS_SCALE, 10, 500, 1, None, 0, None, Some(eth_ins_pool)), &e.payer, &[&e.payer, &e.admin]);
+    send_ok(&mut e.svm, ix_ins_init_pool(ins_prog, eth_ins_pool, m_eth, e.dex, e.mint, e.prog_id, eth_ins_bump, 160), &e.payer, &[&e.payer]);
     e.markets.push(m_eth);
     let mut ie = vec![0u8; 60];
     ie[0] = 0; ie[1] = eth_bump; ie[2] = 1;
@@ -5779,14 +5932,14 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     let btc_id = read_u64(&e.svm, &m_btc, 8);
     let eth_id = read_u64(&e.svm, &m_eth, 8);
 
-    // Seed BTC & ETH insurance funds — BOTH markets are born permanently adminless!
+    // Seed BTC & ETH insurance funds via standalone InsuranceModule — BOTH markets are born permanently adminless!
     let ins_lp = Keypair::new();
     e.svm.airdrop(&ins_lp.pubkey(), 1_000_000_000).unwrap();
     let ins_tok = create_tok_acc(&mut e.svm, &e.mint, &ins_lp.pubkey(), 500 * POS_SCALE);
-    let r_btc = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    let r_eth = create_prog_acc(&mut e.svm, &e.prog_id, INS_SIZE);
-    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m_btc, r_btc, ins_lp.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &ins_lp]);
-    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m_eth, r_eth, ins_lp.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &ins_lp]);
+    let r_btc = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    let r_eth = create_prog_acc(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    send_ok(&mut e.svm, ix_ins_deposit(ins_prog, btc_ins_pool, r_btc, ins_lp.pubkey(), e.dex, m_btc, ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 100 * POS_SCALE), &e.payer, &[&e.payer, &ins_lp]);
+    send_ok(&mut e.svm, ix_ins_deposit(ins_prog, eth_ins_pool, r_eth, ins_lp.pubkey(), e.dex, m_eth, ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 100 * POS_SCALE), &e.payer, &[&e.payer, &ins_lp]);
 
     // 3. Initialize ONE shared zero-key cross-margin PercolatorVault (`allowedMarkets = [BTC, ETH]`) +
     //    ONE multi-market OracleAmmMatcher (`1,744 B`, `[BTC, ETH]`, maxUtilBps = 20_000 = 2.0x total!)
@@ -5982,11 +6135,11 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
         AccountMeta::new_readonly(e.prog_id, false),
     ], data: vec![1] }, &e.payer, &[&e.payer]);
     let ins_pre = token_amount(&e.svm, &ins_tok);
-    let btc_sh = read_u64(&e.svm, &r_btc, 80);
-    let eth_sh = read_u64(&e.svm, &r_eth, 80);
-    send_ok(&mut e.svm, ix_withdraw_insurance(e.prog_id, e.dex, m_btc, r_btc, ins_lp.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, btc_sh), &e.payer, &[&e.payer, &ins_lp]);
-    send_ok(&mut e.svm, ix_withdraw_insurance(e.prog_id, e.dex, m_eth, r_eth, ins_lp.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, eth_sh), &e.payer, &[&e.payer, &ins_lp]);
-    assert!(token_amount(&e.svm, &ins_tok) >= ins_pre + 200 * POS_SCALE, "BTC & ETH Insurance LPs exited burned-admin active-OI markets with >= 100% principal + fees!");
+    let btc_sh = read_u64(&e.svm, &r_btc, INS_REC_SHARES);
+    let eth_sh = read_u64(&e.svm, &r_eth, INS_REC_SHARES);
+    send_ok(&mut e.svm, ix_ins_withdraw(ins_prog, btc_ins_pool, r_btc, ins_lp.pubkey(), e.dex, m_btc, ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, btc_sh), &e.payer, &[&e.payer, &ins_lp]);
+    send_ok(&mut e.svm, ix_ins_withdraw(ins_prog, eth_ins_pool, r_eth, ins_lp.pubkey(), e.dex, m_eth, ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, eth_sh), &e.payer, &[&e.payer, &ins_lp]);
+    assert!(token_amount(&e.svm, &ins_tok) >= ins_pre + 200 * POS_SCALE - 2 * DEAD_INS_SHARES, "BTC & ETH Insurance LPs exited burned-admin active-OI markets cleanly via InsuranceModule!");
 
     e.check("t34-btc-eth-multi-market-amm-vault-bounty");
     println!("       [t34] BTC + ETH Multi-Market Shared OracleAmm Vault PASSED: 1 vault quoted BTC+ETH (+${:.4} spread), SCAM(601)/feedSpoof(302)/splitUtil(603) killed, user/vault/ins LPs all withdrew cleanly!", (v_eq_after - v_eq_start) as f64 / 1e6);
@@ -7645,7 +7798,7 @@ pub fn test_41_ewma_oracle_after_hours_and_terminal_resolution(elf: &[u8], ewma_
         total_mark_drift, irrec_fees_burned, cranks_yes, cranks_no);
 }
 
-pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8], ewma_oracle_elf: &[u8]) {
+pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &[u8], adapter_elf: &[u8], pv_elf: &[u8], reward_elf: &[u8], oracle_amm_elf: &[u8], ewma_oracle_elf: &[u8], ins_mod_elf: &[u8]) {
     test_boring_deposit_withdraw_roundtrip(elf);
     test_boring_simple_long_short_profit_and_loss(elf);
     test_boring_scale_in_and_partial_closes(elf);
@@ -7658,11 +7811,11 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_boring_cross_margin_btc_eth_offset_and_profit_reuse(elf);
     test_boring_withdraw_margin_checks_and_freshness(elf);
     test_boring_matcher_amm_single_signer_fills(elf, matcher_elf);
-    test_boring_insurance_lp_deposit_fee_yield_withdraw(elf);
+    test_boring_insurance_lp_deposit_fee_yield_withdraw(elf, ins_mod_elf);
     test_boring_market_winddown_exit_orders_and_tombstone(elf);
-    test_security_revival_and_dirty_init_regressions(elf);
-    test_audited_security_regressions(elf, matcher_elf);
-    test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf);
+    test_security_revival_and_dirty_init_regressions(elf, ins_mod_elf);
+    test_audited_security_regressions(elf, matcher_elf, ins_mod_elf);
+    test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf, ins_mod_elf);
     test_18_mode4_netting_flip_and_adversarial_edge_cases(elf);
     test_19_flash_arb_crossing_limit_order_matchers(elf, limit_matcher_elf);
     test_20_pr8_bankrupt_settlement_blocked_regression(elf, matcher_elf);
@@ -7677,9 +7830,9 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(elf, adapter_elf, pv_elf, oracle_amm_elf);
     test_30_user_pov_adversarial_counterexamples(elf, limit_matcher_elf);
     test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(elf, adapter_elf, oracle_amm_elf);
-    test_32_issue117_active_oi_insurance_withdraw_liveness(elf);
+    test_32_issue117_active_oi_insurance_withdraw_liveness(elf, ins_mod_elf);
     test_33_issue121_pv_symmetric_nav_no_newcomer_loss(elf, adapter_elf, pv_elf, oracle_amm_elf);
-    test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(elf, adapter_elf, pv_elf, oracle_amm_elf);
+    test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(elf, adapter_elf, pv_elf, oracle_amm_elf, ins_mod_elf);
     test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(elf, adapter_elf, pv_elf, oracle_amm_elf);
     test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(elf);
     test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(elf);
@@ -7688,7 +7841,7 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_40_issue13_and_full_audit_regressions(elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf);
     test_41_ewma_oracle_after_hours_and_terminal_resolution(elf, ewma_oracle_elf);
     test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(elf, adapter_elf, oracle_amm_elf);
-    println!("[PASS] Suite 12: 42 Boring Exchange, Audited Security, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault, Bounty 5 Operator Isolation, Issue #13/#14, Full Audit & Zero-Key EwmaOracle LiteSVM Tests!");
+    println!("[PASS] Suite 12: 42 Boring Exchange, Audited Security, Standalone InsuranceModule, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault, Bounty 5 Operator Isolation, Issue #13/#14, Full Audit & Zero-Key EwmaOracle LiteSVM Tests!");
 }
 
 /// 42. Issue #14 Finding 1 Regression: Non-reducing `OracleAmmMatcher` quotes MUST fail closed
@@ -7841,7 +7994,7 @@ pub fn test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(
 mod tests {
     use super::*;
 
-    fn load_elfs() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    fn load_elfs() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let elf = std::fs::read(root.join("build/percolator.so"))
             .expect("build/percolator.so missing — run ./scripts/build-and-test.sh first");
@@ -7859,49 +8012,51 @@ mod tests {
             .expect("build/oracle_amm_matcher.so missing — run ./scripts/build-and-test.sh first");
         let ewma_oracle_elf = std::fs::read(root.join("build/ewma_oracle.so"))
             .expect("build/ewma_oracle.so missing — run ./scripts/build-and-test.sh first");
-        (elf, matcher_elf, limit_matcher_elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf, ewma_oracle_elf)
+        let ins_mod_elf = std::fs::read(root.join("build/insurance_module.so"))
+            .expect("build/insurance_module.so missing — run ./scripts/build-and-test.sh first");
+        (elf, matcher_elf, limit_matcher_elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf, ewma_oracle_elf, ins_mod_elf)
     }
 
-    #[test] fn boring_01_deposit_withdraw_roundtrip() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_deposit_withdraw_roundtrip(&e); }
-    #[test] fn boring_02_simple_long_short_pnl() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_simple_long_short_profit_and_loss(&e); }
-    #[test] fn boring_03_scale_in_and_partial_closes() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_scale_in_and_partial_closes(&e); }
-    #[test] fn boring_04_position_flip_long_to_short() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_position_flip_long_to_short(&e); }
-    #[test] fn boring_05_exec_price_bid_ask_spread() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_exec_price_bid_ask_spread(&e); }
-    #[test] fn boring_06_funding_rate_both_directions() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_funding_rate_longs_pay_shorts_and_reverse(&e); }
-    #[test] fn boring_07_exit_orders_permutations() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_exit_orders_permutations(&e); }
-    #[test] fn boring_08_partial_and_full_liquidation() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_partial_and_full_liquidation_normal(&e); }
-    #[test] fn boring_09_liquidation_takeover_vault_style() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_liquidation_takeover_vault_style(&e); }
-    #[test] fn boring_10_cross_margin_offset_and_profit_reuse() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_cross_margin_btc_eth_offset_and_profit_reuse(&e); }
-    #[test] fn boring_11_withdraw_margin_checks_and_freshness() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_withdraw_margin_checks_and_freshness(&e); }
-    #[test] fn boring_12_matcher_amm_single_signer_fills() { let (e, m, _, _, _, _, _, _) = load_elfs(); test_boring_matcher_amm_single_signer_fills(&e, &m); }
-    #[test] fn boring_13_insurance_lp_deposit_yield_withdraw() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_insurance_lp_deposit_fee_yield_withdraw(&e); }
-    #[test] fn boring_14_market_winddown_exit_and_tombstone() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_boring_market_winddown_exit_orders_and_tombstone(&e); }
-    #[test] fn boring_15_security_revival_and_dirty_init_regressions() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_security_revival_and_dirty_init_regressions(&e); }
-    #[test] fn boring_16_audited_security_regressions() { let (e, m, _, _, _, _, _, _) = load_elfs(); test_audited_security_regressions(&e, &m); }
-    #[test] fn boring_17_ins_fronting_lp_nav_sweep_and_freeze_flag() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(&e); }
-    #[test] fn boring_18_mode4_netting_flip_and_adversarial_edge_cases() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_18_mode4_netting_flip_and_adversarial_edge_cases(&e); }
-    #[test] fn boring_19_flash_arb_crossing_limit_order_matchers() { let (e, _, lm, _, _, _, _, _) = load_elfs(); test_19_flash_arb_crossing_limit_order_matchers(&e, &lm); }
-    #[test] fn boring_20_pr8_bankrupt_settlement_blocked_regression() { let (e, m, _, _, _, _, _, _) = load_elfs(); test_20_pr8_bankrupt_settlement_blocked_regression(&e, &m); }
-    #[test] fn boring_21_issue107_partial_liq_post_fee_solvency() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_21_issue107_partial_liq_post_fee_solvency(&e); }
-    #[test] fn boring_22_issue110_self_made_market_overflow_dos_blocked() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_22_issue110_self_made_market_overflow_dos_blocked(&e); }
-    #[test] fn boring_23_pr9_mode1_qty_bounded_by_leg_cap() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_23_pr9_mode1_qty_bounded_by_leg_cap(&e); }
-    #[test] fn boring_24_issue113_windowed_ins_draw_and_5slot_censorship() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_24_issue113_windowed_ins_draw_and_5slot_censorship(&e); }
-    #[test] fn boring_25_network_outage_reprice_exit_snap_and_zero_ins_drain() { let (e, _, lm, adp, _, _, _, _) = load_elfs(); test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(&e, &lm, &adp); }
-    #[test] fn boring_26_percolator_product_ux_outage_matrix() { let (e, m, _, adp, pv, _, oamm, _) = load_elfs(); test_26_percolator_product_ux_outage_matrix(&e, &m, &adp, &pv, &oamm); }
-    #[test] fn boring_27_builtin_percolator_funding_and_wash_attack_immunity() { let (e, _, _, adp, _, _, _, _) = load_elfs(); test_27_builtin_percolator_funding_and_wash_attack_immunity(&e, &adp); }
-    #[test] fn boring_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit() { let (e, m, lm, adp, pv, rew, oamm, _) = load_elfs(); test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(&e, &m, &lm, &adp, &pv, &rew, &oamm); }
-    #[test] fn boring_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault() { let (e, _, _, adp, pv, _, oamm, _) = load_elfs(); test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(&e, &adp, &pv, &oamm); }
-    #[test] fn boring_30_user_pov_adversarial_counterexamples() { let (e, _, lm, _, _, _, _, _) = load_elfs(); test_30_user_pov_adversarial_counterexamples(&e, &lm); }
-    #[test] fn boring_31_oracle_amm_lof_hardening() { let (e, _, _, adp, _, _, oamm, _) = load_elfs(); test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(&e, &adp, &oamm); }
-    #[test] fn boring_32_issue117_active_oi_insurance_withdraw_liveness() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_32_issue117_active_oi_insurance_withdraw_liveness(&e); }
-    #[test] fn boring_33_issue121_pv_symmetric_nav_no_newcomer_loss() { let (e, _, _, adp, pv, _, oamm, _) = load_elfs(); test_33_issue121_pv_symmetric_nav_no_newcomer_loss(&e, &adp, &pv, &oamm); }
-    #[test] fn boring_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants() { let (e, _, _, adp, pv, _, oamm, _) = load_elfs(); test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(&e, &adp, &pv, &oamm); }
-    #[test] fn boring_35_ev_plus_glft_cross_beta_vpin_and_quad_impact() { let (e, _, _, adp, pv, _, oamm, _) = load_elfs(); test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(&e, &adp, &pv, &oamm); }
-    #[test] fn boring_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(&e); }
-    #[test] fn boring_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(&e); }
-    #[test] fn boring_38_issue126_mode1_spread_im_strip_blocked() { let (e, _, _, _, _, _, _, _) = load_elfs(); test_38_issue126_mode1_spread_im_strip_blocked(&e); }
-    #[test] fn boring_39_bounty5_dumb_operator_isolation() { let (e, m, _, adp, pv, rew, oamm, _) = load_elfs(); test_39_bounty5_dumb_operator_isolation(&e, &m, &adp, &pv, &rew, &oamm); }
-    #[test] fn boring_40_issue13_and_full_audit_regressions() { let (e, _, _, adp, pv, rew, oamm, _) = load_elfs(); test_40_issue13_and_full_audit_regressions(&e, &adp, &pv, &rew, &oamm); }
-    #[test] fn boring_41_ewma_oracle_after_hours_and_terminal_resolution() { let (e, _, _, _, _, _, _, ewo) = load_elfs(); test_41_ewma_oracle_after_hours_and_terminal_resolution(&e, &ewo); }
-    #[test] fn boring_42_issue14_oracle_amm_non_reducing_clamp_fail_closed() { let (e, _, _, adp, _, _, oamm, _) = load_elfs(); test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(&e, &adp, &oamm); }
+    #[test] fn boring_01_deposit_withdraw_roundtrip() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_deposit_withdraw_roundtrip(&e); }
+    #[test] fn boring_02_simple_long_short_pnl() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_simple_long_short_profit_and_loss(&e); }
+    #[test] fn boring_03_scale_in_and_partial_closes() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_scale_in_and_partial_closes(&e); }
+    #[test] fn boring_04_position_flip_long_to_short() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_position_flip_long_to_short(&e); }
+    #[test] fn boring_05_exec_price_bid_ask_spread() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_exec_price_bid_ask_spread(&e); }
+    #[test] fn boring_06_funding_rate_both_directions() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_funding_rate_longs_pay_shorts_and_reverse(&e); }
+    #[test] fn boring_07_exit_orders_permutations() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_exit_orders_permutations(&e); }
+    #[test] fn boring_08_partial_and_full_liquidation() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_partial_and_full_liquidation_normal(&e); }
+    #[test] fn boring_09_liquidation_takeover_vault_style() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_liquidation_takeover_vault_style(&e); }
+    #[test] fn boring_10_cross_margin_offset_and_profit_reuse() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_cross_margin_btc_eth_offset_and_profit_reuse(&e); }
+    #[test] fn boring_11_withdraw_margin_checks_and_freshness() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_withdraw_margin_checks_and_freshness(&e); }
+    #[test] fn boring_12_matcher_amm_single_signer_fills() { let (e, m, _, _, _, _, _, _, _) = load_elfs(); test_boring_matcher_amm_single_signer_fills(&e, &m); }
+    #[test] fn boring_13_insurance_lp_deposit_yield_withdraw() { let (e, _, _, _, _, _, _, _, ins) = load_elfs(); test_boring_insurance_lp_deposit_fee_yield_withdraw(&e, &ins); }
+    #[test] fn boring_14_market_winddown_exit_and_tombstone() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_boring_market_winddown_exit_orders_and_tombstone(&e); }
+    #[test] fn boring_15_security_revival_and_dirty_init_regressions() { let (e, _, _, _, _, _, _, _, ins) = load_elfs(); test_security_revival_and_dirty_init_regressions(&e, &ins); }
+    #[test] fn boring_16_audited_security_regressions() { let (e, m, _, _, _, _, _, _, ins) = load_elfs(); test_audited_security_regressions(&e, &m, &ins); }
+    #[test] fn boring_17_ins_fronting_lp_nav_sweep_and_freeze_flag() { let (e, _, _, _, _, _, _, _, ins) = load_elfs(); test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(&e, &ins); }
+    #[test] fn boring_18_mode4_netting_flip_and_adversarial_edge_cases() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_18_mode4_netting_flip_and_adversarial_edge_cases(&e); }
+    #[test] fn boring_19_flash_arb_crossing_limit_order_matchers() { let (e, _, lm, _, _, _, _, _, _) = load_elfs(); test_19_flash_arb_crossing_limit_order_matchers(&e, &lm); }
+    #[test] fn boring_20_pr8_bankrupt_settlement_blocked_regression() { let (e, m, _, _, _, _, _, _, _) = load_elfs(); test_20_pr8_bankrupt_settlement_blocked_regression(&e, &m); }
+    #[test] fn boring_21_issue107_partial_liq_post_fee_solvency() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_21_issue107_partial_liq_post_fee_solvency(&e); }
+    #[test] fn boring_22_issue110_self_made_market_overflow_dos_blocked() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_22_issue110_self_made_market_overflow_dos_blocked(&e); }
+    #[test] fn boring_23_pr9_mode1_qty_bounded_by_leg_cap() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_23_pr9_mode1_qty_bounded_by_leg_cap(&e); }
+    #[test] fn boring_24_issue113_windowed_ins_draw_and_5slot_censorship() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_24_issue113_windowed_ins_draw_and_5slot_censorship(&e); }
+    #[test] fn boring_25_network_outage_reprice_exit_snap_and_zero_ins_drain() { let (e, _, lm, adp, _, _, _, _, _) = load_elfs(); test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(&e, &lm, &adp); }
+    #[test] fn boring_26_percolator_product_ux_outage_matrix() { let (e, m, _, adp, pv, _, oamm, _, _) = load_elfs(); test_26_percolator_product_ux_outage_matrix(&e, &m, &adp, &pv, &oamm); }
+    #[test] fn boring_27_builtin_percolator_funding_and_wash_attack_immunity() { let (e, _, _, adp, _, _, _, _, _) = load_elfs(); test_27_builtin_percolator_funding_and_wash_attack_immunity(&e, &adp); }
+    #[test] fn boring_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit() { let (e, m, lm, adp, pv, rew, oamm, _, _) = load_elfs(); test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(&e, &m, &lm, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault() { let (e, _, _, adp, pv, _, oamm, _, _) = load_elfs(); test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(&e, &adp, &pv, &oamm); }
+    #[test] fn boring_30_user_pov_adversarial_counterexamples() { let (e, _, lm, _, _, _, _, _, _) = load_elfs(); test_30_user_pov_adversarial_counterexamples(&e, &lm); }
+    #[test] fn boring_31_oracle_amm_lof_hardening() { let (e, _, _, adp, _, _, oamm, _, _) = load_elfs(); test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(&e, &adp, &oamm); }
+    #[test] fn boring_32_issue117_active_oi_insurance_withdraw_liveness() { let (e, _, _, _, _, _, _, _, ins) = load_elfs(); test_32_issue117_active_oi_insurance_withdraw_liveness(&e, &ins); }
+    #[test] fn boring_33_issue121_pv_symmetric_nav_no_newcomer_loss() { let (e, _, _, adp, pv, _, oamm, _, _) = load_elfs(); test_33_issue121_pv_symmetric_nav_no_newcomer_loss(&e, &adp, &pv, &oamm); }
+    #[test] fn boring_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants() { let (e, _, _, adp, pv, _, oamm, _, ins) = load_elfs(); test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(&e, &adp, &pv, &oamm, &ins); }
+    #[test] fn boring_35_ev_plus_glft_cross_beta_vpin_and_quad_impact() { let (e, _, _, adp, pv, _, oamm, _, _) = load_elfs(); test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(&e, &adp, &pv, &oamm); }
+    #[test] fn boring_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(&e); }
+    #[test] fn boring_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_37_issue124_funding_dt_gt_decay_slots_wash_negative_ev(&e); }
+    #[test] fn boring_38_issue126_mode1_spread_im_strip_blocked() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_38_issue126_mode1_spread_im_strip_blocked(&e); }
+    #[test] fn boring_39_bounty5_dumb_operator_isolation() { let (e, m, _, adp, pv, rew, oamm, _, _) = load_elfs(); test_39_bounty5_dumb_operator_isolation(&e, &m, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_40_issue13_and_full_audit_regressions() { let (e, _, _, adp, pv, rew, oamm, _, _) = load_elfs(); test_40_issue13_and_full_audit_regressions(&e, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_41_ewma_oracle_after_hours_and_terminal_resolution() { let (e, _, _, _, _, _, _, ewo, _) = load_elfs(); test_41_ewma_oracle_after_hours_and_terminal_resolution(&e, &ewo); }
+    #[test] fn boring_42_issue14_oracle_amm_non_reducing_clamp_fail_closed() { let (e, _, _, adp, _, _, oamm, _, _) = load_elfs(); test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(&e, &adp, &oamm); }
 }
