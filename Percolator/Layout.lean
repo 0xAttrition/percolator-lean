@@ -24,7 +24,6 @@ def MIN_EXIT_WINDOW  : UInt64 := 10                 -- minimum wind-down exit wi
 def MAX_EXIT_WINDOW  : UInt64 := 216_000            -- maximum wind-down exit window (~24h at 400ms/slot)
 def MAX_STALENESS    : UInt64 := 9_000              -- maximum oracle staleness (~1h at 400ms/slot)
 def MAX_LEGS         : UInt64 := 8                  -- max cross-margin legs per Portfolio
-def RAMP_FRONT_COOLDOWN   : UInt64 := 150           -- pause new `I_m` fronting & PropAMM quoting for 150 slots (~1 min) after a ramp/bankruptcy
 def SLOTS_PER_8H          : UInt64 := 72_000        -- 8 hours at 400ms/slot (Percolator funding normalization window)
 def PREM_ZERO             : UInt64 := 0x4000000000000000 -- 2^62 biased zero for signed E6 perp premium (100 = 1 bps = 0.01%)
 def MAX_FUND_8H_BPS       : UInt64 := 1_000         -- hard cap on maxFunding8hBps (±10% per 8h)
@@ -100,10 +99,10 @@ namespace PErr
   def invalidMatcher       : UInt64 := 131
 end PErr
 
-/-! ### Exact Byte Offsets: `Dex` (128 bytes — 4-Bucket Conservation `C + I + R + F = V`, Zero DEX Admin!) -/
+/-! ### Exact Byte Offsets: `Dex` (136 bytes — 5-Bucket Conservation `C + I + R + F + B = V`, Zero DEX Admin!) -/
 
 namespace DexOff
-  def size            : UInt64 := 128
+  def size            : UInt64 := 136
   def magic           : UInt64 := 0   -- u32 ("PDEX")
   def version         : UInt64 := 4   -- u8  (2)
   def vaultBump       : UInt64 := 5   -- u8
@@ -117,16 +116,17 @@ namespace DexOff
   def totalCapital    : UInt64 := 96  -- u64 (C_tot)
   def totalInsurance  : UInt64 := 104 -- u64 (I_tot)
   def totalResidual   : UInt64 := 112 -- u64 (R_tot)
-  def totalRewards    : UInt64 := 120 -- u64 (F_tot = Σ m.rewardAccrued; disjoint from C, I, R!)
+  def totalRewards    : UInt64 := 120 -- u64 (F_tot = Σ m.rewardAccrued; disjoint from C, I, R, B!)
+  def totalBuffer     : UInt64 := 128 -- u64 (B_tot = Σ m.buffer; 5-bucket conservation C + I + R + F + B = V!)
 end DexOff
 
-/-! ### Exact Byte Offsets: `Market` (400 bytes — Per-Market Isolated Risk, Funding, Fronting & Reward Domain) -/
+/-! ### Exact Byte Offsets: `Market` (464 bytes — Per-Market Isolated Risk, Buffer, Funding, Fronting & Reward Domain) -/
 
 namespace MktOff
-  def size            : UInt64 := 400
+  def size            : UInt64 := 464
   def magic           : UInt64 := 0   -- u32 ("MKTP")
   def status          : UInt64 := 4   -- u8
-  def deficitMode     : UInt64 := 5   -- u8 (1 iff bad debt occurred; escrows scarce R_m until rawBasis == 0 for order-independent pro-rata fairness!)
+  -- byte 5: reserved zero (`deficitMode` removed; replaced by per-market bad-debt buffer + immediate wind-down on empty buffer)
   def maxFrontBps     : UInt64 := 6   -- u16 (immutable birth cap 0..10000 on bounded I_m fronting; fits in bytes 6..7)
   def marketId        : UInt64 := 8   -- u64
   def dex             : UInt64 := 16  -- Pubkey (32)
@@ -136,7 +136,7 @@ namespace MktOff
   def windDownSlot    : UInt64 := 96  -- u64
   def exitWindow      : UInt64 := 104 -- u64
   def maxStaleness    : UInt64 := 112 -- u64
-  def lastRampSlot    : UInt64 := 120 -- u64 (last slot with saturated oracle ramp move; pauses PropAMM quoting during outage catch-up)
+  -- bytes 120..128: reserved zero (`lastRampSlot` / `RAMP_FRONT_COOLDOWN` removed)
   def imBps           : UInt64 := 128 -- u64
   def mmBps           : UInt64 := 136 -- u64
   def liqFeeBps       : UInt64 := 144 -- u64
@@ -165,6 +165,11 @@ namespace MktOff
   def premiumEwma     : UInt64 := 352 -- u64 (biased by PREM_ZERO: signed E6 perp-vs-spot premium EWMA, 100 = 1 bps)
   def insFronted      : UInt64 := 360 -- u64 (current USDC fronted from I_m into winner pfl.capital, repaid senior before R_m)
   def insuranceAuth   : UInt64 := 368 -- Pubkey (32B birth-frozen authority PDA/wallet allowed to withdraw unencumbered I_m; 0 = donate-only)
+  def buffer          : UInt64 := 400 -- u64 (B_m: isolated per-market bad-debt backstop cash)
+  def bufferAuth      : UInt64 := 408 -- Pubkey (32B birth-frozen withdraw authority; 0 = donate-only, swept to rewardAccrued at ResolveMarket)
+  def cumFronted      : UInt64 := 440 -- u64 (monotonic wrapping counter of USDC fronted from I_m)
+  def cumRepaid       : UInt64 := 448 -- u64 (monotonic wrapping counter of USDC repaid to insFronted in creditMarketFromLoser)
+  def cumBadDebtPaid  : UInt64 := 456 -- u64 (monotonic wrapping counter of USDC charged from buffer)
 end MktOff
 
 /-! ### Exact Byte Offsets: `Portfolio` (976 bytes = 144B header + 8 × 104B `Leg` slots) -/
@@ -205,16 +210,22 @@ end LegOff
 /-! ### Compile-Time Layout Bounds Proofs (prevents off-by-N truncation & readonly AccountDataTooSmall) -/
 
 theorem layout_sizes_valid :
-    DexOff.totalRewards + 8 ≤ DexOff.size ∧ DexOff.size % 8 == 0 ∧
+    DexOff.totalRewards + 8 ≤ DexOff.totalBuffer ∧
+    DexOff.totalBuffer + 8 ≤ DexOff.size ∧ DexOff.size % 8 == 0 ∧
     MktOff.maxFrontBps + 2 ≤ MktOff.marketId ∧
     MktOff.insFronted + 8 ≤ MktOff.insuranceAuth ∧
-    MktOff.insuranceAuth + 32 ≤ MktOff.size ∧ MktOff.size % 8 == 0 ∧
+    MktOff.insuranceAuth + 32 ≤ MktOff.buffer ∧
+    MktOff.buffer + 8 ≤ MktOff.bufferAuth ∧
+    MktOff.bufferAuth + 32 ≤ MktOff.cumFronted ∧
+    MktOff.cumFronted + 8 ≤ MktOff.cumRepaid ∧
+    MktOff.cumRepaid + 8 ≤ MktOff.cumBadDebtPaid ∧
+    MktOff.cumBadDebtPaid + 8 ≤ MktOff.size ∧ MktOff.size % 8 == 0 ∧
     PflOff.matcherCtx + 32 ≤ PflOff.headerSize ∧
     LegOff.lockedMm + 8 ≤ PflOff.legStride ∧
     PflOff.headerSize + MAX_LEGS * PflOff.legStride == PflOff.size ∧ PflOff.size % 8 == 0 := by
   decide
 
-/-! ### Instruction Opcodes (21 minimal unified instructions) -/
+/-! ### Instruction Opcodes (22 minimal unified instructions) -/
 
 namespace IxOp
   def initDex             : UInt8 := 0
@@ -230,7 +241,7 @@ namespace IxOp
   def liquidate           : UInt8 := 12
   def clearDeadLeg        : UInt8 := 13
   def startWindDown       : UInt8 := 14
-  def forceClosePair      : UInt8 := 15
+  -- op 15 removed (was forceClosePair)
   def resolveMarket       : UInt8 := 16
   def claimResolved       : UInt8 := 17
   def tombstoneMarket     : UInt8 := 18
@@ -238,6 +249,8 @@ namespace IxOp
   def claimReward         : UInt8 := 21
   def setPortfolioMatcher : UInt8 := 22
   def tradeWithMatcher    : UInt8 := 23
+  def depositBuffer       : UInt8 := 24
+  def withdrawBuffer      : UInt8 := 25
 end IxOp
 
 /-! ### Structured `sol_log_64_` Event Tags (0 heap, 0 `.rodata`, ~100 CU)

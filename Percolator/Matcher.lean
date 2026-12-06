@@ -256,14 +256,12 @@ def quoteBatchOffersLoop (d ixPtr : Ptr) (effHalfSp nAllowed i k : UInt64) : Sol
     let oPtr := ixPtr + 32 + i * 48
     let mode        ← loadU8  oPtr 0
     let takerIsLong ← loadU8  oPtr 1
-    let isRamping   ← loadU8  oPtr 2
     let mid         ← loadU64 oPtr 8
     let maxQty      ← loadU64 oPtr 16
     let markP       ← loadU64 oPtr 32
     let maxMove     ← loadU64 oPtr 40
     SolanaM.require ((mode == 0 || mode == 1 || mode == 4) && maxQty > 0 && markP > 0) PErr.invalidParams
     checkMarketAllowedLoop d mid 0 nAllowed
-    SolanaM.require (isRamping == 0) MErr.paused
 
     let maxFill ← loadU64 d PropOff.maxFillQty
     let fillQty := if maxQty < maxFill then maxQty else maxFill

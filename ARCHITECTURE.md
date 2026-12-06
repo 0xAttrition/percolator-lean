@@ -13,18 +13,19 @@ Technical reference for `percolator-lean` (`Percolator.Layout`, `Percolator.Prog
 │ Matcher (matcher.so)      │  │ LimitMatcher              │  │ OracleAmmMatcher          │
 │ • CPI-Out PropAMM (k=1..8)│  │ • 8-Slot Personal Book    │  │ • Zero-Owner Multi-Market │
 │ • Zero Signer Delegation  │  │ • Limit/SL/TP/Trail/TWAP  │  │ • GLFT + CrossBeta + VPIN │
-│ • Allowlist + Ramp Pause  │  │ • DEX-Pinned + SysvarAuth │  │ • Multi-Feed Oracle Reads │
+│ • Allowlist + Multi-Mkt   │  │ • DEX-Pinned + SysvarAuth │  │ • Multi-Feed Oracle Reads │
 └─────────────┬─────────────┘  └─────────────┬─────────────┘  └─────────────┬─────────────┘
               └───────────────────────────┐  │  ┌───────────────────────────┘
                                           ▼  ▼  ▼  CPI-Out (`MRET`) · Op 23 TradeWithMatcher
 ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-│     Core DEX: Percolator.Program (percolator.so · 20 live ops · sBPF v3 · 0 heap)       │
+│     Core DEX: Percolator.Program (percolator.so · 22 live ops · sBPF v3 · 0 heap)       │
 │ • Realizable 8-Leg Cross-Margin        • Per-Leg `lockedMm` Firewall                    │
-│ • 4-Bucket Exact C+I+R+F = V ≤ T       • Bounded Insurance Fronting (`maxFrontBps`)     │
-│ • Pure ADL iff `shortfall > 0`         • Senior Loser Repayment of `insFronted`         │
-│ • Birth-Frozen `insuranceAuth` Op 8/9  • 100% Trade Fees → `rewardAccrued` (0% DEX/Ins) │
-│ • Same-Slot Coherent Freshness         • Order-Independent Deficit Escrow               │
-│ • Mode-4 Atomic Netting / Flip         • K+1=5 Exact-Ceil Compounded Oracle Envelope    │
+│ • 5-Bucket Exact C+I+R+F+B = V ≤ T     • Per-Market Bad-Debt `buffer` + `bufferAuth`    │
+│ • Bounded Insurance Fronting (`maxFrontBps`) + Senior Loser/Buffer Repayment            │
+│ • Birth-Frozen `insuranceAuth` Op 8/9  • Birth-Frozen `bufferAuth` Op 24/25             │
+│ • 100% Trade Fees → `rewardAccrued`    • 3 Monotonic Wrapping Flow Counters             │
+│ • Same-Slot Coherent Freshness         • Mode-4 Atomic Netting / Flip                   │
+│ • Pure ADL iff `shortfall > 0` & Live  • K+1=5 Exact-Ceil Compounded Oracle Envelope    │
 └─────────────────────────▲─────────────────────────────────────▲─────────────────────────┘
                           │ CPI (Op 4 UpdateOracle)             │ CPI (Op 8/9/21/22/23)
 ┌─────────────────────────┴──────────┐  ┌───────────────────────┴─────────────────────────┐
@@ -40,7 +41,7 @@ Technical reference for `percolator-lean` (`Percolator.Layout`, `Percolator.Prog
 | Category | Constants |
 |---|---|
 | **Fixed-Point & Caps** | `POS_SCALE = 1_000_000` (10⁶), `ADL_ONE = 1_000_000_000` (10⁹), `BPS_DEN = 10_000`, `K_ZERO = 0x4000000000000000` (2⁶²), `PREM_ZERO = 0x4000000000000000` (2⁶²), `MAX_PRICE = 1_000_000_000_000`, `MAX_OI = 10_000_000_000_000`, `MAX_MKT_NOTIONAL = 100_000_000_000_000_000`, `MAX_RAW = 10_000_000_000_000_000` |
-| **Windows & Limits** | `MAX_LEGS = 8`, `MIN_EXIT_WINDOW = 10`, `MAX_EXIT_WINDOW = 216_000` (~24h), `MAX_STALENESS = 9_000` (~1h), `RAMP_FRONT_COOLDOWN = 150`, `SLOTS_PER_8H = 72_000`, `MAX_FUND_8H_BPS = 1_000`, `MAX_FUND_DEADBAND_E6 = 50_000`, `MAX_PREM_WEIGHT_E6 = 250_000` |
+| **Windows & Limits** | `MAX_LEGS = 8`, `MIN_EXIT_WINDOW = 10`, `MAX_EXIT_WINDOW = 216_000` (~24h), `MAX_STALENESS = 9_000` (~1h), `SLOTS_PER_8H = 72_000`, `MAX_FUND_8H_BPS = 1_000`, `MAX_FUND_DEADBAND_E6 = 50_000`, `MAX_PREM_WEIGHT_E6 = 250_000` |
 | **Account Magics (u32 LE)** | `MAGIC_DEX = 0x58454450` (`"PDEX"`), `MAGIC_MARKET = 0x50544B4D` (`"MKTP"`), `MAGIC_PORTFOLIO = 0x4F4C4650` (`"PFLO"`), `MAGIC_CLOSED = 0x44454144` (`"DEAD"`), `MAGIC_MRET = 0x5445524D` (`"MRET"`) |
 | **PDA Seed & Token Program** | `TAG_DEX_VAULT = 0x746C7664` (`"dvlt"`), pinned classic SPL Token ID (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA` via `SPL_TOK_W0..W3`) |
 | **Market Status (`u8`)** | `STATUS_ACTIVE = 0`, `STATUS_WINDDOWN = 1`, `STATUS_RESOLVED = 2`, `STATUS_TOMBSTONED = 3` |
@@ -52,9 +53,9 @@ Technical reference for `percolator-lean` (`Percolator.Layout`, `Percolator.Prog
 
 All core structs are 8-byte aligned and checked at compile time by `Percolator.layout_sizes_valid`.
 
-### `Dex` — `128` bytes (`DexOff`, magic `"PDEX"`)
+### `Dex` — `136` bytes (`DexOff`, magic `"PDEX"`)
 
-Global exchange header with 4-bucket custody conservation `C + I + R + F = V ≤ T_actual` and zero DEX admin key.
+Global exchange header with 5-bucket custody conservation `C + I + R + F + B = V ≤ T_actual` and zero DEX admin key.
 
 | Offset | Size | Type | Field | Notes |
 |---:|---:|---|---|---|
@@ -71,27 +72,28 @@ Global exchange header with 4-bucket custody conservation `C + I + R + F = V ≤
 | `96` | 8 | `u64` | `totalCapital` | `C_tot` (sum of portfolio collateral + locked MM) |
 | `104` | 8 | `u64` | `totalInsurance` | `I_tot` (sum of market insurance pools) |
 | `112` | 8 | `u64` | `totalResidual` | `R_tot` (sum of market realized pools) |
-| `120` | 8 | `u64` | `totalRewards` | `F_tot` (sum of `Market.rewardAccrued`; disjoint from `C, I, R`) |
+| `120` | 8 | `u64` | `totalRewards` | `F_tot` (sum of `Market.rewardAccrued`; disjoint from `C, I, R, B`) |
+| `128` | 8 | `u64` | `totalBuffer` | `B_tot` (sum of per-market bad-debt `buffer` balances) |
 
-### `Market` — `400` bytes (`MktOff`, magic `"MKTP"`)
+### `Market` — `464` bytes (`MktOff`, magic `"MKTP"`)
 
-Isolated per-market risk, oracle, funding, insurance-fronting, and reward domain. All risk/fee/authority fields set at `CreateMarket` are immutable.
+Isolated per-market risk, oracle, funding, insurance-fronting, bad-debt buffer, and reward domain. All risk/fee/authority fields set at `CreateMarket` are immutable.
 
 | Offset | Size | Type | Field | Notes |
 |---:|---:|---|---|---|
 | `0` | 4 | `u32` | `magic` | `"MKTP"` (`0x50544B4D`) |
 | `4` | 1 | `u8` | `status` | `0` Active, `1` WindDown, `2` Resolved, `3` Tombstoned |
-| `5` | 1 | `u8` | `deficitMode` | `1` iff bad debt occurred (escrows `realizedPool` until `rawBasis == 0`) |
+| `5` | 1 | `u8` | *(reserved)* | Zero (formerly `deficitMode`, removed in Change 2) |
 | `6` | 2 | `u16` | `maxFrontBps` | Immutable cap (`0..10000`) on bounded `insurance` fronting |
 | `8` | 8 | `u64` | `marketId` | Unique DEX-scoped market ID |
 | `16` | 32 | `Pubkey` | `dex` | Parent `Dex` pubkey |
 | `48` | 32 | `Pubkey` | `oracleAuth` | Immutable oracle signer / adapter PDA |
 | `80` | 8 | `u64` | `markPrice` | Current mark price (`E6`) |
 | `88` | 8 | `u64` | `lastOracleSlot` | Slot of last accepted `UpdateOracle` |
-| `96` | 8 | `u64` | `windDownSlot` | Slot when `StartWindDown` ran |
+| `96` | 8 | `u64` | `windDownSlot` | Slot when `StartWindDown` or buffer-depletion death ran |
 | `104` | 8 | `u64` | `exitWindow` | Immutable slots before wind-down single-leg `ClearDeadLeg` unlocks |
 | `112` | 8 | `u64` | `maxStaleness` | Immutable slots before stale-oracle wind-down unlocks |
-| `120` | 8 | `u64` | `lastRampSlot` | Last slot with saturated oracle move / shortfall ramp |
+| `120` | 8 | `u64` | *(reserved)* | Zero (formerly `lastRampSlot`, removed in Change 2) |
 | `128` | 8 | `u64` | `imBps` | Immutable initial margin bps |
 | `136` | 8 | `u64` | `mmBps` | Immutable maintenance margin bps |
 | `144` | 8 | `u64` | `liqFeeBps` | Immutable liquidation fee cap bps |
@@ -120,6 +122,11 @@ Isolated per-market risk, oracle, funding, insurance-fronting, and reward domain
 | `352` | 8 | `u64` | `premiumEwma` | Signed E6 perp-vs-spot premium EWMA (biased by `PREM_ZERO`) |
 | `360` | 8 | `u64` | `insFronted` | USDC currently fronted from `insurance` into winner `capital` |
 | `368` | 32 | `Pubkey` | `insuranceAuth` | Immutable authority allowed to withdraw unencumbered `I_m` (`0` = donate-only) |
+| `400` | 8 | `u64` | `buffer` | `B_m` (isolated per-market bad-debt buffer; charged before wind-down) |
+| `408` | 32 | `Pubkey` | `bufferAuth` | Immutable authority allowed to withdraw `B_m` (`0` = donate-only, orphan-swept at `ResolveMarket`) |
+| `440` | 8 | `u64` | `cumFronted` | Plain-wrapping monotonic total USDC fronted from `insurance` |
+| `448` | 8 | `u64` | `cumRepaid` | Plain-wrapping monotonic total USDC repaid to `insurance` (`insFronted + cumRepaid = cumFronted` while live/winding down) |
+| `456` | 8 | `u64` | `cumBadDebtPaid` | Plain-wrapping monotonic total USDC paid from `buffer` on bad-debt charges |
 
 ### `Portfolio` — `976` bytes (`PflOff`, magic `"PFLO"`)
 
@@ -168,34 +175,36 @@ Isolated per-market risk, oracle, funding, insurance-fronting, and reward domain
 
 ## 3. Core Instruction Opcodes (`IxOp` & `Program.dispatch`)
 
-`Percolator.Program.dispatch` supports **20 live opcodes** (`0, 2, 4..14, 16..19, 21..23`). All dead/unassigned opcodes unconditionally fail with `PErr.invalidInstruction (123)`.
+`Percolator.Program.dispatch` supports **22 live opcodes** (`0, 2, 4..14, 16..19, 21..25`). All dead/unassigned opcodes unconditionally fail with `PErr.invalidInstruction (123)`.
 
 | Op | `IxOp` Name | Signer / Access | Summary & Key Guards |
 |---:|---|---|---|
-| `0` | `initDex` | `admin` signer; `vaultPda` writable non-signer | Initializes `Dex` (`128 B`) and `DexVault` PDA (`["dvlt", dex]`), rejects disallowed Token-2022 extensions, verifies quote mint & SPL Token / System programs. |
-| `2` | `createMarket` | `creator` signer (may alias `oracleAuth`) | Creates `Market` (`400 B`) with immutable risk/fee params (`maxFrontBps ≤ 10,000`, `minMm > 0`, `K+1=5` solvency envelope, `MAX_MKT_NOTIONAL`, `rewardRecipient ≠ 0` if `tradeFeeBps > 0`, optional `insuranceAuth`, funding config bounds). |
+| `0` | `initDex` | `admin` signer; `vaultPda` writable non-signer | Initializes `Dex` (`136 B`) and `DexVault` PDA (`["dvlt", dex]`), rejects disallowed Token-2022 extensions, verifies quote mint & SPL Token / System programs. |
+| `2` | `createMarket` | `creator` signer (may alias `oracleAuth`) | Creates `Market` (`464 B`) with immutable risk/fee params (`maxFrontBps ≤ 10,000`, `minMm > 0`, `K+1=5` solvency envelope, `MAX_MKT_NOTIONAL`, `rewardRecipient ≠ 0` if `tradeFeeBps > 0`, optional `insuranceAuth`, optional `bufferAuth`, funding config bounds). |
 | `4` | `updateOracle` | `oracleAuth` signer | Enforces `curSlot > lastOracleSlot`, clamps `|ΔmarkPrice|` to `effMaxMoveBps`, runs built-in or external funding within clamp budget, updates `kLong`/`kShort`. |
 | `5` | `initPortfolio` | `owner` signer | Allocates & zeroes `Portfolio` (`976 B`), assigns monotonic `portfolioId`. |
 | `6` | `depositCollateral` | `owner` (or depositor) token authority | Transfers quote SPL tokens into `vaultPda`, increments `pfl.capital`, `Dex.totalCapital`, `Dex.vaultBalance`. |
 | `7` | `withdrawCollateral` | `pfl.owner` signer | Enforces same-slot coherent leg freshness across all active legs and `freeCap' + totalLockedMm ≥ totalIm`; transfers SPL tokens from `vaultPda`. |
 | `8` | `depositInsurance` | `depositor` token authority | Permissionless transfer into `Mkt.insurance` at any time (including while `insFronted > 0`). |
 | `9` | `withdrawInsurance` | `Mkt.insuranceAuth` signer | Withdraws up to unencumbered `Mkt.insurance` at any time (fails if `insuranceAuth == 0` or market is `STATUS_TOMBSTONED`). |
-| `10` | `refreshLeg` | Permissionless (`optFlag=1` requires `owner`) | Settles PnL (`allowBankrupt = false`), repays `insFronted` senior on losses, realizes `posPnl` (escrowed in `deficitMode`, or fronted up to `maxFrontBps`), syncs `lockedMm` firewall. `optFlag = 2` stamps `bankruptMark` on genuinely bankrupt legs. |
+| `10` | `refreshLeg` | Permissionless (`optFlag=1` requires `owner`) | Settles PnL (`allowBankrupt = false`), repays `insFronted` senior on losses, realizes `posPnl` (fronted up to `maxFrontBps` while `STATUS_ACTIVE`), syncs `lockedMm` firewall. `optFlag = 2` stamps `bankruptMark` on genuinely bankrupt legs. |
 | `11` | `trade` | Both `ownerL` & `ownerS` signers | Bilateral trade (`mode 0` open, `1` reduce, `2/3` hand-off, `4` atomic netting/flip); routes `100%` of trade fees to `Market.rewardAccrued`. |
-| `12` | `liquidate` | Permissionless (`mode=1` also `liqOwner`) | Enforces `shortfall > 0 ∨ eq < legMm` and `mode == 1 ∨ shortfall > 0`. `mode = 1` performs zero-ADL solvent takeover; `mode = 0` performs bankruptcy (`shortfall > 0`) proportional OI reduction + derived ADL. |
+| `12` | `liquidate` | Permissionless (`mode=1` also `liqOwner`) | Enforces `shortfall > 0 ∨ eq < legMm` and `mode == 1 ∨ shortfall > 0`, passing `allowBankrupt := (mode == 0)`. `mode = 1` performs zero-ADL solvent takeover without touching `buffer`; `mode = 0` charges `c = min(sf, buffer)` through `creditMarketFromLoser`, flips `STATUS_WINDDOWN` and single-leg closes if `buffer' == 0`, or performs proportional OI reduction + derived ADL while `buffer' > 0`. |
 | `13` | `clearDeadLeg` | Permissionless | In `STATUS_ACTIVE`: clears post-ADL leg once `oiSide == 0`. In `STATUS_WINDDOWN` after `windDownSlot + exitWindow`: closes any open leg one at a time at mark (`oiSide -= ⌊rawB × oiSide / rSide⌋`, snapping `oiSide = 0` on final leg, `rawBasisSide -= rawB`, decrements `activeLegs`, resets `adlSide → ADL_ONE` when empty). |
-| `14` | `startWindDown` | `caller` signer (permissionless) | Transitions `STATUS_ACTIVE → STATUS_WINDDOWN` iff `curSlot - lastOracleSlot > maxStaleness` or `deficitMode != 0`. |
-| `16` | `resolveMarket` | Permissionless | Once `oi = rawBasis = activeLegs = 0` in `STATUS_WINDDOWN`, snapshots `resolvedNum`/`resolvedDen`, sets `STATUS_RESOLVED`, writes off unpaid `insFronted`. |
+| `14` | `startWindDown` | `caller` signer (permissionless) | Transitions `STATUS_ACTIVE → STATUS_WINDDOWN` iff `curSlot - lastOracleSlot > maxStaleness` (stale-oracle only; empty-buffer bad debt transitions inline in `settleAndRefreshLeg`). |
+| `16` | `resolveMarket` | Permissionless | Once `oi = rawBasis = activeLegs = 0` in `STATUS_WINDDOWN`, snapshots `resolvedNum`/`resolvedDen`, sweeps orphan `buffer` if `bufferAuth == 0 && rewardRecipient != 0`, sets `STATUS_RESOLVED`, writes off unpaid `insFronted`. |
 | `17` | `claimResolved` | Permissionless | Pays out `⌊posPnl × resolvedNum / resolvedDen⌋` from `realizedPool` into `pfl.capital`. |
-| `18` | `tombstoneMarket` | Permissionless | Seals `STATUS_RESOLVED → STATUS_TOMBSTONED` once all balances, OI, `insFronted`, `rewardAccrued`, and `activeLegs` are `0`. |
+| `18` | `tombstoneMarket` | Permissionless | Seals `STATUS_RESOLVED → STATUS_TOMBSTONED` once all balances (including `buffer == 0`), OI, `insFronted`, `rewardAccrued`, and `activeLegs` are `0`. |
 | `19` | `closeAccount` | `authority` signer | Reclaims rent and stamps permanent `MAGIC_CLOSED` (`"DEAD"`) on empty `Portfolio` or `STATUS_TOMBSTONED` `Market`. |
 | `21` | `claimReward` | `Mkt.rewardRecipient` signer | Claims `Market.rewardAccrued` (`F_m`) from `vaultPda` to `destTok`. |
 | `22` | `setPortfolioMatcher` | `pfl.owner` signer | Binds or unbinds `pfl.matcherCtx` (`0` disables; zero signer delegation). |
 | `23` | `tradeWithMatcher` | `takerOwner` signer | Single- or multi-market batch (`k ∈ [1..8]`) fill via CPI-Out (`MRET`) to maker's bound `matcherCtx` program. |
+| `24` | `depositBuffer` | `depositor` token authority | Permissionless transfer into `Mkt.buffer` (`B_m`, increments `Dex.totalBuffer` & `Dex.vaultBalance`, fails if `STATUS_TOMBSTONED`). |
+| `25` | `withdrawBuffer` | `Mkt.bufferAuth` signer | Withdraws up to `Mkt.buffer` (`B_m`) to `destTok` (fails if `bufferAuth == 0` or `STATUS_TOMBSTONED`; does not trigger wind-down). |
 
 ### Dead / Removed Opcodes
 
-- `1` (`updateCreateFee`), `3` (`updateMarketAuth`), `15` (`forceClosePair`, removed in Change 1 in favor of single-leg wind-down `Op 13 ClearDeadLeg`), `20` (`sweepSurplus`), and any opcode `≥ 24` are deleted and unconditionally return `PErr.invalidInstruction (123)`.
+- `1` (`updateCreateFee`), `3` (`updateMarketAuth`), `15` (`forceClosePair`, removed in Change 1 in favor of single-leg wind-down `Op 13 ClearDeadLeg`), `20` (`sweepSurplus`), and any opcode `≥ 26` are deleted and unconditionally return `PErr.invalidInstruction (123)`.
 
 ---
 
@@ -225,9 +234,9 @@ Requires sibling checkout `../lean-svm` built with `LeanSVM.CPI.checkTokenOr2022
 ```bash
 # 1. Build Lean 4 specs & HygieneCheck, compile + --certify all 9 production ELFs
 #    (plus test-only evil_matcher.so), run all 17 LiteSVM verification/fuzz suites,
-#    and run all 46 standalone Rust/LiteSVM release tests (`cargo test --release`):
+#    and run all 49 standalone Rust/LiteSVM release tests (`cargo test --release`):
 ./scripts/build-and-test.sh
 
-# 2. Or run the 46 standalone Rust/LiteSVM release tests directly:
+# 2. Or run the 49 standalone Rust/LiteSVM release tests directly:
 cargo test --manifest-path svm-runner/Cargo.toml --release
 ```

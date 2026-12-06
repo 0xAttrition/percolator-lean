@@ -72,11 +72,11 @@ theorem PercolatorTCB.vaultPda_not_in_sanitized_signers {percProgId dexKey vault
 
 /-- Certified v2 `oracle_amm_matcher.so` ELF SHA-256 hex digest (fail-closed Op 1/3 deleted). -/
 def CERTIFIED_AMM_MATCHER_V2_ELF_SHA256 : String :=
-  "68624c5d04f53fcd7c7ed2004f17a9c7320e02f5c9af5bf6e4d1814bb48efb7f"
+  "f89e660fcb8cd81d6f72e5fe704574742548d9b77d86f272c346216c2cfd55c1"
 
 /-- **Named v2 Mainnet Deployment Facts (`DeploymentFacts`)**:
     Every deployment-specific fact is an EXPLICIT hypothesis checked against live cluster state —
-    cleaned for v2 compact ABI (`DexOff.size = 128`, `MktOff.size = 400`; deleted `feeVaultKey`
+    cleaned for v2 compact ABI (`DexOff.size = 136`, `MktOff.size = 464`; deleted `feeVaultKey`
     and `maxFrontBps`/`maxFrontBpsBound`). -/
 structure DeploymentFacts where
   percProgId             : Pubkey
@@ -120,26 +120,28 @@ structure DeploymentFacts where
     =========================================================================== -/
 
 /-- Deleted / unassigned instruction opcodes in `percolator-lean` v2:
-    `1` (`updateCreateFee`), `3` (`updateMarketAuth`), `20` (`sweepSurplus`), and `op ≥ 24`. -/
+    `1` (`updateCreateFee`), `3` (`updateMarketAuth`), `15` (`forceClosePair`),
+    `20` (`sweepSurplus`), and `op ≥ 26` (Ops `24` `DepositBuffer` & `25` `WithdrawBuffer` are live). -/
 def isDeadOp (op : UInt8) : Prop :=
-  op = 1 ∨ op = 3 ∨ op = 20 ∨ 24 ≤ op.toNat
+  op = 1 ∨ op = 3 ∨ op = 15 ∨ op = 20 ∨ 26 ≤ op.toNat
 
 private theorem deadOp_beq_false (op c : UInt8) (hDead : isDeadOp op)
-    (hc : c ≠ 1 ∧ c ≠ 3 ∧ c ≠ 20 ∧ c.toNat < 24) : (op == c) = false := by
+    (hc : c ≠ 1 ∧ c ≠ 3 ∧ c ≠ 15 ∧ c ≠ 20 ∧ c.toNat < 26) : (op == c) = false := by
   rw [beq_eq_false_iff_ne]
   rintro rfl
-  rcases hDead with rfl | rfl | rfl | hge
+  rcases hDead with rfl | rfl | rfl | rfl | hge
   · exact hc.1 rfl
   · exact hc.2.1 rfl
   · exact hc.2.2.1 rfl
-  · exact Nat.not_lt.mpr hge hc.2.2.2
+  · exact hc.2.2.2.1 rfl
+  · exact Nat.not_lt.mpr hge hc.2.2.2.2
 
 private theorem solanaM_bind_ok {α β : Type} {m : SolanaM α} {f : α → SolanaM β}
     {a : α} {s s1 : SvmState} (hm : m s = .ok a s1) : (m >>= f) s = f a s1 := by
   change SolanaM.bind m f s = f a s1; unfold SolanaM.bind; rw [hm]
 
 /-- **v2 Zero-Admin / Dead-Opcode Rejection (`dispatch_dead_ops_always_fail`)**:
-    In `Percolator.Program.dispatch`, deleted ops `1`, `3`, `20` and any `op ≥ 24`
+    In `Percolator.Program.dispatch`, deleted ops `1`, `3`, `15`, `20` and any `op ≥ 26`
     unconditionally fail with `PErr.invalidInstruction (123)` on EVERY state! -/
 theorem dispatch_dead_ops_always_fail (input : Ptr) (s s1 : SvmState)
     (n : UInt64) (acc0 : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
@@ -161,7 +163,7 @@ theorem dispatch_dead_ops_always_fail (input : Ptr) (s s1 : SvmState)
   rfl
 
 /-- Corollary: `Program.dispatch` can never return `.ok () s'` on any dead opcode (`1`, `3`,
-    `20`, or `op ≥ 24`), regardless of `ix.len`. -/
+    `15`, `20`, or `op ≥ 26`), regardless of `ix.len`. -/
 theorem dispatch_dead_ops_never_ok (input : Ptr) (s s1 s' : SvmState)
     (n : UInt64) (acc0 : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
     (hParse : Input.parseIxOnly input s = .ok (n, acc0, ix, progId) s1)
@@ -182,23 +184,23 @@ theorem dispatch_dead_ops_never_ok (input : Ptr) (s s1 s' : SvmState)
     SECTION 3: DECLARATIVE v2 STRUCT-FIELD LAYOUTS (`FieldSpan` / `StructLayout`)
     =========================================================================== -/
 
-/-- Exact pairwise-disjoint `FieldSpan` layout of compact v2 `Dex` (`DexOff`, 128 bytes). -/
+/-- Exact pairwise-disjoint `FieldSpan` layout of compact v2 `Dex` (`DexOff`, 136 bytes). -/
 def dexFieldLayout : List FieldSpan :=
   [ ⟨DexOff.magic, 4⟩, ⟨DexOff.version, 1⟩, ⟨DexOff.vaultBump, 1⟩, ⟨DexOff.decimals, 1⟩,
     ⟨DexOff.allowFreeze, 1⟩, ⟨DexOff.quoteMint, 32⟩, ⟨DexOff.vaultPda, 32⟩,
     ⟨DexOff.nextMarketId, 8⟩, ⟨DexOff.nextPortfolioId, 8⟩, ⟨DexOff.vaultBalance, 8⟩,
     ⟨DexOff.totalCapital, 8⟩, ⟨DexOff.totalInsurance, 8⟩, ⟨DexOff.totalResidual, 8⟩,
-    ⟨DexOff.totalRewards, 8⟩ ]
+    ⟨DexOff.totalRewards, 8⟩, ⟨DexOff.totalBuffer, 8⟩ ]
 
 theorem dexFieldLayout_disjoint : StructLayout.pairwiseDisjoint dexFieldLayout = true := by decide
 
-/-- Exact pairwise-disjoint `FieldSpan` layout of compact v2 `Market` (`MktOff`, 400 bytes). -/
+/-- Exact pairwise-disjoint `FieldSpan` layout of compact v2 `Market` (`MktOff`, 464 bytes). -/
 def mktFieldLayout : List FieldSpan :=
-  [ ⟨MktOff.magic, 4⟩, ⟨MktOff.status, 1⟩, ⟨MktOff.deficitMode, 1⟩, ⟨MktOff.maxFrontBps, 2⟩,
+  [ ⟨MktOff.magic, 4⟩, ⟨MktOff.status, 1⟩, ⟨MktOff.maxFrontBps, 2⟩,
     ⟨MktOff.marketId, 8⟩,
     ⟨MktOff.dex, 32⟩, ⟨MktOff.oracleAuth, 32⟩, ⟨MktOff.markPrice, 8⟩, ⟨MktOff.lastOracleSlot, 8⟩,
     ⟨MktOff.windDownSlot, 8⟩, ⟨MktOff.exitWindow, 8⟩, ⟨MktOff.maxStaleness, 8⟩,
-    ⟨MktOff.lastRampSlot, 8⟩, ⟨MktOff.imBps, 8⟩, ⟨MktOff.mmBps, 8⟩, ⟨MktOff.liqFeeBps, 8⟩,
+    ⟨MktOff.imBps, 8⟩, ⟨MktOff.mmBps, 8⟩, ⟨MktOff.liqFeeBps, 8⟩,
     ⟨MktOff.tradeFeeBps, 8⟩, ⟨MktOff.maxMoveBps, 8⟩, ⟨MktOff.maxOi, 8⟩, ⟨MktOff.realizedPool, 8⟩,
     ⟨MktOff.insurance, 8⟩, ⟨MktOff.totalPosPnl, 8⟩, ⟨MktOff.totalInsShares, 8⟩,
     ⟨MktOff.oiLong, 8⟩, ⟨MktOff.oiShort, 8⟩, ⟨MktOff.rawBasisLong, 8⟩, ⟨MktOff.rawBasisShort, 8⟩,
@@ -206,7 +208,8 @@ def mktFieldLayout : List FieldSpan :=
     ⟨MktOff.resolvedNum, 8⟩, ⟨MktOff.resolvedDen, 8⟩, ⟨MktOff.activeLegs, 8⟩, ⟨MktOff.minMm, 8⟩,
     ⟨MktOff.rewardAccrued, 8⟩, ⟨MktOff.rewardRecipient, 32⟩,
     ⟨MktOff.fundingCfg, 8⟩, ⟨MktOff.premiumEwma, 8⟩, ⟨MktOff.insFronted, 8⟩,
-    ⟨MktOff.insuranceAuth, 32⟩ ]
+    ⟨MktOff.insuranceAuth, 32⟩, ⟨MktOff.buffer, 8⟩, ⟨MktOff.bufferAuth, 32⟩,
+    ⟨MktOff.cumFronted, 8⟩, ⟨MktOff.cumRepaid, 8⟩, ⟨MktOff.cumBadDebtPaid, 8⟩ ]
 
 theorem mktFieldLayout_disjoint : StructLayout.pairwiseDisjoint mktFieldLayout = true := by decide
 

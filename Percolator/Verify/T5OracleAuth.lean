@@ -362,17 +362,7 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
     · simp only [hEmp, ↓reduceIte] at k
       rw [do_require_bind_ok] at k; rcases k with ⟨_, k⟩
       rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-      rw [do_bind_ok_iff] at k; rcases k with ⟨tpPnl, _, _, k⟩
-      have ⟨hMp', hLs'⟩ : s'.readU64 (mData + MktOff.markPrice) = newPrice ∧
-          s'.readU64 (mData + MktOff.lastOracleSlot) = s.slot := by
-        by_cases hTp : (tpPnl == 0) = true
-        · simp only [hTp, ↓reduceIte] at k
-          rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-          rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-          exact hPostEmpty _ 0 0 k
-        · simp only [hTp, Bool.false_eq_true, ↓reduceIte] at k
-          rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-          exact hPostEmpty _ 0 0 k
+      have ⟨hMp', hLs'⟩ := hPostEmpty _ 0 0 k
       simp only [Bool.and_eq_true, beq_iff_eq] at hEmp
       rcases hEmp with ⟨⟨⟨hE1, hE2⟩, hE3⟩, hE4⟩
       have h0L : (s.readU64 (mData + MktOff.oiLong)).toNat = 0 := by rw [← hOiLS, hE1]; rfl
@@ -401,16 +391,6 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
       have hFcEq := (do_readU64_ok ht2).1
       have hFcS : fundingCfg = s.readU64 (mData + MktOff.fundingCfg) :=
         hFcEq.trans (hReadOutside hFrameAM _ (by decide))
-      have hRamp : ∀ (sR : SvmState) (efs : UInt8) (efe : UInt64),
-          (do if maxAllowed > 0 && diffU >= maxAllowed >>> 1 then
-                storeU64 mData MktOff.lastRampSlot s.slot
-              tailEmpty efs efe) sR = .ok () s' →
-          s'.readU64 (mData + MktOff.markPrice) = newPrice ∧
-          s'.readU64 (mData + MktOff.lastOracleSlot) = s.slot := by
-        intro sR efs efe hR
-        split at hR
-        · rw [do_bind_ok_iff] at hR; rcases hR with ⟨_, _, _, hR⟩; exact hPostEmpty _ efs efe hR
-        · exact hPostEmpty _ efs efe hR
       have hBranch : diffU.toNat ≤ maxAllowed.toNat ∧
           s'.readU64 (mData + MktOff.markPrice) = newPrice ∧
           s'.readU64 (mData + MktOff.lastOracleSlot) = s.slot ∧
@@ -434,7 +414,7 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
           rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
           rw [do_bind_ok_iff] at k; rcases k with ⟨⟨fs, fe, _⟩, _, _, k⟩
           rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-          have ⟨hMp', hLs'⟩ := hRamp _ fs fe k
+          have ⟨hMp', hLs'⟩ := hPostEmpty _ fs fe k
           have hTfS : tf = s.readU64 (mData + MktOff.tradeFeeBps) :=
             hTfEq.trans (hReadOutside hFrameAM _ (by decide))
           refine ⟨UInt64.le_iff_toNat_le.mp (of_decide_eq_true hClB), hMp', hLs', fun hne => ?_⟩
@@ -444,7 +424,7 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
         · simp only [hFc, Bool.false_eq_true, ↓reduceIte] at k
           rw [do_require_bind_ok] at k; rcases k with ⟨_, k⟩
           rw [do_require_bind_ok] at k; rcases k with ⟨hClB, k⟩
-          have ⟨hMp', hLs'⟩ := hRamp _ 0 0 k
+          have ⟨hMp', hLs'⟩ := hPostEmpty _ 0 0 k
           exact ⟨UInt64.le_iff_toNat_le.mp (of_decide_eq_true hClB), hMp', hLs',
             fun hne => absurd (bne_iff_ne.mpr hne) hFc⟩
       obtain ⟨hDiffLeMa, hMp', hLs', hS2Out⟩ := hBranch
@@ -1508,7 +1488,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
       memEqOutside_trans hMemM hClkFrame
     rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨fundingCfg, ht2, k⟩
     have hFcEq := (do_readU64_ok ht2).1
-    -- Shared linear tail specification from `lastRampSlot` through `log64` (via `applySidePay_ok_spec`)
+    -- Shared linear tail specification through `log64` (via `applySidePay_ok_spec`)
     let tailEmpty (efs : UInt8) (efe : UInt64) : SolanaM Unit := do
       let maxOiCur := if oiL > oiS then oiL else oiS
       if maxOiCur > 0 then do
@@ -1523,7 +1503,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
       storeU64 mData MktOff.markPrice newPrice
       storeU64 mData MktOff.lastOracleSlot s.slot
       log64 EvtTag.oracle (← loadU64 mData MktOff.marketId) newPrice efs.toUInt64 efe
-    have hRampExact : ∀ (sR : SvmState) (efs : UInt8) (efe : UInt64),
+    have hTailExact : ∀ (sR : SvmState) (efs : UInt8) (efe : UInt64),
         STACK_MEM_HI.toNat ≤ mData.toNat →
         mData.toNat + MktOff.size.toNat < 2 ^ 64 →
         StackRoom sR 40 →
@@ -1531,9 +1511,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         sR.readU64 (mData + MktOff.oiShort) = oiS →
         sR.readU64 (mData + MktOff.rawBasisLong) = rL →
         sR.readU64 (mData + MktOff.rawBasisShort) = rS →
-        (do if maxAllowedU > 0 && diffU >= maxAllowedU >>> 1 then
-              storeU64 mData MktOff.lastRampSlot s.slot
-            tailEmpty efs efe) sR = .ok () s' →
+        tailEmpty efs efe sR = .ok () s' →
         let adlL := sR.readU64 (mData + MktOff.adlLong)
         let adlS := sR.readU64 (mData + MktOff.adlShort)
         let kL   := sR.readU64 (mData + MktOff.kLong)
@@ -1552,25 +1530,14 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         s'.readU64 (mData + MktOff.premiumEwma) = sR.readU64 (mData + MktOff.premiumEwma) ∧
         (s'.readU64 (mData + MktOff.kLong)).toNat + pLossL + fLossL = kL.toNat + pGainL + fGainL ∧
         (s'.readU64 (mData + MktOff.kShort)).toNat + pLossS + fLossS = kS.toNat + pGainS + fGainS := by
-      intro sR efs efe hmHi hmNW hSpR hOiLR hOiSR hRLR hRSR hR
+      intro sR efs efe hmHi hmNW hSpR hOiLR hOiSR hRLR hRSR hT
       have hFit : ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
           mData.toNat + off.toNat + 8 ≤ 2 ^ 64 := fun off hfit => by omega
-      -- Step 1: optional `lastRampSlot` store (`sR → sA`)
-      rcases do_if_unit_ok hR with ⟨sA, hRampStep, hT⟩
-      have ⟨hSpA, hEqA⟩ : StackRoom sA 40 ∧
-          ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
-            ({ off := off, size := 8 } : FieldSpan).disjoint { off := MktOff.lastRampSlot, size := 8 } = true →
-            sA.readU64 (mData + off) = sR.readU64 (mData + off) := by
-        rcases hRampStep with ⟨_, hSt⟩ | ⟨_, rfl⟩
-        · rw [storeU64_ok_iff] at hSt; subst hSt
-          exact ⟨⟨hSpR.1, hSpR.2⟩, fun off hfit hdisj =>
-            readU64_writeU64_field_disj sR mData off MktOff.lastRampSlot s.slot hdisj (hFit _ hfit) (hFit _ (by decide))⟩
-        · exact ⟨hSpR, fun _ _ _ => rfl⟩
-      -- Step 2: optional notional cap check (`sA → sB`)
+      -- Step 1: optional notional cap check (`sR → sB`)
       dsimp only [tailEmpty] at hT
       have ⟨sB, hSpB, hEqB, hT⟩ : ∃ sB, StackRoom sB 32 ∧
           (∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
-            sB.readU64 (mData + off) = sA.readU64 (mData + off)) ∧
+            sB.readU64 (mData + off) = sR.readU64 (mData + off)) ∧
           (do if newPrice > oldPrice then Program.applySidePay mData true diffU
               else if oldPrice > newPrice then Program.applySidePay mData false diffU
               if efe > 0 then Program.applySidePay mData (efs != 0) efe
@@ -1581,17 +1548,13 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         · simp only [hMo, ↓reduceIte] at hT
           rw [do_bind_ok_iff] at hT; rcases hT with ⟨curNot, sB, h1, hT⟩
           have ⟨_, _, _, _, _, hSt1, hFr1, _, _⟩ :=
-            mulDiv64Ceil_full_spec _ newPrice POS_SCALE curNot sA sB (hSpA.mono (by omega)) h1
+            mulDiv64Ceil_full_spec _ newPrice POS_SCALE curNot sR sB (hSpR.mono (by omega)) h1
           rw [do_require_bind_ok] at hT; rcases hT with ⟨_, hT⟩
-          exact ⟨sB, hSt1.room_after (need := 32) hSpA,
+          exact ⟨sB, hSt1.room_after (need := 32) hSpR,
             fun _ hf => readU64_of_stack_frame hmHi hmNW hFr1 hf, hT⟩
         · simp only [hMo, ↓reduceIte] at hT
-          exact ⟨sA, hSpA.mono (by omega), fun _ _ => rfl, hT⟩
-      have hReadB : ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
-          ({ off := off, size := 8 } : FieldSpan).disjoint { off := MktOff.lastRampSlot, size := 8 } = true →
-          sB.readU64 (mData + off) = sR.readU64 (mData + off) :=
-        fun off hf hd => (hEqB off hf).trans (hEqA off hf hd)
-      -- Step 3: price-move `applySidePay` (`sB → s1`)
+          exact ⟨sR, hSpR.mono (by omega), fun _ _ => rfl, hT⟩
+      -- Step 2: price-move `applySidePay` (`sB → s1`)
       rcases do_if2_unit_ok hT with ⟨s1, hPriceStep, hT⟩
       have ⟨hSp1, hEq1, hKL1, hKS1⟩ : StackRoom s1 16 ∧
           (∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
@@ -1612,9 +1575,9 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
           obtain ⟨hSt1, hFr1, hL, hS⟩ :=
             applySidePay_ok_spec mData true diffU sB s1 hmHi hmNW (hSpB.mono (by omega)) hPay
           simp only [↓reduceIte, Nat.add_zero] at hL hS
-          rw [hReadB MktOff.kLong (by decide) (by decide), hReadB MktOff.adlLong (by decide) (by decide), hDiffEq] at hL
-          rw [hReadB MktOff.kShort (by decide) (by decide), hReadB MktOff.oiShort (by decide) (by decide),
-              hReadB MktOff.rawBasisShort (by decide) (by decide), hOiSR, hRSR, hDiffEq] at hS
+          rw [hEqB MktOff.kLong (by decide), hEqB MktOff.adlLong (by decide), hDiffEq] at hL
+          rw [hEqB MktOff.kShort (by decide), hEqB MktOff.oiShort (by decide),
+              hEqB MktOff.rawBasisShort (by decide), hOiSR, hRSR, hDiffEq] at hS
           simp only [hUpN, hNotDnN, ↓reduceIte, Nat.add_zero]
           exact ⟨hSt1.room_after (need := 16) hSpB,
             fun _ hf dl ds => readU64_eq_of_applySidePay_frame hmHi hmNW hFr1 hf dl ds, hL, hS⟩
@@ -1623,9 +1586,9 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
           obtain ⟨hSt1, hFr1, hL, hS⟩ :=
             applySidePay_ok_spec mData false diffU sB s1 hmHi hmNW (hSpB.mono (by omega)) hPay
           simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at hL hS
-          rw [hReadB MktOff.kLong (by decide) (by decide), hReadB MktOff.oiLong (by decide) (by decide),
-              hReadB MktOff.rawBasisLong (by decide) (by decide), hOiLR, hRLR, hDiffEq] at hL
-          rw [hReadB MktOff.kShort (by decide) (by decide), hReadB MktOff.adlShort (by decide) (by decide), hDiffEq] at hS
+          rw [hEqB MktOff.kLong (by decide), hEqB MktOff.oiLong (by decide),
+              hEqB MktOff.rawBasisLong (by decide), hOiLR, hRLR, hDiffEq] at hL
+          rw [hEqB MktOff.kShort (by decide), hEqB MktOff.adlShort (by decide), hDiffEq] at hS
           simp only [hNotUpN, hDnN, ↓reduceIte, Nat.add_zero]
           exact ⟨hSt1.room_after (need := 16) hSpB,
             fun _ hf dl ds => readU64_eq_of_applySidePay_frame hmHi hmNW hFr1 hf dl ds, hL, hS⟩
@@ -1633,9 +1596,9 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
           have hNotDnN : ¬ newPrice.toNat < oldPrice.toNat := fun hlt => hNotDn (UInt64.lt_iff_toNat_lt.mpr hlt)
           simp only [hNotUpN, hNotDnN, ↓reduceIte, Nat.add_zero]
           exact ⟨hSpB.mono (by omega), fun _ _ _ _ => trivial,
-            by rw [hReadB MktOff.kLong (by decide) (by decide)],
-            by rw [hReadB MktOff.kShort (by decide) (by decide)]⟩
-      -- Step 4: funding `applySidePay` (`s1 → s2`)
+            by rw [hEqB MktOff.kLong (by decide)],
+            by rw [hEqB MktOff.kShort (by decide)]⟩
+      -- Step 3: funding `applySidePay` (`s1 → s2`)
       rcases do_if_unit_ok hT with ⟨s2, hFundStep, hFin⟩
       have ⟨hPr2, hKL2, hKS2⟩ : s2.readU64 (mData + MktOff.premiumEwma) = sR.readU64 (mData + MktOff.premiumEwma) ∧
           (s2.readU64 (mData + MktOff.kLong)).toNat +
@@ -1647,17 +1610,17 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
             (s1.readU64 (mData + MktOff.kShort)).toNat +
               (if 0 < efe.toNat ∧ efs = 0 then oracleWinDelta (sR.readU64 (mData + MktOff.adlShort)).toNat efe.toNat else 0) := by
         have hPr1 : s1.readU64 (mData + MktOff.premiumEwma) = sR.readU64 (mData + MktOff.premiumEwma) :=
-          (hEq1 MktOff.premiumEwma (by decide) (by decide) (by decide)).trans (hReadB MktOff.premiumEwma (by decide) (by decide))
+          (hEq1 MktOff.premiumEwma (by decide) (by decide) (by decide)).trans (hEqB MktOff.premiumEwma (by decide))
         rcases hFundStep with ⟨he, hPay⟩ | ⟨hne, rfl⟩
         · have hePos : 0 < efe.toNat := UInt64.lt_iff_toNat_lt.mp he
           obtain ⟨_, hFr2, hL, hS⟩ :=
             applySidePay_ok_spec mData (efs != 0) efe s1 s2 hmHi hmNW hSp1 hPay
-          rw [(hEq1 MktOff.adlLong (by decide) (by decide) (by decide)).trans (hReadB MktOff.adlLong (by decide) (by decide)),
-              (hEq1 MktOff.oiLong (by decide) (by decide) (by decide)).trans ((hReadB MktOff.oiLong (by decide) (by decide)).trans hOiLR),
-              (hEq1 MktOff.rawBasisLong (by decide) (by decide) (by decide)).trans ((hReadB MktOff.rawBasisLong (by decide) (by decide)).trans hRLR)] at hL
-          rw [(hEq1 MktOff.adlShort (by decide) (by decide) (by decide)).trans (hReadB MktOff.adlShort (by decide) (by decide)),
-              (hEq1 MktOff.oiShort (by decide) (by decide) (by decide)).trans ((hReadB MktOff.oiShort (by decide) (by decide)).trans hOiSR),
-              (hEq1 MktOff.rawBasisShort (by decide) (by decide) (by decide)).trans ((hReadB MktOff.rawBasisShort (by decide) (by decide)).trans hRSR)] at hS
+          rw [(hEq1 MktOff.adlLong (by decide) (by decide) (by decide)).trans (hEqB MktOff.adlLong (by decide)),
+              (hEq1 MktOff.oiLong (by decide) (by decide) (by decide)).trans ((hEqB MktOff.oiLong (by decide)).trans hOiLR),
+              (hEq1 MktOff.rawBasisLong (by decide) (by decide) (by decide)).trans ((hEqB MktOff.rawBasisLong (by decide)).trans hRLR)] at hL
+          rw [(hEq1 MktOff.adlShort (by decide) (by decide) (by decide)).trans (hEqB MktOff.adlShort (by decide)),
+              (hEq1 MktOff.oiShort (by decide) (by decide) (by decide)).trans ((hEqB MktOff.oiShort (by decide)).trans hOiSR),
+              (hEq1 MktOff.rawBasisShort (by decide) (by decide) (by decide)).trans ((hEqB MktOff.rawBasisShort (by decide)).trans hRSR)] at hS
           have hPr2' := (readU64_eq_of_applySidePay_frame hmHi hmNW hFr2
             (off := MktOff.premiumEwma) (by decide) (by decide) (by decide)).trans hPr1
           by_cases hfs : efs = 0
@@ -1676,7 +1639,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         · have he0 : ¬ (0 < efe.toNat) := fun hlt => hne (UInt64.lt_iff_toNat_lt.mpr hlt)
           simp only [he0, false_and, ↓reduceIte, Nat.add_zero]
           exact ⟨hPr1, trivial, trivial⟩
-      -- Step 5: final `markPrice`, `lastOracleSlot`, `log64` (`s2 → s'`)
+      -- Step 4: final `markPrice`, `lastOracleSlot`, `log64` (`s2 → s'`)
       simp only [do_bind_ok_iff, storeU64_ok_iff, loadU64_ok_iff] at hFin
       rcases hFin with ⟨_, sG, hsG, _, sH, hsH, _, sI, ⟨_, hsI⟩, hLog⟩
       subst sI
@@ -1847,7 +1810,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         fun off hf hd =>
           (readU64_writeU64_field_disj sF2 mData off MktOff.premiumEwma nextPrem hd (hFit _ hf) (hFit _ (by decide))).trans
             (readU64_of_stack_frame hmHi hmNW hFrameF2 hf)
-      have hTail := hRampExact _ fs fe hmHi hmNW hRoomSP
+      have hTail := hTailExact _ fs fe hmHi hmNW hRoomSP
         ((hReadP MktOff.oiLong (by decide) (by decide)).trans hOiLS.symm)
         ((hReadP MktOff.oiShort (by decide) (by decide)).trans hOiSS.symm)
         ((hReadP MktOff.rawBasisLong (by decide) (by decide)).trans hRLS.symm)
@@ -1895,7 +1858,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         fun hmHi hmNW hixHi hixNW _ => ?_⟩
       obtain ⟨hNpS, hFe6S, hLsS, hOpS, hOiLS, hOiSS, hRLS, hRSS, hMmS, hFcS⟩ :=
         hInitReads hmHi hmNW hixHi hixNW
-      have hTail := hRampExact aM 0 0 hmHi hmNW (hRoomAM.mono (by omega))
+      have hTail := hTailExact aM 0 0 hmHi hmNW (hRoomAM.mono (by omega))
         ((readU64_of_stack_frame hmHi hmNW hFrameAM (by decide)).trans hOiLS.symm)
         ((readU64_of_stack_frame hmHi hmNW hFrameAM (by decide)).trans hOiSS.symm)
         ((readU64_of_stack_frame hmHi hmNW hFrameAM (by decide)).trans hRLS.symm)

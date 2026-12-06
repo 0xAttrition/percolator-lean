@@ -940,9 +940,9 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
         SolanaM.require (rawExec >= markLo) AErr.oracleDiverged
         pure (if rawExec > markHi then markHi else rawExec)
     else do
-      -- Inventory-increasing fill: strictly gated on !paused, !isRamping, per-market maxInvQty,
+      -- Inventory-increasing fill: strictly gated on !paused, per-market maxInvQty,
       -- AND portfolio-wide split utilization `postNot <= (lpEquity * maxUtilBps / 10_000) / nAllowed`!
-      SolanaM.require ((← loadU8 d AmmOff.paused) == 0 && isRamping == 0) AErr.paused
+      SolanaM.require ((← loadU8 d AmmOff.paused) == 0) AErr.paused
       let postInv ← checkedAdd64 ammInv fillQty
       SolanaM.require (postInv <= maxInv) AErr.invCapExceeded
       let maxUtil ← loadU64 d AmmOff.maxUtilBps

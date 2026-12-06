@@ -122,6 +122,20 @@ impl BoringEnv {
         set_slot(&mut self.svm, self.slot);
     }
 
+    fn deposit_buffer(&mut self, mkt: Address, amount: u64) {
+        let kp = Keypair::new();
+        self.svm.airdrop(&kp.pubkey(), 1_000_000_000).unwrap();
+        let tok = create_tok_acc(&mut self.svm, &self.mint, &kp.pubkey(), amount);
+        send_ok(
+            &mut self.svm,
+            ix_deposit_buffer(
+                self.prog_id, self.dex, mkt, kp.pubkey(), tok, self.mint, self.dex_vault, TOKEN_PROGRAM_ID, amount,
+            ),
+            &self.payer,
+            &[&self.payer, &kp],
+        );
+    }
+
     fn create_market_with_ins_auth(
         &mut self,
         init_price: u64,
@@ -2150,11 +2164,10 @@ pub fn test_17_ins_fronting_lp_nav_sweep_and_freeze_flag(elf: &[u8], ins_mod_elf
             &e.payer, &[&e.payer, &e.oracle],
         );
     }
-    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_LAST_RAMP_SLOT), 0, "Calm steps keep lastRampSlot == 0");
-
     // WITHOUT refreshing Bob (R_m == 0!), Alice refreshes mkt_front -> $4.00 fronted from I_m into Alice's freeCap!
     e.refresh(mkt_front, &alice);
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INS_FRONTED), 4 * POS_SCALE, "insFronted == $4.00");
+    assert_eq!(read_u64(&e.svm, &mkt_front, MKT_CUM_FRONTED), 4 * POS_SCALE, "cumFronted == $4.00");
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_INSURANCE), 6 * POS_SCALE, "I_m reduced $10 -> $6");
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_REALIZED_POOL), 0, "R_m still 0 (Bob unrefreshed)");
     assert_eq!(read_u64(&e.svm, &mkt_front, MKT_TOTAL_POS_PNL), 0, "Alice posPnl fully realized via fronting");
@@ -3522,11 +3535,20 @@ pub fn test_24_issue113_windowed_ins_draw_and_5slot_censorship(elf: &[u8]) {
     // Crash -12% ($100 -> $88) with zero keepers
     e.update_oracle(mkt, 88 * POS_SCALE, 0, 0);
 
-    // Liquidate all 10 bankrupt longs: under Pure ADL on bankruptcy, EVERY SINGLE LEG draws EXACT 0 from I_m!
+    // Liquidate first bankrupt long (`buffer == 0` flips `mkt` to `STATUS_WINDDOWN`), then clear remaining 9
+    // via `ClearDeadLeg` after `exitWindow`: EVERY SINGLE LEG draws EXACT 0 from I_m!
     let mut zero_draw_legs = 0usize;
-    for (l, _) in &pairs {
+    {
         let pre = read_u64(&e.svm, &mkt, MKT_INSURANCE);
-        send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, mkt, l.pfl, keeper_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+        send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, mkt, pairs[0].0.pfl, keeper_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+        assert_eq!(read_u8(&e.svm, &mkt, MKT_STATUS), 1, "Empty buffer bankruptcy flipped mkt into STATUS_WINDDOWN!");
+        let post = read_u64(&e.svm, &mkt, MKT_INSURANCE);
+        if pre == post { zero_draw_legs += 1; }
+    }
+    e.advance_slot(12);
+    for (l, _) in &pairs[1..] {
+        let pre = read_u64(&e.svm, &mkt, MKT_INSURANCE);
+        send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, mkt, l.pfl), &e.payer, &[&e.payer]);
         let post = read_u64(&e.svm, &mkt, MKT_INSURANCE);
         if pre == post {
             zero_draw_legs += 1;
@@ -3675,10 +3697,9 @@ pub fn test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(
     send_err(&mut e.svm, ix_start_wind_down(e.prog_id, mkt, bob.kp.pubkey()), &e.payer, &[&e.payer, &bob.kp],
         "12h Solana halt must NOT falsely trigger permissionless StartWindDown!");
 
-    // 1b. OracleAdapter cranks paced step 1 ($100 -> $99.00, saturated!) -> stamps `MktOff.lastRampSlot = curSlot`!
+    // 1b. OracleAdapter cranks paced step 1 ($100 -> $99.00)!
     send_ok(&mut e.svm, ix_crank(), &e.payer, &[&e.payer]);
     assert_eq!(read_u64(&e.svm, &mkt, MKT_MARK_PRICE), 99 * POS_SCALE, "Loaded market steps smoothly $100 -> $99 on restart slot 1!");
-    assert_eq!(read_u64(&e.svm, &mkt, MKT_LAST_RAMP_SLOT), clk.slot, "Saturated ramp step stamped MktOff.lastRampSlot!");
 
     // 1c. Insurance cash bit-for-bit untouched during outage catch-up ramp: Bob refreshes Short (+$1 gain), I_m untouched!
     let ins_pre_ramp = read_u64(&e.svm, &mkt, MKT_INSURANCE);
@@ -3817,9 +3838,8 @@ pub fn test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(
     }).unwrap();
     send_ok(&mut e.svm, ix_crank(), &e.payer, &[&e.payer]);
     assert_eq!(read_u64(&e.svm, &mkt, MKT_MARK_PRICE), 80 * POS_SCALE, "Empty market snapped $99 -> $80 in ONE SINGLE SLOT!");
-    assert_eq!(read_u64(&e.svm, &mkt, MKT_LAST_RAMP_SLOT), 0, "Instant snap cleared MktOff.lastRampSlot to 0!");
 
-    // Calm +0.4% tick ($80 -> $80.32) keeps lastRampSlot == 0!
+    // Calm +0.4% tick ($80 -> $80.32)!
     e.trade(mkt, &bob, &shell, 0, 5 * POS_SCALE);
     clk.slot += 2; clk.unix_timestamp += 1; e.svm.set_sysvar(&clk); e.slot = clk.slot;
     e.svm.set_account(pyth_feed, Account {
@@ -3828,7 +3848,6 @@ pub fn test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(
         owner: pyth_prog_id, executable: false, rent_epoch: 0,
     }).unwrap();
     send_ok(&mut e.svm, ix_crank(), &e.payer, &[&e.payer]);
-    assert_eq!(read_u64(&e.svm, &mkt, MKT_LAST_RAMP_SLOT), 0, "Calm +0.4% tick keeps lastRampSlot == 0!");
     e.refresh(mkt, &shell);
     e.refresh(mkt, &bob);
     e.trade(mkt, &bob, &shell, 1, 5 * POS_SCALE);
@@ -3868,11 +3887,15 @@ pub fn test_25_network_outage_reprice_exit_snap_and_zero_ins_drain(
     }
     assert_eq!(read_u64(&e.svm, &mkt, MKT_MARK_PRICE), 70 * POS_SCALE, "Market smoothly ramped to $70.00 after 30-min outage!");
 
-    // Liquidate all 10 bankrupt attacker Longs: Pure ADL -> I_m loses EXACT $0!
+    // Liquidate first bankrupt attacker Long (`buffer == 0` -> flips immediately to `STATUS_WINDDOWN`!),
+    // then clear remaining 9 bankrupt Longs via `ClearDeadLeg` after `exitWindow`: I_m loses EXACT $0!
     let keep_kp = Keypair::new();
     let keep_tok = create_tok_acc(&mut e.svm, &e.mint, &keep_kp.pubkey(), 0);
-    for (l, _) in &atk_pairs {
-        send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, mkt, l.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+    send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, mkt, atk_pairs[0].0.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+    assert_eq!(read_u8(&e.svm, &mkt, MKT_STATUS), 1, "Empty buffer bankruptcy flipped market immediately into STATUS_WINDDOWN!");
+    clk.slot += 12; e.svm.set_sysvar(&clk); e.slot = clk.slot;
+    for (l, _) in &atk_pairs[1..] {
+        send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, mkt, l.pfl), &e.payer, &[&e.payer]);
     }
     assert_eq!(read_u64(&e.svm, &mkt, MKT_INSURANCE), ins_before_30m, "30-min outage + 10-pair #113 bankruptcy drained EXACT $0 from I_m!");
     e.check("t25-final-all-outage-scenarios");
@@ -4038,6 +4061,7 @@ pub fn test_26_percolator_product_ux_outage_matrix(
     //     YET voluntary `mode=4` / `mode=1` close at real price $92 SUCCEEDS without killing ETH!
     // =========================================================================
     let p_user = e.create_trader(500 * POS_SCALE, 150 * POS_SCALE);
+    e.deposit_buffer(btc, 100 * POS_SCALE); // buffer > Cell 2's $30 shortfall so BTC stays ACTIVE for Cells 3..6!
     e.trade(btc, &p_user, &mm, 0, 10 * POS_SCALE); // Long 10 BTC ($1,000, MM=$60)
     e.trade(eth, &mm, &p_user, 0, 5 * POS_SCALE);  // Short 5 ETH ($500, MM=$30)
     let eth_mid = read_u64(&e.svm, &eth, 8);
@@ -4065,8 +4089,8 @@ pub fn test_26_percolator_product_ux_outage_matrix(
     send_err_custom(&mut e.svm, ix_trade(e.prog_id, e.dex, eth, mm.pfl, mm.kp.pubkey(), p_user.pfl, p_user.kp.pubkey(), 0, POS_SCALE),
         &e.payer, &[&e.payer, &mm.kp, &p_user.kp], 106, "Cell 2: mode=0 open on stale ETH rejected (106)");
     // Clean up MM's dead BTC leg first so MM has no stale second leg when paying spread on ETH!
+    // (Buffer covered p_user's shortfall 100%, so ClearDeadLeg pays MM in full and frees the BTC leg!)
     send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, btc, mm.pfl), &e.payer, &[&e.payer]);
-    send_ok(&mut e.svm, ix_refresh_leg_signed(e.prog_id, e.dex, btc, mm.pfl, mm.kp.pubkey(), true), &e.payer, &[&e.payer, &mm.kp]);
     // YET voluntary `mode=4` (auto-routed to `mode=1`) close at real spot $92 SUCCEEDS (users NEVER trapped!)
     send_ok(&mut e.svm, ix_trade_ext(e.prog_id, e.dex, eth, p_user.pfl, p_user.kp.pubkey(), mm.pfl, mm.kp.pubkey(), 4, 5 * POS_SCALE, 92 * POS_SCALE),
         &e.payer, &[&e.payer, &p_user.kp, &mm.kp]);
@@ -4185,8 +4209,10 @@ pub fn test_26_percolator_product_ux_outage_matrix(
     crank_pyth(&mut e, btc, btc_adp, btc_feed, btc_pda, fid_btc, 10_000_000_000, clk.unix_timestamp, clk.slot);
 
     // =========================================================================
-    // CELL 5: Catastrophic Zero-Keeper Outage -> Pure-ADL ($0 I_m Loss) -> Full Post-ADL Recovery!
+    // CELL 5: Catastrophic Zero-Keeper Outage -> Buffer Absorbs Bad Debt ($0 I_m Loss) -> Live Post-ADL Trading!
     // =========================================================================
+    let buf_pre_cell5 = read_u64(&e.svm, &btc, MKT_BUFFER);
+    let paid_pre_cell5 = read_u64(&e.svm, &btc, MKT_CUM_BAD_DEBT_PAID);
     let bk_l = e.create_trader(200 * POS_SCALE, 40 * POS_SCALE); // Long 4 BTC (10x)
     let ok_l = e.create_trader(500 * POS_SCALE, 300 * POS_SCALE); // Long 6 BTC (2x, healthy!)
     let bob_s = e.create_trader(1_000 * POS_SCALE, 500 * POS_SCALE); // Short 10 BTC
@@ -4194,41 +4220,30 @@ pub fn test_26_percolator_product_ux_outage_matrix(
     e.trade(btc, &ok_l, &bob_s, 0, 6 * POS_SCALE);
     let ins_pre_adl = read_u64(&e.svm, &btc, MKT_INSURANCE);
 
-    // Zero-keeper crash -12% ($100 -> $88): bk_l goes bankrupt ($40 cap vs $48 loss) -> Pure-ADL!
+    // Zero-keeper crash -12% ($100 -> $88): bk_l goes bankrupt ($40 cap vs $48 loss) -> Buffer pays $8, market stays ACTIVE + partial ADL!
     for _ in 0..15 {
         if read_u64(&e.svm, &btc, MKT_MARK_PRICE) <= 88 * POS_SCALE { break; }
         clk.slot += 2; clk.unix_timestamp += 1; e.svm.set_sysvar(&clk); e.slot = clk.slot;
         crank_pyth(&mut e, btc, btc_adp, btc_feed, btc_pda, fid_btc, 8_800_000_000, clk.unix_timestamp, clk.slot);
     }
     send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, btc, bk_l.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
-    assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), ins_pre_adl, "Cell 5: Pure ADL drew EXACT $0 from I_BTC!");
+    assert_eq!(read_u64(&e.svm, &btc, MKT_INSURANCE), ins_pre_adl, "Cell 5: Buffer-covered ADL drew EXACT $0 from I_BTC!");
     assert!(read_u64(&e.svm, &btc, MKT_ADL_SHORT) < ADL_ONE, "Cell 5: Partial ADL reduced adlShort (10 -> 6 effective BTC)!");
+    assert_eq!(read_u8(&e.svm, &btc, MKT_STATUS), 0, "Cell 5: Buffer kept market STATUS_ACTIVE!");
+    assert_eq!(read_u64(&e.svm, &btc, MKT_BUFFER), buf_pre_cell5 - 8 * POS_SCALE, "Cell 5: Buffer paid exact $8 shortfall!");
+    assert_eq!(read_u64(&e.svm, &btc, MKT_CUM_BAD_DEBT_PAID), paid_pre_cell5 + 8 * POS_SCALE, "Cell 5: cumBadDebtPaid += $8!");
 
-    // Post-ADL Deficit-Snapshot & Clean Recovery (Target #1 + Percolator UX):
-    //   1. Because `bk_l` left an $8 bad-debt shortfall (`deficitMode == 1`), new openings (`mode=0`)
-    //      are paused until the deficit snapshot clears (`rawBasis == 0 ∧ totalPosPnl == 0`) so fresh
-    //      cohorts cannot mix into scarce `realizedPool`!
-    assert_eq!(read_u8(&e.svm, &btc, MKT_DEFICIT_MODE), 1, "Cell 5: Unfronted bad debt stamped deficitMode == 1!");
+    // Change 2: Live buffer-backed market immediately accepts new opens on the haircut side, then recovers cleanly!
     let fresh_l = e.create_trader(200 * POS_SCALE, 100 * POS_SCALE);
     let fresh_s = e.create_trader(200 * POS_SCALE, 100 * POS_SCALE);
-    send_err_custom(
-        &mut e.svm,
-        ix_trade(e.prog_id, e.dex, btc, fresh_l.pfl, fresh_l.kp.pubkey(), fresh_s.pfl, fresh_s.kp.pubkey(), 0, 2 * POS_SCALE),
-        &e.payer, &[&e.payer, &fresh_l.kp, &fresh_s.kp], 115,
-        "Cell 5 (Target #1): New openings rejected while deficitMode == 1 (Custom 115)",
-    );
-    //   2. Surviving partially-ADL'd Short `bob_s` (6 effective BTC) closes cleanly against `ok_l` via mode=4,
-    //      bringing `rawBasis == 0`, then claims 100% of his backed $112 profit (`$40` bk_l + `$72` ok_l)
-    //      via owner-signed forceHaircut — which AUTOMATICALLY clears `deficitMode -> 0` and resets `adlShort -> ADL_ONE`!
+    e.trade(btc, &fresh_l, &fresh_s, 0, 3 * POS_SCALE);
+    e.trade(btc, &fresh_l, &fresh_s, 1, 3 * POS_SCALE);
+    // Surviving partially-ADL'd Short `bob_s` (6 effective BTC) closes cleanly against `ok_l` via mode=4,
+    // bringing `rawBasis == 0` and receiving 100% of his $120 profit (`$40` bk_l + `$8` buffer + `$72` ok_l)!
     e.refresh(btc, &ok_l);
     e.trade(btc, &bob_s, &ok_l, 4, 6 * POS_SCALE);
-    send_ok(&mut e.svm, ix_refresh_leg_signed(e.prog_id, e.dex, btc, bob_s.pfl, bob_s.kp.pubkey(), true), &e.payer, &[&e.payer, &bob_s.kp]);
-    assert_eq!(e.capital(&bob_s), 612 * POS_SCALE, "Cell 5 (Percolator UX): Surviving Bob received exact +$112 backed profit (0 stuck funds)!");
-    assert_eq!(read_u8(&e.svm, &btc, MKT_DEFICIT_MODE), 0, "Cell 5 (Target #1): deficitMode auto-cleared to 0 once totalPosPnl == 0!");
+    assert_eq!(e.capital(&bob_s), 620 * POS_SCALE, "Cell 5 (Change 2): Surviving Bob received exact +$120 full profit ($8 covered by buffer)!");
     assert_eq!(read_u64(&e.svm, &btc, MKT_ADL_SHORT), ADL_ONE, "Cell 5 (Percolator UX): Post-ADL market recovered cleanly back to ADL_ONE!");
-    //   3. Now new traders (`fresh_l`, `fresh_s`) immediately open & close cleanly on the recovered market!
-    e.trade(btc, &fresh_l, &fresh_s, 0, 2 * POS_SCALE);
-    e.trade(btc, &fresh_l, &fresh_s, 1, 2 * POS_SCALE);
     assert_eq!(read_u64(&e.svm, &btc, MKT_OI_LONG), 0);
 
     // =========================================================================
@@ -4705,11 +4720,11 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
         &e.payer, &[&e.payer, &taker.kp], 107,
         "Exploit #1: Liquidate(mode=1) MUST reject bankrupt leg (shortfall > 0 -> Custom 107)",
     );
-    // Mode 0 Pure ADL succeeds with $0 I_m draw & drops adlShort < ADL_ONE!
+    // Mode 0 on empty-buffer market flips immediately to STATUS_WINDDOWN ($0 I_m draw, skips ADL)!
     send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, m1, bk_l.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
-    assert_eq!(read_u64(&e.svm, &m1, MKT_INSURANCE), ins_pre1, "Exploit #1: Pure ADL drew exact $0 from I_m!");
-    assert!(read_u64(&e.svm, &m1, MKT_ADL_SHORT) < ADL_ONE, "Exploit #1: Pure ADL lowered adlShort < ADL_ONE!");
-    e.advance_slot(200);
+    assert_eq!(read_u64(&e.svm, &m1, MKT_INSURANCE), ins_pre1, "Exploit #1: Empty-buffer wind-down drew exact $0 from I_m!");
+    assert_eq!(read_u8(&e.svm, &m1, MKT_STATUS), 1, "Exploit #1: Empty-buffer bankruptcy flipped m1 into STATUS_WINDDOWN!");
+    e.advance_slot(20);
     e.refresh(m1, &win_s);
     assert_eq!(read_u64(&e.svm, &m1, MKT_INSURANCE), ins_pre1, "Exploit #1: I_m untouched after bankruptcy!");
     send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m1, win_s.pfl), &e.payer, &[&e.payer]);
@@ -4717,7 +4732,7 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
     assert_eq!(e.capital(&win_s), 300 * POS_SCALE, "Winner collected exact $100 backed from bankrupt loser!");
 
     // -------------------------------------------------------------------------
-    // 2. EXPLOIT #2 KILLED: ≥50% ramp threshold stamps `lastRampSlot`!
+    // 2 & 3a. Change 2: Cooldown removed — Matcher continues quoting across price moves without pausing!
     // -------------------------------------------------------------------------
     let m2 = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
     let m2_ix = ix_create_market(
@@ -4730,19 +4745,11 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
     let u2l = e.create_trader(200 * POS_SCALE, 100 * POS_SCALE);
     let u2s = e.create_trader(200 * POS_SCALE, 100 * POS_SCALE);
     e.trade(m2, &u2l, &u2s, 0, 5 * POS_SCALE);
-    // 0.6% move (≥50% of 0.8% maxMoveBps) stamps `lastRampSlot`!
     e.advance_slot(2);
     send_ok(&mut e.svm, ix_update_oracle(e.prog_id, m2, e.oracle.pubkey(), 99_400_000, 0, 0), &e.payer, &[&e.payer, &e.oracle]);
-    assert_eq!(read_u64(&e.svm, &m2, MKT_LAST_RAMP_SLOT), e.slot, "Exploit #2: ≥50% move stamped lastRampSlot!");
-    e.advance_slot(155);
-    e.touch_oracle(m2);
     e.refresh(m2, &u2l);
     e.refresh(m2, &u2s);
 
-    // -------------------------------------------------------------------------
-    // 3. EXPLOIT #3a & #3b KILLED: Matcher ramp pause + PercolatorVault same-slot `entryK == kSide` NAV sandwich!
-    // -------------------------------------------------------------------------
-    // 3a: Standalone LP PropAMM (`matcher.so`) rejects mid-ramp toxic quote (`Custom(200)`)!
     let m2_id = read_u64(&e.svm, &m2, 8);
     let lp_prop = e.create_trader(500 * POS_SCALE, 300 * POS_SCALE);
     let pv_prop = create_prog_acc(&mut e.svm, &m_prog, PROP_AMM_SIZE);
@@ -4751,7 +4758,7 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
     send_ok(&mut e.svm, ix_trade_with_matcher(e.prog_id, e.dex, m2, u2s.pfl, u2s.kp.pubkey(), lp_prop.pfl, m_prog, pv_prop, None, 0, false, 5 * POS_SCALE, 99_400_000), &e.payer, &[&e.payer, &u2s.kp]);
     e.advance_slot(2);
     send_ok(&mut e.svm, ix_update_oracle(e.prog_id, m2, e.oracle.pubkey(), 98_700_000, 0, 0), &e.payer, &[&e.payer, &e.oracle]);
-    send_err_custom(&mut e.svm, ix_trade_with_matcher(e.prog_id, e.dex, m2, u2s.pfl, u2s.kp.pubkey(), lp_prop.pfl, m_prog, pv_prop, None, 1, false, POS_SCALE, 99 * POS_SCALE), &e.payer, &[&e.payer, &u2s.kp], 200, "Exploit #3a: Matcher.so rejects mid-ramp toxic quote (200)");
+    send_ok(&mut e.svm, ix_trade_with_matcher(e.prog_id, e.dex, m2, u2s.pfl, u2s.kp.pubkey(), lp_prop.pfl, m_prog, pv_prop, None, 1, false, POS_SCALE, 99 * POS_SCALE), &e.payer, &[&e.payer, &u2s.kp]);
 
     // 3b: Zero-key PercolatorVault (with Pyth V2 OracleAdapter + OracleAmmMatcher) blocks 896B/272B ctx (507) AND same-slot NAV sandwich (122)!
     let pyth_prog_id = Address::from_str_const("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
@@ -4922,7 +4929,9 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
     // 12h outage + crash to $80 -> loser loses $200 vs $100 cap (100% bankrupt, 50% haircut on winner's $200 PnL!)
     e.update_oracle(m_lit, 80 * POS_SCALE, 0, 0);
     send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, m_lit, loser.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
-    // 100% ADL wiped winner's leg to dead (oiShort == 0). Winner calls ClearDeadLeg & IMMEDIATELY withdraws 100% of $1,000 principal!
+    assert_eq!(read_u8(&e.svm, &m_lit, MKT_STATUS), 1, "Litmus E2E: Empty-buffer bankruptcy flipped m_lit into STATUS_WINDDOWN!");
+    e.advance_slot(12); // past exit_window = 10
+    // Winner clears leg via single-leg ClearDeadLeg & IMMEDIATELY withdraws 100% of $1,000 principal!
     send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m_lit, winner.pfl), &e.payer, &[&e.payer]);
     send_ok(&mut e.svm, ix_withdraw_collateral(e.prog_id, e.dex, winner.pfl, winner.kp.pubkey(), winner.tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1_000 * POS_SCALE), &e.payer, &[&e.payer, &winner.kp]);
     assert_eq!(token_amount(&e.svm, &winner.tok) - win_tok_start, 1_000 * POS_SCALE, "Litmus E2E: Positive-PnL winner withdrew 100% of $1,000 principal immediately (0 atoms lost)!");
@@ -5299,21 +5308,21 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
     );
     // Permissionless `RefreshLeg` brings `pfl_b` fresh in `curSlot`:
     send_ok(&mut e.svm, ix_refresh_leg(e.prog_id, e.dex, m_amm, pfl_b, false), &e.payer, &[&e.payer]);
-    // During ramp (`isRamping == 1`):
-    //   - Inventory-INCREASING fill (Taker1 buying more -> worsens AMM Short) MUST REJECT Custom(600) AErr.paused!
-    send_err_custom(
-        &mut e.svm,
-        ix_trade_with_matcher(e.prog_id, e.dex, m_amm, taker1.pfl, taker1.kp.pubkey(), pfl_b, amm_prog, amm_ctx, Some(feed_acc), 4, true, 5 * POS_SCALE, 102 * POS_SCALE),
-        &e.payer, &[&e.payer, &taker1.kp], 600, "OracleAmm pauses inventory-increasing fills during catch-up ramp",
-    );
-    //   - Inventory-REDUCING fill (Taker2 selling 10 BTC -> flattens AMM Short to 0!) STILL SUCCEEDS EVEN DURING RAMP!
+    // Change 2: Cooldown removed — OracleAmm quotes BOTH inventory-increasing & reducing fills across price moves!
     send_ok(
         &mut e.svm,
-        ix_trade_with_matcher(e.prog_id, e.dex, m_amm, taker2.pfl, taker2.kp.pubkey(), pfl_b, amm_prog, amm_ctx, Some(feed_acc), 4, false, 10 * POS_SCALE, 99 * POS_SCALE),
+        ix_trade_with_matcher(e.prog_id, e.dex, m_amm, taker1.pfl, taker1.kp.pubkey(), pfl_b, amm_prog, amm_ctx, Some(feed_acc), 4, true, 5 * POS_SCALE, 102 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker1.kp],
+    );
+    assert_eq!(find_leg(&e, pfl_b, m_amm), (2, 15 * POS_SCALE), "OracleAmm took +5 BTC fill without cooldown pause!");
+    // Inventory-REDUCING fill (Taker2 selling 15 BTC -> flattens AMM Short back to 0!)
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, m_amm, taker2.pfl, taker2.kp.pubkey(), pfl_b, amm_prog, amm_ctx, Some(feed_acc), 4, false, 15 * POS_SCALE, 99 * POS_SCALE),
         &e.payer, &[&e.payer, &taker2.kp],
     );
     let (amm_side2, amm_inv2) = find_leg(&e, pfl_b, m_amm);
-    assert_eq!((amm_side2, amm_inv2), (0, 0), "OracleAmm flattened back to 0 inventory even during ramp!");
+    assert_eq!((amm_side2, amm_inv2), (0, 0), "OracleAmm flattened back to 0 inventory cleanly!");
 
     // 2d. Calm round-trip EV verification (advance past 150-slot ramp cooldown -> Long 10 BTC then Short 10 BTC at flat $100.80):
     e.advance_slot(155);
@@ -5367,16 +5376,17 @@ pub fn test_30_user_pov_adversarial_counterexamples(elf: &[u8], limit_matcher_el
         e.update_oracle(m, 120 * POS_SCALE, 0, 0);
         e.update_oracle(m, 130 * POS_SCALE, 0, 0);
 
-        // Liquidate bankrupt Charlie: $220 goes to R_m, $80 shortfall stamps `deficitMode = 1`, 100% ADL kills Long OI!
+        // Liquidate bankrupt Charlie (`buffer == 0`): $220 goes to R_m, $80 shortfall immediately flips `status = STATUS_WINDDOWN`!
         send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, m, charlie.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
-        assert_eq!(read_u8(&e.svm, &m, MKT_DEFICIT_MODE), 1, "Target #1: deficitMode MUST be stamped 1 on bad-debt shortfall!");
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 1, "Target #1: Empty-buffer bankruptcy MUST flip status = STATUS_WINDDOWN!");
         assert_eq!(read_u64(&e.svm, &m, MKT_REALIZED_POOL), 220 * POS_SCALE, "Target #1: R_m holds Charlie's full $220!");
+        e.advance_slot(12); // wait exit_window = 10 slots
 
         let (first, second) = if alice_first { (&alice, &bob) } else { (&bob, &alice) };
-        // Faster bot races FIRST winner (RefreshLeg + ClearDeadLeg + owner-signed forceHaircut) while SECOND winner is unrefreshed!
+        // Faster bot races FIRST winner (ClearDeadLeg + owner-signed forceHaircut) while SECOND winner is unrefreshed!
         send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, first.pfl), &e.payer, &[&e.payer]);
         send_ok(&mut e.svm, ix_refresh_leg_signed(e.prog_id, e.dex, m, first.pfl, first.kp.pubkey(), true), &e.payer, &[&e.payer, &first.kp]);
-        // CRITICAL PROOF: Because `rawBasisLong > 0` (second winner not yet cleared) and `deficitMode == 1`,
+        // CRITICAL PROOF: Because `rawBasisLong > 0` (second winner not yet cleared) and `status != STATUS_ACTIVE`,
         // first winner receives EXACT $0 early (R_m stays 100% escrowed at $220)!
         assert_eq!(e.capital(first), 200 * POS_SCALE, "Target #1: Fast bot MUST NOT grab early cash while other winner is unrefreshed!");
         assert_eq!(read_u64(&e.svm, &m, MKT_REALIZED_POOL), 220 * POS_SCALE, "Target #1: Scarce R_m ($220) stays 100% escrowed!");
@@ -5391,7 +5401,7 @@ pub fn test_30_user_pov_adversarial_counterexamples(elf: &[u8], limit_matcher_el
         send_ok(&mut e.svm, ix_refresh_leg_signed(e.prog_id, e.dex, m, second.pfl, second.kp.pubkey(), true), &e.payer, &[&e.payer, &second.kp]);
         assert_eq!(e.capital(&alice), 310 * POS_SCALE, "Target #1 (alice_first={}): Alice MUST receive exact +$110!", alice_first);
         assert_eq!(e.capital(&bob),   310 * POS_SCALE, "Target #1 (alice_first={}): Bob MUST receive exact +$110!", alice_first);
-        assert_eq!(read_u8(&e.svm, &m, MKT_DEFICIT_MODE), 0, "Target #1: deficitMode auto-cleared to 0 once totalPosPnl == 0!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_TOTAL_POS_PNL), 0, "Target #1: totalPosPnl drained to 0!");
     }
 
     // -------------------------------------------------------------------------
@@ -5399,6 +5409,7 @@ pub fn test_30_user_pov_adversarial_counterexamples(elf: &[u8], limit_matcher_el
     // -------------------------------------------------------------------------
     {
         let m_win = e.create_market(100 * POS_SCALE, 10, 1000, 500, 0, 0, 1000);
+        e.deposit_buffer(m_win, 50 * POS_SCALE); // buffer > $10 shortfall so m_win stays ACTIVE with 50% partial ADL!
         let m_los = e.create_market(100 * POS_SCALE, 10, 1000, 500, 0, 0, 1000);
         let alice = e.create_trader(500 * POS_SCALE, 200 * POS_SCALE);
         let bk_s  = e.create_trader(500 * POS_SCALE, 50 * POS_SCALE);  // Short 5 on m_win ($50 cap, IM=$50)
@@ -6559,27 +6570,28 @@ pub fn test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(elf
     e.update_oracle(m, 80 * POS_SCALE, 0, 0);
     e.update_oracle(m, 70 * POS_SCALE, 0, 0);
     send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, m, loser.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
-    assert_eq!(read_u8(&e.svm, &m, MKT_DEFICIT_MODE), 1, "Liquidating bankrupt loser latches deficitMode = 1");
+    assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 1, "Liquidating bankrupt loser on empty buffer flips status = STATUS_WINDDOWN");
+    e.advance_slot(12); // past exit_window = 10
 
-    // Both winners refresh into `totalPosPnl = $300 > R = $220` while `atk1` clears dead leg (flat)
+    // Both winners refresh into `totalPosPnl = $300 > R = $220` while `atk1` clears leg (flat)
     // and `bob` STILL holds open `rawBasisShort > 0`:
     send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, atk1.pfl), &e.payer, &[&e.payer]);
     e.refresh(m, &bob);
     assert_eq!(read_u64(&e.svm, &m, MKT_REALIZED_POOL), 220 * POS_SCALE, "R_m = $220");
     assert_eq!(read_u64(&e.svm, &m, MKT_TOTAL_POS_PNL), 300 * POS_SCALE, "totalPosPnl = $300 > R_m = $220");
 
-    // Simulate a LEGACY mainnet market state where R < P existed BEFORE `deficitMode` was added (`deficitMode == 0`)!
+    // Simulate a live `STATUS_ACTIVE` state with `R < P` while `bob` still holds `rawBasisShort > 0`!
     {
         let mut acc = e.svm.get_account(&m).unwrap();
-        acc.data[MKT_DEFICIT_MODE] = 0; // force unlatched `deficitMode = 0` while `R = $220 < P_total = $300` and bob has rawBasis > 0
+        acc.data[MKT_STATUS] = 0; // force STATUS_ACTIVE while `R = $220 < P_total = $300` and bob has rawBasis > 0
         e.svm.set_account(m, acc).unwrap();
     }
-    assert_eq!(read_u8(&e.svm, &m, MKT_DEFICIT_MODE), 0);
+    assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 0);
 
-    // Part A (Legacy unlatched deficit with `deficitMode == 0` and `R < P`):
+    // Part A (Live STATUS_ACTIVE with `R < P` and open rawBasis > 0):
     let r_pre = read_u64(&e.svm, &m, MKT_REALIZED_POOL);
     assert_eq!(r_pre, 220 * POS_SCALE);
-    // Attack: atk1 calls owner-signed forceHaircut while bob still holds rawBasisShort > 0 and deficitMode == 0!
+    // Attack: atk1 calls owner-signed forceHaircut while bob still holds rawBasisShort > 0!
     // MUST escrow R_m untouched (0 atoms paid out early)!
     send_ok(&mut e.svm, ix_refresh_leg_signed(e.prog_id, e.dex, m, atk1.pfl, atk1.kp.pubkey(), true), &e.payer, &[&e.payer, &atk1.kp]);
     assert_eq!(read_u64(&e.svm, &m, MKT_REALIZED_POOL), r_pre, "Issue #122 (Part A): unlatched deficit MUST NOT pay forceHaircut while open rawBasis > 0!");
@@ -6591,7 +6603,12 @@ pub fn test_36_issue122_unlatched_deficit_self_handoff_force_haircut_blocked(elf
         &e.payer, &[&e.payer, &atk1.kp], 108,
         "Issue #122 (Part A): cannot withdraw escrowed gain",
     );
-    // Once bob ALSO clears his dead leg (`rawBasisLong == 0 && rawBasisShort == 0`), BOTH receive exact order-independent $110 / $110!
+    // Restore STATUS_WINDDOWN so bob clears his open leg (`rawBasisLong == 0 && rawBasisShort == 0`), then BOTH receive exact order-independent $110 / $110!
+    {
+        let mut acc = e.svm.get_account(&m).unwrap();
+        acc.data[MKT_STATUS] = 1;
+        e.svm.set_account(m, acc).unwrap();
+    }
     send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, bob.pfl), &e.payer, &[&e.payer]);
     send_ok(&mut e.svm, ix_refresh_leg_signed(e.prog_id, e.dex, m, atk1.pfl, atk1.kp.pubkey(), true), &e.payer, &[&e.payer, &atk1.kp]);
     send_ok(&mut e.svm, ix_refresh_leg_signed(e.prog_id, e.dex, m, bob.pfl, bob.kp.pubkey(), true), &e.payer, &[&e.payer, &bob.kp]);
@@ -7905,6 +7922,7 @@ pub fn test_41_ewma_oracle_after_hours_and_terminal_resolution(elf: &[u8], ewma_
     send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m_no, carol.pfl), &e.payer, &[&e.payer]);
     send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m_no, dave.pfl),  &e.payer, &[&e.payer]);
     send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m_no), &e.payer, &[&e.payer]);
+    send_ok(&mut e.svm, ix_claim_resolved(e.prog_id, e.dex, m_no, dave.pfl), &e.payer, &[&e.payer]);
     let dave_cap_post = read_u64(&e.svm, &dave.pfl, 88) + read_u64(&e.svm, &dave.pfl, 16);
     assert!(dave_cap_post >= dave_cap_pre + 49_000_000 && dave_cap_post <= dave_cap_pre + 50_000_000,
         "Dave NO short winner won ~$50 ($1.50 -> $1.00 on 100 units): pre={} post={}", dave_cap_pre, dave_cap_post);
@@ -7959,7 +7977,12 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(elf, adapter_elf, oracle_amm_elf);
     test_43_clean_room_defensive_audit_regressions(elf, limit_matcher_elf, adapter_elf, pv_elf, reward_elf, oracle_amm_elf);
     test_44_pdd_s4_s5_s6_s8_s9_issue16_regressions(elf, limit_matcher_elf, reward_elf, ins_mod_elf);
-    println!("[PASS] Suite 12: 44 Boring Exchange, Audited Security, Standalone InsuranceModule, Orderbook, Outage, Built-In Funding, Exploit Kill, EV+ Multi-Market Oracle AMM Vault, Bounty 5 Operator Isolation, Issue #13/#14/#16, Clean-Room Defensive Audit, PDD S4/S5/S6/S8/S9 & Zero-Key EwmaOracle LiteSVM Tests!");
+    test_45_s10_winddown_nonexact_adl_terminates(elf);
+    test_46_s10_clear_dead_leg_cap_zero_sweep(elf);
+    test_47_change2_buffer_absorbs_bad_debt_and_keeps_trading(elf, matcher_elf, adapter_elf, oracle_amm_elf);
+    test_48_change2_buffer_empty_triggers_winddown_and_counters(elf);
+    test_49_change2_buffer_charge_repays_front_and_orphan_sweep(elf);
+    println!("[PASS] Suite 12: 49 Boring Exchange, Security, S10 Wind-Down & Change 2 Bad-Debt Buffer LiteSVM Tests!");
 }
 
 /// 42. Issue #14 Finding 1 Regression: Non-reducing `OracleAmmMatcher` quotes MUST fail closed
@@ -8168,6 +8191,8 @@ pub fn test_43_clean_room_defensive_audit_regressions(
     let whale_l  = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
     let atk_l    = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
     let whale_s  = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+    // Fund buffer > bk_short's $18 shortfall so m_adl stays STATUS_ACTIVE and executes 50% partial ADL!
+    e.deposit_buffer(m_adl, 100 * POS_SCALE);
     let bk_short = e.create_trader(500 * POS_SCALE, 52 * POS_SCALE); // 5 BTC @ $100 -> IM=$50
     let helper_l = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
     let helper_s = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
@@ -8817,16 +8842,8 @@ pub fn test_44_pdd_s4_s5_s6_s8_s9_issue16_regressions(
             ix_liquidate(e.prog_id, e.dex, m_s8, loser.pfl, keeper_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID),
             &e.payer, &[&e.payer],
         );
-        assert_eq!(read_u8(&e.svm, &m_s8, MKT_DEFICIT_MODE), 1, "S8: Bankruptcy must latch deficitMode == 1");
-        // Keep oracle freshly updated (`age == 0 << max_staleness = 500`)!
-        e.touch_oracle(m_s8);
-        // S8: Permissionless `StartWindDown` MUST SUCCEED despite live oracle because `deficitMode == 1`!
-        send_ok(
-            &mut e.svm,
-            ix_start_wind_down(e.prog_id, m_s8, winner.kp.pubkey()),
-            &e.payer, &[&e.payer, &winner.kp],
-        );
-        assert_eq!(read_u8(&e.svm, &m_s8, MKT_STATUS), 1, "S8: Market entered STATUS_WINDDOWN!");
+        // Change 2: Empty-buffer bankruptcy flips `m_s8` directly into `STATUS_WINDDOWN` in the SAME tx!
+        assert_eq!(read_u8(&e.svm, &m_s8, MKT_STATUS), 1, "Change 2: Empty-buffer bankruptcy entered STATUS_WINDDOWN immediately!");
 
         // Wait `exit_window = 10` slots, close each open leg individually via single-leg Op 13 `ClearDeadLeg` (`holdout_l`, `winner`, `holdout_s`),
         // resolve market, and claim `winner`'s escrowed pro-rata profit via `ClaimResolved`!
@@ -9011,6 +9028,9 @@ fn setup_s10_3_to_1_adl_winddown(
     assert_eq!(total_short, 3_000, "S10 setup expects 3:1 total short basis = 3_000");
 
     let mkt = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 0, 75);
+    // Fund buffer > bk_l's shortfall (5_000 atoms) so bk_l's bankruptcy triggers 3:1 ADL while staying ACTIVE,
+    // then advance past maxStaleness (50) for stale-oracle StartWindDown!
+    e.deposit_buffer(mkt, 10 * POS_SCALE);
     let bk_l = e.create_trader(100 * POS_SCALE, 25_000);
     let ok_l = e.create_trader(100 * POS_SCALE, 10 * POS_SCALE);
     let shorts: Vec<Trader> = short_splits
@@ -9050,8 +9070,10 @@ fn setup_s10_3_to_1_adl_winddown(
     assert_eq!(read_u64(&e.svm, &mkt, MKT_RAW_BASIS_SHORT), 3_000);
     assert_eq!(read_u64(&e.svm, &mkt, MKT_ADL_LONG), ADL_ONE);
     assert_eq!(read_u64(&e.svm, &mkt, MKT_ADL_SHORT), 333_333_333);
-    assert_eq!(read_u8(&e.svm, &mkt, MKT_DEFICIT_MODE), 1);
+    assert_eq!(read_u8(&e.svm, &mkt, MKT_STATUS), 0);
 
+    // Advance past maxStaleness (50) so stale-oracle StartWindDown triggers!
+    e.advance_slot(60);
     send_ok(
         &mut e.svm,
         ix_start_wind_down(e.prog_id, mkt, ok_l.kp.pubkey()),
@@ -9239,6 +9261,559 @@ pub fn test_46_s10_clear_dead_leg_cap_zero_sweep(elf: &[u8]) {
     println!("       [t46] S10 Multi-Dust-Leg cap==0 ClearDeadLeg Sweep PASSED: swept 2 cap==0 dust legs -> single-leg Op 13 final legs -> ResolveMarket -> ClaimResolved!");
 }
 
+/// 47. Change 2: Buffer Absorbs Bad Debt & Market Keeps Trading on Haircut Side!
+///   Verifies:
+///   - `Liquidate(mode = 1)` on bankrupt leg rejects (`Custom(107)`) WITHOUT charging `buffer` or flipping `STATUS_WINDDOWN`.
+///   - `Liquidate(mode = 0)` with `buffer > shortfall` charges `c = sf` from `buffer` (`buffer -= sf`,
+///     `dex.totalBuffer -= sf`, `cumBadDebtPaid += sf`), leaves `insurance` untouched, keeps `status == STATUS_ACTIVE`,
+///     and executes partial ADL on the opposing side (`adlShort < ADL_ONE`).
+///   - Opening on the haircut side SUCCEEDS via:
+///     (a) signed `Trade(mode = 0)`,
+///     (b) `Matcher` (`matcher.so`, `TradeWithMatcher(mode = 0)`),
+///     (c) `OracleAmmMatcher` (`oracle_amm_matcher.so`, `TradeWithMatcher(mode = 0)`).
+///   - `OracleAmmMatcher` STILL refuses `mode = 4` (netted flip) while `(isRamping &&& 2) != 0` (`Custom(600)`),
+///     while `mode = 1` reduce SUCCEEDS!
+///   - Insurance fronting (`maxFrontBps > 0`) works immediately on the haircut side with zero cooldown!
+pub fn test_47_change2_buffer_absorbs_bad_debt_and_keeps_trading(
+    elf: &[u8],
+    matcher_elf: &[u8],
+    adapter_elf: &[u8],
+    oracle_amm_elf: &[u8],
+) {
+    let mut e = BoringEnv::new(elf);
+    let m_prog = Keypair::new().pubkey();
+    let adp_prog = Keypair::new().pubkey();
+    let amm_prog = Keypair::new().pubkey();
+    e.svm.add_program(m_prog, matcher_elf).unwrap();
+    e.svm.add_program(adp_prog, adapter_elf).unwrap();
+    e.svm.add_program(amm_prog, oracle_amm_elf).unwrap();
+
+    let pyth_prog_id = Address::from_str_const("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
+    let pyth_fid = [0x47u8; 32];
+    let make_pyth = |price_e6: u64, conf_e6: u64, ts: i64, sl: u64| -> Vec<u8> {
+        let mut d = vec![0u8; 133];
+        d[0..8].copy_from_slice(&[34, 241, 35, 99, 157, 126, 244, 205]);
+        d[40] = 1;
+        d[41..73].copy_from_slice(&pyth_fid);
+        d[73..81].copy_from_slice(&((price_e6 as i64) * 100).to_le_bytes()); // expo = -8
+        d[81..89].copy_from_slice(&(conf_e6 * 100).to_le_bytes());
+        d[89..93].copy_from_slice(&(-8i32).to_le_bytes());
+        d[93..101].copy_from_slice(&ts.to_le_bytes());
+        d[125..133].copy_from_slice(&sl.to_le_bytes());
+        d
+    };
+
+    let mut clk: Clock = e.svm.get_sysvar();
+    clk.slot = 1_000;
+    clk.unix_timestamp = 1_760_000_000;
+    e.svm.set_sysvar(&clk);
+    e.slot = clk.slot;
+
+    let adp_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_SIZE);
+    let adp_acc = adp_kp.pubkey();
+    let (orac_pda, orac_bump) = Address::find_program_address(&[b"orac", adp_acc.as_ref()], &adp_prog);
+    let feed_acc = Keypair::new().pubkey();
+    e.svm.set_account(feed_acc, Account {
+        lamports: 10_000_000,
+        data: make_pyth(100 * POS_SCALE, 50_000, clk.unix_timestamp, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+
+    let buf_auth = Keypair::new();
+    let ins_auth = Keypair::new();
+    let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_create_market_full_buf(
+            e.prog_id, e.dex, mkt, e.mint, orac_pda, e.admin.pubkey(),
+            100 * POS_SCALE, 1000, 600, 50, 0, 100, 1_000_000 * POS_SCALE, 10, 500, 1,
+            None, 0, Some(5000), Some(ins_auth.pubkey()), Some(buf_auth.pubkey()),
+        ),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+    e.markets.push(mkt);
+    let mid = read_u64(&e.svm, &mkt, MKT_MARKET_ID);
+
+    // Init OracleAdapter
+    let mut init_adp = vec![0u8; 60];
+    init_adp[0] = 0; init_adp[1] = orac_bump; init_adp[2] = 1;
+    init_adp[4..12].copy_from_slice(&60u64.to_le_bytes());
+    init_adp[12..20].copy_from_slice(&200u64.to_le_bytes());
+    init_adp[28..60].copy_from_slice(&pyth_fid);
+    send_ok(&mut e.svm, Instruction {
+        program_id: adp_prog,
+        accounts: vec![
+            AccountMeta::new(adp_acc, true),
+            AccountMeta::new_readonly(e.admin.pubkey(), false),
+            AccountMeta::new_readonly(e.prog_id, false),
+            AccountMeta::new_readonly(mkt, false),
+            AccountMeta::new_readonly(feed_acc, false),
+        ],
+        data: init_adp,
+    }, &e.payer, &[&e.payer, &adp_kp]);
+
+    let crank = |e: &mut BoringEnv, clk: &mut Clock, target_p: u64| {
+        for _ in 0..30 {
+            if read_u64(&e.svm, &mkt, MKT_MARK_PRICE) == target_p { break; }
+            clk.slot += 2;
+            clk.unix_timestamp += 1;
+            e.svm.set_sysvar(clk);
+            e.slot = clk.slot;
+            e.svm.set_account(feed_acc, Account {
+                lamports: 10_000_000,
+                data: make_pyth(target_p, 50_000, clk.unix_timestamp, clk.slot),
+                owner: pyth_prog_id, executable: false, rent_epoch: 0,
+            }).unwrap();
+            send_ok(&mut e.svm, Instruction {
+                program_id: adp_prog,
+                accounts: vec![
+                    AccountMeta::new_readonly(adp_acc, false),
+                    AccountMeta::new(mkt, false),
+                    AccountMeta::new_readonly(feed_acc, false),
+                    AccountMeta::new_readonly(orac_pda, false),
+                    AccountMeta::new_readonly(e.prog_id, false),
+                ],
+                data: vec![1u8],
+            }, &e.payer, &[&e.payer]);
+        }
+        assert_eq!(read_u64(&e.svm, &mkt, MKT_MARK_PRICE), target_p);
+    };
+
+    // Fund $200 insurance & $50 bad-debt buffer
+    let funder = Keypair::new();
+    e.svm.airdrop(&funder.pubkey(), 1_000_000_000).unwrap();
+    let funder_tok = create_tok_acc(&mut e.svm, &e.mint, &funder.pubkey(), 500 * POS_SCALE);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, mkt, funder.pubkey(), funder_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 200 * POS_SCALE), &e.payer, &[&e.payer, &funder]);
+    send_ok(&mut e.svm, ix_deposit_buffer(e.prog_id, e.dex, mkt, funder.pubkey(), funder_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE), &e.payer, &[&e.payer, &funder]);
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_BUFFER), 50 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &e.dex, DEX_TOTAL_BUFFER), 50 * POS_SCALE);
+
+    let bk_l = e.create_trader(200 * POS_SCALE, 40 * POS_SCALE);  // Long 4 @ $100 ($40 cap)
+    let ok_l = e.create_trader(500 * POS_SCALE, 300 * POS_SCALE); // Long 6 @ $100
+    let bob_s = e.create_trader(1_000 * POS_SCALE, 500 * POS_SCALE); // Short 10 @ $100
+    let taker_liq = e.create_trader(1_000 * POS_SCALE, 500 * POS_SCALE);
+    e.trade(mkt, &bk_l, &bob_s, 0, 4 * POS_SCALE);
+    e.trade(mkt, &ok_l, &bob_s, 0, 6 * POS_SCALE);
+
+    // Crash $100 -> $88: bk_l loses $48 vs $40 cap -> $8 shortfall!
+    crank(&mut e, &mut clk, 88 * POS_SCALE);
+    let keep_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+
+    // 1. CRITICAL: `Liquidate(mode = 1)` on bankrupt `bk_l` MUST reject Custom(107) WITHOUT touching buffer or status!
+    send_err_custom(
+        &mut e.svm,
+        ix_liquidate_ext(e.prog_id, e.dex, mkt, bk_l.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1, 0, Some((taker_liq.pfl, taker_liq.kp.pubkey()))),
+        &e.payer, &[&e.payer, &taker_liq.kp], 107,
+        "Change 2: Liquidate(mode=1) on bankrupt leg MUST reject Custom(107) without charging buffer",
+    );
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_BUFFER), 50 * POS_SCALE, "mode=1 rejection left buffer untouched");
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_CUM_BAD_DEBT_PAID), 0, "mode=1 rejection left cumBadDebtPaid == 0");
+    assert_eq!(read_u8(&e.svm, &mkt, MKT_STATUS), 0, "mode=1 rejection left market STATUS_ACTIVE");
+
+    // 2. `Liquidate(mode = 0)`: buffer absorbs $8 ($50 -> $42 > 0), market stays STATUS_ACTIVE, partial ADL runs on Short side!
+    send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, mkt, bk_l.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+    assert_eq!(read_u8(&e.svm, &mkt, MKT_STATUS), 0, "Buffer ($50 -> $42 > 0) keeps market STATUS_ACTIVE!");
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_BUFFER), 42 * POS_SCALE, "Buffer paid exact $8 shortfall");
+    assert_eq!(read_u64(&e.svm, &e.dex, DEX_TOTAL_BUFFER), 42 * POS_SCALE, "Dex.totalBuffer decremented by $8");
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_CUM_BAD_DEBT_PAID), 8 * POS_SCALE, "cumBadDebtPaid == $8");
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_INSURANCE), 200 * POS_SCALE, "Insurance untouched by bad debt");
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_OI_SHORT), 6 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_RAW_BASIS_SHORT), 10 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_ADL_SHORT), 600_000_000, "Partial ADL active on Short side (0.6)");
+    e.check("t47-after-buffer-covered-bankruptcy");
+
+    // 3a. Signed `Trade(mode = 0)` open on the haircut Short side SUCCEEDS!
+    let fresh_l = e.create_trader(500 * POS_SCALE, 200 * POS_SCALE);
+    let fresh_s = e.create_trader(500 * POS_SCALE, 200 * POS_SCALE);
+    e.trade(mkt, &fresh_l, &fresh_s, 0, 3 * POS_SCALE);
+    assert_eq!(find_leg(&e, fresh_s.pfl, mkt).0, 2, "Signed open on haircut Short side succeeded!");
+
+    // 3b. `Matcher` (`matcher.so`, Op 23 `TradeWithMatcher(mode = 0)`) open on haircut Short side SUCCEEDS (no pause)!
+    let prop_lp = e.create_trader(1_000 * POS_SCALE, 500 * POS_SCALE);
+    let prop_ctx = create_prog_acc(&mut e.svm, &m_prog, PROP_AMM_SIZE);
+    send_ok(&mut e.svm, ix_init_prop_amm(m_prog, prop_ctx, prop_lp.kp.pubkey(), 0, 10, 5, 20 * POS_SCALE, &[mid]), &e.payer, &[&e.payer, &prop_lp.kp]);
+    send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, prop_lp.pfl, prop_lp.kp.pubkey(), Some(prop_ctx)), &e.payer, &[&e.payer, &prop_lp.kp]);
+    let m_taker = e.create_trader(500 * POS_SCALE, 200 * POS_SCALE);
+    // m_taker goes Long 1 vs prop_lp going Short 1 (opening directly on the haircut Short side via Matcher!)
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, m_taker.pfl, m_taker.kp.pubkey(), prop_lp.pfl, m_prog, prop_ctx, None, 0, true, POS_SCALE, 90 * POS_SCALE),
+        &e.payer, &[&e.payer, &m_taker.kp],
+    );
+    assert_eq!(find_leg(&e, prop_lp.pfl, mkt).0, 2, "Matcher.so opened on haircut Short side without pausing!");
+
+    // 3c. `OracleAmmMatcher` (`oracle_amm_matcher.so`, Op 23 `TradeWithMatcher(mode = 0)`) open on haircut Short side SUCCEEDS!
+    let amm_lp = e.create_trader(2_000 * POS_SCALE, 1_000 * POS_SCALE);
+    let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    let amm_ctx = amm_ctx_kp.pubkey();
+    send_ok(
+        &mut e.svm,
+        ix_init_oracle_amm(
+            amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+            0, 1, mid, 15, 3, 18, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 500, Some(pyth_fid),
+        ),
+        &e.payer, &[&e.payer, &amm_ctx_kp],
+    );
+    send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, amm_lp.pfl, amm_lp.kp.pubkey(), Some(amm_ctx)), &e.payer, &[&e.payer, &amm_lp.kp]);
+    let a_taker = e.create_trader(500 * POS_SCALE, 200 * POS_SCALE);
+    // Refresh feed at current slot so OracleAmmMatcher sees live $88.00
+    e.svm.set_account(feed_acc, Account {
+        lamports: 10_000_000,
+        data: make_pyth(88 * POS_SCALE, 50_000, clk.unix_timestamp, clk.slot),
+        owner: pyth_prog_id, executable: false, rent_epoch: 0,
+    }).unwrap();
+    // a_taker buys 2 BTC (Long) vs amm_lp going Short 2 BTC on the haircut Short side!
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, a_taker.pfl, a_taker.kp.pubkey(), amm_lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 0, true, 2 * POS_SCALE, 90 * POS_SCALE),
+        &e.payer, &[&e.payer, &a_taker.kp],
+    );
+    assert_eq!(find_leg(&e, amm_lp.pfl, mkt).0, 2, "OracleAmmMatcher opened on haircut Short side without pausing!");
+
+    // 3d. `OracleAmmMatcher` MUST STILL refuse `mode = 4` (netted flip) while `(isRamping &&& 2) != 0` (`Custom(600)`),
+    //     while `mode = 1` reduce SUCCEEDS!
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, a_taker.pfl, a_taker.kp.pubkey(), amm_lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, false, POS_SCALE, 86 * POS_SCALE),
+        &e.payer, &[&e.payer, &a_taker.kp], 600,
+        "OracleAmmMatcher MUST still refuse mode=4 while haircut flag (isRamping & 2) is set (600)",
+    );
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, a_taker.pfl, a_taker.kp.pubkey(), amm_lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 1, true, POS_SCALE, 86 * POS_SCALE),
+        &e.payer, &[&e.payer, &a_taker.kp],
+    );
+
+    // 4. Fronting gate works IMMEDIATELY on haircut side (`adlShort < ADL_ONE`) with ZERO cooldown!
+    //    `bob_s` holds $120 unrealized profit vs R_m=$48 (`ok_l` unrefreshed), and `availIns = 50% * $200 = $100`:
+    //    `R_m ($48) + availIns ($100) = $148 >= $120`, so refreshing `bob_s` draws $48 from R_m AND fronts $72 from I_m!
+    e.refresh(mkt, &bob_s);
+    let fronted = read_u64(&e.svm, &mkt, MKT_INS_FRONTED);
+    assert_eq!(fronted, 72 * POS_SCALE, "Fronting MUST work on active market even with haircut side & zero cooldown! fronted={}", fronted);
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_CUM_FRONTED), fronted, "cumFronted == insFronted");
+
+    e.check("t47-final-buffer-absorbs-and-keeps-trading");
+    println!("       [t47] Change 2 Buffer Absorbs Bad Debt & Keeps Trading PASSED: mode=1 guarded, buffer paid $8 ($50->$42), signed + Matcher + OracleAmmMatcher opened on haircut side, OracleAmm mode=4 refused (600), fronting active!");
+}
+
+/// 48. Change 2: Charge Emptying Buffer Triggers Immediate Wind-Down (Same Tx) & Exact Counters!
+///   Verifies:
+///   - Part A (`buf == sf`, exact empty): switches `status := STATUS_WINDDOWN` in the SAME `Liquidate(mode=0)` tx,
+///     skips ADL (`adlShort == ADL_ONE`), closes bankrupt leg immediately without exit-window wait, `cumBadDebtPaid == sf`.
+///   - Part B (`0 < buf < sf`, partial cover): pays `c = buf`, switches `status := STATUS_WINDDOWN` in the SAME tx,
+///     skips ADL, `cumBadDebtPaid == buf`, winners claim exact pro-rata at `ResolveMarket`.
+///   - Part C (`buf == 0`, no buffer): switches `status := STATUS_WINDDOWN` in the SAME tx, `cumBadDebtPaid == 0`.
+///   - Part D (`WithdrawBuffer` emptying buffer): does NOT switch to `STATUS_WINDDOWN`; only the next bad debt does!
+pub fn test_48_change2_buffer_empty_triggers_winddown_and_counters(elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    let keep_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+
+    // Part A: `buf == sf` ($8 buffer vs exact $8 shortfall) -> STILL flips `STATUS_WINDDOWN` in the SAME tx!
+    {
+        let m = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 1000);
+        e.deposit_buffer(m, 8 * POS_SCALE);
+        let bk_l = e.create_trader(200 * POS_SCALE, 40 * POS_SCALE);  // Long 4 @ $100
+        let ok_l = e.create_trader(500 * POS_SCALE, 300 * POS_SCALE); // Long 6 @ $100
+        let bob_s = e.create_trader(1_000 * POS_SCALE, 500 * POS_SCALE); // Short 10 @ $100
+        e.trade(m, &bk_l, &bob_s, 0, 4 * POS_SCALE);
+        e.trade(m, &ok_l, &bob_s, 0, 6 * POS_SCALE);
+
+        e.update_oracle(m, 88 * POS_SCALE, 0, 0); // bk_l loss=$48 vs cap=$40 -> exact sf=$8 == buf=$8!
+        let liq_slot = e.slot;
+        send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, m, bk_l.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 1, "Part A (buf == sf): MUST flip STATUS_WINDDOWN in same tx!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_WIND_DOWN_SLOT), liq_slot, "Part A: windDownSlot == curSlot");
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 0, "Part A: buffer emptied to 0");
+        assert_eq!(read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID), 8 * POS_SCALE, "Part A: cumBadDebtPaid == $8");
+        assert_eq!(read_u64(&e.svm, &m, MKT_REALIZED_POOL), 48 * POS_SCALE, "Part A: R_m == $40 loser + $8 buffer");
+        // ADL skipped! Opposing Short side keeps exact OI=10, raw=10, adl=ADL_ONE; bankrupt Long closed immediately!
+        assert_eq!(read_u64(&e.svm, &m, MKT_OI_SHORT), 10 * POS_SCALE, "Part A: ADL skipped (oiShort == 10)");
+        assert_eq!(read_u64(&e.svm, &m, MKT_ADL_SHORT), ADL_ONE, "Part A: ADL skipped (adlShort == ADL_ONE)");
+        assert_eq!(read_u64(&e.svm, &m, MKT_OI_LONG), 6 * POS_SCALE, "Part A: bankrupt leg single-leg closed immediately");
+        assert_eq!(find_leg(&e, bk_l.pfl, m), (0, 0), "Part A: bk_l leg flattened");
+
+        // Market is already in wind-down: StartWindDown fails 101, new open fails 101
+        send_err_custom(&mut e.svm, ix_start_wind_down(e.prog_id, m, bob_s.kp.pubkey()), &e.payer, &[&e.payer, &bob_s.kp], 101, "Part A: already in wind-down");
+        e.advance_slot(12);
+        send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, ok_l.pfl), &e.payer, &[&e.payer]);
+        send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, bob_s.pfl), &e.payer, &[&e.payer]);
+        send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m), &e.payer, &[&e.payer]);
+        send_ok(&mut e.svm, ix_claim_resolved(e.prog_id, e.dex, m, bob_s.pfl), &e.payer, &[&e.payer]);
+        assert_eq!(e.capital(&bob_s), 620 * POS_SCALE, "Part A: bob_s collected full +$120 ($40 + $8 buf + $72 ok_l)!");
+    }
+
+    // Part B: `0 < buf < sf` ($3 buffer vs $8 shortfall) -> pays $3, flips `STATUS_WINDDOWN`, skips ADL, pro-rata $115!
+    {
+        let m = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 1000);
+        e.deposit_buffer(m, 3 * POS_SCALE);
+        let bk_l = e.create_trader(200 * POS_SCALE, 40 * POS_SCALE);
+        let ok_l = e.create_trader(500 * POS_SCALE, 300 * POS_SCALE);
+        let bob_s = e.create_trader(1_000 * POS_SCALE, 500 * POS_SCALE);
+        e.trade(m, &bk_l, &bob_s, 0, 4 * POS_SCALE);
+        e.trade(m, &ok_l, &bob_s, 0, 6 * POS_SCALE);
+
+        e.update_oracle(m, 88 * POS_SCALE, 0, 0);
+        send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, m, bk_l.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 1, "Part B (buf < sf): flipped STATUS_WINDDOWN in same tx");
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 0);
+        assert_eq!(read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID), 3 * POS_SCALE, "Part B: cumBadDebtPaid == $3");
+        assert_eq!(read_u64(&e.svm, &m, MKT_REALIZED_POOL), 43 * POS_SCALE, "Part B: R_m == $40 + $3");
+        assert_eq!(read_u64(&e.svm, &m, MKT_ADL_SHORT), ADL_ONE, "Part B: ADL skipped");
+
+        e.advance_slot(12);
+        send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, ok_l.pfl), &e.payer, &[&e.payer]);
+        send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, bob_s.pfl), &e.payer, &[&e.payer]);
+        send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m), &e.payer, &[&e.payer]);
+        send_ok(&mut e.svm, ix_claim_resolved(e.prog_id, e.dex, m, bob_s.pfl), &e.payer, &[&e.payer]);
+        assert_eq!(e.capital(&bob_s), 615 * POS_SCALE, "Part B: bob_s received exact pro-rata +$115 ($40 + $3 buf + $72 ok_l)!");
+    }
+
+    // Part C (`buf == 0`) & Part D (`WithdrawBuffer` emptying buffer does NOT trigger wind-down!)
+    {
+        let buf_auth = Keypair::new();
+        e.svm.airdrop(&buf_auth.pubkey(), 1_000_000_000).unwrap();
+        let buf_auth_tok = create_tok_acc(&mut e.svm, &e.mint, &buf_auth.pubkey(), 0);
+        let m = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(
+            &mut e.svm,
+            ix_create_market_full_buf(
+                e.prog_id, e.dex, m, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 600, 50, 0, 100, 1_000_000 * POS_SCALE, 10, 50, 1,
+                None, 0, None, None, Some(buf_auth.pubkey()),
+            ),
+            &e.payer, &[&e.payer, &e.admin],
+        );
+        e.markets.push(m);
+        e.deposit_buffer(m, 50 * POS_SCALE);
+        // `bufferAuth` withdraws 100% of buffer -> market MUST stay `STATUS_ACTIVE (0)`!
+        send_ok(
+            &mut e.svm,
+            ix_withdraw_buffer(e.prog_id, e.dex, m, buf_auth.pubkey(), buf_auth_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 50 * POS_SCALE),
+            &e.payer, &[&e.payer, &buf_auth],
+        );
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 0);
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 0, "Part D: WithdrawBuffer emptying buffer MUST NOT trigger wind-down!");
+        assert_eq!(token_amount(&e.svm, &buf_auth_tok), 50 * POS_SCALE);
+
+        // Next bad debt with `buf == 0` immediately triggers `STATUS_WINDDOWN` with `cumBadDebtPaid == 0`!
+        let bk_l = e.create_trader(200 * POS_SCALE, 40 * POS_SCALE);
+        let bob_s = e.create_trader(500 * POS_SCALE, 200 * POS_SCALE);
+        e.trade(m, &bk_l, &bob_s, 0, 4 * POS_SCALE);
+        e.update_oracle(m, 88 * POS_SCALE, 0, 0);
+        send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, m, bk_l.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 1, "Part C/D: First bad debt on empty buffer triggers STATUS_WINDDOWN!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID), 0, "Part C/D: cumBadDebtPaid == 0 when buf == 0");
+    }
+
+    e.check("t48-final-buffer-empty-winddown-and-counters");
+    println!("       [t48] Change 2 Buffer-Empty Wind-Down & Counters PASSED: buf==sf, buf<sf, buf==0 all flip STATUS_WINDDOWN in same tx (skip ADL), WithdrawBuffer(all) stays ACTIVE!");
+}
+
+/// 49. Change 2: Buffer Charge Repays `insFronted` Senior + `bufferAuth` Lifecycle + Orphan Sweep & Tombstone!
+///   Verifies:
+///   - Part A: Buffer charge `c` flows through `creditMarketFromLoser`, repaying outstanding `insFronted`
+///     SENIOR before `realizedPool`, advancing BOTH `cumRepaid` and `cumBadDebtPaid`, preserving exact
+///     `insFronted == cumFronted - cumRepaid`.
+///   - Part B (`bufferAuth != 0`): permissionless `Op 24 DepositBuffer`, non-auth `Op 25` rejection (`102`),
+///     auth `Op 25 WithdrawBuffer` in `ACTIVE`, `WINDDOWN`, and `RESOLVED` (NOT swept at resolution!),
+///     `TombstoneMarket` rejects while `buffer > 0` (`119`) and succeeds once `buffer == 0`.
+///   - Part C (`bufferAuth == 0`, donate-only): `Op 25` rejected (`102`), orphan `buffer` automatically
+///     swept to `m.rewardAccrued` (`d.totalBuffer -> 0`, `d.totalRewards += orphanBuf`) at `ResolveMarket`,
+///     enabling `ClaimReward` + `TombstoneMarket`!
+pub fn test_49_change2_buffer_charge_repays_front_and_orphan_sweep(elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    let keep_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+
+    // -------------------------------------------------------------------------
+    // Part A: Buffer charge repays `insFronted` senior before `realizedPool`!
+    // -------------------------------------------------------------------------
+    {
+        let m = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(
+            &mut e.svm,
+            ix_create_market_full_buf(
+                e.prog_id, e.dex, m, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 600, 50, 0, 100, 1_000_000 * POS_SCALE, 10, 500, 1,
+                None, 0, Some(5000), None, None,
+            ),
+            &e.payer, &[&e.payer, &e.admin],
+        );
+        e.markets.push(m);
+        let lp = Keypair::new();
+        e.svm.airdrop(&lp.pubkey(), 1_000_000_000).unwrap();
+        let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp.pubkey(), 200 * POS_SCALE);
+        send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, m, lp.pubkey(), lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 100 * POS_SCALE), &e.payer, &[&e.payer, &lp]);
+        e.deposit_buffer(m, 50 * POS_SCALE);
+
+        let loser = e.create_trader(200 * POS_SCALE, 40 * POS_SCALE);   // Long 4 @ $100 ($40 cap)
+        let winner = e.create_trader(500 * POS_SCALE, 200 * POS_SCALE); // Short 4 @ $100
+        e.trade(m, &loser, &winner, 0, 4 * POS_SCALE);
+
+        // Step $100 -> $89: winner gains +$44, fronted 100% from $100 insurance (50% cap = $50 >= $44)!
+        e.update_oracle(m, 89 * POS_SCALE, 0, 0);
+        e.refresh(m, &winner);
+        assert_eq!(read_u64(&e.svm, &m, MKT_INSURANCE), 56 * POS_SCALE, "Part A: $44 fronted from I_m ($100 -> $56)");
+        assert_eq!(read_u64(&e.svm, &m, MKT_INS_FRONTED), 44 * POS_SCALE, "Part A: insFronted == $44");
+        assert_eq!(read_u64(&e.svm, &m, MKT_CUM_FRONTED), 44 * POS_SCALE, "Part A: cumFronted == $44");
+        assert_eq!(read_u64(&e.svm, &m, MKT_CUM_REPAID), 0, "Part A: cumRepaid == 0 before loser settles");
+        assert_eq!(e.capital(&winner), 244 * POS_SCALE, "Part A: winner already received +$44 fronted");
+
+        // Step $89 -> $88: loser total loss = $48 vs $40 cap -> capDeb=$40, sf=$8 (buffer pays c=$8)!
+        // Total $48 into `creditMarketFromLoser`: $40 loser + $4 of buffer repay `insFronted=$44` SENIOR,
+        // and the remaining $4 of buffer goes to `realizedPool`!
+        e.update_oracle(m, 88 * POS_SCALE, 0, 0);
+        send_ok(&mut e.svm, ix_liquidate(e.prog_id, e.dex, m, loser.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID), &e.payer, &[&e.payer]);
+
+        let ins_f = read_u64(&e.svm, &m, MKT_INS_FRONTED);
+        let cum_f = read_u64(&e.svm, &m, MKT_CUM_FRONTED);
+        let cum_r = read_u64(&e.svm, &m, MKT_CUM_REPAID);
+        let cum_b = read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID);
+        assert_eq!(ins_f, 0, "Part A: insFronted 100% repaid by loser ($40) + buffer ($4)!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_INSURANCE), 100 * POS_SCALE, "Part A: I_m restored to full $100!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_REALIZED_POOL), 4 * POS_SCALE, "Part A: remaining $4 of buffer credited to R_m!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 42 * POS_SCALE, "Part A: buffer == $50 - $8 = $42");
+        assert_eq!(cum_f, 44 * POS_SCALE, "Part A: cumFronted == $44");
+        assert_eq!(cum_r, 44 * POS_SCALE, "Part A: cumRepaid == $44");
+        assert_eq!(cum_b, 8 * POS_SCALE, "Part A: cumBadDebtPaid == $8");
+        assert_eq!(ins_f, cum_f - cum_r, "Part A: EXACT counter invariant insFronted == cumFronted - cumRepaid!");
+
+        // Winner clears dead leg & receives final +$4 from R_m -> total $248 ($200 + $48 profit)!
+        send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, winner.pfl), &e.payer, &[&e.payer]);
+        assert_eq!(e.capital(&winner), 248 * POS_SCALE, "Part A: winner received exact +$48 total profit!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_REALIZED_POOL), 0);
+        e.check("t49-part-a-buffer-repays-front");
+    }
+
+    // -------------------------------------------------------------------------
+    // Part B (`bufferAuth != 0`): auth guards + post-resolution withdraw + Tombstone guard!
+    // -------------------------------------------------------------------------
+    {
+        let buf_auth = Keypair::new();
+        let attacker = Keypair::new();
+        let rew_rec = Keypair::new();
+        e.svm.airdrop(&buf_auth.pubkey(), 1_000_000_000).unwrap();
+        e.svm.airdrop(&attacker.pubkey(), 1_000_000_000).unwrap();
+        let buf_auth_tok = create_tok_acc(&mut e.svm, &e.mint, &buf_auth.pubkey(), 0);
+        let atk_tok = create_tok_acc(&mut e.svm, &e.mint, &attacker.pubkey(), 0);
+
+        let m = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(
+            &mut e.svm,
+            ix_create_market_full_buf(
+                e.prog_id, e.dex, m, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 600, 50, 0, 100, 1_000_000 * POS_SCALE, 10, 50, 1,
+                Some(rew_rec.pubkey()), 0, None, None, Some(buf_auth.pubkey()),
+            ),
+            &e.payer, &[&e.payer, &e.admin],
+        );
+        e.markets.push(m);
+        // Permissionless deposit by non-auth depositor
+        e.deposit_buffer(m, 30 * POS_SCALE);
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 30 * POS_SCALE);
+
+        // Non-auth withdraw rejected (102)
+        send_err_custom(
+            &mut e.svm,
+            ix_withdraw_buffer(e.prog_id, e.dex, m, attacker.pubkey(), atk_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, POS_SCALE),
+            &e.payer, &[&e.payer, &attacker], 102, "Part B: non-auth WithdrawBuffer rejected (102)",
+        );
+        // Overdraft rejected (108)
+        send_err_custom(
+            &mut e.svm,
+            ix_withdraw_buffer(e.prog_id, e.dex, m, buf_auth.pubkey(), buf_auth_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 31 * POS_SCALE),
+            &e.payer, &[&e.payer, &buf_auth], 108, "Part B: WithdrawBuffer > buffer rejected (108)",
+        );
+        // Auth withdraws $5 in STATUS_ACTIVE
+        send_ok(&mut e.svm, ix_withdraw_buffer(e.prog_id, e.dex, m, buf_auth.pubkey(), buf_auth_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 5 * POS_SCALE), &e.payer, &[&e.payer, &buf_auth]);
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 25 * POS_SCALE);
+
+        // Stale oracle -> StartWindDown -> auth withdraws $5 in STATUS_WINDDOWN
+        e.advance_slot(60);
+        send_ok(&mut e.svm, ix_start_wind_down(e.prog_id, m, e.admin.pubkey()), &e.payer, &[&e.payer, &e.admin]);
+        send_ok(&mut e.svm, ix_withdraw_buffer(e.prog_id, e.dex, m, buf_auth.pubkey(), buf_auth_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 5 * POS_SCALE), &e.payer, &[&e.payer, &buf_auth]);
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 20 * POS_SCALE);
+
+        // ResolveMarket: bufferAuth != 0 -> buffer MUST NOT be swept to rewardAccrued!
+        send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m), &e.payer, &[&e.payer]);
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 20 * POS_SCALE, "Part B: non-zero bufferAuth keeps buffer after ResolveMarket!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_REWARD_ACCRUED), 0);
+
+        // DepositBuffer in STATUS_RESOLVED rejected (101)
+        let dep = Keypair::new();
+        e.svm.airdrop(&dep.pubkey(), 1_000_000_000).unwrap();
+        let dep_tok = create_tok_acc(&mut e.svm, &e.mint, &dep.pubkey(), 5 * POS_SCALE);
+        send_err_custom(
+            &mut e.svm,
+            ix_deposit_buffer(e.prog_id, e.dex, m, dep.pubkey(), dep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, POS_SCALE),
+            &e.payer, &[&e.payer, &dep], 101, "Part B: DepositBuffer in STATUS_RESOLVED rejected (101)",
+        );
+
+        // TombstoneMarket rejects while buffer > 0 (119)!
+        send_err_custom(&mut e.svm, ix_tombstone_market(e.prog_id, m), &e.payer, &[&e.payer], 119, "Part B: TombstoneMarket rejects nonzero buffer (119)");
+
+        // Auth withdraws remaining $20 in STATUS_RESOLVED -> Tombstone succeeds!
+        send_ok(&mut e.svm, ix_withdraw_buffer(e.prog_id, e.dex, m, buf_auth.pubkey(), buf_auth_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 20 * POS_SCALE), &e.payer, &[&e.payer, &buf_auth]);
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 0);
+        assert_eq!(token_amount(&e.svm, &buf_auth_tok), 30 * POS_SCALE);
+        send_ok(&mut e.svm, ix_tombstone_market(e.prog_id, m), &e.payer, &[&e.payer]);
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 3);
+        // WithdrawBuffer in STATUS_TOMBSTONED rejected (101)
+        send_err_custom(
+            &mut e.svm,
+            ix_withdraw_buffer(e.prog_id, e.dex, m, buf_auth.pubkey(), buf_auth_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1),
+            &e.payer, &[&e.payer, &buf_auth], 101, "Part B: WithdrawBuffer in STATUS_TOMBSTONED rejected (101)",
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Part C (`bufferAuth == 0`, donate-only): orphan buffer swept to `rewardAccrued` at ResolveMarket!
+    // -------------------------------------------------------------------------
+    {
+        let rew_rec = Keypair::new();
+        e.svm.airdrop(&rew_rec.pubkey(), 1_000_000_000).unwrap();
+        let rew_tok = create_tok_acc(&mut e.svm, &e.mint, &rew_rec.pubkey(), 0);
+        let m = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(
+            &mut e.svm,
+            ix_create_market_full_buf(
+                e.prog_id, e.dex, m, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 600, 50, 0, 100, 1_000_000 * POS_SCALE, 10, 50, 1,
+                Some(rew_rec.pubkey()), 0, None, None, None, // bufferAuth == 0 (donate-only!)
+            ),
+            &e.payer, &[&e.payer, &e.admin],
+        );
+        e.markets.push(m);
+        e.deposit_buffer(m, 15 * POS_SCALE);
+        // Donate-only rejects WithdrawBuffer (102)
+        send_err_custom(
+            &mut e.svm,
+            ix_withdraw_buffer(e.prog_id, e.dex, m, e.admin.pubkey(), rew_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, POS_SCALE),
+            &e.payer, &[&e.payer, &e.admin], 102, "Part C: donate-only bufferAuth==0 rejects WithdrawBuffer (102)",
+        );
+
+        let tot_buf_pre = read_u64(&e.svm, &e.dex, DEX_TOTAL_BUFFER);
+        let tot_rew_pre = read_u64(&e.svm, &e.dex, DEX_TOTAL_REWARDS);
+        e.advance_slot(60);
+        send_ok(&mut e.svm, ix_start_wind_down(e.prog_id, m, e.admin.pubkey()), &e.payer, &[&e.payer, &e.admin]);
+        send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m), &e.payer, &[&e.payer]);
+
+        assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), 0, "Part C: orphan buffer swept to 0 at ResolveMarket!");
+        assert_eq!(read_u64(&e.svm, &m, MKT_REWARD_ACCRUED), 15 * POS_SCALE, "Part C: orphan buffer credited to rewardAccrued!");
+        assert_eq!(read_u64(&e.svm, &e.dex, DEX_TOTAL_BUFFER), tot_buf_pre - 15 * POS_SCALE, "Part C: Dex.totalBuffer decremented");
+        assert_eq!(read_u64(&e.svm, &e.dex, DEX_TOTAL_REWARDS), tot_rew_pre + 15 * POS_SCALE, "Part C: Dex.totalRewards incremented");
+
+        // ClaimReward drains the swept $15, then TombstoneMarket succeeds cleanly!
+        send_ok(&mut e.svm, ix_claim_reward(e.prog_id, e.dex, m, rew_rec.pubkey(), e.mint, e.dex_vault, rew_tok, TOKEN_PROGRAM_ID, 0), &e.payer, &[&e.payer, &rew_rec]);
+        assert_eq!(token_amount(&e.svm, &rew_tok), 15 * POS_SCALE);
+        send_ok(&mut e.svm, ix_tombstone_market(e.prog_id, m), &e.payer, &[&e.payer]);
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 3);
+    }
+
+    e.check("t49-final-buffer-front-repay-and-orphan-sweep");
+    println!("       [t49] Change 2 Buffer Senior Front-Repay & Orphan Sweep PASSED: buffer repaid insFronted senior ($44 cumFronted==cumRepaid), bufferAuth post-resolution withdraw, donate-only orphan sweep -> ClaimReward -> Tombstone!");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9312,4 +9887,7 @@ mod tests {
     #[test] fn boring_44_pdd_s4_s5_s6_s8_s9_issue16_regressions() { let (e, _, lm, _, _, rew, _, _, ins) = load_elfs(); test_44_pdd_s4_s5_s6_s8_s9_issue16_regressions(&e, &lm, &rew, &ins); }
     #[test] fn boring_45_s10_winddown_nonexact_adl_terminates() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_45_s10_winddown_nonexact_adl_terminates(&e); }
     #[test] fn boring_46_s10_clear_dead_leg_cap_zero_sweep() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_46_s10_clear_dead_leg_cap_zero_sweep(&e); }
+    #[test] fn boring_47_change2_buffer_absorbs_bad_debt_and_keeps_trading() { let (e, m, _, adp, _, _, oamm, _, _) = load_elfs(); test_47_change2_buffer_absorbs_bad_debt_and_keeps_trading(&e, &m, &adp, &oamm); }
+    #[test] fn boring_48_change2_buffer_empty_triggers_winddown_and_counters() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_48_change2_buffer_empty_triggers_winddown_and_counters(&e); }
+    #[test] fn boring_49_change2_buffer_charge_repays_front_and_orphan_sweep() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_49_change2_buffer_charge_repays_front_and_orphan_sweep(&e); }
 }

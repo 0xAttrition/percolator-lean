@@ -1601,65 +1601,142 @@ private theorem ra_bind_ite_last {α γ β : Type} {c : γ → Prop} [∀ x, Dec
 
 /-- **T8L (`amm_post_adl_mode4_not_reducing`)**:
     Directly on compiled `OracleAmmMatcher.oracleAmmQuoteBody`:
-    whenever `mode = 4` (auto-netted flip) AND `(isRamping &&& 2) ≠ 0` (ADL active bit 1 set),
-    `oracleAmmQuoteBody` CANNOT succeed (`.ok () s'` is impossible on BOTH the reducing and
-    non-reducing branches — preventing `mode = 4` from bypassing spread/inventory checks or
-    flipping a paused Liquidation Vault during active ADL)! -/
+    whenever `mode = 4` (auto-netted flip) AND `(isRamping &&& 2) ≠ 0` (haircut/ADL active bit 1 set),
+    any succeeding `oracleAmmQuoteBody` call MUST take the non-reducing branch (`isReducing = false`):
+    the reducing branch unconditionally rejects `mode = 4` when `(isRamping &&& 2) ≠ 0`, preventing
+    `mode = 4` from bypassing EV+ spread/inventory checks or flipping an LP position whose raw units
+    overstate its post-haircut real position! (Non-reducing fills still require `paused == 0`,
+    `invCap`, and full EV+ spread via `T8G`.) -/
 theorem amm_post_adl_mode4_not_reducing
     (d sPtr fData : Ptr) (feedAcc : AccountView)
     (reqSeq mid maxQty markP maxMove mSlot nAllowed : UInt64)
     (takerIsLong isRamping : UInt8) (s s' : SvmState)
-    (hAdl : (isRamping &&& 2) ≠ 0) :
-    OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
-      reqSeq mid maxQty markP maxMove mSlot nAllowed 4 takerIsLong isRamping s ≠ .ok () s' := by
-  intro hOk
-  suffices ∀ mode : UInt8, mode = 4 →
-      OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
-        reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping s ≠ .ok () s' from
-    this 4 rfl hOk
-  intro mode hMode hOk
+    (hAdl : (isRamping &&& 2) ≠ 0)
+    (hOk : OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
+      reqSeq mid maxQty markP maxMove mSlot nAllowed 4 takerIsLong isRamping s = .ok () s') :
+    ∃ ammSlot : UInt64,
+      OracleAmmMatcher.findPflLegSlotLoop fData mid 0 s = .ok ammSlot s ∧
+      let isBuying : Bool := takerIsLong != 0
+      let ammSide : UInt8 :=
+        if ammSlot < MAX_LEGS then
+          s.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side)
+        else SIDE_FLAT
+      let ammInv : UInt64 :=
+        if ammSlot < MAX_LEGS then
+          s.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis)
+        else 0
+      ((isBuying && ammSide == SIDE_LONG && ammInv > 0) ||
+       (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)) = false := by
   unfold OracleAmmMatcher.oracleAmmQuoteBody at hOk
-  rcases ra_bind1 hOk with ⟨ammSlot, s1, hOk⟩
+  rw [bind_ok_iff] at hOk; rcases hOk with ⟨ammSlot, s1, hSlot, hOk⟩
+  have hs1Eq : s1 = s := pureM_findPflLegSlotLoop fData mid 0 s ammSlot s1 hSlot
+  subst s1
+  refine ⟨ammSlot, hSlot, ?_⟩
   have hOk := peel_ite_pure _ (fun _ _ h => (loadU8_ok_iff ..).mp h) (fun _ _ h => (pure_ok_iff ..).mp h) hOk
   have hOk := peel_ite_pure _ (fun _ _ h => (loadU64_ok_iff ..).mp h) (fun _ _ h => (pure_ok_iff ..).mp h) hOk
-  peel_loads hOk; rcases ra_bind1 hOk with ⟨_, _, hOk⟩
-  rcases ra_bind1 hOk with ⟨⟨_, _⟩, _, hOk⟩
-  peel_loads hOk; rcases ra_bind1 hOk with ⟨⟨_, _⟩, _, hOk⟩
-  rcases ra_bind1 hOk with ⟨_, _, hOk⟩; have hOk := (peel_req hOk).2
-  peel_loads hOk
-  rcases ra_ite (fun _ => ra_last) (fun _ => ra_last) hOk with ⟨_, _, hOk⟩
-  rcases ra_bind1 hOk with ⟨_, _, hOk⟩; rcases ra_bind1 hOk with ⟨_, _, hOk⟩
-  peel_loads hOk; have hOk := peel_ite_active_leg hOk; peel_loads hOk
-  -- Peel `curVol`:
-  rcases ra_ite
-    (fun _ h => ra_jp (ra_ite (fun _ => ra_last) (fun _ => ra_last) h) fun _ _ h =>
-      ra_jp (ra_ite (fun _ => ra_bind_last) (fun _ => ra_last) h) fun _ _ => ra_last)
-    (fun _ => ra_last) hOk with ⟨_, _, hOk⟩
-  -- Peel `curFlow`:
-  rcases ra_ite
-    (fun _ h => ra_jp (ra_ite (fun _ => ra_last) (fun _ => ra_ite (fun _ => ra_bind_last) (fun _ => ra_bind_last)) h)
-      fun _ _ h => ra_ite (fun _ => ra_bind_ite_last) (fun _ => ra_last) h)
-    (fun _ => ra_last) hOk with ⟨_, _, hOk⟩
-  have hRampNe0 : isRamping ≠ 0 := fun h0 => hAdl (by rw [h0]; rfl)
-  let ammSide := if ammSlot < MAX_LEGS then s1.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side) else SIDE_FLAT
-  let ammInv  := if ammSlot < MAX_LEGS then s1.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis) else 0
-  let isBuying : Bool := (mode != 1 && takerIsLong != 0) || (mode == 1 && takerIsLong == 0)
+  let ammSide := if ammSlot < MAX_LEGS then s.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side) else SIDE_FLAT
+  let ammInv  := if ammSlot < MAX_LEGS then s.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis) else 0
+  let isBuying : Bool := takerIsLong != 0
   by_cases hRed : ((isBuying && ammSide == SIDE_LONG && ammInv > 0) || (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)) = true
-  · dsimp only [ammSide, ammInv, isBuying] at hRed
-    simp -zeta only [hRed, Bool.true_and, ↓reduceIte] at hOk
+  · exfalso
+    peel_loads hOk; rcases ra_bind1 hOk with ⟨_, _, hOk⟩
+    rcases ra_bind1 hOk with ⟨⟨_, _⟩, _, hOk⟩
+    peel_loads hOk; rcases ra_bind1 hOk with ⟨⟨_, _⟩, _, hOk⟩
+    rcases ra_bind1 hOk with ⟨_, _, hOk⟩; have hOk := (peel_req hOk).2
+    peel_loads hOk
+    rcases ra_ite (fun _ => ra_last) (fun _ => ra_last) hOk with ⟨_, _, hOk⟩
+    rcases ra_bind1 hOk with ⟨_, _, hOk⟩; rcases ra_bind1 hOk with ⟨_, _, hOk⟩
+    peel_loads hOk; have hOk := peel_ite_active_leg hOk; peel_loads hOk
+    rcases ra_ite
+      (fun _ h => ra_jp (ra_ite (fun _ => ra_last) (fun _ => ra_last) h) fun _ _ h =>
+        ra_jp (ra_ite (fun _ => ra_bind_last) (fun _ => ra_last) h) fun _ _ => ra_last)
+      (fun _ => ra_last) hOk with ⟨_, _, hOk⟩
+    rcases ra_ite
+      (fun _ h => ra_jp (ra_ite (fun _ => ra_last) (fun _ => ra_ite (fun _ => ra_bind_last) (fun _ => ra_bind_last)) h)
+        fun _ _ h => ra_ite (fun _ => ra_bind_ite_last) (fun _ => ra_last) h)
+      (fun _ => ra_last) hOk with ⟨_, _, hOk⟩
+    dsimp only [ammSide, ammInv, isBuying] at hRed
+    have hMode4 : (((((4 : UInt8) != 1 && (takerIsLong != 0)) || ((4 : UInt8) == 1 && (takerIsLong == 0))) &&
+        (if ammSlot < MAX_LEGS then s.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side) else SIDE_FLAT) == SIDE_LONG &&
+        (if ammSlot < MAX_LEGS then s.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis) else 0) > 0) ||
+        (!(((4 : UInt8) != 1 && (takerIsLong != 0)) || ((4 : UInt8) == 1 && (takerIsLong == 0))) &&
+        (if ammSlot < MAX_LEGS then s.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side) else SIDE_FLAT) == SIDE_SHORT &&
+        (if ammSlot < MAX_LEGS then s.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis) else 0) > 0)) = true := by
+      simpa using hRed
+    simp -zeta only [hMode4, Bool.true_and, ↓reduceIte] at hOk
     have ⟨hReq, _⟩ := peel_req hOk
-    subst hMode
     simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hReq
     rcases hReq with h41 | ⟨_, hZero⟩
     · exact absurd h41 (by decide)
     · exact hAdl hZero
-  · have hRedF : ((isBuying && ammSide == SIDE_LONG && ammInv > 0) || (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)) = false :=
-      Bool.eq_false_iff.mpr hRed
-    dsimp only [ammSide, ammInv, isBuying] at hRedF
-    simp -zeta only [hRedF, Bool.false_eq_true, Bool.false_and, ↓reduceIte] at hOk
-    rw [bind_loadU8_ok] at hOk
-    have ⟨hReq, _⟩ := peel_req hOk
-    simp only [Bool.and_eq_true, beq_iff_eq] at hReq
-    exact hRampNe0 hReq.2
+  · exact Bool.eq_false_iff.mpr hRed
+
+/-- **T8M (`amm_post_adl_mode4_paused_fails`)**:
+    Corollary of `T8L`: a paused AMM / Liquidation Vault (`paused ≠ 0`) STILL cannot be flipped
+    by `mode = 4` during active haircut/ADL (`(isRamping &&& 2) ≠ 0`) on EITHER branch! -/
+theorem amm_post_adl_mode4_paused_fails
+    (d sPtr fData : Ptr) (feedAcc : AccountView)
+    (reqSeq mid maxQty markP maxMove mSlot nAllowed : UInt64)
+    (takerIsLong isRamping : UInt8) (s s' : SvmState)
+    (hdLo : ACC_MEM_LO.toNat ≤ d.toNat) (hdHi : d.toNat + AmmOff.size.toNat ≤ 2 ^ 64)
+    (hSpLo : 256 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hPaused : s.readU8 (d + AmmOff.paused) ≠ 0)
+    (hAdl : (isRamping &&& 2) ≠ 0) :
+    OracleAmmMatcher.oracleAmmQuoteBody d sPtr fData feedAcc
+      reqSeq mid maxQty markP maxMove mSlot nAllowed 4 takerIsLong isRamping s ≠ .ok () s' := by
+  intro hOk
+  have ⟨ammSlot, hSlot, hNotRed⟩ :=
+    amm_post_adl_mode4_not_reducing d sPtr fData feedAcc
+      reqSeq mid maxQty markP maxMove mSlot nAllowed takerIsLong isRamping s s' hAdl hOk
+  have hdSize : AmmOff.size.toNat = 1712 := rfl
+  unfold OracleAmmMatcher.oracleAmmQuoteBody at hOk
+  rw [bind_ok_iff] at hOk; rcases hOk with ⟨ammSlot', s1, hSlot', hOk⟩
+  have hs1Eq : s1 = s := pureM_findPflLegSlotLoop fData mid 0 s ammSlot' s1 hSlot'
+  subst s1
+  rw [hSlot] at hSlot'; cases hSlot'
+  have hOk := peel_ite_pure _ (fun _ _ h => (loadU8_ok_iff ..).mp h) (fun _ _ h => (pure_ok_iff ..).mp h) hOk
+  have hOk := peel_ite_pure _ (fun _ _ h => (loadU64_ok_iff ..).mp h) (fun _ _ h => (pure_ok_iff ..).mp h) hOk
+  peel_loads hOk; rcases peel_add hOk with ⟨_, _, hOk⟩
+  rw [bind_ok_iff] at hOk; rcases hOk with ⟨⟨curSlot, curTs⟩, sCur, hClk, hOk⟩
+  have ⟨_, hspLo, hspHi, hMem⟩ := getClockSlotAndTs_spec (by omega) hSpHi hClk
+  have hInv : StackInv s sCur 216 := ⟨by omega, Nat.le_trans hspHi hSpHi, hMem⟩; clear hClk hspLo hspHi hMem
+  peel_loads hOk
+  rw [bind_ok_iff] at hOk; rcases hOk with ⟨⟨feedP, feedC⟩, s10, hPF, hOk⟩
+  have hs10 : s10 = sCur := pureM_parseOracleFeed _ _ _ _ _ _ _ _ _ _ _ _ _ hPF; subst s10; clear hPF
+  obtain ⟨_, sCur, hInv, hOk⟩ := r_invT (rem := 208) hInv (r_last (sd_md64 _ _ _) (by have := hInv.spLo; omega) hInv.spHi hOk)
+  have hOk := (peel_req hOk).2; peel_loads hOk
+  obtain ⟨_, sCur, hInv, hOk⟩ := r_invT (rem := 200) (k := 8) hInv
+    (r_ite (fun _ h => r_last (sd_md64c _ _ _) (by have := hInv.spLo; omega) hInv.spHi h) (fun _ => r_pureT) hOk)
+  obtain ⟨_, sCur, hInv, hOk⟩ := r_invT (rem := 192) hInv (r_last (sd_md64 _ _ _) (by have := hInv.spLo; omega) hInv.spHi hOk)
+  rcases peel_add hOk with ⟨_, _, hOk⟩; peel_loads hOk
+  have hOk := peel_ite_active_leg hOk; peel_loads hOk
+  obtain ⟨_, sCur, hInv, hOk⟩ := r_invT (rem := 176) (k := 16) hInv
+    (r_ite (fun _ h => r_jp (k1 := 8) (k2 := 8) (Q := fun _ => True)
+        (r_ite (fun _ => r_pureT) (fun _ h => r_last (sd_md64c _ _ _) (by have := hInv.spLo; omega) hInv.spHi h) h)
+        (by have := hInv.spLo; omega) hInv.spHi fun _ _ _ hSp hHi h =>
+          r_jp (k1 := 8) (k2 := 0) (Q := fun _ => True)
+            (r_ite (fun _ => r_md_pure hSp hHi) (fun _ => r_pureT) h) hSp hHi fun _ _ _ _ _ => r_pureT)
+      (fun _ => r_pureT) hOk)
+  obtain ⟨_, sCur, hInv, hOk⟩ := r_invT (rem := 160) (k := 16) hInv
+    (r_ite (fun _ h => r_jp (k1 := 8) (k2 := 8) (Q := fun _ => True)
+        (r_ite (fun _ => r_pureT)
+          (fun _ h => r_ite (fun _ => r_mdc_pure (by have := hInv.spLo; omega) hInv.spHi)
+                            (fun _ => r_mdc_pure (by have := hInv.spLo; omega) hInv.spHi) h) h)
+        (by have := hInv.spLo; omega) hInv.spHi fun _ _ _ hSp hHi h =>
+          r_ite (fun _ h => r_bind (k2 := 0) (sd_md64 _ _ _) hSp hHi (fun _ _ _ _ _ => r_ite (fun _ => r_pureT) (fun _ => r_pureT)) h)
+                (fun _ => r_pureT) h)
+      (fun _ => r_pureT) hOk)
+  have hMode4F : (((((4 : UInt8) != 1 && (takerIsLong != 0)) || ((4 : UInt8) == 1 && (takerIsLong == 0))) &&
+      (if ammSlot < MAX_LEGS then s.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side) else SIDE_FLAT) == SIDE_LONG &&
+      (if ammSlot < MAX_LEGS then s.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis) else 0) > 0) ||
+      (!(((4 : UInt8) != 1 && (takerIsLong != 0)) || ((4 : UInt8) == 1 && (takerIsLong == 0))) &&
+      (if ammSlot < MAX_LEGS then s.readU8 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.side) else SIDE_FLAT) == SIDE_SHORT &&
+      (if ammSlot < MAX_LEGS then s.readU64 (fData + PflOff.headerSize + ammSlot * PflOff.legStride + LegOff.rawBasis) else 0) > 0)) = false := by
+    simpa using hNotRed
+  simp -zeta only [hMode4F, Bool.false_eq_true, Bool.false_and, ↓reduceIte] at hOk
+  rw [bind_loadU8_ok] at hOk
+  have ⟨hReq, _⟩ := peel_req hOk
+  rw [hInv.r8 (off := AmmOff.paused) hdLo (by change d.toNat + 168 < 2 ^ 64; omega)] at hReq
+  exact hPaused (beq_iff_eq.mp hReq)
 
 end Percolator.Verify.T7T8

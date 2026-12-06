@@ -14,6 +14,7 @@
 -/
 import Percolator.Verify.Assumptions
 import Percolator.Verify.T9RewardModule
+import Percolator.Verify.Spec
 
 namespace Percolator.Verify.T10
 
@@ -338,7 +339,7 @@ theorem compiled_applyExecSpread_rounds_up
       rw [← hSpreadEq, hZero]; exact Nat.zero_le _
 
 /-- **T10H (`compiled_creditTradeFee_all_to_rewards_and_conservation` — 100%-to-Rewards Full `s → s'` Spec)**:
-    Directly on compiled `Program.creditTradeFee` (v2 compact `DexOff` 128 B / `MktOff` 400 B,
+    Directly on compiled `Program.creditTradeFee` (v2 compact `DexOff` 136 B / `MktOff` 464 B,
     100%-trade-fees-to-rewards ABI, `MktOff.rewardAccrued = 304`):
       - `$0` routes to `MktOff.insurance` and `DexOff.totalInsurance` (strictly unchanged),
       - `100%` of `totalFee` routes to `MktOff.rewardAccrued` and `DexOff.totalRewards`,
@@ -371,30 +372,30 @@ theorem compiled_creditTradeFee_all_to_rewards_and_conservation
       (s.readU64 (dData + DexOff.totalResidual)).toNat +
       (s.readU64 (dData + DexOff.totalRewards)).toNat := by
   have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hDexSz : DexOff.size.toNat = 128 := rfl; have hMktSz : MktOff.size.toNat = 400 := rfl
+  have hDexSz : DexOff.size.toNat = 136 := rfl; have hMktSz : MktOff.size.toNat = 464 := rfl
   have hDV : DexOff.vaultBalance.toNat = 88 := rfl; have hDC : DexOff.totalCapital.toNat = 96 := rfl
   have hDI : DexOff.totalInsurance.toNat = 104 := rfl; have hDR : DexOff.totalResidual.toNat = 112 := rfl
   have hDF : DexOff.totalRewards.toNat = 120 := rfl
   have hMI : MktOff.insurance.toNat = 184 := rfl; have hMF : MktOff.rewardAccrued.toNat = 304 := rfl
-  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 128 → (dData + o).toNat = dData.toNat + o.toNat :=
+  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 136 → (dData + o).toNat = dData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
-  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 400 → (mData + o).toNat = mData.toNat + o.toNat :=
+  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 464 → (mData + o).toNat = mData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
-  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 128 → o2.toNat + 8 ≤ 128 →
+  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 136 → o2.toNat + 8 ≤ 136 →
       (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
       (st.writeU64 (dData + o1) v).readU64 (dData + o2) = st.readU64 (dData + o2) := fun st o1 o2 v h1 h2 hd =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff o1 h1]; omega) (by rw [hDOff o2 h2]; omega)
       (by unfold spansDisjoint; rw [hDOff o1 h1, hDOff o2 h2, h8]; omega)
-  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 400 → o2.toNat + 8 ≤ 400 →
+  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 464 → o2.toNat + 8 ≤ 464 →
       (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
       (st.writeU64 (mData + o1) v).readU64 (mData + o2) = st.readU64 (mData + o2) := fun st o1 o2 v h1 h2 hd =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff o1 h1]; omega) (by rw [hMOff o2 h2]; omega)
       (by unfold spansDisjoint; rw [hMOff o1 h1, hMOff o2 h2, h8]; omega)
-  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 128 → om.toNat + 8 ≤ 400 →
+  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 136 → om.toNat + 8 ≤ 464 →
       (st.writeU64 (dData + od) v).readU64 (mData + om) = st.readU64 (mData + om) := fun st od om v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff od h1]; omega) (by rw [hMOff om h2]; omega)
       (by unfold spansDisjoint; rw [hDOff od h1, hMOff om h2, h8]; rcases hDisj with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
-  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 400 → od.toNat + 8 ≤ 128 →
+  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 464 → od.toNat + 8 ≤ 136 →
       (st.writeU64 (mData + om) v).readU64 (dData + od) = st.readU64 (dData + od) := fun st om od v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff om h1]; omega) (by rw [hDOff od h2]; omega)
       (by unfold spansDisjoint; rw [hMOff om h1, hDOff od h2, h8]; rcases hDisj with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
@@ -758,7 +759,7 @@ theorem compiled_creditSatGain_exact
       (s'.readU64 (mData + MktOff.totalPosPnl)).toNat = curTot + rawGain.toNat) ∧
     s'.stackSp = s.stackSp ∧
     memEqOutside s'.mem s.mem (inSpan (mData + MktOff.totalPosPnl) 8) := by
-  have hMktSz : MktOff.size.toNat = 400 := rfl
+  have hMktSz : MktOff.size.toNat = 464 := rfl
   have hMTot : MktOff.totalPosPnl.toNat = 192 := rfl
   have hTotNW : (mData + MktOff.totalPosPnl).toNat + 8 ≤ 2 ^ 64 := by
     rw [u64_add_toNat_noWrap (by omega)]; omega
@@ -833,7 +834,7 @@ theorem compiled_settleGain_exact
     (posPnl.toNat + rawNat < 2 ^ 64 → curTot + rawNat < 2 ^ 64 →
       posPnl'.toNat = posPnl.toNat + rawNat ∧
       (s'.readU64 (mData + MktOff.totalPosPnl)).toNat = curTot + rawNat) := by
-  have hMktSz : MktOff.size.toNat = 400 := rfl
+  have hMktSz : MktOff.size.toNat = 464 := rfl
   have hMTot : MktOff.totalPosPnl.toNat = 192 := rfl
   rcases (DoStep.do_bind_ok_iff ..).mp hOk with ⟨rawGain, s1, hMul, hCred⟩
   have ⟨hRawEq, _, _, hMem1⟩ := compiled_mulDiv64Sat_exact rawB dK POS_SCALE rawGain s s1 hSp (by decide) hMul
@@ -851,6 +852,248 @@ theorem compiled_settleGain_exact
     omega
   rw [hMinEq] at hPosEq hTotEq
   exact ⟨hPosEq, hTotEq, fun h1 h2 => ⟨by omega, by omega⟩⟩
+
+private theorem compiled_creditMarketFromLoser_core
+    (dData mData amt : UInt64) (s s' : SvmState)
+    (hDexOk : dData.toNat + DexOff.size.toNat ≤ 2 ^ 64)
+    (hMktOk : mData.toNat + MktOff.size.toNat ≤ 2 ^ 64)
+    (hDisj : dData.toNat + DexOff.size.toNat ≤ mData.toNat ∨
+             mData.toNat + MktOff.size.toNat ≤ dData.toNat)
+    (hOk : Program.creditMarketFromLoser dData mData amt s = .ok () s') :
+    let ins        := (s.readU64 (mData + MktOff.insurance)).toNat
+    let insFronted := (s.readU64 (mData + MktOff.insFronted)).toNat
+    let rPool      := (s.readU64 (mData + MktOff.realizedPool)).toNat
+    let totIns     := (s.readU64 (dData + DexOff.totalInsurance)).toNat
+    let totRes     := (s.readU64 (dData + DexOff.totalResidual)).toNat
+    let repayU     := if amt < s.readU64 (mData + MktOff.insFronted) then amt else s.readU64 (mData + MktOff.insFronted)
+    let repaid     := min amt.toNat insFronted
+    let poolAdd    := amt.toNat - repaid
+    (s'.readU64 (mData + MktOff.insurance)).toNat = ins + repaid ∧
+    (s'.readU64 (mData + MktOff.insFronted)).toNat = insFronted - repaid ∧
+    (s'.readU64 (mData + MktOff.realizedPool)).toNat = rPool + poolAdd ∧
+    (s'.readU64 (dData + DexOff.totalInsurance)).toNat = totIns + repaid ∧
+    (s'.readU64 (dData + DexOff.totalResidual)).toNat = totRes + poolAdd ∧
+    (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat =
+      ins + insFronted ∧
+    (0 < poolAdd → (s'.readU64 (mData + MktOff.insFronted)).toNat = 0) ∧
+    s'.stackSp = s.stackSp ∧
+    s'.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) - repayU ∧
+    s'.readU64 (mData + MktOff.cumRepaid) = s.readU64 (mData + MktOff.cumRepaid) + repayU ∧
+    s'.readU64 (mData + MktOff.cumFronted) = s.readU64 (mData + MktOff.cumFronted) ∧
+    s'.readU64 (mData + MktOff.buffer) = s.readU64 (mData + MktOff.buffer) ∧
+    s'.readU64 (mData + MktOff.cumBadDebtPaid) = s.readU64 (mData + MktOff.cumBadDebtPaid) ∧
+    s'.readU64 (dData + DexOff.totalBuffer) = s.readU64 (dData + DexOff.totalBuffer) ∧
+    s'.readU64 (dData + DexOff.totalCapital) = s.readU64 (dData + DexOff.totalCapital) ∧
+    s'.readU64 (dData + DexOff.totalRewards) = s.readU64 (dData + DexOff.totalRewards) ∧
+    s'.readU64 (dData + DexOff.vaultBalance) = s.readU64 (dData + DexOff.vaultBalance) := by
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have hDexSz : DexOff.size.toNat = 136 := rfl; have hMktSz : MktOff.size.toNat = 464 := rfl
+  have hDV : DexOff.vaultBalance.toNat = 88 := rfl; have hDC : DexOff.totalCapital.toNat = 96 := rfl
+  have hDI : DexOff.totalInsurance.toNat = 104 := rfl; have hDR : DexOff.totalResidual.toNat = 112 := rfl
+  have hDF : DexOff.totalRewards.toNat = 120 := rfl; have hDB : DexOff.totalBuffer.toNat = 128 := rfl
+  have hMR : MktOff.realizedPool.toNat = 176 := rfl; have hMI : MktOff.insurance.toNat = 184 := rfl
+  have hMF : MktOff.insFronted.toNat = 360 := rfl; have hMB : MktOff.buffer.toNat = 400 := rfl
+  have hMCF : MktOff.cumFronted.toNat = 440 := rfl; have hMCR : MktOff.cumRepaid.toNat = 448 := rfl
+  have hMCB : MktOff.cumBadDebtPaid.toNat = 456 := rfl
+  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 136 → (dData + o).toNat = dData.toNat + o.toNat :=
+    fun o ho => u64_add_toNat_noWrap (by omega)
+  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 464 → (mData + o).toNat = mData.toNat + o.toNat :=
+    fun o ho => u64_add_toNat_noWrap (by omega)
+  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 136 → o2.toNat + 8 ≤ 136 →
+      (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
+      (st.writeU64 (dData + o1) v).readU64 (dData + o2) = st.readU64 (dData + o2) := fun st o1 o2 v h1 h2 hd =>
+    readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff o1 h1]; omega) (by rw [hDOff o2 h2]; omega)
+      (by unfold spansDisjoint; rw [hDOff o1 h1, hDOff o2 h2, h8]; omega)
+  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 464 → o2.toNat + 8 ≤ 464 →
+      (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
+      (st.writeU64 (mData + o1) v).readU64 (mData + o2) = st.readU64 (mData + o2) := fun st o1 o2 v h1 h2 hd =>
+    readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff o1 h1]; omega) (by rw [hMOff o2 h2]; omega)
+      (by unfold spansDisjoint; rw [hMOff o1 h1, hMOff o2 h2, h8]; omega)
+  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 136 → om.toNat + 8 ≤ 464 →
+      (st.writeU64 (dData + od) v).readU64 (mData + om) = st.readU64 (mData + om) := fun st od om v h1 h2 =>
+    readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff od h1]; omega) (by rw [hMOff om h2]; omega)
+      (by unfold spansDisjoint; rw [hDOff od h1, hMOff om h2, h8]; rcases hDisj with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
+  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 464 → od.toNat + 8 ≤ 136 →
+      (st.writeU64 (mData + om) v).readU64 (dData + od) = st.readU64 (dData + od) := fun st om od v h1 h2 =>
+    readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff om h1]; omega) (by rw [hDOff od h2]; omega)
+      (by unfold spansDisjoint; rw [hMOff om h1, hDOff od h2, h8]; rcases hDisj with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
+  unfold Program.creditMarketFromLoser at hOk
+  rcases (DoStep.do_bind_ok_iff ..).mp hOk with ⟨fronted, s0, hLdF, hRest⟩
+  rcases DoStep.do_readU64_ok hLdF with ⟨rfl, hS0⟩; subst s0
+  let repay := if amt < s.readU64 (mData + MktOff.insFronted) then amt else s.readU64 (mData + MktOff.insFronted)
+  have hRepayNat : repay.toNat = min amt.toNat (s.readU64 (mData + MktOff.insFronted)).toNat := by
+    change (if amt < s.readU64 (mData + MktOff.insFronted) then amt else s.readU64 (mData + MktOff.insFronted)).toNat = _
+    split <;> rename_i hCmp
+    · have := UInt64.lt_iff_toNat_lt.mp hCmp; omega
+    · have : ¬ (amt.toNat < (s.readU64 (mData + MktOff.insFronted)).toNat) := fun h => hCmp (UInt64.lt_iff_toNat_lt.mpr h); omega
+  let toR := amt - repay
+  have hToRNat : toR.toNat = amt.toNat - repay.toNat := u64_sub_toNat_noWrap (by omega)
+  -- Block 1: senior repayment of `insFronted` -> `insurance` / `totalInsurance` + `cumRepaid`
+  have ⟨s1, h1I, h1F, h1R, h1DI, h1DR, h1Sp, h1FU, h1CR, h1CF, h1B, h1CB, h1DB, h1DC, h1DF, h1DV, hBlk2⟩ :
+      ∃ s1,
+        (s1.readU64 (mData + MktOff.insurance)).toNat = (s.readU64 (mData + MktOff.insurance)).toNat + repay.toNat ∧
+        (s1.readU64 (mData + MktOff.insFronted)).toNat = (s.readU64 (mData + MktOff.insFronted)).toNat - repay.toNat ∧
+        s1.readU64 (mData + MktOff.realizedPool) = s.readU64 (mData + MktOff.realizedPool) ∧
+        (s1.readU64 (dData + DexOff.totalInsurance)).toNat = (s.readU64 (dData + DexOff.totalInsurance)).toNat + repay.toNat ∧
+        s1.readU64 (dData + DexOff.totalResidual) = s.readU64 (dData + DexOff.totalResidual) ∧
+        s1.stackSp = s.stackSp ∧
+        s1.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) - repay ∧
+        s1.readU64 (mData + MktOff.cumRepaid) = s.readU64 (mData + MktOff.cumRepaid) + repay ∧
+        s1.readU64 (mData + MktOff.cumFronted) = s.readU64 (mData + MktOff.cumFronted) ∧
+        s1.readU64 (mData + MktOff.buffer) = s.readU64 (mData + MktOff.buffer) ∧
+        s1.readU64 (mData + MktOff.cumBadDebtPaid) = s.readU64 (mData + MktOff.cumBadDebtPaid) ∧
+        s1.readU64 (dData + DexOff.totalBuffer) = s.readU64 (dData + DexOff.totalBuffer) ∧
+        s1.readU64 (dData + DexOff.totalCapital) = s.readU64 (dData + DexOff.totalCapital) ∧
+        s1.readU64 (dData + DexOff.totalRewards) = s.readU64 (dData + DexOff.totalRewards) ∧
+        s1.readU64 (dData + DexOff.vaultBalance) = s.readU64 (dData + DexOff.vaultBalance) ∧
+        (if toR > 0 then do
+            Program.addU64At mData MktOff.realizedPool toR
+            Program.addU64At dData DexOff.totalResidual toR
+          else pure ()) s1 = .ok () s' := by
+    by_cases hPos : repay > 0
+    · simp only [repay, hPos, ↓reduceIte] at hRest
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, sA, hSubF, hRest⟩
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, sB, hAddMI, hRest⟩
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, sC, hAddDI, hRest⟩
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨curCR, sD, hLdCR, hRest⟩
+      rcases DoStep.do_readU64_ok hLdCR with ⟨rfl, hSD⟩; subst sD
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, s1, hStCR, hCont⟩
+      rcases (prog_subU64At_ok_iff ..).mp hSubF with ⟨hLeF, rfl⟩
+      rcases (prog_addU64At_ok_iff ..).mp hAddMI with ⟨hNWMI, rfl⟩
+      rcases (prog_addU64At_ok_iff ..).mp hAddDI with ⟨hNWDI, rfl⟩
+      rw [storeU64_ok_iff] at hStCR
+      have hS1Eq := hStCR
+      rw [hMDisj s MktOff.insFronted MktOff.insurance _ (by omega) (by omega) (by omega)] at hNWMI
+      rw [hMDDisj _ MktOff.insurance DexOff.totalInsurance _ (by omega) (by omega),
+          hMDDisj s MktOff.insFronted DexOff.totalInsurance _ (by omega) (by omega)] at hNWDI
+      refine ⟨s1, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · rw [hS1Eq, hMDisj _ MktOff.cumRepaid MktOff.insurance _ (by omega) (by omega) (by omega),
+            hDMDisj _ DexOff.totalInsurance MktOff.insurance _ (by omega) (by omega),
+            SvmState.readU64_writeU64_same,
+            hMDisj s MktOff.insFronted MktOff.insurance _ (by omega) (by omega) (by omega),
+            u64_add_toNat_noWrap hNWMI]
+      · rw [hS1Eq, hMDisj _ MktOff.cumRepaid MktOff.insFronted _ (by omega) (by omega) (by omega),
+            hDMDisj _ DexOff.totalInsurance MktOff.insFronted _ (by omega) (by omega),
+            hMDisj _ MktOff.insurance MktOff.insFronted _ (by omega) (by omega) (by omega),
+            SvmState.readU64_writeU64_same, u64_sub_toNat_noWrap hLeF]
+      · rw [hS1Eq, hMDisj _ MktOff.cumRepaid MktOff.realizedPool _ (by omega) (by omega) (by omega),
+            hDMDisj _ DexOff.totalInsurance MktOff.realizedPool _ (by omega) (by omega),
+            hMDisj _ MktOff.insurance MktOff.realizedPool _ (by omega) (by omega) (by omega),
+            hMDisj _ MktOff.insFronted MktOff.realizedPool _ (by omega) (by omega) (by omega)]
+      · rw [hS1Eq, hMDDisj _ MktOff.cumRepaid DexOff.totalInsurance _ (by omega) (by omega),
+            SvmState.readU64_writeU64_same,
+            hMDDisj _ MktOff.insurance DexOff.totalInsurance _ (by omega) (by omega),
+            hMDDisj s MktOff.insFronted DexOff.totalInsurance _ (by omega) (by omega),
+            u64_add_toNat_noWrap hNWDI]
+      · rw [hS1Eq, hMDDisj _ MktOff.cumRepaid DexOff.totalResidual _ (by omega) (by omega),
+            hDDisj _ DexOff.totalInsurance DexOff.totalResidual _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.insurance DexOff.totalResidual _ (by omega) (by omega),
+            hMDDisj _ MktOff.insFronted DexOff.totalResidual _ (by omega) (by omega)]
+      · rw [hS1Eq]; rfl
+      · rw [hS1Eq, hMDisj _ MktOff.cumRepaid MktOff.insFronted _ (by omega) (by omega) (by omega),
+            hDMDisj _ DexOff.totalInsurance MktOff.insFronted _ (by omega) (by omega),
+            hMDisj _ MktOff.insurance MktOff.insFronted _ (by omega) (by omega) (by omega),
+            SvmState.readU64_writeU64_same]
+      · rw [hS1Eq, SvmState.readU64_writeU64_same,
+            hDMDisj _ DexOff.totalInsurance MktOff.cumRepaid _ (by omega) (by omega),
+            hMDisj _ MktOff.insurance MktOff.cumRepaid _ (by omega) (by omega) (by omega),
+            hMDisj _ MktOff.insFronted MktOff.cumRepaid _ (by omega) (by omega) (by omega)]
+      · rw [hS1Eq, hMDisj _ MktOff.cumRepaid MktOff.cumFronted _ (by omega) (by omega) (by omega),
+            hDMDisj _ DexOff.totalInsurance MktOff.cumFronted _ (by omega) (by omega),
+            hMDisj _ MktOff.insurance MktOff.cumFronted _ (by omega) (by omega) (by omega),
+            hMDisj _ MktOff.insFronted MktOff.cumFronted _ (by omega) (by omega) (by omega)]
+      · rw [hS1Eq, hMDisj _ MktOff.cumRepaid MktOff.buffer _ (by omega) (by omega) (by omega),
+            hDMDisj _ DexOff.totalInsurance MktOff.buffer _ (by omega) (by omega),
+            hMDisj _ MktOff.insurance MktOff.buffer _ (by omega) (by omega) (by omega),
+            hMDisj _ MktOff.insFronted MktOff.buffer _ (by omega) (by omega) (by omega)]
+      · rw [hS1Eq, hMDisj _ MktOff.cumRepaid MktOff.cumBadDebtPaid _ (by omega) (by omega) (by omega),
+            hDMDisj _ DexOff.totalInsurance MktOff.cumBadDebtPaid _ (by omega) (by omega),
+            hMDisj _ MktOff.insurance MktOff.cumBadDebtPaid _ (by omega) (by omega) (by omega),
+            hMDisj _ MktOff.insFronted MktOff.cumBadDebtPaid _ (by omega) (by omega) (by omega)]
+      · rw [hS1Eq, hMDDisj _ MktOff.cumRepaid DexOff.totalBuffer _ (by omega) (by omega),
+            hDDisj _ DexOff.totalInsurance DexOff.totalBuffer _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.insurance DexOff.totalBuffer _ (by omega) (by omega),
+            hMDDisj _ MktOff.insFronted DexOff.totalBuffer _ (by omega) (by omega)]
+      · rw [hS1Eq, hMDDisj _ MktOff.cumRepaid DexOff.totalCapital _ (by omega) (by omega),
+            hDDisj _ DexOff.totalInsurance DexOff.totalCapital _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.insurance DexOff.totalCapital _ (by omega) (by omega),
+            hMDDisj _ MktOff.insFronted DexOff.totalCapital _ (by omega) (by omega)]
+      · rw [hS1Eq, hMDDisj _ MktOff.cumRepaid DexOff.totalRewards _ (by omega) (by omega),
+            hDDisj _ DexOff.totalInsurance DexOff.totalRewards _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.insurance DexOff.totalRewards _ (by omega) (by omega),
+            hMDDisj _ MktOff.insFronted DexOff.totalRewards _ (by omega) (by omega)]
+      · rw [hS1Eq, hMDDisj _ MktOff.cumRepaid DexOff.vaultBalance _ (by omega) (by omega),
+            hDDisj _ DexOff.totalInsurance DexOff.vaultBalance _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.insurance DexOff.vaultBalance _ (by omega) (by omega),
+            hMDDisj _ MktOff.insFronted DexOff.vaultBalance _ (by omega) (by omega)]
+      · exact hCont
+    · simp only [repay, hPos, ↓reduceIte] at hRest
+      have hZ : repay.toNat = 0 := by have : ¬ (0 < repay.toNat) := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
+      have hZ0 : repay = 0 := UInt64.toNat_inj.mp hZ
+      exact ⟨s, by omega, by omega, rfl, by omega, rfl, rfl,
+             by change _ = s.readU64 (mData + MktOff.insFronted) - repay; rw [hZ0]; simp,
+             by change _ = s.readU64 (mData + MktOff.cumRepaid) + repay; rw [hZ0]; simp,
+             rfl, rfl, rfl, rfl, rfl, rfl, rfl, hRest⟩
+  -- Block 2: remainder `toR` -> `realizedPool` / `totalResidual`
+  have hS2 :
+      s'.readU64 (mData + MktOff.insurance) = s1.readU64 (mData + MktOff.insurance) ∧
+      s'.readU64 (mData + MktOff.insFronted) = s1.readU64 (mData + MktOff.insFronted) ∧
+      (s'.readU64 (mData + MktOff.realizedPool)).toNat = (s1.readU64 (mData + MktOff.realizedPool)).toNat + toR.toNat ∧
+      s'.readU64 (dData + DexOff.totalInsurance) = s1.readU64 (dData + DexOff.totalInsurance) ∧
+      (s'.readU64 (dData + DexOff.totalResidual)).toNat = (s1.readU64 (dData + DexOff.totalResidual)).toNat + toR.toNat ∧
+      s'.stackSp = s1.stackSp ∧
+      s'.readU64 (mData + MktOff.cumRepaid) = s1.readU64 (mData + MktOff.cumRepaid) ∧
+      s'.readU64 (mData + MktOff.cumFronted) = s1.readU64 (mData + MktOff.cumFronted) ∧
+      s'.readU64 (mData + MktOff.buffer) = s1.readU64 (mData + MktOff.buffer) ∧
+      s'.readU64 (mData + MktOff.cumBadDebtPaid) = s1.readU64 (mData + MktOff.cumBadDebtPaid) ∧
+      s'.readU64 (dData + DexOff.totalBuffer) = s1.readU64 (dData + DexOff.totalBuffer) ∧
+      s'.readU64 (dData + DexOff.totalCapital) = s1.readU64 (dData + DexOff.totalCapital) ∧
+      s'.readU64 (dData + DexOff.totalRewards) = s1.readU64 (dData + DexOff.totalRewards) ∧
+      s'.readU64 (dData + DexOff.vaultBalance) = s1.readU64 (dData + DexOff.vaultBalance) := by
+    by_cases hPos : toR > 0
+    · simp only [hPos, ↓reduceIte, DoStep.do_bind_ok_iff] at hBlk2
+      rcases hBlk2 with ⟨⟨⟩, sA, hAddMR, hAddDR⟩
+      rcases (prog_addU64At_ok_iff ..).mp hAddMR with ⟨hNWMR, rfl⟩
+      rcases (prog_addU64At_ok_iff ..).mp hAddDR with ⟨hNWDR, rfl⟩
+      rw [hMDDisj s1 MktOff.realizedPool DexOff.totalResidual _ (by omega) (by omega)] at hNWDR ⊢
+      refine ⟨?_, ?_, ?_, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · rw [hDMDisj _ DexOff.totalResidual MktOff.insurance _ (by omega) (by omega),
+            hMDisj _ MktOff.realizedPool MktOff.insurance _ (by omega) (by omega) (by omega)]
+      · rw [hDMDisj _ DexOff.totalResidual MktOff.insFronted _ (by omega) (by omega),
+            hMDisj _ MktOff.realizedPool MktOff.insFronted _ (by omega) (by omega) (by omega)]
+      · rw [hDMDisj _ DexOff.totalResidual MktOff.realizedPool _ (by omega) (by omega),
+            SvmState.readU64_writeU64_same, u64_add_toNat_noWrap hNWMR]
+      · rw [hDDisj _ DexOff.totalResidual DexOff.totalInsurance _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.realizedPool DexOff.totalInsurance _ (by omega) (by omega)]
+      · rw [SvmState.readU64_writeU64_same, u64_add_toNat_noWrap hNWDR]
+      · rw [hDMDisj _ DexOff.totalResidual MktOff.cumRepaid _ (by omega) (by omega),
+            hMDisj _ MktOff.realizedPool MktOff.cumRepaid _ (by omega) (by omega) (by omega)]
+      · rw [hDMDisj _ DexOff.totalResidual MktOff.cumFronted _ (by omega) (by omega),
+            hMDisj _ MktOff.realizedPool MktOff.cumFronted _ (by omega) (by omega) (by omega)]
+      · rw [hDMDisj _ DexOff.totalResidual MktOff.buffer _ (by omega) (by omega),
+            hMDisj _ MktOff.realizedPool MktOff.buffer _ (by omega) (by omega) (by omega)]
+      · rw [hDMDisj _ DexOff.totalResidual MktOff.cumBadDebtPaid _ (by omega) (by omega),
+            hMDisj _ MktOff.realizedPool MktOff.cumBadDebtPaid _ (by omega) (by omega) (by omega)]
+      · rw [hDDisj _ DexOff.totalResidual DexOff.totalBuffer _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.realizedPool DexOff.totalBuffer _ (by omega) (by omega)]
+      · rw [hDDisj _ DexOff.totalResidual DexOff.totalCapital _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.realizedPool DexOff.totalCapital _ (by omega) (by omega)]
+      · rw [hDDisj _ DexOff.totalResidual DexOff.totalRewards _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.realizedPool DexOff.totalRewards _ (by omega) (by omega)]
+      · rw [hDDisj _ DexOff.totalResidual DexOff.vaultBalance _ (by omega) (by omega) (by omega),
+            hMDDisj _ MktOff.realizedPool DexOff.vaultBalance _ (by omega) (by omega)]
+    · simp only [hPos, ↓reduceIte, DoStep.do_pure_ok_iff] at hBlk2
+      rcases hBlk2 with ⟨_, rfl⟩
+      have hZ : toR.toNat = 0 := by have : ¬ (0 < toR.toNat) := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
+      exact ⟨rfl, rfl, by omega, rfl, by omega, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rcases hS2 with ⟨h2I, h2F, h2R, h2DI, h2DR, h2Sp, h2CR, h2CF, h2B, h2CB, h2DB, h2DC, h2DF, h2DV⟩
+  refine ⟨by rw [h2I, h1I, hRepayNat], by rw [h2F, h1F, hRepayNat],
+          by rw [h2R, h1R, hToRNat, hRepayNat], by rw [h2DI, h1DI, hRepayNat],
+          by rw [h2DR, h1DR, hToRNat, hRepayNat], ?_, ?_, h2Sp.trans h1Sp,
+          h2F.trans h1FU, h2CR.trans h1CR, h2CF.trans h1CF, h2B.trans h1B,
+          h2CB.trans h1CB, h2DB.trans h1DB, h2DC.trans h1DC, h2DF.trans h1DF, h2DV.trans h1DV⟩
+  · rw [h2I, h2F, h1I, h1F, hRepayNat]; omega
+  · intro hPoolPos; rw [h2F, h1F, hRepayNat]; omega
 
 /-- **Gap 7 (`compiled_creditMarketFromLoser_senior_repayment`)**:
     Directly on compiled `Program.creditMarketFromLoser`, every loser payment repays
@@ -882,124 +1125,9 @@ theorem compiled_creditMarketFromLoser_senior_repayment
       ins + insFronted ∧
     (0 < poolAdd → (s'.readU64 (mData + MktOff.insFronted)).toNat = 0) ∧
     s'.stackSp = s.stackSp := by
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hDexSz : DexOff.size.toNat = 128 := rfl; have hMktSz : MktOff.size.toNat = 400 := rfl
-  have hDI : DexOff.totalInsurance.toNat = 104 := rfl; have hDR : DexOff.totalResidual.toNat = 112 := rfl
-  have hMR : MktOff.realizedPool.toNat = 176 := rfl; have hMI : MktOff.insurance.toNat = 184 := rfl
-  have hMF : MktOff.insFronted.toNat = 360 := rfl
-  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 128 → (dData + o).toNat = dData.toNat + o.toNat :=
-    fun o ho => u64_add_toNat_noWrap (by omega)
-  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 400 → (mData + o).toNat = mData.toNat + o.toNat :=
-    fun o ho => u64_add_toNat_noWrap (by omega)
-  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 128 → o2.toNat + 8 ≤ 128 →
-      (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
-      (st.writeU64 (dData + o1) v).readU64 (dData + o2) = st.readU64 (dData + o2) := fun st o1 o2 v h1 h2 hd =>
-    readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff o1 h1]; omega) (by rw [hDOff o2 h2]; omega)
-      (by unfold spansDisjoint; rw [hDOff o1 h1, hDOff o2 h2, h8]; omega)
-  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 400 → o2.toNat + 8 ≤ 400 →
-      (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
-      (st.writeU64 (mData + o1) v).readU64 (mData + o2) = st.readU64 (mData + o2) := fun st o1 o2 v h1 h2 hd =>
-    readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff o1 h1]; omega) (by rw [hMOff o2 h2]; omega)
-      (by unfold spansDisjoint; rw [hMOff o1 h1, hMOff o2 h2, h8]; omega)
-  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 128 → om.toNat + 8 ≤ 400 →
-      (st.writeU64 (dData + od) v).readU64 (mData + om) = st.readU64 (mData + om) := fun st od om v h1 h2 =>
-    readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff od h1]; omega) (by rw [hMOff om h2]; omega)
-      (by unfold spansDisjoint; rw [hDOff od h1, hMOff om h2, h8]; rcases hDisj with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
-  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 400 → od.toNat + 8 ≤ 128 →
-      (st.writeU64 (mData + om) v).readU64 (dData + od) = st.readU64 (dData + od) := fun st om od v h1 h2 =>
-    readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff om h1]; omega) (by rw [hDOff od h2]; omega)
-      (by unfold spansDisjoint; rw [hMOff om h1, hDOff od h2, h8]; rcases hDisj with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
-  unfold Program.creditMarketFromLoser at hOk
-  rcases (DoStep.do_bind_ok_iff ..).mp hOk with ⟨fronted, s0, hLdF, hRest⟩
-  rcases DoStep.do_readU64_ok hLdF with ⟨rfl, hS0⟩; subst s0
-  let repay := if amt < s.readU64 (mData + MktOff.insFronted) then amt else s.readU64 (mData + MktOff.insFronted)
-  have hRepayNat : repay.toNat = min amt.toNat (s.readU64 (mData + MktOff.insFronted)).toNat := by
-    change (if amt < s.readU64 (mData + MktOff.insFronted) then amt else s.readU64 (mData + MktOff.insFronted)).toNat = _
-    split <;> rename_i hCmp
-    · have := UInt64.lt_iff_toNat_lt.mp hCmp; omega
-    · have : ¬ (amt.toNat < (s.readU64 (mData + MktOff.insFronted)).toNat) := fun h => hCmp (UInt64.lt_iff_toNat_lt.mpr h); omega
-  let toR := amt - repay
-  have hToRNat : toR.toNat = amt.toNat - repay.toNat := u64_sub_toNat_noWrap (by omega)
-  -- Block 1: senior repayment of `insFronted` -> `insurance` / `totalInsurance`
-  have ⟨s1, h1I, h1F, h1R, h1DI, h1DR, h1Sp, hBlk2⟩ :
-      ∃ s1,
-        (s1.readU64 (mData + MktOff.insurance)).toNat = (s.readU64 (mData + MktOff.insurance)).toNat + repay.toNat ∧
-        (s1.readU64 (mData + MktOff.insFronted)).toNat = (s.readU64 (mData + MktOff.insFronted)).toNat - repay.toNat ∧
-        (s1.readU64 (mData + MktOff.realizedPool)) = s.readU64 (mData + MktOff.realizedPool) ∧
-        (s1.readU64 (dData + DexOff.totalInsurance)).toNat = (s.readU64 (dData + DexOff.totalInsurance)).toNat + repay.toNat ∧
-        (s1.readU64 (dData + DexOff.totalResidual)) = s.readU64 (dData + DexOff.totalResidual) ∧
-        s1.stackSp = s.stackSp ∧
-        (if toR > 0 then do
-            Program.addU64At mData MktOff.realizedPool toR
-            Program.addU64At dData DexOff.totalResidual toR
-          else pure ()) s1 = .ok () s' := by
-    by_cases hPos : repay > 0
-    · simp only [repay, hPos, ↓reduceIte] at hRest
-      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, sA, hSubF, hRest⟩
-      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, sB, hAddMI, hRest⟩
-      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, s1, hAddDI, hCont⟩
-      rcases (prog_subU64At_ok_iff ..).mp hSubF with ⟨hLeF, rfl⟩
-      rcases (prog_addU64At_ok_iff ..).mp hAddMI with ⟨hNWMI, rfl⟩
-      rcases (prog_addU64At_ok_iff ..).mp hAddDI with ⟨hNWDI, hS1Eq⟩
-      rw [hMDisj s MktOff.insFronted MktOff.insurance _ (by omega) (by omega) (by omega)] at hNWMI
-      rw [hMDDisj _ MktOff.insurance DexOff.totalInsurance _ (by omega) (by omega),
-          hMDDisj s MktOff.insFronted DexOff.totalInsurance _ (by omega) (by omega)] at hNWDI
-      refine ⟨s1, ?_, ?_, ?_, ?_, ?_, ?_, hCont⟩
-      · rw [hS1Eq, hDMDisj _ DexOff.totalInsurance MktOff.insurance _ (by omega) (by omega),
-            SvmState.readU64_writeU64_same,
-            hMDisj s MktOff.insFronted MktOff.insurance _ (by omega) (by omega) (by omega),
-            u64_add_toNat_noWrap hNWMI]
-      · rw [hS1Eq, hDMDisj _ DexOff.totalInsurance MktOff.insFronted _ (by omega) (by omega),
-            hMDisj _ MktOff.insurance MktOff.insFronted _ (by omega) (by omega) (by omega),
-            SvmState.readU64_writeU64_same, u64_sub_toNat_noWrap hLeF]
-      · rw [hS1Eq, hDMDisj _ DexOff.totalInsurance MktOff.realizedPool _ (by omega) (by omega),
-            hMDisj _ MktOff.insurance MktOff.realizedPool _ (by omega) (by omega) (by omega),
-            hMDisj _ MktOff.insFronted MktOff.realizedPool _ (by omega) (by omega) (by omega)]
-      · rw [hS1Eq, SvmState.readU64_writeU64_same,
-            hMDDisj _ MktOff.insurance DexOff.totalInsurance _ (by omega) (by omega),
-            hMDDisj s MktOff.insFronted DexOff.totalInsurance _ (by omega) (by omega),
-            u64_add_toNat_noWrap hNWDI]
-      · rw [hS1Eq, hDDisj _ DexOff.totalInsurance DexOff.totalResidual _ (by omega) (by omega) (by omega),
-            hMDDisj _ MktOff.insurance DexOff.totalResidual _ (by omega) (by omega),
-            hMDDisj _ MktOff.insFronted DexOff.totalResidual _ (by omega) (by omega)]
-      · rw [hS1Eq]; rfl
-    · simp only [repay, hPos, ↓reduceIte] at hRest
-      have hZ : repay.toNat = 0 := by have : ¬ (0 < repay.toNat) := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
-      exact ⟨s, by omega, by omega, rfl, by omega, rfl, rfl, hRest⟩
-  -- Block 2: remainder `toR` -> `realizedPool` / `totalResidual`
-  have hS2 :
-      s'.readU64 (mData + MktOff.insurance) = s1.readU64 (mData + MktOff.insurance) ∧
-      s'.readU64 (mData + MktOff.insFronted) = s1.readU64 (mData + MktOff.insFronted) ∧
-      (s'.readU64 (mData + MktOff.realizedPool)).toNat = (s1.readU64 (mData + MktOff.realizedPool)).toNat + toR.toNat ∧
-      s'.readU64 (dData + DexOff.totalInsurance) = s1.readU64 (dData + DexOff.totalInsurance) ∧
-      (s'.readU64 (dData + DexOff.totalResidual)).toNat = (s1.readU64 (dData + DexOff.totalResidual)).toNat + toR.toNat ∧
-      s'.stackSp = s1.stackSp := by
-    by_cases hPos : toR > 0
-    · simp only [hPos, ↓reduceIte, DoStep.do_bind_ok_iff] at hBlk2
-      rcases hBlk2 with ⟨⟨⟩, sA, hAddMR, hAddDR⟩
-      rcases (prog_addU64At_ok_iff ..).mp hAddMR with ⟨hNWMR, rfl⟩
-      rcases (prog_addU64At_ok_iff ..).mp hAddDR with ⟨hNWDR, rfl⟩
-      rw [hMDDisj s1 MktOff.realizedPool DexOff.totalResidual _ (by omega) (by omega)] at hNWDR ⊢
-      refine ⟨?_, ?_, ?_, ?_, ?_, rfl⟩
-      · rw [hDMDisj _ DexOff.totalResidual MktOff.insurance _ (by omega) (by omega),
-            hMDisj _ MktOff.realizedPool MktOff.insurance _ (by omega) (by omega) (by omega)]
-      · rw [hDMDisj _ DexOff.totalResidual MktOff.insFronted _ (by omega) (by omega),
-            hMDisj _ MktOff.realizedPool MktOff.insFronted _ (by omega) (by omega) (by omega)]
-      · rw [hDMDisj _ DexOff.totalResidual MktOff.realizedPool _ (by omega) (by omega),
-            SvmState.readU64_writeU64_same, u64_add_toNat_noWrap hNWMR]
-      · rw [hDDisj _ DexOff.totalResidual DexOff.totalInsurance _ (by omega) (by omega) (by omega),
-            hMDDisj _ MktOff.realizedPool DexOff.totalInsurance _ (by omega) (by omega)]
-      · rw [SvmState.readU64_writeU64_same, u64_add_toNat_noWrap hNWDR]
-    · simp only [hPos, ↓reduceIte, DoStep.do_pure_ok_iff] at hBlk2
-      rcases hBlk2 with ⟨_, rfl⟩
-      have hZ : toR.toNat = 0 := by have : ¬ (0 < toR.toNat) := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
-      exact ⟨rfl, rfl, by omega, rfl, by omega, rfl⟩
-  rcases hS2 with ⟨h2I, h2F, h2R, h2DI, h2DR, h2Sp⟩
-  refine ⟨by rw [h2I, h1I, hRepayNat], by rw [h2F, h1F, hRepayNat],
-          by rw [h2R, h1R, hToRNat, hRepayNat], by rw [h2DI, h1DI, hRepayNat],
-          by rw [h2DR, h1DR, hToRNat, hRepayNat], ?_, ?_, h2Sp.trans h1Sp⟩
-  · rw [h2I, h2F, h1I, h1F, hRepayNat]; omega
-  · intro hPoolPos; rw [h2F, h1F, hRepayNat]; omega
+  have hCore := compiled_creditMarketFromLoser_core dData mData amt s s' hDexOk hMktOk hDisj hOk
+  exact ⟨hCore.1, hCore.2.1, hCore.2.2.1, hCore.2.2.2.1, hCore.2.2.2.2.1,
+         hCore.2.2.2.2.2.1, hCore.2.2.2.2.2.2.1, hCore.2.2.2.2.2.2.2.1⟩
 
 /-- **Pot Mutex Invariant (`mktPotMutex`)**:
     A market NEVER simultaneously holds a positive `realizedPool` and positive `insFronted`:
@@ -1031,6 +1159,26 @@ theorem compiled_creditMarketFromLoser_preserves_potMutex
     · exact Or.inl (UInt64.toNat_inj.mp (by rw [hPool', hR0, h0]; omega))
     · exact Or.inr (UInt64.toNat_inj.mp (by rw [hFr', hF0, h0]; omega))
 
+/-- **Change 2 (`compiled_creditMarketFromLoser_preserves_frontCounter`)**:
+    Directly on compiled `Program.creditMarketFromLoser`, senior repayment preserves
+    the exact wrapping `UInt64` counter invariant `insFronted + cumRepaid = cumFronted`
+    (via `Spec.u64_front_counter_repay`) with ZERO overflow hypotheses. -/
+theorem compiled_creditMarketFromLoser_preserves_frontCounter
+    (dData mData amt : UInt64) (s s' : SvmState)
+    (hDexOk : dData.toNat + DexOff.size.toNat ≤ 2 ^ 64)
+    (hMktOk : mData.toNat + MktOff.size.toNat ≤ 2 ^ 64)
+    (hDisj : dData.toNat + DexOff.size.toNat ≤ mData.toNat ∨
+             mData.toNat + MktOff.size.toNat ≤ dData.toNat)
+    (hFC : s.readU64 (mData + MktOff.insFronted) + s.readU64 (mData + MktOff.cumRepaid) =
+           s.readU64 (mData + MktOff.cumFronted))
+    (hOk : Program.creditMarketFromLoser dData mData amt s = .ok () s') :
+    s'.readU64 (mData + MktOff.insFronted) + s'.readU64 (mData + MktOff.cumRepaid) =
+      s'.readU64 (mData + MktOff.cumFronted) := by
+  have hCore := compiled_creditMarketFromLoser_core dData mData amt s s' hDexOk hMktOk hDisj hOk
+  rcases hCore with ⟨_, _, _, _, _, _, _, _, hFr, hCR, hCF, _⟩
+  rw [hFr, hCR, hCF]
+  exact Spec.u64_front_counter_repay hFC
+
 /-- Private CPS helper for the 5-line payout block shared by Branches A & B of `Program.realizeWinnerPnl`. -/
 private theorem payoutBlock_ok {α : Type} {k : Unit → SolanaM α} {r : α}
     (dData mData fData pay posPnl : UInt64) (s s' : SvmState)
@@ -1055,11 +1203,13 @@ private theorem payoutBlock_ok {α : Type} {k : Unit → SolanaM α} {r : α}
       sP.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
       sP.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) ∧
       sP.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance) ∧
+      sP.readU64 (mData + MktOff.cumFronted) = s.readU64 (mData + MktOff.cumFronted) ∧
+      sP.readU64 (mData + MktOff.cumRepaid) = s.readU64 (mData + MktOff.cumRepaid) ∧
       sP.stackSp = s.stackSp ∧
       k () sP = .ok r s' := by
   have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hDexSz : DexOff.size.toNat = 128 := rfl
-  have hMktSz : MktOff.size.toNat = 400 := rfl
+  have hDexSz : DexOff.size.toNat = 136 := rfl
+  have hMktSz : MktOff.size.toNat = 464 := rfl
   have hPflSz : PflOff.size.toNat = 976 := rfl
   have hDC : DexOff.totalCapital.toNat = 96 := rfl
   have hDI : DexOff.totalInsurance.toNat = 104 := rfl
@@ -1068,48 +1218,50 @@ private theorem payoutBlock_ok {α : Type} {k : Unit → SolanaM α} {r : α}
   have hMI : MktOff.insurance.toNat = 184 := rfl
   have hMP : MktOff.totalPosPnl.toNat = 192 := rfl
   have hMFo : MktOff.insFronted.toNat = 360 := rfl
+  have hMCF : MktOff.cumFronted.toNat = 440 := rfl
+  have hMCR : MktOff.cumRepaid.toNat = 448 := rfl
   have hFC : PflOff.capital.toNat = 88 := rfl
-  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 128 → (dData + o).toNat = dData.toNat + o.toNat :=
+  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 136 → (dData + o).toNat = dData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
-  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 400 → (mData + o).toNat = mData.toNat + o.toNat :=
+  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 464 → (mData + o).toNat = mData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
   have hFOff : ∀ o : UInt64, o.toNat + 8 ≤ 976 → (fData + o).toNat = fData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
-  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 128 → o2.toNat + 8 ≤ 128 →
+  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 136 → o2.toNat + 8 ≤ 136 →
       (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
       (st.writeU64 (dData + o1) v).readU64 (dData + o2) = st.readU64 (dData + o2) := fun st o1 o2 v h1 h2 hd =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff o1 h1]; omega) (by rw [hDOff o2 h2]; omega)
       (by unfold spansDisjoint; rw [hDOff o1 h1, hDOff o2 h2, h8]; omega)
-  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 400 → o2.toNat + 8 ≤ 400 →
+  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 464 → o2.toNat + 8 ≤ 464 →
       (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
       (st.writeU64 (mData + o1) v).readU64 (mData + o2) = st.readU64 (mData + o2) := fun st o1 o2 v h1 h2 hd =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff o1 h1]; omega) (by rw [hMOff o2 h2]; omega)
       (by unfold spansDisjoint; rw [hMOff o1 h1, hMOff o2 h2, h8]; omega)
-  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 128 → om.toNat + 8 ≤ 400 →
+  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 136 → om.toNat + 8 ≤ 464 →
       (st.writeU64 (dData + od) v).readU64 (mData + om) = st.readU64 (mData + om) := fun st od om v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff od h1]; omega) (by rw [hMOff om h2]; omega)
       (by unfold spansDisjoint; rw [hDOff od h1, hMOff om h2, h8]; rcases hDM with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
-  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 400 → od.toNat + 8 ≤ 128 →
+  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 464 → od.toNat + 8 ≤ 136 →
       (st.writeU64 (mData + om) v).readU64 (dData + od) = st.readU64 (dData + od) := fun st om od v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff om h1]; omega) (by rw [hDOff od h2]; omega)
       (by unfold spansDisjoint; rw [hMOff om h1, hDOff od h2, h8]; rcases hDM with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
-  have hDFDisj : ∀ (st : SvmState) (od of_ v : UInt64), od.toNat + 8 ≤ 128 → of_.toNat + 8 ≤ 976 →
+  have hDFDisj : ∀ (st : SvmState) (od of_ v : UInt64), od.toNat + 8 ≤ 136 → of_.toNat + 8 ≤ 976 →
       (st.writeU64 (dData + od) v).readU64 (fData + of_) = st.readU64 (fData + of_) := fun st od of_ v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff od h1]; omega) (by rw [hFOff of_ h2]; omega)
       (by unfold spansDisjoint; rw [hDOff od h1, hFOff of_ h2, h8]; rcases hDF with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
-  have hFDDisj : ∀ (st : SvmState) (of_ od v : UInt64), of_.toNat + 8 ≤ 976 → od.toNat + 8 ≤ 128 →
+  have hFDDisj : ∀ (st : SvmState) (of_ od v : UInt64), of_.toNat + 8 ≤ 976 → od.toNat + 8 ≤ 136 →
       (st.writeU64 (fData + of_) v).readU64 (dData + od) = st.readU64 (dData + od) := fun st of_ od v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hFOff of_ h1]; omega) (by rw [hDOff od h2]; omega)
       (by unfold spansDisjoint; rw [hFOff of_ h1, hDOff od h2, h8]; rcases hDF with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
-  have hMFDisj : ∀ (st : SvmState) (om of_ v : UInt64), om.toNat + 8 ≤ 400 → of_.toNat + 8 ≤ 976 →
+  have hMFDisj : ∀ (st : SvmState) (om of_ v : UInt64), om.toNat + 8 ≤ 464 → of_.toNat + 8 ≤ 976 →
       (st.writeU64 (mData + om) v).readU64 (fData + of_) = st.readU64 (fData + of_) := fun st om of_ v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff om h1]; omega) (by rw [hFOff of_ h2]; omega)
       (by unfold spansDisjoint; rw [hMOff om h1, hFOff of_ h2, h8]; rcases hMF with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
-  have hFMDisj : ∀ (st : SvmState) (of_ om v : UInt64), of_.toNat + 8 ≤ 976 → om.toNat + 8 ≤ 400 →
+  have hFMDisj : ∀ (st : SvmState) (of_ om v : UInt64), of_.toNat + 8 ≤ 976 → om.toNat + 8 ≤ 464 →
       (st.writeU64 (fData + of_) v).readU64 (mData + om) = st.readU64 (mData + om) := fun st of_ om v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hFOff of_ h1]; omega) (by rw [hMOff om h2]; omega)
       (by unfold spansDisjoint; rw [hFOff of_ h1, hMOff om h2, h8]; rcases hMF with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
-  have ⟨s1, h1Cap, h1R, h1Pnl, h1I, h1F, h1DI, h1Sp, hAfterPay⟩ :
+  have ⟨s1, h1Cap, h1R, h1Pnl, h1I, h1F, h1DI, h1CF, h1CR, h1Sp, hAfterPay⟩ :
       ∃ s1,
         (s1.readU64 (fData + PflOff.capital)).toNat = (s.readU64 (fData + PflOff.capital)).toNat + pay.toNat ∧
         (s1.readU64 (mData + MktOff.realizedPool)).toNat + pay.toNat = (s.readU64 (mData + MktOff.realizedPool)).toNat ∧
@@ -1117,6 +1269,8 @@ private theorem payoutBlock_ok {α : Type} {k : Unit → SolanaM α} {r : α}
         s1.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
         s1.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) ∧
         s1.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance) ∧
+        s1.readU64 (mData + MktOff.cumFronted) = s.readU64 (mData + MktOff.cumFronted) ∧
+        s1.readU64 (mData + MktOff.cumRepaid) = s.readU64 (mData + MktOff.cumRepaid) ∧
         s1.stackSp = s.stackSp ∧
         (Program.subU64At mData MktOff.totalPosPnl posPnl >>= k) s1 = .ok r s' := by
     by_cases hPos : pay > 0
@@ -1131,7 +1285,7 @@ private theorem payoutBlock_ok {α : Type} {k : Unit → SolanaM α} {r : α}
       rcases (prog_addU64At_ok_iff ..).mp hAddDC with ⟨_, hS1Eq⟩
       rw [hDFDisj _ DexOff.totalResidual PflOff.capital _ (by omega) (by omega),
           hMFDisj s MktOff.realizedPool PflOff.capital _ (by omega) (by omega)] at hNWFC
-      refine ⟨s1, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hCont⟩
+      refine ⟨s1, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hCont⟩
       · rw [hS1Eq, hDFDisj _ DexOff.totalCapital PflOff.capital _ (by omega) (by omega),
             SvmState.readU64_writeU64_same,
             hDFDisj _ DexOff.totalResidual PflOff.capital _ (by omega) (by omega),
@@ -1157,20 +1311,30 @@ private theorem payoutBlock_ok {α : Type} {k : Unit → SolanaM α} {r : α}
             hFDDisj _ PflOff.capital DexOff.totalInsurance _ (by omega) (by omega),
             hDDisj _ DexOff.totalResidual DexOff.totalInsurance _ (by omega) (by omega) (by omega),
             hMDDisj _ MktOff.realizedPool DexOff.totalInsurance _ (by omega) (by omega)]
+      · rw [hS1Eq, hDMDisj _ DexOff.totalCapital MktOff.cumFronted _ (by omega) (by omega),
+            hFMDisj _ PflOff.capital MktOff.cumFronted _ (by omega) (by omega),
+            hDMDisj _ DexOff.totalResidual MktOff.cumFronted _ (by omega) (by omega),
+            hMDisj _ MktOff.realizedPool MktOff.cumFronted _ (by omega) (by omega) (by omega)]
+      · rw [hS1Eq, hDMDisj _ DexOff.totalCapital MktOff.cumRepaid _ (by omega) (by omega),
+            hFMDisj _ PflOff.capital MktOff.cumRepaid _ (by omega) (by omega),
+            hDMDisj _ DexOff.totalResidual MktOff.cumRepaid _ (by omega) (by omega),
+            hMDisj _ MktOff.realizedPool MktOff.cumRepaid _ (by omega) (by omega) (by omega)]
       · rw [hS1Eq]; rfl
     · simp only [hPos, ↓reduceIte] at hOk
       have hZ : pay.toNat = 0 := by have : ¬ (0 < pay.toNat) := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
-      exact ⟨s, by omega, by omega, rfl, rfl, rfl, rfl, rfl, hOk⟩
+      exact ⟨s, by omega, by omega, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hOk⟩
   rcases (DoStep.do_bind_ok_iff ..).mp hAfterPay with ⟨⟨⟩, sP, hSubPnl, hK⟩
   rcases (prog_subU64At_ok_iff ..).mp hSubPnl with ⟨hLePnl, rfl⟩
   refine ⟨s1.writeU64 (mData + MktOff.totalPosPnl) (s1.readU64 (mData + MktOff.totalPosPnl) - posPnl),
-          ?_, ?_, ?_, ?_, ?_, ?_, h1Sp, hK⟩
+          ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, h1Sp, hK⟩
   · rw [hMFDisj s1 MktOff.totalPosPnl PflOff.capital _ (by omega) (by omega), h1Cap]
   · rw [hMDisj s1 MktOff.totalPosPnl MktOff.realizedPool _ (by omega) (by omega) (by omega), h1R]
   · rw [SvmState.readU64_writeU64_same, u64_sub_toNat_noWrap hLePnl, h1Pnl]; rw [h1Pnl] at hLePnl; omega
   · rw [hMDisj s1 MktOff.totalPosPnl MktOff.insurance _ (by omega) (by omega) (by omega), h1I]
   · rw [hMDisj s1 MktOff.totalPosPnl MktOff.insFronted _ (by omega) (by omega) (by omega), h1F]
   · rw [hMDDisj s1 MktOff.totalPosPnl DexOff.totalInsurance _ (by omega) (by omega), h1DI]
+  · rw [hMDisj s1 MktOff.totalPosPnl MktOff.cumFronted _ (by omega) (by omega) (by omega), h1CF]
+  · rw [hMDisj s1 MktOff.totalPosPnl MktOff.cumRepaid _ (by omega) (by omega) (by omega), h1CR]
 
 private theorem compiled_realizeFrontedPnl_core
     (dData mData fData posPnl rPool totPnl availIns remPnl : UInt64) (s s' : SvmState)
@@ -1181,6 +1345,8 @@ private theorem compiled_realizeFrontedPnl_core
     (hDF : dData.toNat + DexOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ dData.toNat)
     (hMF : mData.toNat + MktOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ mData.toNat)
     (hOk : Program.realizeFrontedPnl dData mData fData posPnl rPool totPnl availIns s = .ok remPnl s') :
+    let fromRU  := if posPnl < rPool then posPnl else rPool
+    let fromInsU := posPnl - fromRU
     let fromR   := min posPnl.toNat rPool.toNat
     let fromIns := posPnl.toNat - fromR
     (rPool.toNat + availIns.toNat ≥ totPnl.toNat ∧ posPnl.toNat ≤ totPnl.toNat ∧
@@ -1193,11 +1359,14 @@ private theorem compiled_realizeFrontedPnl_core
       (s'.readU64 (dData + DexOff.totalInsurance)).toNat + fromIns =
         (s.readU64 (dData + DexOff.totalInsurance)).toNat ∧
       (s'.readU64 (mData + MktOff.realizedPool)).toNat + fromR =
-        (s.readU64 (mData + MktOff.realizedPool)).toNat) ∨
+        (s.readU64 (mData + MktOff.realizedPool)).toNat ∧
+      s'.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) + fromInsU ∧
+      s'.readU64 (mData + MktOff.cumFronted) = s.readU64 (mData + MktOff.cumFronted) + fromInsU ∧
+      s'.readU64 (mData + MktOff.cumRepaid) = s.readU64 (mData + MktOff.cumRepaid)) ∨
     (remPnl = posPnl ∧ s' = s) := by
   have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hDexSz : DexOff.size.toNat = 128 := rfl
-  have hMktSz : MktOff.size.toNat = 400 := rfl
+  have hDexSz : DexOff.size.toNat = 136 := rfl
+  have hMktSz : MktOff.size.toNat = 464 := rfl
   have hPflSz : PflOff.size.toNat = 976 := rfl
   have hDC : DexOff.totalCapital.toNat = 96 := rfl
   have hDI : DexOff.totalInsurance.toNat = 104 := rfl
@@ -1206,44 +1375,46 @@ private theorem compiled_realizeFrontedPnl_core
   have hMI : MktOff.insurance.toNat = 184 := rfl
   have hMP : MktOff.totalPosPnl.toNat = 192 := rfl
   have hMFo : MktOff.insFronted.toNat = 360 := rfl
+  have hMCF : MktOff.cumFronted.toNat = 440 := rfl
+  have hMCR : MktOff.cumRepaid.toNat = 448 := rfl
   have hFC : PflOff.capital.toNat = 88 := rfl
-  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 128 → (dData + o).toNat = dData.toNat + o.toNat :=
+  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 136 → (dData + o).toNat = dData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
-  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 400 → (mData + o).toNat = mData.toNat + o.toNat :=
+  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 464 → (mData + o).toNat = mData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
   have hFOff : ∀ o : UInt64, o.toNat + 8 ≤ 976 → (fData + o).toNat = fData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
-  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 128 → o2.toNat + 8 ≤ 128 →
+  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 136 → o2.toNat + 8 ≤ 136 →
       (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
       (st.writeU64 (dData + o1) v).readU64 (dData + o2) = st.readU64 (dData + o2) := fun st o1 o2 v h1 h2 hd =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff o1 h1]; omega) (by rw [hDOff o2 h2]; omega)
       (by unfold spansDisjoint; rw [hDOff o1 h1, hDOff o2 h2, h8]; omega)
-  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 400 → o2.toNat + 8 ≤ 400 →
+  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 464 → o2.toNat + 8 ≤ 464 →
       (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
       (st.writeU64 (mData + o1) v).readU64 (mData + o2) = st.readU64 (mData + o2) := fun st o1 o2 v h1 h2 hd =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff o1 h1]; omega) (by rw [hMOff o2 h2]; omega)
       (by unfold spansDisjoint; rw [hMOff o1 h1, hMOff o2 h2, h8]; omega)
-  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 128 → om.toNat + 8 ≤ 400 →
+  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 136 → om.toNat + 8 ≤ 464 →
       (st.writeU64 (dData + od) v).readU64 (mData + om) = st.readU64 (mData + om) := fun st od om v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff od h1]; omega) (by rw [hMOff om h2]; omega)
       (by unfold spansDisjoint; rw [hDOff od h1, hMOff om h2, h8]; rcases hDM with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
-  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 400 → od.toNat + 8 ≤ 128 →
+  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 464 → od.toNat + 8 ≤ 136 →
       (st.writeU64 (mData + om) v).readU64 (dData + od) = st.readU64 (dData + od) := fun st om od v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff om h1]; omega) (by rw [hDOff od h2]; omega)
       (by unfold spansDisjoint; rw [hMOff om h1, hDOff od h2, h8]; rcases hDM with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
-  have hDFDisj : ∀ (st : SvmState) (od of_ v : UInt64), od.toNat + 8 ≤ 128 → of_.toNat + 8 ≤ 976 →
+  have hDFDisj : ∀ (st : SvmState) (od of_ v : UInt64), od.toNat + 8 ≤ 136 → of_.toNat + 8 ≤ 976 →
       (st.writeU64 (dData + od) v).readU64 (fData + of_) = st.readU64 (fData + of_) := fun st od of_ v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff od h1]; omega) (by rw [hFOff of_ h2]; omega)
       (by unfold spansDisjoint; rw [hDOff od h1, hFOff of_ h2, h8]; rcases hDF with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
-  have hFDDisj : ∀ (st : SvmState) (of_ od v : UInt64), of_.toNat + 8 ≤ 976 → od.toNat + 8 ≤ 128 →
+  have hFDDisj : ∀ (st : SvmState) (of_ od v : UInt64), of_.toNat + 8 ≤ 976 → od.toNat + 8 ≤ 136 →
       (st.writeU64 (fData + of_) v).readU64 (dData + od) = st.readU64 (dData + od) := fun st of_ od v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hFOff of_ h1]; omega) (by rw [hDOff od h2]; omega)
       (by unfold spansDisjoint; rw [hFOff of_ h1, hDOff od h2, h8]; rcases hDF with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
-  have hMFDisj : ∀ (st : SvmState) (om of_ v : UInt64), om.toNat + 8 ≤ 400 → of_.toNat + 8 ≤ 976 →
+  have hMFDisj : ∀ (st : SvmState) (om of_ v : UInt64), om.toNat + 8 ≤ 464 → of_.toNat + 8 ≤ 976 →
       (st.writeU64 (mData + om) v).readU64 (fData + of_) = st.readU64 (fData + of_) := fun st om of_ v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff om h1]; omega) (by rw [hFOff of_ h2]; omega)
       (by unfold spansDisjoint; rw [hMOff om h1, hFOff of_ h2, h8]; rcases hMF with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
-  have hFMDisj : ∀ (st : SvmState) (of_ om v : UInt64), of_.toNat + 8 ≤ 976 → om.toNat + 8 ≤ 400 →
+  have hFMDisj : ∀ (st : SvmState) (of_ om v : UInt64), of_.toNat + 8 ≤ 976 → om.toNat + 8 ≤ 464 →
       (st.writeU64 (fData + of_) v).readU64 (mData + om) = st.readU64 (mData + om) := fun st of_ om v h1 h2 =>
     readU64_writeU64_disjoint_span st _ _ v (by rw [hFOff of_ h1]; omega) (by rw [hMOff om h2]; omega)
       (by unfold spansDisjoint; rw [hFOff of_ h1, hMOff om h2, h8]; rcases hMF with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
@@ -1265,8 +1436,8 @@ private theorem compiled_realizeFrontedPnl_core
       · have : ¬ (posPnl.toNat < rPool.toNat) := fun h => hCmp (UInt64.lt_iff_toNat_lt.mpr h); omega
     have hFromInsNat : fromIns.toNat = posPnl.toNat - min posPnl.toNat rPool.toNat := by
       rw [u64_sub_toNat_noWrap (by omega), hFromRNat]
-    -- Block R: untouched `capital`, `insurance`, `insFronted`, `totalInsurance`, `realizedPool` debited by `fromR`
-    have ⟨s1, h1C, h1I, h1F, h1DI, h1R, hRest1⟩ :
+    -- Block R: untouched `capital`, `insurance`, `insFronted`, `totalInsurance`, `cumFronted`, `cumRepaid`; `realizedPool` debited by `fromR`
+    have ⟨s1, h1C, h1I, h1F, h1DI, h1R, h1CF, h1CR, hRest1⟩ :
         ∃ s1,
           s1.readU64 (fData + PflOff.capital) = s.readU64 (fData + PflOff.capital) ∧
           s1.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) ∧
@@ -1274,11 +1445,14 @@ private theorem compiled_realizeFrontedPnl_core
           s1.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance) ∧
           (s1.readU64 (mData + MktOff.realizedPool)).toNat + fromR.toNat =
             (s.readU64 (mData + MktOff.realizedPool)).toNat ∧
+          s1.readU64 (mData + MktOff.cumFronted) = s.readU64 (mData + MktOff.cumFronted) ∧
+          s1.readU64 (mData + MktOff.cumRepaid) = s.readU64 (mData + MktOff.cumRepaid) ∧
           (do
             if fromIns > 0 then
               Program.subU64At mData MktOff.insurance fromIns
               Program.subU64At dData DexOff.totalInsurance fromIns
               Program.addU64At mData MktOff.insFronted fromIns
+              storeU64 mData MktOff.cumFronted ((← loadU64 mData MktOff.cumFronted) + fromIns)
             Program.addU64At fData PflOff.capital posPnl
             Program.addU64At dData DexOff.totalCapital posPnl
             Program.subU64At mData MktOff.totalPosPnl posPnl
@@ -1301,19 +1475,26 @@ private theorem compiled_realizeFrontedPnl_core
                by rw [hS1Eq, hDMDisj _ DexOff.totalResidual MktOff.realizedPool _ (by omega) (by omega),
                       SvmState.readU64_writeU64_same, u64_sub_toNat_noWrap hLeR]
                   dsimp only [fromR]; omega,
+               by rw [hS1Eq, hDMDisj _ DexOff.totalResidual MktOff.cumFronted _ (by omega) (by omega),
+                      hMDisj _ MktOff.realizedPool MktOff.cumFronted _ (by omega) (by omega) (by omega)],
+               by rw [hS1Eq, hDMDisj _ DexOff.totalResidual MktOff.cumRepaid _ (by omega) (by omega),
+                      hMDisj _ MktOff.realizedPool MktOff.cumRepaid _ (by omega) (by omega) (by omega)],
                hCont⟩
       · simp only [fromR, hPos, ↓reduceIte] at hRest
         have hZR : fromR.toNat = 0 := by
           have : ¬ (0 < fromR.toNat) := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
-        exact ⟨s, rfl, rfl, rfl, rfl, by omega, hRest⟩
-    -- Block I: `insurance`, `totalInsurance`, `insFronted` shifted by `fromIns`; `realizedPool` untouched
-    have ⟨s2, h2C, h2I, h2F, h2DI, h2R, hRest2⟩ :
+        exact ⟨s, rfl, rfl, rfl, rfl, by omega, rfl, rfl, hRest⟩
+    -- Block I: `insurance`, `totalInsurance`, `insFronted`, `cumFronted` shifted by `fromIns`; `realizedPool` & `cumRepaid` untouched
+    have ⟨s2, h2C, h2I, h2F, h2DI, h2R, h2FU, h2CF, h2CR, hRest2⟩ :
         ∃ s2,
           s2.readU64 (fData + PflOff.capital) = s1.readU64 (fData + PflOff.capital) ∧
           (s2.readU64 (mData + MktOff.insurance)).toNat + fromIns.toNat = (s1.readU64 (mData + MktOff.insurance)).toNat ∧
           (s2.readU64 (mData + MktOff.insFronted)).toNat = (s1.readU64 (mData + MktOff.insFronted)).toNat + fromIns.toNat ∧
           (s2.readU64 (dData + DexOff.totalInsurance)).toNat + fromIns.toNat = (s1.readU64 (dData + DexOff.totalInsurance)).toNat ∧
           s2.readU64 (mData + MktOff.realizedPool) = s1.readU64 (mData + MktOff.realizedPool) ∧
+          s2.readU64 (mData + MktOff.insFronted) = s1.readU64 (mData + MktOff.insFronted) + fromIns ∧
+          s2.readU64 (mData + MktOff.cumFronted) = s1.readU64 (mData + MktOff.cumFronted) + fromIns ∧
+          s2.readU64 (mData + MktOff.cumRepaid) = s1.readU64 (mData + MktOff.cumRepaid) ∧
           (do
             Program.addU64At fData PflOff.capital posPnl
             Program.addU64At dData DexOff.totalCapital posPnl
@@ -1323,34 +1504,71 @@ private theorem compiled_realizeFrontedPnl_core
       · simp only [hPos, ↓reduceIte] at hRest1
         rcases (DoStep.do_bind_ok_iff ..).mp hRest1 with ⟨⟨⟩, sA, hSubI, hRest1⟩
         rcases (DoStep.do_bind_ok_iff ..).mp hRest1 with ⟨⟨⟩, sB, hSubDI, hRest1⟩
-        rcases (DoStep.do_bind_ok_iff ..).mp hRest1 with ⟨⟨⟩, s2, hAddF, hCont⟩
+        rcases (DoStep.do_bind_ok_iff ..).mp hRest1 with ⟨⟨⟩, sC, hAddF, hRest1⟩
+        rcases (DoStep.do_bind_ok_iff ..).mp hRest1 with ⟨curCF, sD, hLdCF, hRest1⟩
+        rcases DoStep.do_readU64_ok hLdCF with ⟨rfl, hSD⟩; subst sD
+        rcases (DoStep.do_bind_ok_iff ..).mp hRest1 with ⟨⟨⟩, s2, hStCF, hCont⟩
         rcases (prog_subU64At_ok_iff ..).mp hSubI with ⟨hLeI, rfl⟩
         rcases (prog_subU64At_ok_iff ..).mp hSubDI with ⟨hLeDI, rfl⟩
-        rcases (prog_addU64At_ok_iff ..).mp hAddF with ⟨hNWF, hS2Eq⟩
+        rcases (prog_addU64At_ok_iff ..).mp hAddF with ⟨hNWF, rfl⟩
+        rw [storeU64_ok_iff] at hStCF; subst s2
         rw [hMDDisj s1 MktOff.insurance DexOff.totalInsurance _ (by omega) (by omega)] at hLeDI
         rw [hDMDisj _ DexOff.totalInsurance MktOff.insFronted _ (by omega) (by omega),
             hMDisj s1 MktOff.insurance MktOff.insFronted _ (by omega) (by omega) (by omega)] at hNWF
-        refine ⟨s2, ?_, ?_, ?_, ?_, ?_, hCont⟩
-        · rw [hS2Eq, hMFDisj _ MktOff.insFronted PflOff.capital _ (by omega) (by omega),
+        have hCFRead :
+            (((s1.writeU64 (mData + MktOff.insurance) (s1.readU64 (mData + MktOff.insurance) - fromIns)).writeU64
+                (dData + DexOff.totalInsurance)
+                ((s1.writeU64 (mData + MktOff.insurance) (s1.readU64 (mData + MktOff.insurance) - fromIns)).readU64
+                  (dData + DexOff.totalInsurance) - fromIns)).writeU64
+                (mData + MktOff.insFronted)
+                (((s1.writeU64 (mData + MktOff.insurance) (s1.readU64 (mData + MktOff.insurance) - fromIns)).writeU64
+                  (dData + DexOff.totalInsurance)
+                  ((s1.writeU64 (mData + MktOff.insurance) (s1.readU64 (mData + MktOff.insurance) - fromIns)).readU64
+                    (dData + DexOff.totalInsurance) - fromIns)).readU64
+                  (mData + MktOff.insFronted) + fromIns)).readU64
+              (mData + MktOff.cumFronted) = s1.readU64 (mData + MktOff.cumFronted) := by
+          rw [hMDisj _ MktOff.insFronted MktOff.cumFronted _ (by omega) (by omega) (by omega),
+              hDMDisj _ DexOff.totalInsurance MktOff.cumFronted _ (by omega) (by omega),
+              hMDisj _ MktOff.insurance MktOff.cumFronted _ (by omega) (by omega) (by omega)]
+        refine ⟨_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hCont⟩
+        · rw [hMFDisj _ MktOff.cumFronted PflOff.capital _ (by omega) (by omega),
+              hMFDisj _ MktOff.insFronted PflOff.capital _ (by omega) (by omega),
               hDFDisj _ DexOff.totalInsurance PflOff.capital _ (by omega) (by omega),
               hMFDisj _ MktOff.insurance PflOff.capital _ (by omega) (by omega)]
-        · rw [hS2Eq, hMDisj _ MktOff.insFronted MktOff.insurance _ (by omega) (by omega) (by omega),
+        · rw [hMDisj _ MktOff.cumFronted MktOff.insurance _ (by omega) (by omega) (by omega),
+              hMDisj _ MktOff.insFronted MktOff.insurance _ (by omega) (by omega) (by omega),
               hDMDisj _ DexOff.totalInsurance MktOff.insurance _ (by omega) (by omega),
               SvmState.readU64_writeU64_same, u64_sub_toNat_noWrap hLeI]; omega
-        · rw [hS2Eq, SvmState.readU64_writeU64_same,
+        · rw [hMDisj _ MktOff.cumFronted MktOff.insFronted _ (by omega) (by omega) (by omega),
+              SvmState.readU64_writeU64_same,
               hDMDisj _ DexOff.totalInsurance MktOff.insFronted _ (by omega) (by omega),
               hMDisj s1 MktOff.insurance MktOff.insFronted _ (by omega) (by omega) (by omega),
               u64_add_toNat_noWrap hNWF]
-        · rw [hS2Eq, hMDDisj _ MktOff.insFronted DexOff.totalInsurance _ (by omega) (by omega),
+        · rw [hMDDisj _ MktOff.cumFronted DexOff.totalInsurance _ (by omega) (by omega),
+              hMDDisj _ MktOff.insFronted DexOff.totalInsurance _ (by omega) (by omega),
               SvmState.readU64_writeU64_same,
               hMDDisj s1 MktOff.insurance DexOff.totalInsurance _ (by omega) (by omega),
               u64_sub_toNat_noWrap hLeDI]; omega
-        · rw [hS2Eq, hMDisj _ MktOff.insFronted MktOff.realizedPool _ (by omega) (by omega) (by omega),
+        · rw [hMDisj _ MktOff.cumFronted MktOff.realizedPool _ (by omega) (by omega) (by omega),
+              hMDisj _ MktOff.insFronted MktOff.realizedPool _ (by omega) (by omega) (by omega),
               hDMDisj _ DexOff.totalInsurance MktOff.realizedPool _ (by omega) (by omega),
               hMDisj _ MktOff.insurance MktOff.realizedPool _ (by omega) (by omega) (by omega)]
+        · rw [hMDisj _ MktOff.cumFronted MktOff.insFronted _ (by omega) (by omega) (by omega),
+              SvmState.readU64_writeU64_same,
+              hDMDisj _ DexOff.totalInsurance MktOff.insFronted _ (by omega) (by omega),
+              hMDisj s1 MktOff.insurance MktOff.insFronted _ (by omega) (by omega) (by omega)]
+        · rw [SvmState.readU64_writeU64_same, hCFRead]
+        · rw [hMDisj _ MktOff.cumFronted MktOff.cumRepaid _ (by omega) (by omega) (by omega),
+              hMDisj _ MktOff.insFronted MktOff.cumRepaid _ (by omega) (by omega) (by omega),
+              hDMDisj _ DexOff.totalInsurance MktOff.cumRepaid _ (by omega) (by omega),
+              hMDisj _ MktOff.insurance MktOff.cumRepaid _ (by omega) (by omega) (by omega)]
       · simp only [hPos, ↓reduceIte] at hRest1
         have hZ : fromIns.toNat = 0 := by have : ¬ (0 < fromIns.toNat) := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
-        exact ⟨s1, rfl, by omega, by omega, by omega, rfl, hRest1⟩
+        have hZ0 : fromIns = 0 := UInt64.toNat_inj.mp hZ
+        exact ⟨s1, rfl, by omega, by omega, by omega, rfl,
+               by change _ = s1.readU64 (mData + MktOff.insFronted) + fromIns; rw [hZ0]; simp,
+               by change _ = s1.readU64 (mData + MktOff.cumFronted) + fromIns; rw [hZ0]; simp,
+               rfl, hRest1⟩
     -- Tail: `addU64At fData capital`, `addU64At dData totalCapital`, `subU64At mData totalPosPnl`, `return 0`
     rcases (DoStep.do_bind_ok_iff ..).mp hRest2 with ⟨⟨⟩, s3, hAddFC, hRest2⟩
     rcases (DoStep.do_bind_ok_iff ..).mp hRest2 with ⟨⟨⟩, s4, hAddDC, hRest2⟩
@@ -1384,7 +1602,19 @@ private theorem compiled_realizeFrontedPnl_core
       rw [hS5Eq, hMDisj _ MktOff.totalPosPnl MktOff.realizedPool _ (by omega) (by omega) (by omega),
           hDMDisj _ DexOff.totalCapital MktOff.realizedPool _ (by omega) (by omega),
           hFMDisj _ PflOff.capital MktOff.realizedPool _ (by omega) (by omega), h2R, h1R]
-    refine Or.inl ⟨hCovGe, hPosLe, rfl, by omega, hCap', ?_, ?_, ?_, ?_, ?_⟩
+    have hFrU' : s5.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) + fromIns := by
+      rw [hS5Eq, hMDisj _ MktOff.totalPosPnl MktOff.insFronted _ (by omega) (by omega) (by omega),
+          hDMDisj _ DexOff.totalCapital MktOff.insFronted _ (by omega) (by omega),
+          hFMDisj _ PflOff.capital MktOff.insFronted _ (by omega) (by omega), h2FU, h1F]
+    have hCFU' : s5.readU64 (mData + MktOff.cumFronted) = s.readU64 (mData + MktOff.cumFronted) + fromIns := by
+      rw [hS5Eq, hMDisj _ MktOff.totalPosPnl MktOff.cumFronted _ (by omega) (by omega) (by omega),
+          hDMDisj _ DexOff.totalCapital MktOff.cumFronted _ (by omega) (by omega),
+          hFMDisj _ PflOff.capital MktOff.cumFronted _ (by omega) (by omega), h2CF, h1CF]
+    have hCRU' : s5.readU64 (mData + MktOff.cumRepaid) = s.readU64 (mData + MktOff.cumRepaid) := by
+      rw [hS5Eq, hMDisj _ MktOff.totalPosPnl MktOff.cumRepaid _ (by omega) (by omega) (by omega),
+          hDMDisj _ DexOff.totalCapital MktOff.cumRepaid _ (by omega) (by omega),
+          hFMDisj _ PflOff.capital MktOff.cumRepaid _ (by omega) (by omega), h2CR, h1CR]
+    refine Or.inl ⟨hCovGe, hPosLe, rfl, by omega, hCap', ?_, ?_, ?_, ?_, ?_, hFrU', hCFU', hCRU'⟩
     · rw [← hFromInsNat]; exact hIns'
     · rw [← hFromInsNat]; exact hFr'
     · omega
@@ -1444,7 +1674,7 @@ theorem compiled_realizeFrontedPnl_preserves_potMutex
     (hOk : Program.realizeFrontedPnl dData mData fData posPnl rPool totPnl availIns s = .ok remPnl s') :
     mktPotMutex mData s' := by
   rcases compiled_realizeFrontedPnl_core dData mData fData posPnl rPool totPnl availIns remPnl s s'
-    hDexOk hMktOk hPflOk hDM hDF hMF hOk with ⟨_, _, _, _, _, _, hFr', _, _, hR'⟩ | ⟨_, rfl⟩
+    hDexOk hMktOk hPflOk hDM hDF hMF hOk with ⟨_, _, _, _, _, _, hFr', _, _, hR', _⟩ | ⟨_, rfl⟩
   · have h0 : (0 : UInt64).toNat = 0 := rfl
     unfold mktPotMutex at hMutex ⊢
     by_cases hIns : 0 < posPnl.toNat - min posPnl.toNat rPool.toNat
@@ -1454,8 +1684,30 @@ theorem compiled_realizeFrontedPnl_preserves_potMutex
       · exact Or.inr (UInt64.toNat_inj.mp (by rw [h0]; rw [hF0, h0] at hFr'; omega))
   · exact hMutex
 
+/-- **Change 2 (`compiled_realizeFrontedPnl_preserves_frontCounter`)**:
+    Directly on compiled `Program.realizeFrontedPnl`, fronting preserves the exact wrapping
+    `UInt64` counter invariant `insFronted + cumRepaid = cumFronted` (via `Spec.u64_front_counter_add`)
+    with ZERO overflow hypotheses. -/
+theorem compiled_realizeFrontedPnl_preserves_frontCounter
+    (dData mData fData posPnl rPool totPnl availIns remPnl : UInt64) (s s' : SvmState)
+    (hDexOk : dData.toNat + DexOff.size.toNat ≤ 2 ^ 64)
+    (hMktOk : mData.toNat + MktOff.size.toNat ≤ 2 ^ 64)
+    (hPflOk : fData.toNat + PflOff.size.toNat ≤ 2 ^ 64)
+    (hDM : dData.toNat + DexOff.size.toNat ≤ mData.toNat ∨ mData.toNat + MktOff.size.toNat ≤ dData.toNat)
+    (hDF : dData.toNat + DexOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ dData.toNat)
+    (hMF : mData.toNat + MktOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ mData.toNat)
+    (hFC : s.readU64 (mData + MktOff.insFronted) + s.readU64 (mData + MktOff.cumRepaid) =
+           s.readU64 (mData + MktOff.cumFronted))
+    (hOk : Program.realizeFrontedPnl dData mData fData posPnl rPool totPnl availIns s = .ok remPnl s') :
+    s'.readU64 (mData + MktOff.insFronted) + s'.readU64 (mData + MktOff.cumRepaid) =
+      s'.readU64 (mData + MktOff.cumFronted) := by
+  rcases compiled_realizeFrontedPnl_core dData mData fData posPnl rPool totPnl availIns remPnl s s'
+    hDexOk hMktOk hPflOk hDM hDF hMF hOk with ⟨_, _, _, _, _, _, _, _, _, _, hFrU, hCFU, hCRU⟩ | ⟨_, rfl⟩
+  · rw [hFrU, hCFU, hCRU]; exact Spec.u64_front_counter_add hFC
+  · exact hFC
+
 private theorem compiled_realizeWinnerPnl_core
-    (dData mData fData posPnl curSlot remPnl : UInt64) (forceHaircut : Bool) (s s' : SvmState)
+    (dData mData fData posPnl remPnl : UInt64) (forceHaircut : Bool) (s s' : SvmState)
     (hSp : 8 ≤ s.stackSp.toNat)
     (hDexAbove : s.stackSp.toNat ≤ dData.toNat)
     (hMktAbove : s.stackSp.toNat ≤ mData.toNat)
@@ -1466,17 +1718,13 @@ private theorem compiled_realizeWinnerPnl_core
     (hDM : dData.toNat + DexOff.size.toNat ≤ mData.toNat ∨ mData.toNat + MktOff.size.toNat ≤ dData.toNat)
     (hDF : dData.toNat + DexOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ dData.toNat)
     (hMF : mData.toNat + MktOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ mData.toNat)
-    (hOk : Program.realizeWinnerPnl dData mData fData posPnl curSlot forceHaircut s = .ok remPnl s') :
+    (hOk : Program.realizeWinnerPnl dData mData fData posPnl forceHaircut s = .ok remPnl s') :
     let status      := s.readU8 (mData + MktOff.status)
-    let defMode     := s.readU8 (mData + MktOff.deficitMode)
     let maxFrontBps := (s.readU16 (mData + MktOff.maxFrontBps)).toNat
-    let rampSlot    := (s.readU64 (mData + MktOff.lastRampSlot)).toNat
     let rPool       := (s.readU64 (mData + MktOff.realizedPool)).toNat
     let totPnl      := (s.readU64 (mData + MktOff.totalPosPnl)).toNat
     let rawL        := (s.readU64 (mData + MktOff.rawBasisLong)).toNat
     let rawS        := (s.readU64 (mData + MktOff.rawBasisShort)).toNat
-    let adlL        := s.readU64 (mData + MktOff.adlLong)
-    let adlS        := s.readU64 (mData + MktOff.adlShort)
     let ins         := (s.readU64 (mData + MktOff.insurance)).toNat
     let insFronted  := (s.readU64 (mData + MktOff.insFronted)).toNat
     let totIns      := (s.readU64 (dData + DexOff.totalInsurance)).toNat
@@ -1487,24 +1735,21 @@ private theorem compiled_realizeWinnerPnl_core
     let cap'        := (s'.readU64 (fData + PflOff.capital)).toNat
     let capIns      := floorMulDiv (ins + insFronted) maxFrontBps BPS_DEN.toNat
     let availIns    := min (capIns - insFronted) ins
-    -- Branch A: Healthy fully funded -> ZERO haircut, exact 100% winner payout, insurance untouched
-    ((defMode = 0 ∧ rPool ≥ totPnl ∧ 0 < totPnl ∧ 0 < posPnl.toNat) →
+    -- Branch A: Healthy active fully funded -> ZERO haircut, exact 100% winner payout, insurance untouched
+    ((status = STATUS_ACTIVE ∧ rPool ≥ totPnl ∧ 0 < totPnl ∧ 0 < posPnl.toNat) →
       remPnl = 0 ∧ cap' = cap + posPnl.toNat ∧
       ins' = ins ∧ insFronted' = insFronted ∧ totIns' = totIns) ∧
-    -- Branch B: Deficit mode / forced haircut, flat market -> EXACT pro-rata floor payout, insurance untouched
-    (((defMode ≠ 0 ∨ (forceHaircut = true ∧ rPool < totPnl)) ∧ rawL = 0 ∧ rawS = 0) →
+    -- Branch B: Non-active / forced haircut, flat market -> EXACT pro-rata floor payout, insurance untouched
+    (((status ≠ STATUS_ACTIVE ∨ (forceHaircut = true ∧ rPool < totPnl)) ∧ rawL = 0 ∧ rawS = 0) →
       remPnl = 0 ∧ cap' = cap + mulDivNat posPnl.toNat (min rPool totPnl) totPnl ∧
       ins' = ins ∧ insFronted' = insFronted ∧ totIns' = totIns) ∧
-    -- Branch C: Deficit mode / forced haircut, open raw > 0 -> pending untouched, insurance untouched
-    (((defMode ≠ 0 ∨ (forceHaircut = true ∧ rPool < totPnl)) ∧ (0 < rawL ∨ 0 < rawS)) →
+    -- Branch C: Non-active / forced haircut, open raw > 0 -> pending untouched, insurance untouched
+    (((status ≠ STATUS_ACTIVE ∨ (forceHaircut = true ∧ rPool < totPnl)) ∧ (0 < rawL ∨ 0 < rawS)) →
       remPnl = posPnl ∧ cap' = cap ∧
       ins' = ins ∧ insFronted' = insFronted ∧ totIns' = totIns) ∧
-    -- Branch D: Insurance fronting -> ALL 6 timing-bridge guards + full payout + insurance conservation
+    -- Branch D: Insurance fronting -> active status, `maxFrontBps > 0`, full payout + cap + conservation
     ((ins' < ins ∨ insFronted < insFronted') →
       status = STATUS_ACTIVE ∧
-      defMode = 0 ∧
-      adlL = ADL_ONE ∧ adlS = ADL_ONE ∧
-      (rampSlot = 0 ∨ curSlot.toNat < rampSlot ∨ RAMP_FRONT_COOLDOWN.toNat < curSlot.toNat - rampSlot) ∧
       0 < maxFrontBps ∧
       rPool + availIns ≥ totPnl ∧
       insFronted' * BPS_DEN.toNat ≤ (ins + insFronted) * maxFrontBps ∧
@@ -1512,20 +1757,26 @@ private theorem compiled_realizeWinnerPnl_core
       cap' = cap + posPnl.toNat ∧
       ins' + insFronted' = ins + insFronted) ∧
     -- Pot mutex preservation across all branches
-    (mktPotMutex mData s → mktPotMutex mData s') := by
-  have hDexSz : DexOff.size.toNat = 128 := rfl
-  have hMktSz : MktOff.size.toNat = 400 := rfl
+    (mktPotMutex mData s → mktPotMutex mData s') ∧
+    -- Wrapping frontCounter preservation across all branches
+    (s.readU64 (mData + MktOff.insFronted) + s.readU64 (mData + MktOff.cumRepaid) =
+       s.readU64 (mData + MktOff.cumFronted) →
+     s'.readU64 (mData + MktOff.insFronted) + s'.readU64 (mData + MktOff.cumRepaid) =
+       s'.readU64 (mData + MktOff.cumFronted)) := by
+  have hDexSz : DexOff.size.toNat = 136 := rfl
+  have hMktSz : MktOff.size.toNat = 464 := rfl
   have hPflSz : PflOff.size.toNat = 976 := rfl
-  have hMDef : MktOff.deficitMode.toNat = 5 := rfl
   have hMR : MktOff.realizedPool.toNat = 176 := rfl
   have hMI : MktOff.insurance.toNat = 184 := rfl
   have hMP : MktOff.totalPosPnl.toNat = 192 := rfl
   have hMFo : MktOff.insFronted.toNat = 360 := rfl
+  have hMCF : MktOff.cumFronted.toNat = 440 := rfl
+  have hMCR : MktOff.cumRepaid.toNat = 448 := rfl
   have hDI : DexOff.totalInsurance.toNat = 104 := rfl
   have hFC : PflOff.capital.toNat = 88 := rfl
-  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 128 → (dData + o).toNat = dData.toNat + o.toNat :=
+  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 136 → (dData + o).toNat = dData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
-  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 400 → (mData + o).toNat = mData.toNat + o.toNat :=
+  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 464 → (mData + o).toNat = mData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
   have hFOff : ∀ o : UInt64, o.toNat + 8 ≤ 976 → (fData + o).toNat = fData.toNat + o.toNat :=
     fun o ho => u64_add_toNat_noWrap (by omega)
@@ -1533,8 +1784,8 @@ private theorem compiled_realizeWinnerPnl_core
       8 ≤ sA.stackSp.toNat →
       sA.stackSp.toNat ≤ dData.toNat → sA.stackSp.toNat ≤ mData.toNat → sA.stackSp.toNat ≤ fData.toNat →
       Program.haircutPayoutU64 p rP tP sA = .ok pay sB →
-      (∀ o : UInt64, o.toNat + 8 ≤ 128 → sB.readU64 (dData + o) = sA.readU64 (dData + o)) ∧
-      (∀ o : UInt64, o.toNat + 8 ≤ 400 → sB.readU64 (mData + o) = sA.readU64 (mData + o)) ∧
+      (∀ o : UInt64, o.toNat + 8 ≤ 136 → sB.readU64 (dData + o) = sA.readU64 (dData + o)) ∧
+      (∀ o : UInt64, o.toNat + 8 ≤ 464 → sB.readU64 (mData + o) = sA.readU64 (mData + o)) ∧
       (∀ o : UInt64, o.toNat + 8 ≤ 976 → sB.readU64 (fData + o) = sA.readU64 (fData + o)) := by
     intro p rP tP pay sA sB hSpA hDA hMA hFA hH
     unfold Program.haircutPayoutU64 at hH
@@ -1553,25 +1804,25 @@ private theorem compiled_realizeWinnerPnl_core
     rcases hOk with ⟨rfl, rfl⟩
     have h0 : (0 : UInt64).toNat = 0 := rfl
     refine ⟨fun h => by omega, fun _ => ⟨rfl, by simp [mulDivNat], rfl, rfl, rfl⟩,
-            fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, fun h => by omega, fun hM => hM⟩
+            fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, fun h => by omega, fun hM => hM, fun hFC => hFC⟩
   · simp only [beq_false_of_ne hPos0, Bool.false_eq_true, ↓reduceIte] at hOk
     rcases (DoStep.do_bind_ok_iff ..).mp hOk with ⟨rPoolU, s1, hLdR, hRest⟩
     rcases DoStep.do_readU64_ok hLdR with ⟨rfl, hS1⟩; subst s1
     rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨totPnlU, s2, hLdT, hRest⟩
     rcases DoStep.do_readU64_ok hLdT with ⟨rfl, hS2⟩; subst s2
-    rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨defModeU, s3, hLdD, hRest⟩
-    rcases DoStep.do_readU8_ok hLdD with ⟨rfl, hS3⟩; subst s3
-    -- Case split on the first `if`: deficitMode != 0 || (forceHaircut && rPool < totPnl)
-    by_cases hDefBranch :
-        (s.readU8 (mData + MktOff.deficitMode) != 0 ||
+    rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨stU, s3, hLdSt, hRest⟩
+    rcases DoStep.do_readU8_ok hLdSt with ⟨rfl, hS3⟩; subst s3
+    -- Case split on the first `if`: st != STATUS_ACTIVE || (forceHaircut && rPool < totPnl)
+    by_cases hNonActBranch :
+        (s.readU8 (mData + MktOff.status) != STATUS_ACTIVE ||
           (forceHaircut && decide (s.readU64 (mData + MktOff.realizedPool) < s.readU64 (mData + MktOff.totalPosPnl)))) = true
-    · simp only [hDefBranch, ↓reduceIte] at hRest
-      have hNotA : ¬ (s.readU8 (mData + MktOff.deficitMode) = 0 ∧
+    · simp only [hNonActBranch, ↓reduceIte] at hRest
+      have hNotA : ¬ (s.readU8 (mData + MktOff.status) = STATUS_ACTIVE ∧
           (s.readU64 (mData + MktOff.realizedPool)).toNat ≥ (s.readU64 (mData + MktOff.totalPosPnl)).toNat ∧
           0 < (s.readU64 (mData + MktOff.totalPosPnl)).toNat ∧ 0 < posPnl.toNat) := by
-        intro ⟨hD0, hRGe, _, _⟩
-        simp only [hD0, bne_self_eq_false, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq] at hDefBranch
-        have := UInt64.lt_iff_toNat_lt.mp hDefBranch.2; omega
+        intro ⟨hStAct, hRGe, _, _⟩
+        simp only [hStAct, bne_self_eq_false, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq] at hNonActBranch
+        have := UInt64.lt_iff_toNat_lt.mp hNonActBranch.2; omega
       rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨rawLU, s4, hLdRL, hRest⟩
       rcases DoStep.do_readU64_ok hLdRL with ⟨rfl, hS4⟩; subst s4
       rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨rawSU, s5, hLdRS, hRest⟩
@@ -1593,7 +1844,8 @@ private theorem compiled_realizeWinnerPnl_core
                fun ⟨_, hL0, hS0⟩ => absurd ⟨hL0, hS0⟩ hNotFlat,
                fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩,
                fun hF => by omega,
-               fun hM => hM⟩
+               fun hM => hM,
+               fun hFC => hFC⟩
       · -- Flat market (`rawL = 0 ∧ rawS = 0`)
         have hOpenRawF : (decide (s.readU64 (mData + MktOff.rawBasisLong) > 0) ||
             decide (s.readU64 (mData + MktOff.rawBasisShort) > 0)) = false := Bool.eq_false_iff.mpr hOpenRaw
@@ -1608,83 +1860,61 @@ private theorem compiled_realizeWinnerPnl_core
         rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨pay, sH, hHaircut, hRest⟩
         have ⟨hPayEq, _⟩ := compiled_haircutPayoutU64_rounds_down _ _ _ _ _ _ hSp hHaircut
         have ⟨hHD, hHM, hHF⟩ := hHaircutPres _ _ _ _ _ _ hSp hDexAbove hMktAbove hPflAbove hHaircut
-        have ⟨sP, hPCap, hPR, hPPnl, hPIns, hPFr, hPDI, _, hRest'⟩ :=
+        have ⟨sP, hPCap, hPR, hPPnl, hPIns, hPFr, hPDI, hPCF, hPCR, _, hRet⟩ :=
           payoutBlock_ok dData mData fData pay posPnl sH s' hDexOk hMktOk hPflOk hDM hDF hMF hRest
-        rcases (DoStep.do_bind_ok_iff ..).mp hRest' with ⟨tpAfter, s6, hLdTP, hRest2⟩
-        rcases DoStep.do_readU64_ok hLdTP with ⟨rfl, hS6⟩; subst s6
-        -- Optional `storeU8 mData MktOff.deficitMode 0` followed by `return 0`
-        have ⟨hRem0, h7C, h7I, h7F, h7DI, h7R⟩ :
-            remPnl = 0 ∧
-            s'.readU64 (fData + PflOff.capital) = sP.readU64 (fData + PflOff.capital) ∧
-            s'.readU64 (mData + MktOff.insurance) = sP.readU64 (mData + MktOff.insurance) ∧
-            s'.readU64 (mData + MktOff.insFronted) = sP.readU64 (mData + MktOff.insFronted) ∧
-            s'.readU64 (dData + DexOff.totalInsurance) = sP.readU64 (dData + DexOff.totalInsurance) ∧
-            s'.readU64 (mData + MktOff.realizedPool) = sP.readU64 (mData + MktOff.realizedPool) := by
-          have hDefOff : (mData + MktOff.deficitMode).toNat = mData.toNat + 5 :=
-            u64_add_toNat_noWrap (by omega)
-          by_cases hZ : (sP.readU64 (mData + MktOff.totalPosPnl) == 0) = true
-          · simp only [hZ, ↓reduceIte, DoStep.do_bind_ok_iff] at hRest2
-            rcases hRest2 with ⟨⟨⟩, s7, hClrDef, hRet⟩
-            rw [storeU8_ok_iff] at hClrDef; subst s7
-            rcases (DoStep.do_pure_ok_iff ..).mp hRet with ⟨rfl, rfl⟩
-            refine ⟨rfl,
-                    readU64_writeU8_disj sP _ _ 0 (by rw [hFOff PflOff.capital (by omega)]; omega)
-                      (by rw [hDefOff, hFOff PflOff.capital (by omega)]; rcases hMF with h | h <;> omega),
-                    readU64_writeU8_disj sP _ _ 0 (by rw [hMOff MktOff.insurance (by omega)]; omega)
-                      (by rw [hDefOff, hMOff MktOff.insurance (by omega)]; omega),
-                    readU64_writeU8_disj sP _ _ 0 (by rw [hMOff MktOff.insFronted (by omega)]; omega)
-                      (by rw [hDefOff, hMOff MktOff.insFronted (by omega)]; omega),
-                    readU64_writeU8_disj sP _ _ 0 (by rw [hDOff DexOff.totalInsurance (by omega)]; omega)
-                      (by rw [hDefOff, hDOff DexOff.totalInsurance (by omega)]; rcases hDM with h | h <;> omega),
-                    readU64_writeU8_disj sP _ _ 0 (by rw [hMOff MktOff.realizedPool (by omega)]; omega)
-                      (by rw [hDefOff, hMOff MktOff.realizedPool (by omega)]; omega)⟩
-          · have hZF : (sP.readU64 (mData + MktOff.totalPosPnl) == 0) = false := Bool.eq_false_iff.mpr hZ
-            simp only [hZF, Bool.false_eq_true, ↓reduceIte, DoStep.do_pure_ok_iff] at hRest2
-            rcases hRest2 with ⟨rfl, rfl⟩; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+        rcases (DoStep.do_pure_ok_iff ..).mp hRet with ⟨rfl, hSP⟩; subst s'
         have hTotNe0 : s.readU64 (mData + MktOff.totalPosPnl) ≠ 0 := by
           intro hz
           have hPosNe : posPnl.toNat ≠ 0 := fun h0 => hPos0 (UInt64.toNat_inj.mp h0)
           rw [hHM MktOff.totalPosPnl (by omega), hz] at hPPnl
           simp at hPPnl; omega
         simp only [hTotNe0, ↓reduceIte] at hPayEq
-        have hCapEq : (s'.readU64 (fData + PflOff.capital)).toNat =
+        have hCapEq : (sP.readU64 (fData + PflOff.capital)).toNat =
             (s.readU64 (fData + PflOff.capital)).toNat +
             mulDivNat posPnl.toNat (min (s.readU64 (mData + MktOff.realizedPool)).toNat
               (s.readU64 (mData + MktOff.totalPosPnl)).toNat)
               (s.readU64 (mData + MktOff.totalPosPnl)).toNat := by
-          rw [h7C, hPCap, hHF PflOff.capital (by omega), hPayEq]; rfl
-        have hInsEq : s'.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) := by
-          rw [h7I, hPIns, hHM MktOff.insurance (by omega)]
-        have hFrEq : s'.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) := by
-          rw [h7F, hPFr, hHM MktOff.insFronted (by omega)]
-        have hDIEq : s'.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance) := by
-          rw [h7DI, hPDI, hHD DexOff.totalInsurance (by omega)]
-        have hPot : mktPotMutex mData s → mktPotMutex mData s' := by
+          rw [hPCap, hHF PflOff.capital (by omega), hPayEq]; rfl
+        have hInsEq : sP.readU64 (mData + MktOff.insurance) = s.readU64 (mData + MktOff.insurance) := by
+          rw [hPIns, hHM MktOff.insurance (by omega)]
+        have hFrEq : sP.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) := by
+          rw [hPFr, hHM MktOff.insFronted (by omega)]
+        have hDIEq : sP.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance) := by
+          rw [hPDI, hHD DexOff.totalInsurance (by omega)]
+        have hPot : mktPotMutex mData s → mktPotMutex mData sP := by
           intro hM; unfold mktPotMutex at hM ⊢
           rcases hM with hR0 | hF0
           · left; apply UInt64.toNat_inj.mp
             have h0 : (0 : UInt64).toNat = 0 := rfl
-            rw [h7R, h0]; rw [hHM MktOff.realizedPool (by omega), hR0, h0] at hPR; omega
+            rw [h0]; rw [hHM MktOff.realizedPool (by omega), hR0, h0] at hPR; omega
           · right; rw [hFrEq, hF0]
+        have hFC : s.readU64 (mData + MktOff.insFronted) + s.readU64 (mData + MktOff.cumRepaid) =
+            s.readU64 (mData + MktOff.cumFronted) →
+            sP.readU64 (mData + MktOff.insFronted) + sP.readU64 (mData + MktOff.cumRepaid) =
+            sP.readU64 (mData + MktOff.cumFronted) := by
+          intro hPre
+          rw [hFrEq, hPCR, hPCF, hHM MktOff.cumRepaid (by omega), hHM MktOff.cumFronted (by omega)]
+          exact hPre
         exact ⟨fun hA => absurd hA hNotA,
-               fun _ => ⟨hRem0, hCapEq, congrArg UInt64.toNat hInsEq, congrArg UInt64.toNat hFrEq, congrArg UInt64.toNat hDIEq⟩,
+               fun _ => ⟨rfl, hCapEq, congrArg UInt64.toNat hInsEq, congrArg UInt64.toNat hFrEq, congrArg UInt64.toNat hDIEq⟩,
                fun ⟨_, hOpen⟩ => by omega,
                fun hFr => by rw [hInsEq, hFrEq] at hFr; omega,
-               hPot⟩
-    · -- NOT in deficit / forced-haircut branch!
-      have hDefBranchF :
-          (s.readU8 (mData + MktOff.deficitMode) != 0 ||
+               hPot,
+               hFC⟩
+    · -- Active market without forced haircut (`status = STATUS_ACTIVE ∧ ¬ (forceHaircut ∧ rPool < totPnl)`)!
+      have hNonActBranchF :
+          (s.readU8 (mData + MktOff.status) != STATUS_ACTIVE ||
             (forceHaircut && decide (s.readU64 (mData + MktOff.realizedPool) < s.readU64 (mData + MktOff.totalPosPnl)))) = false :=
-        Bool.eq_false_iff.mpr hDefBranch
-      simp only [hDefBranchF, Bool.false_eq_true, ↓reduceIte] at hRest
-      simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, Bool.and_eq_false_iff, decide_eq_false_iff_not] at hDefBranchF
-      have hDef0 : s.readU8 (mData + MktOff.deficitMode) = 0 := hDefBranchF.1
-      have hNotBC : ¬ (s.readU8 (mData + MktOff.deficitMode) ≠ 0 ∨
+        Bool.eq_false_iff.mpr hNonActBranch
+      simp only [hNonActBranchF, Bool.false_eq_true, ↓reduceIte] at hRest
+      simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, Bool.and_eq_false_iff, decide_eq_false_iff_not] at hNonActBranchF
+      have hStAct : s.readU8 (mData + MktOff.status) = STATUS_ACTIVE := hNonActBranchF.1
+      have hNotBC : ¬ (s.readU8 (mData + MktOff.status) ≠ STATUS_ACTIVE ∨
           (forceHaircut = true ∧ (s.readU64 (mData + MktOff.realizedPool)).toNat <
             (s.readU64 (mData + MktOff.totalPosPnl)).toNat)) := by
         rintro (hNe | ⟨hF, hLt⟩)
-        · exact hNe hDef0
-        · rcases hDefBranchF.2 with hFF | hNotLt
+        · exact hNe hStAct
+        · rcases hNonActBranchF.2 with hFF | hNotLt
           · rw [hF] at hFF; cases hFF
           · exact hNotLt (UInt64.lt_iff_toNat_lt.mpr hLt)
       -- Case split on Branch A: `rPool >= totPnl && totPnl > 0`
@@ -1701,7 +1931,7 @@ private theorem compiled_realizeWinnerPnl_core
         rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨pay, sH, hHaircut, hRest⟩
         have ⟨hPayEq, _⟩ := compiled_haircutPayoutU64_rounds_down _ _ _ _ _ _ hSp hHaircut
         have ⟨hHD, hHM, hHF⟩ := hHaircutPres _ _ _ _ _ _ hSp hDexAbove hMktAbove hPflAbove hHaircut
-        have ⟨sP, hPCap, hPR, _, hPIns, hPFr, hPDI, _, hRet⟩ :=
+        have ⟨sP, hPCap, hPR, _, hPIns, hPFr, hPDI, hPCF, hPCR, _, hRet⟩ :=
           payoutBlock_ok dData mData fData pay posPnl sH s' hDexOk hMktOk hPflOk hDM hDF hMF hRest
         rcases (DoStep.do_pure_ok_iff ..).mp hRet with ⟨rfl, hSP⟩; subst s'
         -- Exact 100% payout: `pay.toNat = posPnl.toNat` (ZERO haircut!)
@@ -1725,17 +1955,25 @@ private theorem compiled_realizeWinnerPnl_core
             have h0 : (0 : UInt64).toNat = 0 := rfl
             rw [h0]; rw [hHM MktOff.realizedPool (by omega), hR0, h0] at hPR; omega
           · right; rw [hFrEq, hF0]
+        have hFC : s.readU64 (mData + MktOff.insFronted) + s.readU64 (mData + MktOff.cumRepaid) =
+            s.readU64 (mData + MktOff.cumFronted) →
+            sP.readU64 (mData + MktOff.insFronted) + sP.readU64 (mData + MktOff.cumRepaid) =
+            sP.readU64 (mData + MktOff.cumFronted) := by
+          intro hPre
+          rw [hFrEq, hPCR, hPCF, hHM MktOff.cumRepaid (by omega), hHM MktOff.cumFronted (by omega)]
+          exact hPre
         exact ⟨fun _ => ⟨rfl, hCapEq, congrArg UInt64.toNat hInsEq, congrArg UInt64.toNat hFrEq, congrArg UInt64.toNat hDIEq⟩,
                fun ⟨hBC, _⟩ => absurd hBC hNotBC,
                fun ⟨hBC, _⟩ => absurd hBC hNotBC,
                fun hFr => by rw [hInsEq, hFrEq] at hFr; omega,
-               hPot⟩
+               hPot,
+               hFC⟩
       · -- Else branch: timing-bridge fronting (or pending return)
         have hHealthyF :
             (decide (s.readU64 (mData + MktOff.realizedPool) ≥ s.readU64 (mData + MktOff.totalPosPnl)) &&
               decide (s.readU64 (mData + MktOff.totalPosPnl) > 0)) = false := Bool.eq_false_iff.mpr hHealthy
         simp only [hHealthyF, Bool.false_eq_true, ↓reduceIte] at hRest
-        have hNotA : ¬ (s.readU8 (mData + MktOff.deficitMode) = 0 ∧
+        have hNotA : ¬ (s.readU8 (mData + MktOff.status) = STATUS_ACTIVE ∧
             (s.readU64 (mData + MktOff.realizedPool)).toNat ≥ (s.readU64 (mData + MktOff.totalPosPnl)).toNat ∧
             0 < (s.readU64 (mData + MktOff.totalPosPnl)).toNat ∧ 0 < posPnl.toNat) := by
           intro ⟨_, hRGe, hTPos, _⟩
@@ -1746,30 +1984,15 @@ private theorem compiled_realizeWinnerPnl_core
           rw [hT] at hHealthyF; cases hHealthyF
         rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨maxFrontBpsU, s4, hLdMF, hRest⟩
         rcases DoStep.do_readU16_ok hLdMF with ⟨rfl, hS4⟩; subst s4
-        rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨rampSlotU, s5, hLdRS, hRest⟩
-        rcases DoStep.do_readU64_ok hLdRS with ⟨rfl, hS5⟩; subst s5
-        rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨stU, s6, hLdSt, hRest⟩
-        rcases DoStep.do_readU8_ok hLdSt with ⟨rfl, hS6⟩; subst s6
-        rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨adlLU, s7, hLdAL, hRest⟩
-        rcases DoStep.do_readU64_ok hLdAL with ⟨rfl, hS7⟩; subst s7
-        rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨adlSU, s8, hLdAS, hRest⟩
-        rcases DoStep.do_readU64_ok hLdAS with ⟨rfl, hS8⟩; subst s8
         refine ⟨fun hA => absurd hA hNotA,
                 fun ⟨hBC, _⟩ => absurd hBC hNotBC,
                 fun ⟨hBC, _⟩ => absurd hBC hNotBC, ?_⟩
         by_cases hGuard :
             (decide (s.readU16 (mData + MktOff.maxFrontBps) > 0) &&
-             decide (s.readU64 (mData + MktOff.totalPosPnl) > 0) &&
-             (s.readU64 (mData + MktOff.lastRampSlot) == 0 ||
-              decide (curSlot < s.readU64 (mData + MktOff.lastRampSlot)) ||
-              decide (curSlot - s.readU64 (mData + MktOff.lastRampSlot) > RAMP_FRONT_COOLDOWN)) &&
-             (s.readU8 (mData + MktOff.status) == STATUS_ACTIVE) &&
-             (s.readU64 (mData + MktOff.adlLong) == ADL_ONE) &&
-             (s.readU64 (mData + MktOff.adlShort) == ADL_ONE)) = true
+             decide (s.readU64 (mData + MktOff.totalPosPnl) > 0)) = true
         · simp only [hGuard, ↓reduceIte] at hRest
-          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hGuard
-          rcases hGuard with ⟨⟨⟨⟨⟨hMfbPosU, _⟩, hNR⟩, hSt⟩, hAL⟩, hAS⟩
-          -- Inside the 6-guard body!
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hGuard
+          rcases hGuard with ⟨hMfbPosU, _⟩
           rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨insU, s9, hLdI, hRest⟩
           rcases DoStep.do_readU64_ok hLdI with ⟨rfl, hS9⟩; subst s9
           rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨frU, s10, hLdF, hRest⟩
@@ -1780,7 +2003,7 @@ private theorem compiled_realizeWinnerPnl_core
           have hMfbToU64 : (s.readU16 (mData + MktOff.maxFrontBps)).toUInt64.toNat =
               (s.readU16 (mData + MktOff.maxFrontBps)).toNat :=
             UInt16.toNat_toUInt64 _
-          have ⟨capInsU, sCap, hCapNat, hCapMulLe, hSC, hSI, hSF, hSDI, hSR, hRealize⟩ :
+          have ⟨capInsU, sCap, hCapNat, hCapMulLe, hSC, hSI, hSF, hSDI, hSR, hSCF, hSCR, hRealize⟩ :
               ∃ (capInsU : UInt64) (sCap : SvmState),
                 capInsU.toNat = floorMulDiv
                   ((s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.insFronted)).toNat)
@@ -1793,6 +2016,8 @@ private theorem compiled_realizeWinnerPnl_core
                 sCap.readU64 (mData + MktOff.insFronted) = s.readU64 (mData + MktOff.insFronted) ∧
                 sCap.readU64 (dData + DexOff.totalInsurance) = s.readU64 (dData + DexOff.totalInsurance) ∧
                 sCap.readU64 (mData + MktOff.realizedPool) = s.readU64 (mData + MktOff.realizedPool) ∧
+                sCap.readU64 (mData + MktOff.cumFronted) = s.readU64 (mData + MktOff.cumFronted) ∧
+                sCap.readU64 (mData + MktOff.cumRepaid) = s.readU64 (mData + MktOff.cumRepaid) ∧
                 Program.realizeFrontedPnl dData mData fData posPnl
                   (s.readU64 (mData + MktOff.realizedPool)) (s.readU64 (mData + MktOff.totalPosPnl))
                   (if capInsU > s.readU64 (mData + MktOff.insFronted) then
@@ -1806,7 +2031,7 @@ private theorem compiled_realizeWinnerPnl_core
               have hMfbEq : (s.readU16 (mData + MktOff.maxFrontBps)).toNat = BPS_DEN.toNat := by
                 rw [← hMfbToU64, hEqBps]
               have hBpsPos : 0 < BPS_DEN.toNat := by decide
-              refine ⟨_, s, ?_, ?_, rfl, rfl, rfl, rfl, rfl, hCont⟩
+              refine ⟨_, s, ?_, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hCont⟩
               · rw [hNavNat, hMfbEq]; exact (Nat.mul_div_cancel _ hBpsPos).symm
               · rw [hNavNat, hMfbEq]; exact Nat.le_refl _
             · simp only [beq_false_of_ne hEqBps, Bool.false_eq_true, ↓reduceIte, DoStep.do_bind_ok_iff] at hRest
@@ -1820,6 +2045,8 @@ private theorem compiled_realizeWinnerPnl_core
                 readU64_above_stack s sCap _ (by rw [hMOff MktOff.insFronted (by omega)]; omega) (by rw [hMOff MktOff.insFronted (by omega)]; omega) hMemMD,
                 readU64_above_stack s sCap _ (by rw [hDOff DexOff.totalInsurance (by omega)]; omega) (by rw [hDOff DexOff.totalInsurance (by omega)]; omega) hMemMD,
                 readU64_above_stack s sCap _ (by rw [hMOff MktOff.realizedPool (by omega)]; omega) (by rw [hMOff MktOff.realizedPool (by omega)]; omega) hMemMD,
+                readU64_above_stack s sCap _ (by rw [hMOff MktOff.cumFronted (by omega)]; omega) (by rw [hMOff MktOff.cumFronted (by omega)]; omega) hMemMD,
+                readU64_above_stack s sCap _ (by rw [hMOff MktOff.cumRepaid (by omega)]; omega) (by rw [hMOff MktOff.cumRepaid (by omega)]; omega) hMemMD,
                 hCont⟩
           let availInsU :=
             if capInsU > s.readU64 (mData + MktOff.insFronted) then
@@ -1847,7 +2074,7 @@ private theorem compiled_realizeWinnerPnl_core
               have hLeN : ¬ ((s.readU64 (mData + MktOff.insFronted)).toNat < capInsU.toNat) :=
                 fun h => hGt (UInt64.lt_iff_toNat_lt.mpr h)
               change 0 = _; omega
-          refine ⟨?_, ?_⟩
+          refine ⟨?_, ?_, ?_⟩
           · intro hFronted
             -- Apply `compiled_realizeFrontedPnl_spec`
             have hRF := compiled_realizeFrontedPnl_spec dData mData fData posPnl
@@ -1858,22 +2085,6 @@ private theorem compiled_realizeWinnerPnl_core
               rw [hSC] at hCap'; rw [hSI] at hIns' hCons'; rw [hSF] at hFr' hCons'
               have hMfbPos : 0 < (s.readU16 (mData + MktOff.maxFrontBps)).toNat :=
                 UInt16.lt_iff_toNat_lt.mp hMfbPosU
-              have hNotRamp :
-                  (s.readU64 (mData + MktOff.lastRampSlot)).toNat = 0 ∨
-                  curSlot.toNat < (s.readU64 (mData + MktOff.lastRampSlot)).toNat ∨
-                  RAMP_FRONT_COOLDOWN.toNat < curSlot.toNat - (s.readU64 (mData + MktOff.lastRampSlot)).toNat := by
-                simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hNR
-                rcases hNR with (hZ | hLt) | hGt
-                · exact Or.inl (by rw [hZ]; rfl)
-                · exact Or.inr (Or.inl (UInt64.lt_iff_toNat_lt.mp hLt))
-                · by_cases hLt2 : curSlot.toNat < (s.readU64 (mData + MktOff.lastRampSlot)).toNat
-                  · exact Or.inr (Or.inl hLt2)
-                  · have hGtN := UInt64.lt_iff_toNat_lt.mp hGt
-                    rw [u64_sub_toNat_noWrap (by omega)] at hGtN
-                    exact Or.inr (Or.inr hGtN)
-              -- Prove `insFronted' ≤ capInsU` (since `0 < fromIns ≤ availInsU ≤ capInsU - insFronted`)
-              have hFromInsPos : 0 < posPnl.toNat - min posPnl.toNat (s.readU64 (mData + MktOff.realizedPool)).toNat := by
-                omega
               have hFr'LeCap : (s'.readU64 (mData + MktOff.insFronted)).toNat ≤ capInsU.toNat := by
                 rw [hAvailNat] at hFrLeAv; omega
               have hCapBound :
@@ -1882,7 +2093,7 @@ private theorem compiled_realizeWinnerPnl_core
                   (s.readU16 (mData + MktOff.maxFrontBps)).toNat :=
                 Nat.le_trans (Nat.mul_le_mul_right _ hFr'LeCap) hCapMulLe
               rw [hAvailNat, hCapNat] at hCov
-              exact ⟨hSt, hDef0, hAL, hAS, hNotRamp, hMfbPos, hCov, hCapBound, hRem0, hCap', hCons'⟩
+              exact ⟨hStAct, hMfbPos, hCov, hCapBound, hRem0, hCap', hCons'⟩
             · -- `realizeFrontedPnl` was a no-op -> contradicts `hFronted`!
               rw [hSI, hSF] at hFronted; omega
           · intro hM
@@ -1890,39 +2101,37 @@ private theorem compiled_realizeWinnerPnl_core
               (s.readU64 (mData + MktOff.realizedPool)) (s.readU64 (mData + MktOff.totalPosPnl))
               availInsU remPnl sCap s' hDexOk hMktOk hPflOk hDM hDF hMF hSR.symm
               (by unfold mktPotMutex at hM ⊢; rw [hSR, hSF]; exact hM) hRealize
+          · intro hFC
+            exact compiled_realizeFrontedPnl_preserves_frontCounter dData mData fData posPnl
+              (s.readU64 (mData + MktOff.realizedPool)) (s.readU64 (mData + MktOff.totalPosPnl))
+              availInsU remPnl sCap s' hDexOk hMktOk hPflOk hDM hDF hMF
+              (by rw [hSF, hSCR, hSCF]; exact hFC) hRealize
         · have hGuardF :
               (decide (s.readU16 (mData + MktOff.maxFrontBps) > 0) &&
-               decide (s.readU64 (mData + MktOff.totalPosPnl) > 0) &&
-               (s.readU64 (mData + MktOff.lastRampSlot) == 0 ||
-                decide (curSlot < s.readU64 (mData + MktOff.lastRampSlot)) ||
-                decide (curSlot - s.readU64 (mData + MktOff.lastRampSlot) > RAMP_FRONT_COOLDOWN)) &&
-               (s.readU8 (mData + MktOff.status) == STATUS_ACTIVE) &&
-               (s.readU64 (mData + MktOff.adlLong) == ADL_ONE) &&
-               (s.readU64 (mData + MktOff.adlShort) == ADL_ONE)) = false :=
+               decide (s.readU64 (mData + MktOff.totalPosPnl) > 0)) = false :=
             Bool.eq_false_iff.mpr hGuard
           simp only [hGuardF, Bool.false_eq_true, ↓reduceIte, DoStep.do_pure_ok_iff] at hRest
           rcases hRest with ⟨_, rfl⟩
-          exact ⟨fun hFronted => by omega, fun hM => hM⟩
+          exact ⟨fun hFronted => by omega, fun hM => hM, fun hFC => hFC⟩
 
 /-- **Gaps 6, 7 & 10 (`compiled_realizeWinnerPnl_exact_payout_and_fronting_guards`)**:
     Directly on compiled `Program.realizeWinnerPnl`, proves ALL 4 branches explicitly:
-    - **Branch A (Healthy fully funded: `defMode = 0 ∧ rPool ≥ totPnl ∧ totPnl > 0 ∧ posPnl > 0`)**:
+    - **Branch A (Healthy active fully funded: `status = STATUS_ACTIVE ∧ rPool ≥ totPnl ∧ totPnl > 0 ∧ posPnl > 0`)**:
       `remPnl = 0`, `capital' = capital + posPnl` (**ZERO haircut — exact 100% winner payout!**),
       `ins' = ins`, `insFronted' = insFronted`, `totIns' = totIns`.
-    - **Branch B (Deficit mode or forced haircut, flat market `rawL = 0 ∧ rawS = 0`)**:
+    - **Branch B (Non-active or forced haircut, flat market `rawL = 0 ∧ rawS = 0`)**:
       `remPnl = 0`, `capital' = capital + mulDivNat posPnl (min rPool totPnl) totPnl`
       (**EXACT pro-rata payout equality!**), `ins' = ins`, `insFronted' = insFronted`, `totIns' = totIns`
-      (insurance NEVER touched on deficit haircut!).
-    - **Branch C (Deficit mode or forced haircut, open raw > 0)**:
+      (insurance NEVER touched on haircut!).
+    - **Branch C (Non-active or forced haircut, open raw > 0)**:
       `remPnl = posPnl`, `capital' = capital`, `ins' = ins`, `insFronted' = insFronted`, `totIns' = totIns`.
-    - **Branch D (Timing-bridge fronting: `ins' < ins ∨ insFronted' > insFronted`)**:
-      Implies ALL 6 timing-bridge guards (`status = STATUS_ACTIVE`, `defMode = 0`,
-      `adlLong = ADL_ONE ∧ adlShort = ADL_ONE`, `notRamping`, `maxFrontBps > 0`, AND
-      all-winners coverage `rPool + availIns ≥ totPnl` with `insFronted' * BPS_DEN ≤ (ins + insFronted) * maxFrontBps`),
+    - **Branch D (Insurance fronting: `ins' < ins ∨ insFronted' > insFronted`)**:
+      Implies `status = STATUS_ACTIVE`, `maxFrontBps > 0`, AND all-winners coverage
+      `rPool + availIns ≥ totPnl` with `insFronted' * BPS_DEN ≤ (ins + insFronted) * maxFrontBps`,
       PLUS `remPnl = 0`, `capital' = capital + posPnl` (full 100% winner payout), and
       `ins' + insFronted' = ins + insFronted` (exact insurance conservation)! -/
 theorem compiled_realizeWinnerPnl_exact_payout_and_fronting_guards
-    (dData mData fData posPnl curSlot remPnl : UInt64) (forceHaircut : Bool) (s s' : SvmState)
+    (dData mData fData posPnl remPnl : UInt64) (forceHaircut : Bool) (s s' : SvmState)
     (hSp : 8 ≤ s.stackSp.toNat)
     (hDexAbove : s.stackSp.toNat ≤ dData.toNat)
     (hMktAbove : s.stackSp.toNat ≤ mData.toNat)
@@ -1933,17 +2142,13 @@ theorem compiled_realizeWinnerPnl_exact_payout_and_fronting_guards
     (hDM : dData.toNat + DexOff.size.toNat ≤ mData.toNat ∨ mData.toNat + MktOff.size.toNat ≤ dData.toNat)
     (hDF : dData.toNat + DexOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ dData.toNat)
     (hMF : mData.toNat + MktOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ mData.toNat)
-    (hOk : Program.realizeWinnerPnl dData mData fData posPnl curSlot forceHaircut s = .ok remPnl s') :
+    (hOk : Program.realizeWinnerPnl dData mData fData posPnl forceHaircut s = .ok remPnl s') :
     let status      := s.readU8 (mData + MktOff.status)
-    let defMode     := s.readU8 (mData + MktOff.deficitMode)
     let maxFrontBps := (s.readU16 (mData + MktOff.maxFrontBps)).toNat
-    let rampSlot    := (s.readU64 (mData + MktOff.lastRampSlot)).toNat
     let rPool       := (s.readU64 (mData + MktOff.realizedPool)).toNat
     let totPnl      := (s.readU64 (mData + MktOff.totalPosPnl)).toNat
     let rawL        := (s.readU64 (mData + MktOff.rawBasisLong)).toNat
     let rawS        := (s.readU64 (mData + MktOff.rawBasisShort)).toNat
-    let adlL        := s.readU64 (mData + MktOff.adlLong)
-    let adlS        := s.readU64 (mData + MktOff.adlShort)
     let ins         := (s.readU64 (mData + MktOff.insurance)).toNat
     let insFronted  := (s.readU64 (mData + MktOff.insFronted)).toNat
     let totIns      := (s.readU64 (dData + DexOff.totalInsurance)).toNat
@@ -1954,24 +2159,21 @@ theorem compiled_realizeWinnerPnl_exact_payout_and_fronting_guards
     let cap'        := (s'.readU64 (fData + PflOff.capital)).toNat
     let capIns      := floorMulDiv (ins + insFronted) maxFrontBps BPS_DEN.toNat
     let availIns    := min (capIns - insFronted) ins
-    -- Branch A: Healthy fully funded -> ZERO haircut, exact 100% winner payout, insurance untouched
-    ((defMode = 0 ∧ rPool ≥ totPnl ∧ 0 < totPnl ∧ 0 < posPnl.toNat) →
+    -- Branch A: Healthy active fully funded -> ZERO haircut, exact 100% winner payout, insurance untouched
+    ((status = STATUS_ACTIVE ∧ rPool ≥ totPnl ∧ 0 < totPnl ∧ 0 < posPnl.toNat) →
       remPnl = 0 ∧ cap' = cap + posPnl.toNat ∧
       ins' = ins ∧ insFronted' = insFronted ∧ totIns' = totIns) ∧
-    -- Branch B: Deficit mode / forced haircut, flat market -> EXACT pro-rata floor payout, insurance untouched
-    (((defMode ≠ 0 ∨ (forceHaircut = true ∧ rPool < totPnl)) ∧ rawL = 0 ∧ rawS = 0) →
+    -- Branch B: Non-active / forced haircut, flat market -> EXACT pro-rata floor payout, insurance untouched
+    (((status ≠ STATUS_ACTIVE ∨ (forceHaircut = true ∧ rPool < totPnl)) ∧ rawL = 0 ∧ rawS = 0) →
       remPnl = 0 ∧ cap' = cap + mulDivNat posPnl.toNat (min rPool totPnl) totPnl ∧
       ins' = ins ∧ insFronted' = insFronted ∧ totIns' = totIns) ∧
-    -- Branch C: Deficit mode / forced haircut, open raw > 0 -> pending untouched, insurance untouched
-    (((defMode ≠ 0 ∨ (forceHaircut = true ∧ rPool < totPnl)) ∧ (0 < rawL ∨ 0 < rawS)) →
+    -- Branch C: Non-active / forced haircut, open raw > 0 -> pending untouched, insurance untouched
+    (((status ≠ STATUS_ACTIVE ∨ (forceHaircut = true ∧ rPool < totPnl)) ∧ (0 < rawL ∨ 0 < rawS)) →
       remPnl = posPnl ∧ cap' = cap ∧
       ins' = ins ∧ insFronted' = insFronted ∧ totIns' = totIns) ∧
-    -- Branch D: Insurance fronting -> ALL 6 timing-bridge guards + full payout + insurance conservation
+    -- Branch D: Insurance fronting -> active status, `maxFrontBps > 0`, full payout + cap + conservation
     ((ins' < ins ∨ insFronted < insFronted') →
       status = STATUS_ACTIVE ∧
-      defMode = 0 ∧
-      adlL = ADL_ONE ∧ adlS = ADL_ONE ∧
-      (rampSlot = 0 ∨ curSlot.toNat < rampSlot ∨ RAMP_FRONT_COOLDOWN.toNat < curSlot.toNat - rampSlot) ∧
       0 < maxFrontBps ∧
       rPool + availIns ≥ totPnl ∧
       insFronted' * BPS_DEN.toNat ≤ (ins + insFronted) * maxFrontBps ∧
@@ -1979,16 +2181,16 @@ theorem compiled_realizeWinnerPnl_exact_payout_and_fronting_guards
       cap' = cap + posPnl.toNat ∧
       ins' + insFronted' = ins + insFronted) := by
   have ⟨hA, hB, hC, hD, _⟩ :=
-    compiled_realizeWinnerPnl_core dData mData fData posPnl curSlot remPnl forceHaircut s s'
+    compiled_realizeWinnerPnl_core dData mData fData posPnl remPnl forceHaircut s s'
       hSp hDexAbove hMktAbove hPflAbove hDexOk hMktOk hPflOk hDM hDF hMF hOk
   exact ⟨hA, hB, hC, hD⟩
 
 /-- **Refactor #3 (`compiled_realizeWinnerPnl_preserves_potMutex`)**:
     `Program.realizeWinnerPnl` preserves `mktPotMutex` across all branches (healthy 1:1 payout,
-    deficit/forced flat-market haircut, open-raw pending no-op, timing-bridge fronting, and
+    non-active/forced flat-market haircut, open-raw pending no-op, timing-bridge fronting, and
     guard-failed no-op). -/
 theorem compiled_realizeWinnerPnl_preserves_potMutex
-    (dData mData fData posPnl curSlot remPnl : UInt64) (forceHaircut : Bool) (s s' : SvmState)
+    (dData mData fData posPnl remPnl : UInt64) (forceHaircut : Bool) (s s' : SvmState)
     (hSp : 8 ≤ s.stackSp.toNat)
     (hDexAbove : s.stackSp.toNat ≤ dData.toNat)
     (hMktAbove : s.stackSp.toNat ≤ mData.toNat)
@@ -2000,9 +2202,257 @@ theorem compiled_realizeWinnerPnl_preserves_potMutex
     (hDF : dData.toNat + DexOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ dData.toNat)
     (hMF : mData.toNat + MktOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ mData.toNat)
     (hMutex : mktPotMutex mData s)
-    (hOk : Program.realizeWinnerPnl dData mData fData posPnl curSlot forceHaircut s = .ok remPnl s') :
+    (hOk : Program.realizeWinnerPnl dData mData fData posPnl forceHaircut s = .ok remPnl s') :
     mktPotMutex mData s' :=
-  (compiled_realizeWinnerPnl_core dData mData fData posPnl curSlot remPnl forceHaircut s s'
-    hSp hDexAbove hMktAbove hPflAbove hDexOk hMktOk hPflOk hDM hDF hMF hOk).2.2.2.2 hMutex
+  (compiled_realizeWinnerPnl_core dData mData fData posPnl remPnl forceHaircut s s'
+    hSp hDexAbove hMktAbove hPflAbove hDexOk hMktOk hPflOk hDM hDF hMF hOk).2.2.2.2.1 hMutex
+
+/-- **Change 2 (`compiled_realizeWinnerPnl_preserves_frontCounter`)**:
+    `Program.realizeWinnerPnl` preserves `insFronted + cumRepaid = cumFronted` across all branches. -/
+theorem compiled_realizeWinnerPnl_preserves_frontCounter
+    (dData mData fData posPnl remPnl : UInt64) (forceHaircut : Bool) (s s' : SvmState)
+    (hSp : 8 ≤ s.stackSp.toNat)
+    (hDexAbove : s.stackSp.toNat ≤ dData.toNat)
+    (hMktAbove : s.stackSp.toNat ≤ mData.toNat)
+    (hPflAbove : s.stackSp.toNat ≤ fData.toNat)
+    (hDexOk : dData.toNat + DexOff.size.toNat ≤ 2 ^ 64)
+    (hMktOk : mData.toNat + MktOff.size.toNat ≤ 2 ^ 64)
+    (hPflOk : fData.toNat + PflOff.size.toNat ≤ 2 ^ 64)
+    (hDM : dData.toNat + DexOff.size.toNat ≤ mData.toNat ∨ mData.toNat + MktOff.size.toNat ≤ dData.toNat)
+    (hDF : dData.toNat + DexOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ dData.toNat)
+    (hMF : mData.toNat + MktOff.size.toNat ≤ fData.toNat ∨ fData.toNat + PflOff.size.toNat ≤ mData.toNat)
+    (hFC : s.readU64 (mData + MktOff.insFronted) + s.readU64 (mData + MktOff.cumRepaid) =
+           s.readU64 (mData + MktOff.cumFronted))
+    (hOk : Program.realizeWinnerPnl dData mData fData posPnl forceHaircut s = .ok remPnl s') :
+    s'.readU64 (mData + MktOff.insFronted) + s'.readU64 (mData + MktOff.cumRepaid) =
+      s'.readU64 (mData + MktOff.cumFronted) :=
+  (compiled_realizeWinnerPnl_core dData mData fData posPnl remPnl forceHaircut s s'
+    hSp hDexAbove hMktAbove hPflAbove hDexOk hMktOk hPflOk hDM hDF hMF hOk).2.2.2.2.2 hFC
+
+/-- **Change 2 (`compiled_writeOffShortfall_nonBankrupt_fails`)**:
+    When `allowBankrupt = false` and `sf ≠ 0`, `Program.writeOffShortfall` unconditionally fails
+    with `PErr.insufficientMargin` before touching `buffer` or `creditMarketFromLoser`. -/
+theorem compiled_writeOffShortfall_nonBankrupt_fails
+    (dData mData sf : UInt64) (s : SvmState) (hPos : sf ≠ 0) :
+    Program.writeOffShortfall dData mData sf false s = .err PErr.insufficientMargin s := by
+  unfold Program.writeOffShortfall
+  simp [beq_false_of_ne hPos]
+  rfl
+
+/-- **Change 2 (`compiled_writeOffShortfall_buffer_charge_exact`)**:
+    Directly on compiled `Program.writeOffShortfall` with `allowBankrupt = true`:
+    charges `c = min sf buf` from `MktOff.buffer` and `DexOff.totalBuffer`, advances wrapping
+    `MktOff.cumBadDebtPaid += c`, routes `c` through `creditMarketFromLoser` (repaying
+    `insFronted` senior before `realizedPool`), preserves `mktPotMutex`, preserves
+    `insFronted + cumRepaid = cumFronted`, and maintains exact 5-bucket DEX conservation
+    `C' + I' + R' + F' + B' = C + I + R + F + B`! -/
+theorem compiled_writeOffShortfall_buffer_charge_exact
+    (dData mData sf ret : UInt64) (s s' : SvmState)
+    (hDexOk : dData.toNat + DexOff.size.toNat ≤ 2 ^ 64)
+    (hMktOk : mData.toNat + MktOff.size.toNat ≤ 2 ^ 64)
+    (hDisj : dData.toNat + DexOff.size.toNat ≤ mData.toNat ∨
+             mData.toNat + MktOff.size.toNat ≤ dData.toNat)
+    (hOk : Program.writeOffShortfall dData mData sf true s = .ok ret s') :
+    let buf        := (s.readU64 (mData + MktOff.buffer)).toNat
+    let totBuf     := (s.readU64 (dData + DexOff.totalBuffer)).toNat
+    let ins        := (s.readU64 (mData + MktOff.insurance)).toNat
+    let insFronted := (s.readU64 (mData + MktOff.insFronted)).toNat
+    let rPool      := (s.readU64 (mData + MktOff.realizedPool)).toNat
+    let totCap     := (s.readU64 (dData + DexOff.totalCapital)).toNat
+    let totIns     := (s.readU64 (dData + DexOff.totalInsurance)).toNat
+    let totRes     := (s.readU64 (dData + DexOff.totalResidual)).toNat
+    let totRew     := (s.readU64 (dData + DexOff.totalRewards)).toNat
+    let cU         := if sf < s.readU64 (mData + MktOff.buffer) then sf else s.readU64 (mData + MktOff.buffer)
+    let c          := min sf.toNat buf
+    let repaid     := min c insFronted
+    let poolAdd    := c - repaid
+    ret = sf ∧
+    (s'.readU64 (mData + MktOff.buffer)).toNat = buf - c ∧
+    (s'.readU64 (dData + DexOff.totalBuffer)).toNat = totBuf - c ∧
+    c ≤ totBuf ∧
+    s'.readU64 (mData + MktOff.cumBadDebtPaid) = s.readU64 (mData + MktOff.cumBadDebtPaid) + cU ∧
+    (s'.readU64 (mData + MktOff.insurance)).toNat = ins + repaid ∧
+    (s'.readU64 (mData + MktOff.insFronted)).toNat = insFronted - repaid ∧
+    (s'.readU64 (mData + MktOff.realizedPool)).toNat = rPool + poolAdd ∧
+    (s'.readU64 (dData + DexOff.totalInsurance)).toNat = totIns + repaid ∧
+    (s'.readU64 (dData + DexOff.totalResidual)).toNat = totRes + poolAdd ∧
+    (0 < poolAdd → (s'.readU64 (mData + MktOff.insFronted)).toNat = 0) ∧
+    (s'.readU64 (dData + DexOff.totalCapital)).toNat +
+      (s'.readU64 (dData + DexOff.totalInsurance)).toNat +
+      (s'.readU64 (dData + DexOff.totalResidual)).toNat +
+      (s'.readU64 (dData + DexOff.totalRewards)).toNat +
+      (s'.readU64 (dData + DexOff.totalBuffer)).toNat =
+      totCap + totIns + totRes + totRew + totBuf ∧
+    (mktPotMutex mData s → mktPotMutex mData s') ∧
+    (s.readU64 (mData + MktOff.insFronted) + s.readU64 (mData + MktOff.cumRepaid) =
+       s.readU64 (mData + MktOff.cumFronted) →
+     s'.readU64 (mData + MktOff.insFronted) + s'.readU64 (mData + MktOff.cumRepaid) =
+       s'.readU64 (mData + MktOff.cumFronted)) ∧
+    s'.stackSp = s.stackSp := by
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have hDexSz : DexOff.size.toNat = 136 := rfl; have hMktSz : MktOff.size.toNat = 464 := rfl
+  have hDC : DexOff.totalCapital.toNat = 96 := rfl
+  have hDI : DexOff.totalInsurance.toNat = 104 := rfl; have hDR : DexOff.totalResidual.toNat = 112 := rfl
+  have hDF : DexOff.totalRewards.toNat = 120 := rfl; have hDB : DexOff.totalBuffer.toNat = 128 := rfl
+  have hMR : MktOff.realizedPool.toNat = 176 := rfl; have hMI : MktOff.insurance.toNat = 184 := rfl
+  have hMF : MktOff.insFronted.toNat = 360 := rfl; have hMB : MktOff.buffer.toNat = 400 := rfl
+  have hMCF : MktOff.cumFronted.toNat = 440 := rfl; have hMCR : MktOff.cumRepaid.toNat = 448 := rfl
+  have hMCB : MktOff.cumBadDebtPaid.toNat = 456 := rfl
+  have hDOff : ∀ o : UInt64, o.toNat + 8 ≤ 136 → (dData + o).toNat = dData.toNat + o.toNat :=
+    fun o ho => u64_add_toNat_noWrap (by omega)
+  have hMOff : ∀ o : UInt64, o.toNat + 8 ≤ 464 → (mData + o).toNat = mData.toNat + o.toNat :=
+    fun o ho => u64_add_toNat_noWrap (by omega)
+  have hDDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 136 → o2.toNat + 8 ≤ 136 →
+      (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
+      (st.writeU64 (dData + o1) v).readU64 (dData + o2) = st.readU64 (dData + o2) := fun st o1 o2 v h1 h2 hd =>
+    readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff o1 h1]; omega) (by rw [hDOff o2 h2]; omega)
+      (by unfold spansDisjoint; rw [hDOff o1 h1, hDOff o2 h2, h8]; omega)
+  have hMDisj : ∀ (st : SvmState) (o1 o2 v : UInt64), o1.toNat + 8 ≤ 464 → o2.toNat + 8 ≤ 464 →
+      (o1.toNat + 8 ≤ o2.toNat ∨ o2.toNat + 8 ≤ o1.toNat) →
+      (st.writeU64 (mData + o1) v).readU64 (mData + o2) = st.readU64 (mData + o2) := fun st o1 o2 v h1 h2 hd =>
+    readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff o1 h1]; omega) (by rw [hMOff o2 h2]; omega)
+      (by unfold spansDisjoint; rw [hMOff o1 h1, hMOff o2 h2, h8]; omega)
+  have hDMDisj : ∀ (st : SvmState) (od om v : UInt64), od.toNat + 8 ≤ 136 → om.toNat + 8 ≤ 464 →
+      (st.writeU64 (dData + od) v).readU64 (mData + om) = st.readU64 (mData + om) := fun st od om v h1 h2 =>
+    readU64_writeU64_disjoint_span st _ _ v (by rw [hDOff od h1]; omega) (by rw [hMOff om h2]; omega)
+      (by unfold spansDisjoint; rw [hDOff od h1, hMOff om h2, h8]; rcases hDisj with h | h; exact Or.inl (by omega); exact Or.inr (by omega))
+  have hMDDisj : ∀ (st : SvmState) (om od v : UInt64), om.toNat + 8 ≤ 464 → od.toNat + 8 ≤ 136 →
+      (st.writeU64 (mData + om) v).readU64 (dData + od) = st.readU64 (dData + od) := fun st om od v h1 h2 =>
+    readU64_writeU64_disjoint_span st _ _ v (by rw [hMOff om h1]; omega) (by rw [hDOff od h2]; omega)
+      (by unfold spansDisjoint; rw [hMOff om h1, hDOff od h2, h8]; rcases hDisj with h | h; exact Or.inr (by omega); exact Or.inl (by omega))
+  unfold Program.writeOffShortfall at hOk
+  by_cases hSf0 : sf = 0
+  · subst hSf0
+    simp only [beq_self_eq_true, ↓reduceIte, DoStep.do_pure_ok_iff] at hOk
+    rcases hOk with ⟨rfl, rfl⟩
+    have h0 : (0 : UInt64).toNat = 0 := rfl
+    dsimp only
+    refine ⟨rfl, by simp [h0], by simp [h0], Nat.zero_le _, by simp, by simp [h0], by simp [h0],
+            by simp [h0], by simp [h0], by simp, fun h => by simp [h0] at h, rfl,
+            fun hM => hM, fun hFC => hFC, rfl⟩
+  · simp only [beq_false_of_ne hSf0, Bool.false_eq_true, ↓reduceIte, Bool.not_true] at hOk
+    rcases (DoStep.do_bind_ok_iff ..).mp hOk with ⟨bufU, s0, hLdB, hRest⟩
+    rcases DoStep.do_readU64_ok hLdB with ⟨rfl, hS0⟩; subst s0
+    let cU := if sf < s.readU64 (mData + MktOff.buffer) then sf else s.readU64 (mData + MktOff.buffer)
+    have hCNat : cU.toNat = min sf.toNat (s.readU64 (mData + MktOff.buffer)).toNat := by
+      change (if sf < s.readU64 (mData + MktOff.buffer) then sf else s.readU64 (mData + MktOff.buffer)).toNat = _
+      split <;> rename_i hCmp
+      · have := UInt64.lt_iff_toNat_lt.mp hCmp; omega
+      · have : ¬ (sf.toNat < (s.readU64 (mData + MktOff.buffer)).toNat) := fun h => hCmp (UInt64.lt_iff_toNat_lt.mpr h); omega
+    by_cases hCPos : cU > 0
+    · simp only [cU, hCPos, ↓reduceIte] at hRest
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, s1, hSubB, hRest⟩
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, s2, hSubDB, hRest⟩
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨curCBD, s3a, hLdCBD, hRest⟩
+      rcases DoStep.do_readU64_ok hLdCBD with ⟨rfl, hS3a⟩; subst s3a
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, s3, hStCBD, hRest⟩
+      rcases (DoStep.do_bind_ok_iff ..).mp hRest with ⟨⟨⟩, s4, hCred, hRet⟩
+      rcases (DoStep.do_pure_ok_iff ..).mp hRet with ⟨hRetEq, rfl⟩
+      rcases (prog_subU64At_ok_iff ..).mp hSubB with ⟨hLeB, rfl⟩
+      rcases (prog_subU64At_ok_iff ..).mp hSubDB with ⟨hLeDB, rfl⟩
+      rw [storeU64_ok_iff] at hStCBD
+      have hS3Eq := hStCBD
+      rw [hMDDisj s MktOff.buffer DexOff.totalBuffer _ (by omega) (by omega)] at hLeDB
+      have h3Buf : s3.readU64 (mData + MktOff.buffer) = s.readU64 (mData + MktOff.buffer) - cU := by
+        rw [hS3Eq, hMDisj _ MktOff.cumBadDebtPaid MktOff.buffer _ (by omega) (by omega) (by omega),
+            hDMDisj _ DexOff.totalBuffer MktOff.buffer _ (by omega) (by omega),
+            SvmState.readU64_writeU64_same]
+      have h3TotBuf : s3.readU64 (dData + DexOff.totalBuffer) = s.readU64 (dData + DexOff.totalBuffer) - cU := by
+        rw [hS3Eq, hMDDisj _ MktOff.cumBadDebtPaid DexOff.totalBuffer _ (by omega) (by omega),
+            SvmState.readU64_writeU64_same,
+            hMDDisj s MktOff.buffer DexOff.totalBuffer _ (by omega) (by omega)]
+      have h3CBD : s3.readU64 (mData + MktOff.cumBadDebtPaid) = s.readU64 (mData + MktOff.cumBadDebtPaid) + cU := by
+        rw [hS3Eq, SvmState.readU64_writeU64_same,
+            hDMDisj _ DexOff.totalBuffer MktOff.cumBadDebtPaid _ (by omega) (by omega),
+            hMDisj _ MktOff.buffer MktOff.cumBadDebtPaid _ (by omega) (by omega) (by omega)]
+      have h3MUnch : ∀ om : UInt64, om.toNat + 8 ≤ 464 →
+          (om.toNat + 8 ≤ 400 ∨ (408 ≤ om.toNat ∧ om.toNat + 8 ≤ 456)) →
+          s3.readU64 (mData + om) = s.readU64 (mData + om) := by
+        intro om hom hSep
+        rw [hS3Eq,
+            hMDisj _ MktOff.cumBadDebtPaid om _ (by omega) hom (by rcases hSep with h | h; exact Or.inr (by omega); exact Or.inr (by omega)),
+            hDMDisj _ DexOff.totalBuffer om _ (by omega) hom,
+            hMDisj _ MktOff.buffer om _ (by omega) hom (by rcases hSep with h | h; exact Or.inr (by omega); exact Or.inl (by omega))]
+      have h3DUnch : ∀ od : UInt64, od.toNat + 8 ≤ 128 →
+          s3.readU64 (dData + od) = s.readU64 (dData + od) := by
+        intro od hod
+        rw [hS3Eq, hMDDisj _ MktOff.cumBadDebtPaid od _ (by omega) (by omega),
+            hDDisj _ DexOff.totalBuffer od _ (by omega) (by omega) (Or.inr (by omega)),
+            hMDDisj _ MktOff.buffer od _ (by omega) (by omega)]
+      have h3Sp : s3.stackSp = s.stackSp := by rw [hS3Eq]; rfl
+      -- Apply `compiled_creditMarketFromLoser_core` to `s3 → s'`
+      have hCore := compiled_creditMarketFromLoser_core dData mData cU s3 s' hDexOk hMktOk hDisj hCred
+      rcases hCore with ⟨hIns', hFr', hR', hDI', hDR', _, hPoolPos, hSp', hFrU', hCR', hCF', hBuf', hCBD', hDB', hDC', hDF', _⟩
+      have h3I := h3MUnch MktOff.insurance (by omega) (Or.inl (by omega))
+      have h3F := h3MUnch MktOff.insFronted (by omega) (Or.inl (by omega))
+      have h3R := h3MUnch MktOff.realizedPool (by omega) (Or.inl (by omega))
+      have h3CF := h3MUnch MktOff.cumFronted (by omega) (Or.inr (by omega))
+      have h3CR := h3MUnch MktOff.cumRepaid (by omega) (Or.inr (by omega))
+      have h3DI := h3DUnch DexOff.totalInsurance (by omega)
+      have h3DR := h3DUnch DexOff.totalResidual (by omega)
+      have h3DC := h3DUnch DexOff.totalCapital (by omega)
+      have h3DF := h3DUnch DexOff.totalRewards (by omega)
+      rw [h3I] at hIns'
+      rw [h3F] at hIns' hFr' hR' hDI' hDR' hPoolPos hFrU' hCR'
+      rw [h3R] at hR'
+      rw [h3CF] at hCF'
+      rw [h3CR] at hCR'
+      rw [h3DI] at hDI'
+      rw [h3DR] at hDR'
+      rw [h3DC] at hDC'
+      rw [h3DF] at hDF'
+      rw [h3CBD] at hCBD'
+      rw [hCNat] at hIns' hFr' hR' hDI' hDR' hPoolPos
+      have hBufNat : (s'.readU64 (mData + MktOff.buffer)).toNat =
+          (s.readU64 (mData + MktOff.buffer)).toNat - min sf.toNat (s.readU64 (mData + MktOff.buffer)).toNat := by
+        rw [hBuf', h3Buf, u64_sub_toNat_noWrap hLeB, hCNat]
+      have hDBNat : (s'.readU64 (dData + DexOff.totalBuffer)).toNat =
+          (s.readU64 (dData + DexOff.totalBuffer)).toNat - min sf.toNat (s.readU64 (mData + MktOff.buffer)).toNat := by
+        rw [hDB', h3TotBuf, u64_sub_toNat_noWrap hLeDB, hCNat]
+      have hCLeDB : min sf.toNat (s.readU64 (mData + MktOff.buffer)).toNat ≤
+          (s.readU64 (dData + DexOff.totalBuffer)).toNat := by
+        rw [← hCNat]; exact hLeDB
+      have h5B :
+          (s'.readU64 (dData + DexOff.totalCapital)).toNat +
+            (s'.readU64 (dData + DexOff.totalInsurance)).toNat +
+            (s'.readU64 (dData + DexOff.totalResidual)).toNat +
+            (s'.readU64 (dData + DexOff.totalRewards)).toNat +
+            (s'.readU64 (dData + DexOff.totalBuffer)).toNat =
+          (s.readU64 (dData + DexOff.totalCapital)).toNat +
+            (s.readU64 (dData + DexOff.totalInsurance)).toNat +
+            (s.readU64 (dData + DexOff.totalResidual)).toNat +
+            (s.readU64 (dData + DexOff.totalRewards)).toNat +
+            (s.readU64 (dData + DexOff.totalBuffer)).toNat := by
+        rw [hDC', hDI', hDR', hDF', hDBNat]
+        omega
+      have hPot : mktPotMutex mData s → mktPotMutex mData s' := by
+        intro hM; unfold mktPotMutex at hM ⊢
+        have h0 : (0 : UInt64).toNat = 0 := rfl
+        by_cases hAdd : 0 < min sf.toNat (s.readU64 (mData + MktOff.buffer)).toNat -
+            min (min sf.toNat (s.readU64 (mData + MktOff.buffer)).toNat) (s.readU64 (mData + MktOff.insFronted)).toNat
+        · exact Or.inr (UInt64.toNat_inj.mp (hPoolPos hAdd))
+        · rcases hM with hR0 | hF0
+          · exact Or.inl (UInt64.toNat_inj.mp (by rw [hR', hR0, h0]; omega))
+          · exact Or.inr (UInt64.toNat_inj.mp (by rw [hFr', hF0, h0]; omega))
+      have hFC : s.readU64 (mData + MktOff.insFronted) + s.readU64 (mData + MktOff.cumRepaid) =
+          s.readU64 (mData + MktOff.cumFronted) →
+          s'.readU64 (mData + MktOff.insFronted) + s'.readU64 (mData + MktOff.cumRepaid) =
+          s'.readU64 (mData + MktOff.cumFronted) := by
+        intro hPre
+        rw [hFrU', hCR', hCF']
+        exact Spec.u64_front_counter_repay hPre
+      dsimp only
+      exact ⟨hRetEq, hBufNat, hDBNat, hCLeDB, hCBD', hIns', hFr', hR', hDI', hDR', hPoolPos,
+             h5B, hPot, hFC, hSp'.trans h3Sp⟩
+    · simp only [cU, hCPos, ↓reduceIte, DoStep.do_pure_ok_iff] at hRest
+      rcases hRest with ⟨rfl, rfl⟩
+      have hZ : cU.toNat = 0 := by have : ¬ (0 < cU.toNat) := fun h => hCPos (UInt64.lt_iff_toNat_lt.mpr h); omega
+      have hZ0 : cU = 0 := UInt64.toNat_inj.mp hZ
+      have hMin0 : min ret.toNat (s'.readU64 (mData + MktOff.buffer)).toNat = 0 := by rw [← hCNat, hZ]
+      dsimp only
+      refine ⟨rfl, by simp [hMin0], by simp [hMin0], by rw [hMin0]; exact Nat.zero_le _,
+              by change _ = s'.readU64 (mData + MktOff.cumBadDebtPaid) + cU; rw [hZ0]; simp,
+              by simp [hMin0], by simp [hMin0], by simp [hMin0], by simp [hMin0], by simp [hMin0],
+              fun h => by simp [hMin0] at h, rfl, fun hM => hM, fun hFC => hFC, rfl⟩
 
 end Percolator.Verify.T10

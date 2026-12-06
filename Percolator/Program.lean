@@ -124,11 +124,15 @@ def checkDexVaultAndMint (dexData : Ptr) (mint vaultPda tokProg : AccountView) :
     - When `insuranceAuth != 0`: routes `realizedPool` dust → `m.insurance` (`DexOff.totalInsurance`).
     - When `insuranceAuth == 0` and `rewardRecipient != 0`: routes `realizedPool` dust (and on
       `STATUS_RESOLVED`, any orphan `m.insurance`) → `m.rewardAccrued` (`DexOff.totalRewards`).
+    - When `bufferAuth == 0` and `rewardRecipient != 0` on `STATUS_RESOLVED`: routes any orphan
+      `m.buffer` → `m.rewardAccrued` (`DexOff.totalRewards`). When `bufferAuth != 0`, leaves
+      `m.buffer` untouched so `bufferAuth` can withdraw it via Op 25!
     - When BOTH `insuranceAuth == 0` and `rewardRecipient == 0`: routes `realizedPool` dust →
-      `m.insurance` (`DexOff.totalInsurance`). Zero DEX-level surplus sink; 100% 4-bucket conserved! -/
+      `m.insurance` (`DexOff.totalInsurance`). Zero DEX-level surplus sink; 100% 5-bucket conserved! -/
 def sweepResolvedDust (dData mData : Ptr) : SolanaM Unit := do
   if (← loadU64 mData MktOff.totalPosPnl) == 0 then
     let hasInsAuth := !(← pubkeyIsZero (mData + MktOff.insuranceAuth))
+    let hasRewRec  := !(← pubkeyIsZero (mData + MktOff.rewardRecipient))
     let dust ← loadU64 mData MktOff.realizedPool
     if dust > 0 then
       storeU64 mData MktOff.realizedPool 0
@@ -136,7 +140,7 @@ def sweepResolvedDust (dData mData : Ptr) : SolanaM Unit := do
       if hasInsAuth then
         addU64At mData MktOff.insurance dust
         addU64At dData DexOff.totalInsurance dust
-      else if !(← pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+      else if hasRewRec then
         addU64At mData MktOff.rewardAccrued dust
         addU64At dData DexOff.totalRewards dust
       else
@@ -144,13 +148,21 @@ def sweepResolvedDust (dData mData : Ptr) : SolanaM Unit := do
         addU64At dData DexOff.totalInsurance dust
     if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
       storeU64 mData MktOff.insFronted 0
-      if !hasInsAuth && !(← pubkeyIsZero (mData + MktOff.rewardRecipient)) then
+      if !hasInsAuth && hasRewRec then
         let orphanIns ← loadU64 mData MktOff.insurance
         if orphanIns > 0 then
           storeU64 mData MktOff.insurance 0
           subU64At dData DexOff.totalInsurance orphanIns
           addU64At mData MktOff.rewardAccrued orphanIns
           addU64At dData DexOff.totalRewards orphanIns
+      let hasBufAuth := !(← pubkeyIsZero (mData + MktOff.bufferAuth))
+      if !hasBufAuth && hasRewRec then
+        let orphanBuf ← loadU64 mData MktOff.buffer
+        if orphanBuf > 0 then
+          storeU64 mData MktOff.buffer 0
+          subU64At dData DexOff.totalBuffer orphanBuf
+          addU64At mData MktOff.rewardAccrued orphanBuf
+          addU64At dData DexOff.totalRewards orphanBuf
 
 /-! ### Portfolio Multi-Leg Slot Helpers (Loop over `MAX_LEGS = 8`) -/
 
@@ -495,9 +507,10 @@ def syncLegMargins (mktData pflData : Ptr) (slotIdx curSlot : UInt64) : SolanaM 
       addU64At pflData PflOff.totalLockedMm topUp
       storeU64 lp LegOff.lockedMm (oldLock + topUp)
 
-/-- Route a loser's `capDeb` USD payment into market `m`, repaying `Mkt.insFronted` senior
-    to `Mkt.insurance` (`I_m`) FIRST, then crediting any remainder into `Mkt.realizedPool` (`R_m`).
-    Exact conservation: caller already debited `capDeb` from `C`, and this adds `repay` to `I`
+/-- Route a loser's (or buffer charge's) `capDeb` USD payment into market `m`, repaying `Mkt.insFronted` senior
+    to `Mkt.insurance` (`I_m`) FIRST (and advancing monotonic wrapping `cumRepaid`), then crediting any
+    remainder into `Mkt.realizedPool` (`R_m`).
+    Exact conservation: caller already debited `capDeb` from `C` or `B`, and this adds `repay` to `I`
     and `capDeb - repay` to `R`, so `I + R` increases by exact `capDeb`. -/
 def creditMarketFromLoser (dData mData : Ptr) (capDeb : UInt64) : SolanaM Unit := do
   let fronted ← loadU64 mData MktOff.insFronted
@@ -506,6 +519,7 @@ def creditMarketFromLoser (dData mData : Ptr) (capDeb : UInt64) : SolanaM Unit :
     subU64At mData MktOff.insFronted repay
     addU64At mData MktOff.insurance repay
     addU64At dData DexOff.totalInsurance repay
+    storeU64 mData MktOff.cumRepaid ((← loadU64 mData MktOff.cumRepaid) + repay)
   let toR := capDeb - repay
   if toR > 0 then
     addU64At mData MktOff.realizedPool toR
@@ -525,6 +539,7 @@ def realizeFrontedPnl (dData mData fData : Ptr) (posPnl rPool totPnl availIns : 
       subU64At mData MktOff.insurance fromIns
       subU64At dData DexOff.totalInsurance fromIns
       addU64At mData MktOff.insFronted fromIns
+      storeU64 mData MktOff.cumFronted ((← loadU64 mData MktOff.cumFronted) + fromIns)
     addU64At fData PflOff.capital posPnl
     addU64At dData DexOff.totalCapital posPnl
     subU64At mData MktOff.totalPosPnl posPnl
@@ -532,22 +547,21 @@ def realizeFrontedPnl (dData mData fData : Ptr) (posPnl rPool totPnl availIns : 
   return posPnl
 
 /-- Realize `posPnl` into shared cross-margin `pfl.capital` strictly within `R_m + availIns`:
-    1. If `deficitMode != 0` (or `forceHaircut && R_m < P^+_m`): escrow scarce `R_m` until all open
+    1. If `status != STATUS_ACTIVE` (or `forceHaircut && R_m < P^+_m`): escrow scarce `R_m` until all open
        `rawBasis == 0`, then pay exact order-independent pro-rata `floor(p * R_m / P^+_m)`.
     2. Else if `R_m >= P^+_m && P^+_m > 0`: realize 1:1 from `R_m` into `pfl.capital` (`0` fronting).
-    3. Else if `status == ACTIVE && adlLong == ADL_ONE && adlShort == ADL_ONE && maxFrontBps > 0`
-       AND NOT inside a saturated outage catch-up ramp (`lastRampSlot == 0 || curSlot > lastRampSlot + RAMP_FRONT_COOLDOWN`):
+    3. Else if `maxFrontBps > 0 && P^+_m > 0` (active market):
        compute `availIns` bounded by cumulative `maxFrontBps` of `I_m + insFronted` and call `realizeFrontedPnl`.
     4. Otherwise leave `posPnl` pending until losers settle into `R_m`.
     Strictly contained to market `m`'s own `R_m + I_m` (zero cross-market contagion, exact
-    `V == C + I + R + F`, and `Pfl.capital' >= Pfl.capital` unconditionally)! -/
-def realizeWinnerPnl (dData mData fData : Ptr) (posPnl curSlot : UInt64) (forceHaircut : Bool) :
+    `V == C + I + R + F + B`, and `Pfl.capital' >= Pfl.capital` unconditionally)! -/
+def realizeWinnerPnl (dData mData fData : Ptr) (posPnl : UInt64) (forceHaircut : Bool) :
     SolanaM UInt64 := do
   if posPnl == 0 then return 0
   let rPool  ← loadU64 mData MktOff.realizedPool
   let totPnl ← loadU64 mData MktOff.totalPosPnl
-  let defMode ← loadU8 mData MktOff.deficitMode
-  if defMode != 0 || (forceHaircut && rPool < totPnl) then
+  let st     ← loadU8  mData MktOff.status
+  if st != STATUS_ACTIVE || (forceHaircut && rPool < totPnl) then
     let hasOpenRaw := (← loadU64 mData MktOff.rawBasisLong) > 0 || (← loadU64 mData MktOff.rawBasisShort) > 0
     if hasOpenRaw then
       return posPnl
@@ -558,8 +572,6 @@ def realizeWinnerPnl (dData mData fData : Ptr) (posPnl curSlot : UInt64) (forceH
       addU64At fData PflOff.capital pay
       addU64At dData DexOff.totalCapital pay
     subU64At mData MktOff.totalPosPnl posPnl
-    if (← loadU64 mData MktOff.totalPosPnl) == 0 then
-      storeU8 mData MktOff.deficitMode 0
     return 0
   if rPool >= totPnl && totPnl > 0 then
     let pay ← haircutPayoutU64 posPnl rPool totPnl
@@ -572,12 +584,7 @@ def realizeWinnerPnl (dData mData fData : Ptr) (posPnl curSlot : UInt64) (forceH
     return 0
   else
     let maxFrontBps ← loadU16 mData MktOff.maxFrontBps
-    let rampSlot    ← loadU64 mData MktOff.lastRampSlot
-    let notRamping  := rampSlot == 0 || curSlot < rampSlot || (curSlot - rampSlot) > RAMP_FRONT_COOLDOWN
-    if maxFrontBps > 0 && totPnl > 0 && notRamping &&
-       (← loadU8 mData MktOff.status) == STATUS_ACTIVE &&
-       (← loadU64 mData MktOff.adlLong) == ADL_ONE &&
-       (← loadU64 mData MktOff.adlShort) == ADL_ONE then
+    if maxFrontBps > 0 && totPnl > 0 then
       let ins     ← loadU64 mData MktOff.insurance
       let fronted ← loadU64 mData MktOff.insFronted
       let nav     ← checkedAdd64 ins fronted
@@ -593,16 +600,24 @@ def realizeWinnerPnl (dData mData fData : Ptr) (posPnl curSlot : UInt64) (forceH
     else
       return posPnl
 
-/-- Uncollectible bad-debt write-off (generalized across ALL 5 settlement callers):
-    - When `allowBankrupt = false` (non-liquidation callers `RefreshLeg`, `Trade`, `TradeWithMatcher`),
-      ANY nonzero bad debt (`sf > 0`) is rejected with `PErr.insufficientMargin` BEFORE advancing
-      `entryK` so bad debt can NEVER bypass `handleLiquidate` (`#109`).
-    - When `allowBankrupt = true` (`Liquidate`, `ClearDeadLeg`, `ForceClosePair`), latches
-      `MktOff.deficitMode = 1` to guarantee order-independent pro-rata winner payouts! -/
-def writeOffShortfall (mktData : Ptr) (sf : UInt64) (allowBankrupt : Bool := true) : SolanaM UInt64 := do
+/-- Uncollectible bad-debt buffer charge & shortfall handler:
+    - When `allowBankrupt = false` (non-bankruptcy callers `RefreshLeg`, `Trade`, `TradeWithMatcher`,
+      and `Liquidate mode == 1`), ANY nonzero bad debt (`sf > 0`) is rejected with `PErr.insufficientMargin`
+      BEFORE advancing `entryK` or charging `buffer` (`#109`).
+    - When `allowBankrupt = true` (`Liquidate mode == 0`, `ClearDeadLeg`), charges
+      `c = min(sf, m.buffer)` from `m.buffer` and `d.totalBuffer`, advances monotonic wrapping
+      `m.cumBadDebtPaid += c`, routes `c` through `creditMarketFromLoser` (repaying `insFronted`
+      senior before `realizedPool`), and returns gross `sf`. -/
+def writeOffShortfall (dexData mktData : Ptr) (sf : UInt64) (allowBankrupt : Bool := true) : SolanaM UInt64 := do
   if sf == 0 then return 0
   if !allowBankrupt then SolanaM.fail PErr.insufficientMargin
-  storeU8 mktData MktOff.deficitMode 1
+  let buf ← loadU64 mktData MktOff.buffer
+  let c := if sf < buf then sf else buf
+  if c > 0 then
+    subU64At mktData MktOff.buffer c
+    subU64At dexData DexOff.totalBuffer c
+    storeU64 mktData MktOff.cumBadDebtPaid ((← loadU64 mktData MktOff.cumBadDebtPaid) + c)
+    creditMarketFromLoser dexData mktData c
   return sf
 
 /-- Overflow-immune saturating `⌊a * b / denom⌋` (`denom > 0`): returns `u64::MAX` on `≥ 2^64`,
@@ -647,7 +662,7 @@ def settleFirewallLoss (dexData mktData pflData lp : Ptr) (posPnl loss : UInt64)
   if lockDeb > 0 then
     storeU64 lp LegOff.lockedMm (legLock - lockDeb)
     subU64At pflData PflOff.totalLockedMm lockDeb
-  let sf ← writeOffShortfall mktData (rem2 - lockDeb) allowBankrupt
+  let sf ← writeOffShortfall dexData mktData (rem2 - lockDeb) allowBankrupt
   let capDeb := freeDeb + lockDeb
   if capDeb > 0 then
     subU64At dexData DexOff.totalCapital capDeb
@@ -661,8 +676,9 @@ def settleFirewallLoss (dexData mktData pflData lp : Ptr) (posPnl loss : UInt64)
     Guarantees BOTH:
     - **Zero Cross-Market Contagion**: no market `M_atk` can EVER reduce `M_real.lockedMm`, AND
     - **Zero Bug 1B Shielding**: `shortfall > 0 ⇒ freeCapital' == 0 ∧ lp.lockedMm' == 0` ALWAYS!
-    Latches `deficitMode` on uncollectible bad debt, realizes backed `posPnl` from `R_m`
-    into `freeCapital`, and syncs margins. -/
+    Charges market `m`'s own bad-debt `buffer` on shortfall; if that charge leaves `buffer == 0`
+    while `STATUS_ACTIVE`, flips the market to `STATUS_WINDDOWN` immediately in this instruction.
+    Realizes backed `posPnl` from `R_m` (+ bounded `I_m` fronting) into `freeCapital`, and syncs margins. -/
 def settleAndRefreshLeg (dexData mktData pflData : Ptr) (slotIdx curSlot : UInt64)
     (forceHaircut : Bool) (allowBankrupt : Bool := true) : SolanaM UInt64 := do
   let lp := legPtrAt pflData slotIdx
@@ -681,20 +697,23 @@ def settleAndRefreshLeg (dexData mktData pflData : Ptr) (slotIdx curSlot : UInt6
       let loss ← mulDiv64CeilSat rawB (entryK - kSide) POS_SCALE
       let (pp', sf') ← settleFirewallLoss dexData mktData pflData lp posPnl loss allowBankrupt
       if sf' > 0 then
-        storeU64 mktData MktOff.lastRampSlot curSlot
+        if (← loadU8 mktData MktOff.status) == STATUS_ACTIVE &&
+           (← loadU64 mktData MktOff.buffer) == 0 then
+          storeU8  mktData MktOff.status STATUS_WINDDOWN
+          storeU64 mktData MktOff.windDownSlot curSlot
       posPnl := pp'
       shortfall := sf'
     storeU64 lp LegOff.entryK kSide
 
-  posPnl ← realizeWinnerPnl dexData mktData pflData posPnl curSlot forceHaircut
+  posPnl ← realizeWinnerPnl dexData mktData pflData posPnl forceHaircut
 
   storeU64 lp LegOff.posPnl posPnl
   syncLegMargins mktData pflData slotIdx curSlot
   return shortfall
 
-/-! ### Instruction Handlers (All 21 Unified Instructions, Auto-Outlined by `lean-svm`) -/
+/-! ### Instruction Handlers (All 22 Unified Instructions, Auto-Outlined by `lean-svm`) -/
 
-/-- Op 0 (`InitDex`): Initialize an adminless `128 B` `Dex` account and create its PDA quote vault.
+/-- Op 0 (`InitDex`): Initialize an adminless `136 B` `Dex` account and create its PDA quote vault.
     Accounts (6): `0. dex (W)`, `1. admin (payer, S)`, `2. mint (R)`, `3. vaultPda (W)`,
       `4. tokProg (R)`, `5. sysProg (R)`.
     Ix data (`>= 12 B`): `[0:op:u8, 1:vaultBump:u8, 2:decimals:u8, 3:allowFreeze:u8, 4..12:rentLamports:u64]`. -/
@@ -857,11 +876,12 @@ def handleInitDex (input : Ptr) : SolanaM Unit := do
       pure (cur - step)
   storeU64 mData MktOff.premiumEwma nextBiased
 
-/-- Op 2 (`CreateMarket`): Permissionlessly create an isolated `400 B` adminless market.
+/-- Op 2 (`CreateMarket`): Permissionlessly create an isolated `464 B` adminless market.
     Accounts (5): `0. dex (W)`, `1. mkt (W)`, `2. mint (R)`, `3. oracleAuth (R)`,
       `4. creator (S, may duplicate oracleAuth @ 3)`.
     Ix data (`>= 81 B`, optional `+32 B` rewardRecipient @ 81..113, optional `+8 B` fundingCfg @ 113..121,
-      optional `+2 B` maxFrontBps @ 121..123, optional `+32 B` insuranceAuth @ 123..155):
+      optional `+2 B` maxFrontBps @ 121..123, optional `+32 B` insuranceAuth @ 123..155,
+      optional `+32 B` bufferAuth @ 155..187):
       - `0`: `op (u8)` (`2`)
       - `1`: `initPrice (u64)`
       - `9`: `imBps (u64)`
@@ -876,7 +896,8 @@ def handleInitDex (input : Ptr) : SolanaM Unit := do
       - `81`: *(optional `ix.len >= 113`; required non-zero whenever `tradeFeeBps > 0`)* `rewardRecipient (32 B)`
       - `113`: *(optional `ix.len >= 121`)* `fundingCfg (u64)`
       - `121`: *(optional `ix.len >= 123`)* `maxFrontBps (u16, 0..10000; default 0)`
-      - `123`: *(optional `ix.len >= 155`)* `insuranceAuth (32 B, birth-frozen withdraw authority; 0 = donate-only)` -/
+      - `123`: *(optional `ix.len >= 155`)* `insuranceAuth (32 B, birth-frozen withdraw authority; 0 = donate-only)`
+      - `155`: *(optional `ix.len >= 187`)* `bufferAuth (32 B, birth-frozen withdraw authority; 0 = donate-only)` -/
 def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   let (dex, mkt, mint, oracleAuth, creatorRaw, ix, progId) ← parse5 input
   requireNonDup dex; requireNonDup mkt; requireNonDup mint; requireNonDup oracleAuth
@@ -957,6 +978,8 @@ def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   storeU64 mData MktOff.premiumEwma PREM_ZERO
   if ix.len >= 155 then
     pubkeyCopy (mData + MktOff.insuranceAuth) (ix.ptr + 123)
+  if ix.len >= 187 then
+    pubkeyCopy (mData + MktOff.bufferAuth) (ix.ptr + 155)
 
 /-- Single asymmetric-ADL zero-sum transfer of `delta` per contract from the losing side to the
     winning side (`winLong == true`: Longs win / Shorts lose; `winLong == false`: Shorts win / Longs lose). -/
@@ -1004,18 +1027,14 @@ def handleUpdateOracle (input : Ptr) : SolanaM Unit := do
   let mut effFundE6   : UInt64 := 0
   if isEmpty then
     -- Empty market fast-snap: once all positions have closed out (`OI == 0 ∧ rawBasis == 0`),
-    -- snap `markPrice` directly to live spot in 1 slot (requiring `fundE6 == 0`), clear ramp pause,
+    -- snap `markPrice` directly to live spot in 1 slot (requiring `fundE6 == 0`),
     -- and reset `premiumEwma` cleanly to neutral `PREM_ZERO`!
     SolanaM.require (fundE6 == 0) PErr.oracleClamp
-    storeU64 mData MktOff.lastRampSlot 0
-    if (← loadU64 mData MktOff.totalPosPnl) == 0 then
-      storeU8 mData MktOff.deficitMode 0
     storeU64 mData MktOff.premiumEwma PREM_ZERO
   else
     -- Loaded market paced clamp (`dt == 1` half-step pacing): doubles censorship resistance
     -- (5-slot & 8-slot double-leader censorship stay within `mmBps` with 0 bad debt, while `dt >= 2`
-    -- keeps full `maxMoveBps`). Saturated ramp ticks (`diff >= 50%` of `maxAllowed`) stamp
-    -- `lastRampSlot = curSlot` to pause PropAMM quoting during outage catch-up without blocking trades!
+    -- keeps full `maxMoveBps`).
     let rawMaxMove ← loadU64 mData MktOff.maxMoveBps
     let effMaxMove :=
       if curSlot == lastSlot + 1 && rawMaxMove > 1 then rawMaxMove >>> 1 else rawMaxMove
@@ -1042,9 +1061,6 @@ def handleUpdateOracle (input : Ptr) : SolanaM Unit := do
       -- S9: `fundingCfg == 0` strictly means ZERO funding (blocks unconstrained external funding injection)!
       SolanaM.require (fundE6 == 0) PErr.oracleClamp
       SolanaM.require (diff <= maxAllowed) PErr.oracleClamp
-    let rampThresh := maxAllowed >>> 1
-    if maxAllowed > 0 && diff >= rampThresh then
-      storeU64 mData MktOff.lastRampSlot curSlot
 
   -- Gap #4B Fix (Exact Asymmetric-ADL Zero-Sum Oracle Settlement):
   -- Winning side uses floored `adlW * diff / ADL_ONE` (`rawW * ΔkW ≤ oiW * diff`).
@@ -1211,6 +1227,69 @@ def handleWithdrawInsurance (input : Ptr) : SolanaM Unit := do
   tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda amount dec
     TAG_DEX_VAULT (AccountView.keyPtr dex) bump
 
+/-- Op 24 (`DepositBuffer`): Permissionless direct quote deposit into `m.buffer` (`B_m`).
+    Accounts (7): `0. dex (W)`, `1. mkt (W)`, `2. depositor (S)`, `3. srcTok (W)`,
+      `4. mint`, `5. vaultPda (W)`, `6. tokProg`.
+    Ix data (9 bytes): `[24, amount:u64]`. -/
+def handleDepositBuffer (input : Ptr) : SolanaM Unit := do
+  let (dex, mkt, depositor, srcTok, mint, vaultPda, tokProg, ix, progId) ← parseStrict7 input PErr.aliasedAccounts
+  SolanaM.require (ix.len >= 9) Err.invalidInstructionData
+  requireSigner depositor; requireWritable dex; requireWritable mkt
+  requireWritable srcTok; requireWritable vaultPda
+  checkOwnedMagic dex progId DexOff.size MAGIC_DEX
+  checkOwnedMagic mkt progId MktOff.size MAGIC_MARKET
+  let dData := AccountView.dataPtr dex
+  let mData := AccountView.dataPtr mkt
+  requireKeyEq (AccountView.keyPtr dex) (mData + MktOff.dex) PErr.dexMismatch
+  checkDexVaultAndMint dData mint vaultPda tokProg
+  requireKeyNe (AccountView.keyPtr srcTok) (AccountView.keyPtr vaultPda) PErr.aliasedAccounts
+
+  let st ← loadU8 mData MktOff.status
+  SolanaM.require (st == STATUS_ACTIVE || st == STATUS_WINDDOWN) PErr.invalidStatus
+  let amount ← loadU64 ix.ptr 1
+  SolanaM.require (amount > 0) PErr.invalidParams
+
+  let dec ← loadU8 dData DexOff.decimals
+  tokenTransferChecked tokProg srcTok mint vaultPda depositor amount dec
+  addU64At mData MktOff.buffer       amount
+  addU64At dData DexOff.totalBuffer  amount
+  addU64At dData DexOff.vaultBalance amount
+
+/-- Op 25 (`WithdrawBuffer`): `bufferAuth`-signed withdrawal up to `m.buffer` (`B_m`).
+    Allowed in `STATUS_ACTIVE`, `STATUS_WINDDOWN`, or `STATUS_RESOLVED` (never tombstoned).
+    Does NOT trigger wind-down even if it empties `m.buffer` (only a bad-debt charge does).
+    Accounts (7): `0. dex (W)`, `1. mkt (W)`, `2. bufAuth (S)`, `3. destTok (W)`,
+      `4. mint`, `5. vaultPda (W)`, `6. tokProg`.
+    Ix data (9 bytes): `[25, amount:u64]`. -/
+def handleWithdrawBuffer (input : Ptr) : SolanaM Unit := do
+  let (dex, mkt, bufAuth, destTok, mint, vaultPda, tokProg, ix, progId) ← parseStrict7 input PErr.aliasedAccounts
+  SolanaM.require (ix.len >= 9) Err.invalidInstructionData
+  requireSigner bufAuth; requireWritable dex; requireWritable mkt
+  requireWritable destTok; requireWritable vaultPda
+  checkOwnedMagic dex progId DexOff.size MAGIC_DEX
+  checkOwnedMagic mkt progId MktOff.size MAGIC_MARKET
+  let dData := AccountView.dataPtr dex
+  let mData := AccountView.dataPtr mkt
+  requireKeyEq (AccountView.keyPtr dex) (mData + MktOff.dex) PErr.dexMismatch
+  SolanaM.require ((← loadU8 mData MktOff.status) != STATUS_TOMBSTONED) PErr.invalidStatus
+  SolanaM.require (!(← pubkeyIsZero (mData + MktOff.bufferAuth))) PErr.unauthorized
+  requireKeyEq (AccountView.keyPtr bufAuth) (mData + MktOff.bufferAuth) PErr.unauthorized
+  checkDexVaultAndMint dData mint vaultPda tokProg
+  requireKeyNe (AccountView.keyPtr destTok) (AccountView.keyPtr vaultPda) PErr.aliasedAccounts
+
+  let amount ← loadU64 ix.ptr 1
+  SolanaM.require (amount > 0) PErr.invalidParams
+  let buf ← loadU64 mData MktOff.buffer
+  SolanaM.require (amount <= buf) PErr.insufficientFunds
+
+  subU64At mData MktOff.buffer       amount
+  subU64At dData DexOff.totalBuffer  amount
+  subU64At dData DexOff.vaultBalance amount
+  let dec  ← loadU8 dData DexOff.decimals
+  let bump ← loadU8 dData DexOff.vaultBump
+  tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda amount dec
+    TAG_DEX_VAULT (AccountView.keyPtr dex) bump
+
 def handleRefreshLeg (input : Ptr) : SolanaM Unit := do
   let (n, dex, ix, progId) ← parseIxOnly input
   SolanaM.require (n >= 3) Err.notEnoughAccountKeys
@@ -1348,7 +1427,7 @@ def sideCapAndRedU64 (oiSide rMktSide rLeg qty : UInt64) : SolanaM UInt64 := do
 
 /-- Shared bilateral OI + rawBasis + derived-ADL reduction for `tradeCore` (`mode = 1`). -/
 def bilateralReduceCore (mData fLData fSData : Ptr) (slotL slotS qty redL redS curSlot : UInt64)
-    (requirePosRemEff clearDeficitIfFlat : Bool) : SolanaM Unit := do
+    (requirePosRemEff : Bool) : SolanaM Unit := do
   let oiL ← loadU64 mData MktOff.oiLong
   let oiS ← loadU64 mData MktOff.oiShort
   let rMktL ← loadU64 mData MktOff.rawBasisLong
@@ -1382,9 +1461,6 @@ def bilateralReduceCore (mData fLData fSData : Ptr) (slotL slotS qty redL redS c
   storeU64 mData MktOff.adlShort adlS'
   debitLegRaw mData fLData slotL redL curSlot
   debitLegRaw mData fSData slotS redS curSlot
-  if clearDeficitIfFlat then
-    if rMktL' == 0 && rMktS' == 0 && (← loadU64 mData MktOff.totalPosPnl) == 0 then
-      storeU8 mData MktOff.deficitMode 0
 
 /-- Shared core bilateral trade execution (used identically by `Trade` and CPI-Out `TradeWithMatcher`).
     Takes 5 pointer args (`argsPtr` = `[mktKeyPtr:u64, mode:u64, qty:u64, execPrice:u64]`) so both
@@ -1403,10 +1479,8 @@ def bilateralReduceCore (mData fLData fSData : Ptr) (slotL slotS qty redL redS c
   let mid ← loadU64 mData MktOff.marketId
 
   if mode == 0 then
-    -- Open / Increase bilateral trade (blocks new OI during an active bankruptcy deficit escrow
-    -- so post-bankruptcy entrants can never mix into pre-existing bad debt!)
+    -- Open / Increase bilateral trade (allowed on any active market, including after a buffer-covered bankruptcy!)
     SolanaM.require (st == STATUS_ACTIVE) PErr.invalidStatus
-    SolanaM.require ((← loadU8 mData MktOff.deficitMode) == 0) PErr.adlHaircutActive
     checkOracleFresh mData curSlot
 
     let slotL ← findOrAllocLegSlot fLData mktKeyPtr mid
@@ -1499,7 +1573,7 @@ def bilateralReduceCore (mData fLData fSData : Ptr) (slotL slotS qty redL redS c
 
     -- Reduce bilateral OI/rawBasis & release freed `lockedMm` back to `freeCapital` FIRST, THEN apply
     -- spread strictly from `freeCapital` (so spread payment on `mode = 1` NEVER touches any other leg's `lockedMm` firewall!).
-    bilateralReduceCore mData fLData fSData slotL slotS qty redL redS curSlot true false
+    bilateralReduceCore mData fLData fSData slotL slotS qty redL redS curSlot true
     -- Mode 1 reduce: `fL` is SELLING to close its Long and `fS` is BUYING to close its Short!
     --   * Ask (`execPrice > markP`): buyer `fS` pays spread to seller `fL`
     --   * Bid (`execPrice < markP`): seller `fL` pays spread to buyer `fS`
@@ -1698,6 +1772,31 @@ def handleTrade (input : Ptr) : SolanaM Unit := do
   else
     tradeCore dData mData fLData fSData args
 
+/-- Single-leg side update for `handleClearDeadLeg` (`Op 13`) and wind-down `handleLiquidate` (`Op 12`):
+    - `isWindDown == false` (`STATUS_ACTIVE`): requires `oiSide == 0` (dead post-ADL leg),
+      subtracts `rawB` from `rawSide`, and stores `deriveAdlU64 oi r'`.
+    - `isWindDown == true` (`STATUS_WINDDOWN`): reduces `oiSide` by `⌊rawB * oiSide / r⌋`
+      (snapping to `oiSide` when `rawB == r`), subtracts `rawB` from `rawSide`, and
+      stores `deriveAdlU64 oi' r'`. -/
+def closeSingleLegSide (mData : Ptr) (oiOff rawOff adlOff rawB : UInt64) (isWindDown : Bool) : SolanaM Unit := do
+  let oi ← loadU64 mData oiOff
+  let r  ← loadU64 mData rawOff
+  if !isWindDown then
+    SolanaM.require (oi == 0) PErr.nonzeroOi
+    let r' ← checkedSub64 r rawB
+    storeU64 mData rawOff r'
+    storeU64 mData adlOff (← deriveAdlU64 oi r')
+  else
+    let r' ← checkedSub64 r rawB
+    let oiRed ←
+      if oi == 0 || r == 0 then pure 0
+      else if rawB == r then pure oi
+      else mulDiv64 rawB oi r
+    let oi' ← checkedSub64 oi oiRed
+    storeU64 mData oiOff oi'
+    storeU64 mData rawOff r'
+    storeU64 mData adlOff (← deriveAdlU64 oi' r')
+
 /-- Fair, transparent $O(1)$ liquidation supporting:
     - Partial OR full liquidation (`reqQty = 0` → full leg; `reqQty > 0` → partial `min(reqQty, rawB)`),
     - Gradual deficit-scaled liquidation fee (`min(maxFee, max(maxFee/4, deficit))`, strictly above `otherMm`),
@@ -1744,7 +1843,7 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   let rawB ← loadU64 lp LegOff.rawBasis
   SolanaM.require (side != SIDE_FLAT && rawB > 0) PErr.invalidSide
 
-  let shortfall ← settleAndRefreshLeg dData mData fData slotIdx curSlot false
+  let shortfall ← settleAndRefreshLeg dData mData fData slotIdx curSlot false (mode == 0)
   let freeCap ← loadU64 fData PflOff.capital
   let legLock ← loadU64 lp LegOff.lockedMm
   let legMm   ← loadU64 lp LegOff.cachedMm
@@ -1855,65 +1954,47 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
     creditLegRaw mData lData liqSlot side rawClose curSlot
     requirePortfolioIm lData freshCtx curSlot
   else
-    -- Tier 3 Fallback: Proportional OI reduction (`ceil` guarantees `oi' <= rSide'`!) + derived ADL
-    let oiL ← loadU64 mData MktOff.oiLong
-    let oiS ← loadU64 mData MktOff.oiShort
-    let rL  ← loadU64 mData MktOff.rawBasisLong
-    let rS  ← loadU64 mData MktOff.rawBasisShort
-    let minOi := if oiL < oiS then oiL else oiS
-    let oiSide  := if side == SIDE_LONG then oiL else oiS
-    let rawSide := if side == SIDE_LONG then rL  else rS
-    let effProp ← proportionalOiForRawU64 rawClose oiSide rawSide
-    let mut eff := if effProp < minOi then effProp else minOi
-    let rL' ← checkedSub64 rL (if side == SIDE_LONG  then rawClose else 0)
-    let rS' ← checkedSub64 rS (if side == SIDE_SHORT then rawClose else 0)
-    -- Gap #4A Fix: if a >10^9:1 wipeout would leave sub-nanounit dust OI (`adl' == 0` with `oi' > 0`),
-    -- snap remaining dust OI to 0 so dead legs clear cleanly via `ClearDeadLeg` (no unclosable zombie!).
-    if eff < minOi then
-      let remOi := minOi - eff
-      if (rL' > 0 && (← deriveAdlU64 remOi rL') == 0) || (rS' > 0 && (← deriveAdlU64 remOi rS') == 0) then
-        eff := minOi
-    let oiL' := oiL - eff
-    let oiS' := oiS - eff
-    SolanaM.require (oiL' <= rL' && oiS' <= rS') PErr.invalidParams
-    storeU64 mData MktOff.oiLong oiL'
-    storeU64 mData MktOff.oiShort oiS'
-    storeU64 mData MktOff.rawBasisLong rL'
-    storeU64 mData MktOff.rawBasisShort rS'
-    storeU64 mData MktOff.adlLong  (← deriveAdlU64 oiL' rL')
-    storeU64 mData MktOff.adlShort (← deriveAdlU64 oiS' rS')
-    if rL' == 0 && rS' == 0 && (← loadU64 mData MktOff.totalPosPnl) == 0 then
-      storeU8 mData MktOff.deficitMode 0
+    if (← loadU8 mData MktOff.status) == STATUS_WINDDOWN then
+      -- Buffer emptied → market just entered STATUS_WINDDOWN!
+      -- Skip ADL and close the bankrupt leg via Change 1's single-leg wind-down update (no exit-window wait).
+      if side == SIDE_LONG then
+        closeSingleLegSide mData MktOff.oiLong MktOff.rawBasisLong MktOff.adlLong rawClose true
+      else
+        closeSingleLegSide mData MktOff.oiShort MktOff.rawBasisShort MktOff.adlShort rawClose true
+    else
+      -- Market still STATUS_ACTIVE (buffer covered 100% and still > 0):
+      -- Proportional OI reduction (`ceil` guarantees `oi' <= rSide'`!) + derived ADL
+      let oiL ← loadU64 mData MktOff.oiLong
+      let oiS ← loadU64 mData MktOff.oiShort
+      let rL  ← loadU64 mData MktOff.rawBasisLong
+      let rS  ← loadU64 mData MktOff.rawBasisShort
+      let minOi := if oiL < oiS then oiL else oiS
+      let oiSide  := if side == SIDE_LONG then oiL else oiS
+      let rawSide := if side == SIDE_LONG then rL  else rS
+      let effProp ← proportionalOiForRawU64 rawClose oiSide rawSide
+      let mut eff := if effProp < minOi then effProp else minOi
+      let rL' ← checkedSub64 rL (if side == SIDE_LONG  then rawClose else 0)
+      let rS' ← checkedSub64 rS (if side == SIDE_SHORT then rawClose else 0)
+      -- Gap #4A Fix: if a >10^9:1 wipeout would leave sub-nanounit dust OI (`adl' == 0` with `oi' > 0`),
+      -- snap remaining dust OI to 0 so dead legs clear cleanly via `ClearDeadLeg` (no unclosable zombie!).
+      if eff < minOi then
+        let remOi := minOi - eff
+        if (rL' > 0 && (← deriveAdlU64 remOi rL') == 0) || (rS' > 0 && (← deriveAdlU64 remOi rS') == 0) then
+          eff := minOi
+      let oiL' := oiL - eff
+      let oiS' := oiS - eff
+      SolanaM.require (oiL' <= rL' && oiS' <= rS') PErr.invalidParams
+      storeU64 mData MktOff.oiLong oiL'
+      storeU64 mData MktOff.oiShort oiS'
+      storeU64 mData MktOff.rawBasisLong rL'
+      storeU64 mData MktOff.rawBasisShort rS'
+      storeU64 mData MktOff.adlLong  (← deriveAdlU64 oiL' rL')
+      storeU64 mData MktOff.adlShort (← deriveAdlU64 oiS' rS')
 
   -- Update or flatten victim's leg & sync cached margins
   debitLegRaw mData fData slotIdx rawClose curSlot
   freeLegIfEmpty fData slotIdx
   log64 EvtTag.liquidate ((mid <<< 8) ||| mode.toUInt64) rawClose liqFee shortfall
-
-/-- Single-leg side update for `handleClearDeadLeg` (`Op 13`):
-    - `isWindDown == false` (`STATUS_ACTIVE`): requires `oiSide == 0` (dead post-ADL leg),
-      subtracts `rawB` from `rawSide`, and stores `deriveAdlU64 oi r'`.
-    - `isWindDown == true` (`STATUS_WINDDOWN`): reduces `oiSide` by `⌊rawB * oiSide / r⌋`
-      (snapping to `oiSide` when `rawB == r`), subtracts `rawB` from `rawSide`, and
-      stores `deriveAdlU64 oi' r'`. -/
-def closeSingleLegSide (mData : Ptr) (oiOff rawOff adlOff rawB : UInt64) (isWindDown : Bool) : SolanaM Unit := do
-  let oi ← loadU64 mData oiOff
-  let r  ← loadU64 mData rawOff
-  if !isWindDown then
-    SolanaM.require (oi == 0) PErr.nonzeroOi
-    let r' ← checkedSub64 r rawB
-    storeU64 mData rawOff r'
-    storeU64 mData adlOff (← deriveAdlU64 oi r')
-  else
-    let r' ← checkedSub64 r rawB
-    let oiRed ←
-      if oi == 0 || r == 0 then pure 0
-      else if rawB == r then pure oi
-      else mulDiv64 rawB oi r
-    let oi' ← checkedSub64 oi oiRed
-    storeU64 mData oiOff oi'
-    storeU64 mData rawOff r'
-    storeU64 mData adlOff (← deriveAdlU64 oi' r')
 
 def handleClearDeadLeg (input : Ptr) : SolanaM Unit := do
   let (dex, mkt, pfl, _, progId) ← parseStrict3 input PErr.aliasedAccounts
@@ -1954,9 +2035,6 @@ def handleClearDeadLeg (input : Ptr) : SolanaM Unit := do
   subU64At mData MktOff.activeLegs 1
   syncLegMargins mData fData slotIdx curSlot
   freeLegIfEmpty fData slotIdx
-  if (← loadU64 mData MktOff.rawBasisLong) == 0 && (← loadU64 mData MktOff.rawBasisShort) == 0 &&
-     (← loadU64 mData MktOff.totalPosPnl) == 0 then
-    storeU8 mData MktOff.deficitMode 0
 
 def handleStartWindDown (input : Ptr) : SolanaM Unit := do
   let (mkt, caller, _, progId) ← parseStrict2 input PErr.aliasedAccounts
@@ -1965,13 +2043,12 @@ def handleStartWindDown (input : Ptr) : SolanaM Unit := do
   let mData := AccountView.dataPtr mkt
   SolanaM.require ((← loadU8 mData MktOff.status) == STATUS_ACTIVE) PErr.invalidStatus
 
-  -- 100% permissionless stale-oracle or deficitMode wind-down (ZERO marketAdmin early-winddown bypass!):
+  -- 100% permissionless stale-oracle wind-down (ZERO marketAdmin early-winddown bypass!):
   let curSlot  ← getClockSlot
   let lastSlot ← loadU64 mData MktOff.lastOracleSlot
   let maxStale ← loadU64 mData MktOff.maxStaleness
   let age := if curSlot >= lastSlot then curSlot - lastSlot else 0
-  let defMode ← loadU8 mData MktOff.deficitMode
-  SolanaM.require (age > maxStale || defMode != 0) PErr.oracleNotStale
+  SolanaM.require (age > maxStale) PErr.oracleNotStale
 
   storeU8  mData MktOff.status STATUS_WINDDOWN
   storeU64 mData MktOff.windDownSlot curSlot
@@ -2042,6 +2119,7 @@ def handleTombstoneMarket (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← loadU64 mData MktOff.oiLong) == 0 && (← loadU64 mData MktOff.oiShort) == 0 &&
                    (← loadU64 mData MktOff.rawBasisLong) == 0 && (← loadU64 mData MktOff.rawBasisShort) == 0 &&
                    (← loadU64 mData MktOff.insurance) == 0 && (← loadU64 mData MktOff.insFronted) == 0 &&
+                   (← loadU64 mData MktOff.buffer) == 0 &&
                    (← loadU64 mData MktOff.realizedPool) == 0 && (← loadU64 mData MktOff.rewardAccrued) == 0 &&
                    (← loadU64 mData MktOff.activeLegs) == 0 && (← loadU64 mData MktOff.totalPosPnl) == 0) PErr.nonzeroState
   storeU8 mData MktOff.status STATUS_TOMBSTONED
@@ -2235,15 +2313,10 @@ def prepMatcherOffersLoop (curMkt ctxBuf : Ptr) (i : UInt64) : SolanaM Ptr := do
       SolanaM.require ((mode == 0 || mode == 1 || mode == 4) && maxQty > 0) PErr.invalidParams
 
       let rOff := reqBuf + 32 + i * 48
-      let curSlot  ← loadU64 ctxBuf 48
-      let rampSlot ← loadU64 mData MktOff.lastRampSlot
       let adlL     ← loadU64 mData MktOff.adlLong
       let adlS     ← loadU64 mData MktOff.adlShort
       let adlActive : Bool := adlL < ADL_ONE || adlS < ADL_ONE
-      let isRamping : UInt8 :=
-        if adlActive then 3
-        else if rampSlot != 0 && curSlot >= rampSlot && (curSlot - rampSlot) <= RAMP_FRONT_COOLDOWN then 1
-        else 0
+      let isRamping : UInt8 := if adlActive then 2 else 0
       storeU8  rOff 0  mode
       storeU8  rOff 1  takerIsLong
       storeU8  rOff 2  isRamping
@@ -2438,6 +2511,8 @@ def dispatch (input : Ptr) : SolanaM Unit := do
   else if op == IxOp.claimReward         then handleClaimReward input
   else if op == IxOp.setPortfolioMatcher then handleSetPortfolioMatcher input
   else if op == IxOp.tradeWithMatcher    then handleTradeWithMatcher input
+  else if op == IxOp.depositBuffer       then handleDepositBuffer input
+  else if op == IxOp.withdrawBuffer      then handleWithdrawBuffer input
   else SolanaM.fail PErr.invalidInstruction
 
 def entrypoint (input : Ptr) (s : SvmState) : UInt64 × SvmState :=

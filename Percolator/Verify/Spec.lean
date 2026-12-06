@@ -2,19 +2,22 @@
   Percolator.Verify.Spec
   Unified v2 Chain-level Specification for `percolator-lean`:
     1. Pure `Nat` fixed-point, saturating `mulDiv`, pro-rata haircut, and derived ADL helpers.
-    2. Total `ChainAcct` & `Chain` byte readers for `Dex` (128 B), `Market` (400 B),
+    2. Total `ChainAcct` & `Chain` byte readers for `Dex` (136 B), `Market` (464 B),
        and `Portfolio` (976 B = 144 B header + 8 × 104 B `Leg`).
     3. Birth-frozen byte predicates (`DexBirthFrozenOff`, `MktBirthFrozenOff`,
-       `PflBirthFrozenOff`) and field-preservation lemmas.
+       `PflBirthFrozenOff`) and field-preservation lemmas (including `bufferAuth`).
     4. Core Chain invariants:
-       - `ChainDexConserved` (4-bucket `C + I + R + F = V ≤ vaultAcct.splAmount`),
-       - `ChainMktNoBankruptcyNoAdl` (S1(a): `deficitMode = 0 → oi = rawBasis ∧ adl = ADL_ONE`),
+       - `ChainDexConserved` (5-bucket `C + I + R + F + B = V ≤ vaultAcct.splAmount`),
        - `ChainMktAdlProRataInv` + pro-rata effective-OI sum bound,
-       - `ChainMktMaxFrontValid` + `MktInsStepLaw` (Core insurance custody & origination-cap law),
+       - `ChainMktMaxFrontValid`, `ChainMktPotMutex`, `ChainMktFrontCounterInv`
+         (`insFronted + cumRepaid = cumFronted` until resolution),
+       - `MktInsStepLaw` (Core insurance custody & origination-cap law),
+       - `MktBufferStepLaw` (Core bad-debt buffer step law & buffer-death wind-down),
        - `ChainActivePflOk`, `ChainClosedPflOk`.
-    5. Unified single-pass `SettleRecord`, `MktValueEvent` (pure-`Nat` value conservation + S1(a)),
-       `CompiledLiqTriggerAndFee`, `MatcherFillBounds`, 11-constructor `BoundedStepEvent`
-       (ZERO arbitrary `capDelta : Int`!), `BoundedEventValid`, and `ChainStepSummary`.
+    5. Unified single-pass `SettleRecord`, `MktValueEvent` (pure-`Nat` value conservation
+       with `bufCharge`), `CompiledLiqTriggerAndFee`, `MatcherFillBounds`,
+       10-constructor `BoundedStepEvent` (ZERO arbitrary `capDelta : Int`!),
+       `BoundedEventValid`, and `ChainStepSummary`.
     6. Shared handler account-check (`requireDexAcct_ok`, `requireMktAcct_ok`, `requirePflAcct_ok`)
        and `listSum_*` helper library.
 
@@ -594,7 +597,7 @@ theorem isLivePflAcct_not_mkt {progId : Pubkey} {a : ChainAcct} (h : isLivePflAc
 theorem isLivePflAcct_not_closed {progId : Pubkey} {a : ChainAcct} (h : isLivePflAcct progId a) :
     ¬ isClosedAcct progId a := fun hc => absurd (h.2.2.symm.trans hc.2.2) (by decide)
 
-/-! #### 2.1 `Dex` Readers (128 B, 4-Bucket `C + I + R + F = V`) -/
+/-! #### 2.1 `Dex` Readers (136 B, 5-Bucket `C + I + R + F + B = V`) -/
 
 def acctDexVersion         (a : ChainAcct) : UInt8  := byteArrayRead       a.data DexOff.version.toNat
 def acctDexVaultBump       (a : ChainAcct) : UInt8  := byteArrayRead       a.data DexOff.vaultBump.toNat
@@ -609,22 +612,24 @@ def acctDexTotalCapital    (a : ChainAcct) : UInt64 := byteArrayReadU64    a.dat
 def acctDexTotalInsurance  (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data DexOff.totalInsurance.toNat
 def acctDexTotalResidual   (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data DexOff.totalResidual.toNat
 def acctDexTotalRewards    (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data DexOff.totalRewards.toNat
+def acctDexTotalBuffer     (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data DexOff.totalBuffer.toNat
 
-/-- Sum of the 4 disjoint DEX accounting buckets `C_tot + I_tot + R_tot + F_tot` (in exact `Nat`). -/
-def acctDexFourBuckets (a : ChainAcct) : Nat :=
+/-- Sum of the 5 disjoint DEX accounting buckets `C_tot + I_tot + R_tot + F_tot + B_tot` (in exact `Nat`). -/
+def acctDexFiveBuckets (a : ChainAcct) : Nat :=
   (acctDexTotalCapital a).toNat + (acctDexTotalInsurance a).toNat +
-  (acctDexTotalResidual a).toNat + (acctDexTotalRewards a).toNat
+  (acctDexTotalResidual a).toNat + (acctDexTotalRewards a).toNat +
+  (acctDexTotalBuffer a).toNat
 
 def chainDexVaultBalance   (c : Chain) (k : Pubkey) : UInt64 := acctDexVaultBalance   (c.acctOrEmpty k)
 def chainDexTotalCapital   (c : Chain) (k : Pubkey) : UInt64 := acctDexTotalCapital   (c.acctOrEmpty k)
 def chainDexTotalInsurance (c : Chain) (k : Pubkey) : UInt64 := acctDexTotalInsurance (c.acctOrEmpty k)
 def chainDexTotalResidual  (c : Chain) (k : Pubkey) : UInt64 := acctDexTotalResidual  (c.acctOrEmpty k)
 def chainDexTotalRewards   (c : Chain) (k : Pubkey) : UInt64 := acctDexTotalRewards   (c.acctOrEmpty k)
+def chainDexTotalBuffer    (c : Chain) (k : Pubkey) : UInt64 := acctDexTotalBuffer    (c.acctOrEmpty k)
 
-/-! #### 2.2 `Market` Readers (400 B, Isolated Per-Market Risk Domain) -/
+/-! #### 2.2 `Market` Readers (464 B, Isolated Per-Market Risk, Buffer & Counter Domain) -/
 
 def acctMktStatus          (a : ChainAcct) : UInt8  := byteArrayRead       a.data MktOff.status.toNat
-def acctMktDeficitMode     (a : ChainAcct) : UInt8  := byteArrayRead       a.data MktOff.deficitMode.toNat
 def acctMktMaxFrontBps     (a : ChainAcct) : UInt16 := byteArrayReadU16    a.data MktOff.maxFrontBps.toNat
 def acctMktMarketId        (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.marketId.toNat
 def acctMktDex             (a : ChainAcct) : Pubkey := byteArrayReadPubkey a.data MktOff.dex.toNat
@@ -634,7 +639,6 @@ def acctMktLastOracleSlot  (a : ChainAcct) : UInt64 := byteArrayReadU64    a.dat
 def acctMktWindDownSlot    (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.windDownSlot.toNat
 def acctMktExitWindow      (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.exitWindow.toNat
 def acctMktMaxStaleness    (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.maxStaleness.toNat
-def acctMktLastRampSlot    (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.lastRampSlot.toNat
 def acctMktImBps           (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.imBps.toNat
 def acctMktMmBps           (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.mmBps.toNat
 def acctMktLiqFeeBps       (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.liqFeeBps.toNat
@@ -663,9 +667,13 @@ def acctMktFundingCfg      (a : ChainAcct) : UInt64 := byteArrayReadU64    a.dat
 def acctMktPremiumEwma     (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.premiumEwma.toNat
 def acctMktInsFronted      (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.insFronted.toNat
 def acctMktInsuranceAuth   (a : ChainAcct) : Pubkey := byteArrayReadPubkey a.data MktOff.insuranceAuth.toNat
+def acctMktBuffer          (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.buffer.toNat
+def acctMktBufferAuth      (a : ChainAcct) : Pubkey := byteArrayReadPubkey a.data MktOff.bufferAuth.toNat
+def acctMktCumFronted      (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.cumFronted.toNat
+def acctMktCumRepaid       (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.cumRepaid.toNat
+def acctMktCumBadDebtPaid  (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.cumBadDebtPaid.toNat
 
 def chainMktStatus          (c : Chain) (k : Pubkey) : UInt8  := acctMktStatus          (c.acctOrEmpty k)
-def chainMktDeficitMode     (c : Chain) (k : Pubkey) : UInt8  := acctMktDeficitMode     (c.acctOrEmpty k)
 def chainMktMaxFrontBps     (c : Chain) (k : Pubkey) : UInt16 := acctMktMaxFrontBps     (c.acctOrEmpty k)
 def chainMktMarketId        (c : Chain) (k : Pubkey) : UInt64 := acctMktMarketId        (c.acctOrEmpty k)
 def chainMktDex             (c : Chain) (k : Pubkey) : Pubkey := acctMktDex             (c.acctOrEmpty k)
@@ -675,7 +683,6 @@ def chainMktLastOracleSlot  (c : Chain) (k : Pubkey) : UInt64 := acctMktLastOrac
 def chainMktWindDownSlot    (c : Chain) (k : Pubkey) : UInt64 := acctMktWindDownSlot    (c.acctOrEmpty k)
 def chainMktExitWindow      (c : Chain) (k : Pubkey) : UInt64 := acctMktExitWindow      (c.acctOrEmpty k)
 def chainMktMaxStaleness    (c : Chain) (k : Pubkey) : UInt64 := acctMktMaxStaleness    (c.acctOrEmpty k)
-def chainMktLastRampSlot    (c : Chain) (k : Pubkey) : UInt64 := acctMktLastRampSlot    (c.acctOrEmpty k)
 def chainMktImBps           (c : Chain) (k : Pubkey) : UInt64 := acctMktImBps           (c.acctOrEmpty k)
 def chainMktMmBps           (c : Chain) (k : Pubkey) : UInt64 := acctMktMmBps           (c.acctOrEmpty k)
 def chainMktLiqFeeBps       (c : Chain) (k : Pubkey) : UInt64 := acctMktLiqFeeBps       (c.acctOrEmpty k)
@@ -704,6 +711,11 @@ def chainMktFundingCfg      (c : Chain) (k : Pubkey) : UInt64 := acctMktFundingC
 def chainMktPremiumEwma     (c : Chain) (k : Pubkey) : UInt64 := acctMktPremiumEwma     (c.acctOrEmpty k)
 def chainMktInsFronted      (c : Chain) (k : Pubkey) : UInt64 := acctMktInsFronted      (c.acctOrEmpty k)
 def chainMktInsuranceAuth   (c : Chain) (k : Pubkey) : Pubkey := acctMktInsuranceAuth   (c.acctOrEmpty k)
+def chainMktBuffer          (c : Chain) (k : Pubkey) : UInt64 := acctMktBuffer          (c.acctOrEmpty k)
+def chainMktBufferAuth      (c : Chain) (k : Pubkey) : Pubkey := acctMktBufferAuth      (c.acctOrEmpty k)
+def chainMktCumFronted      (c : Chain) (k : Pubkey) : UInt64 := acctMktCumFronted      (c.acctOrEmpty k)
+def chainMktCumRepaid       (c : Chain) (k : Pubkey) : UInt64 := acctMktCumRepaid       (c.acctOrEmpty k)
+def chainMktCumBadDebtPaid  (c : Chain) (k : Pubkey) : UInt64 := acctMktCumBadDebtPaid  (c.acctOrEmpty k)
 
 /-! #### 2.3 `Portfolio` & `Leg` Readers (976 B = 144 B Header + 8 × 104 B Legs) -/
 
@@ -860,10 +872,10 @@ theorem legBytesEq_preserves_fields {a1 a2 : ChainAcct} {i : Nat} (h : legBytesE
     =========================================================================== -/
 
 /-- Birth-frozen byte offsets of compact v2 `Dex` (`[0..72)`: `magic`, `version`, `vaultBump`,
-    `decimals`, `allowFreeze`, `quoteMint`, `vaultPda`; excludes counters & 4 buckets). -/
+    `decimals`, `allowFreeze`, `quoteMint`, `vaultPda`; excludes counters & 5 buckets). -/
 def DexBirthFrozenOff (i : Nat) : Prop := i < 72
 
-/-- Birth-frozen byte offsets of compact v2 `Market` (400 B):
+/-- Birth-frozen byte offsets of compact v2 `Market` (464 B):
     - `[0, 4)`: `magic`
     - `[6, 8)`: `maxFrontBps`
     - `[8, 80)`: `marketId`, `dex`, `oracleAuth`
@@ -871,7 +883,8 @@ def DexBirthFrozenOff (i : Nat) : Prop := i < 72
     - `[128, 176)`: `imBps`, `mmBps`, `liqFeeBps`, `tradeFeeBps`, `maxMoveBps`, `maxOi`
     - `[296, 304)`: `minMm`
     - `[312, 352)`: `rewardRecipient`, `fundingCfg`
-    - `[368, 400)`: `insuranceAuth` -/
+    - `[368, 400)`: `insuranceAuth`
+    - `[408, 440)`: `bufferAuth` -/
 def MktBirthFrozenOff (i : Nat) : Prop :=
   i < 4 ∨
   (6 ≤ i ∧ i < 8) ∨
@@ -880,7 +893,8 @@ def MktBirthFrozenOff (i : Nat) : Prop :=
   (128 ≤ i ∧ i < 176) ∨
   (296 ≤ i ∧ i < 304) ∨
   (312 ≤ i ∧ i < 352) ∨
-  (368 ≤ i ∧ i < 400)
+  (368 ≤ i ∧ i < 400) ∨
+  (408 ≤ i ∧ i < 440)
 
 /-- Birth-frozen byte offsets of `Portfolio` (`magic`, `portfolioId`, `dex`, `owner`). -/
 def PflBirthFrozenOff (i : Nat) : Prop :=
@@ -921,7 +935,8 @@ theorem mktBirthFrozen_preserves_fields {a1 a2 : ChainAcct}
     acctMktRewardRecipient a2 = acctMktRewardRecipient a1 ∧
     acctMktFundingCfg a2 = acctMktFundingCfg a1 ∧
     acctMktMaxFrontBps a2 = acctMktMaxFrontBps a1 ∧
-    acctMktInsuranceAuth a2 = acctMktInsuranceAuth a1 := by
+    acctMktInsuranceAuth a2 = acctMktInsuranceAuth a1 ∧
+    acctMktBufferAuth a2 = acctMktBufferAuth a1 := by
   refine ⟨byteArrayReadU32_eq_of_bytes (fun j hj => by rw [Nat.zero_add]; exact h j (Or.inl (by omega))),
     byteArrayReadU64_eq_of_bytes (fun j hj => h (8 + j) (Or.inr (Or.inr (Or.inl (by omega))))),
     byteArrayReadPubkey_eq_of_bytes (fun j hj => h (16 + j) (Or.inr (Or.inr (Or.inl (by omega))))),
@@ -938,15 +953,16 @@ theorem mktBirthFrozen_preserves_fields {a1 a2 : ChainAcct}
     byteArrayReadPubkey_eq_of_bytes (fun j hj => h (312 + j) (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (by omega))))))))),
     byteArrayReadU64_eq_of_bytes (fun j hj => h (344 + j) (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (by omega))))))))),
     byteArrayReadU16_eq_of_bytes (fun j hj => h (6 + j) (Or.inr (Or.inl (by omega)))),
-    byteArrayReadPubkey_eq_of_bytes (fun j hj => h (368 + j) (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (by omega)))))))))⟩
+    byteArrayReadPubkey_eq_of_bytes (fun j hj => h (368 + j) (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (by omega)))))))))),
+    byteArrayReadPubkey_eq_of_bytes (fun j hj => h (408 + j) (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (by omega))))))))))⟩
 
 /-! ===========================================================================
     SECTION 4: CORE CHAIN INVARIANTS
     =========================================================================== -/
 
-/-- **4-Bucket Global Solvency & SPL Vault Conservation (`ChainDexConserved`)**:
+/-- **5-Bucket Global Solvency & SPL Vault Conservation (`ChainDexConserved`)**:
     - Live `Dex` at `df.dexKey` pinned to `df.quoteMintKey` & `df.vaultPdaKey`,
-    - Exact 4-bucket equality `C_tot + I_tot + R_tot + F_tot = V`,
+    - Exact 5-bucket equality `C_tot + I_tot + R_tot + F_tot + B_tot = V`,
     - Initialized SPL Token v1 vault at `df.vaultTokKey` owned by `df.vaultPdaKey` with no delegate,
     - Real SPL vault balance dominates internal liabilities: `V ≤ vaultAcct.splAmount`. -/
 def ChainDexConserved (df : DeploymentFacts) (c : Chain) : Prop :=
@@ -956,7 +972,7 @@ def ChainDexConserved (df : DeploymentFacts) (c : Chain) : Prop :=
     isLiveDexAcct df.percProgId dAcct ∧
     acctDexQuoteMint dAcct = df.quoteMintKey ∧
     acctDexVaultPda dAcct = df.vaultPdaKey ∧
-    acctDexFourBuckets dAcct = (acctDexVaultBalance dAcct).toNat ∧
+    acctDexFiveBuckets dAcct = (acctDexVaultBalance dAcct).toNat ∧
     c.accts df.vaultTokKey = some vAcct ∧
     vAcct.isInitSplTokenV1 ∧
     vAcct.splMint = df.quoteMintKey ∧
@@ -964,26 +980,11 @@ def ChainDexConserved (df : DeploymentFacts) (c : Chain) : Prop :=
     vAcct.splDelegateOpt = 0 ∧
     (acctDexVaultBalance dAcct).toNat ≤ vAcct.splAmount.toNat
 
-/-- **S1(a) Global Market Invariant (`ChainMktNoBankruptcyNoAdl`)**:
-    1. Whenever `deficitMode = 0` (no bankruptcy bad debt since last flat reset), the market has
-       ZERO ADL divergence: `oiLong = rawBasisLong`, `oiShort = rawBasisShort`,
-       `adlLong = ADL_ONE`, and `adlShort = ADL_ONE`.
-    2. Whenever a side is flat (`rawBasisSide = 0`), `oiSide = 0` and `adlSide = ADL_ONE`
-       (inductive from `CreateMarket` and preserved across all `deriveAdlU64` updates). -/
-def ChainMktNoBankruptcyNoAdl (progId : Pubkey) (a : ChainAcct) : Prop :=
-  isLiveMktAcct progId a →
-    (acctMktDeficitMode a = 0 →
-      acctMktOiLong a = acctMktRawBasisLong a ∧
-      acctMktOiShort a = acctMktRawBasisShort a ∧
-      acctMktAdlLong a = ADL_ONE ∧
-      acctMktAdlShort a = ADL_ONE) ∧
-    (acctMktRawBasisLong a = 0 → acctMktOiLong a = 0 ∧ acctMktAdlLong a = ADL_ONE) ∧
-    (acctMktRawBasisShort a = 0 → acctMktOiShort a = 0 ∧ acctMktAdlShort a = ADL_ONE)
-
 /-- **Pro-Rata Derived ADL Invariant (`ChainMktAdlProRataInv`)**:
-    For every live market, `oi ≤ rawBasis`, `adl ≤ ADL_ONE`, AND the exact 1-ULP upper + lower
+    For every live market, `oi ≤ rawBasis`, `adl ≤ ADL_ONE`, the exact 1-ULP upper + lower
     derived-ADL bracket on both Long and Short sides:
-      `adl * rawBasis ≤ ADL_ONE * oi` and `(0 < rawBasis → ADL_ONE * oi < (adl + 1) * rawBasis)`. -/
+      `adl * rawBasis ≤ ADL_ONE * oi` and `(0 < rawBasis → ADL_ONE * oi < (adl + 1) * rawBasis)`,
+    AND flat-side ADL reset (`rawBasisSide = 0 → adlSide = ADL_ONE`). -/
 def ChainMktAdlProRataInv (progId : Pubkey) (a : ChainAcct) : Prop :=
   isLiveMktAcct progId a →
     (acctMktOiLong a).toNat ≤ (acctMktRawBasisLong a).toNat ∧
@@ -997,7 +998,9 @@ def ChainMktAdlProRataInv (progId : Pubkey) (a : ChainAcct) : Prop :=
         ((acctMktAdlLong a).toNat + 1) * (acctMktRawBasisLong a).toNat) ∧
     (0 < (acctMktRawBasisShort a).toNat →
       ADL_ONE.toNat * (acctMktOiShort a).toNat <
-        ((acctMktAdlShort a).toNat + 1) * (acctMktRawBasisShort a).toNat)
+        ((acctMktAdlShort a).toNat + 1) * (acctMktRawBasisShort a).toNat) ∧
+    (acctMktRawBasisLong a = 0 → acctMktAdlLong a = ADL_ONE) ∧
+    (acctMktRawBasisShort a = 0 → acctMktAdlShort a = ADL_ONE)
 
 /-- **Item 5 / P4 Exact 1-ULP Derived-ADL Scale Bound (`AdlScaleBound`)**:
     Links `adlLong` / `adlShort` directly to `(oiLong, rawBasisLong)` and `(oiShort, rawBasisShort)`
@@ -1016,21 +1019,17 @@ def AdlScaleBound (a : ChainAcct) : Prop :=
   (rS = 0 → oiS = 0 ∧ aS = ADL_ONE.toNat) ∧
   (0 < rS → oiS ≤ rS ∧ aS * rS ≤ ADL_ONE.toNat * oiS ∧ ADL_ONE.toNat * oiS < (aS + 1) * rS)
 
-theorem adlScaleBound_of_invs {progId : Pubkey} {a : ChainAcct}
+theorem adlScaleBound_of_inv {progId : Pubkey} {a : ChainAcct}
     (hLive : isLiveMktAcct progId a)
-    (hNb : ChainMktNoBankruptcyNoAdl progId a)
     (hAdl : ChainMktAdlProRataInv progId a) :
     AdlScaleBound a := by
-  have ⟨_, hFlatL, hFlatS⟩ := hNb hLive
-  have ⟨hLeL, hLeS, _, _, hMulL, hMulS, hLoL, hLoS⟩ := hAdl hLive
+  have ⟨hLeL, hLeS, _, _, hMulL, hMulS, hLoL, hLoS, hFlatL, hFlatS⟩ := hAdl hLive
   refine ⟨fun h0 => ?_, fun hPos => ⟨hLeL, hMulL, hLoL hPos⟩,
           fun h0 => ?_, fun hPos => ⟨hLeS, hMulS, hLoS hPos⟩⟩
   · have hEq0 : acctMktRawBasisLong a = 0 := UInt64.toNat_inj.mp h0
-    have ⟨hOi, hA⟩ := hFlatL hEq0
-    exact ⟨by rw [hOi]; rfl, by rw [hA]⟩
+    exact ⟨by omega, by rw [hFlatL hEq0]⟩
   · have hEq0 : acctMktRawBasisShort a = 0 := UInt64.toNat_inj.mp h0
-    have ⟨hOi, hA⟩ := hFlatS hEq0
-    exact ⟨by rw [hOi]; rfl, by rw [hA]⟩
+    exact ⟨by omega, by rw [hFlatS hEq0]⟩
 
 /-- Chain-level corollary of `AdlScaleBound`: for any leg with `rawB` on a non-empty Long (resp. Short)
     side of market `m`, the user's on-chain effective quantity `mulDivNat rawB adl ADL_ONE` is
@@ -1117,6 +1116,85 @@ theorem chainMktPotMutex_of_unchanged {progId : Pubkey} {a1 a2 : ChainAcct}
     (hF : acctMktInsFronted a2 = acctMktInsFronted a1) :
     ChainMktPotMutex progId a1 → ChainMktPotMutex progId a2 := fun hInv _ => by
   rw [hR, hF]; exact hInv hLive1
+
+/-- **Fronting Counter Invariant (`ChainMktFrontCounterInv`)**:
+    On every active or winding-down market (until `STATUS_RESOLVED` / `STATUS_TOMBSTONED`),
+    the exact wrapping `UInt64` counter identity holds unconditionally with ZERO overflow hypotheses:
+      `insFronted + cumRepaid = cumFronted` (equivalently `insFronted = cumFronted - cumRepaid`). -/
+def ChainMktFrontCounterInv (progId : Pubkey) (a : ChainAcct) : Prop :=
+  isLiveMktAcct progId a →
+    (acctMktStatus a = STATUS_ACTIVE ∨ acctMktStatus a = STATUS_WINDDOWN) →
+    acctMktInsFronted a + acctMktCumRepaid a = acctMktCumFronted a
+
+theorem u64_front_counter_eq_sub {f r c : UInt64} (h : f + r = c) : f = c - r := by
+  apply UInt64.toBitVec_inj.mp
+  have hbv : f.toBitVec + r.toBitVec = c.toBitVec := congrArg UInt64.toBitVec h
+  rw [UInt64.toBitVec_sub, ← hbv, BitVec.add_sub_cancel]
+
+theorem u64_front_counter_add {f r c d : UInt64} (h : f + r = c) : (f + d) + r = c + d := by
+  apply UInt64.toBitVec_inj.mp
+  have hbv : f.toBitVec + r.toBitVec = c.toBitVec := congrArg UInt64.toBitVec h
+  simp only [UInt64.toBitVec_add, ← hbv]
+  rw [BitVec.add_assoc, BitVec.add_comm d.toBitVec r.toBitVec, ← BitVec.add_assoc]
+
+theorem u64_front_counter_repay {f r c rep : UInt64} (h : f + r = c) : (f - rep) + (r + rep) = c := by
+  apply UInt64.toBitVec_inj.mp
+  have hbv : f.toBitVec + r.toBitVec = c.toBitVec := congrArg UInt64.toBitVec h
+  simp only [UInt64.toBitVec_add, UInt64.toBitVec_sub, ← hbv]
+  rw [BitVec.add_comm r.toBitVec rep.toBitVec, ← BitVec.add_assoc, BitVec.sub_add_cancel]
+
+theorem u64_front_counter_step {f r c rep d : UInt64} (h : f + r = c) :
+    ((f - rep) + d) + (r + rep) = c + d :=
+  u64_front_counter_add (u64_front_counter_repay h)
+
+theorem chainMktFrontCounterInv_eq_sub {progId : Pubkey} {a : ChainAcct}
+    (hInv : ChainMktFrontCounterInv progId a) (hLive : isLiveMktAcct progId a)
+    (hSt : acctMktStatus a = STATUS_ACTIVE ∨ acctMktStatus a = STATUS_WINDDOWN) :
+    acctMktInsFronted a = acctMktCumFronted a - acctMktCumRepaid a :=
+  u64_front_counter_eq_sub (hInv hLive hSt)
+
+/-- 1-line helper for `ChainMktFrontCounterInv` preservation when counters & pre-resolution status are unchanged. -/
+theorem chainMktFrontCounterInv_of_unchanged {progId : Pubkey} {a1 a2 : ChainAcct}
+    (hLive1 : isLiveMktAcct progId a1)
+    (hSt : (acctMktStatus a2 = STATUS_ACTIVE ∨ acctMktStatus a2 = STATUS_WINDDOWN) →
+           (acctMktStatus a1 = STATUS_ACTIVE ∨ acctMktStatus a1 = STATUS_WINDDOWN))
+    (hF : acctMktInsFronted a2 = acctMktInsFronted a1)
+    (hR : acctMktCumRepaid a2 = acctMktCumRepaid a1)
+    (hC : acctMktCumFronted a2 = acctMktCumFronted a1) :
+    ChainMktFrontCounterInv progId a1 → ChainMktFrontCounterInv progId a2 := fun hInv _ hSt2 => by
+  rw [hF, hR, hC]; exact hInv hLive1 (hSt hSt2)
+
+/-- 1-line helper for `ChainMktFrontCounterInv` when post-state is `STATUS_RESOLVED` or `STATUS_TOMBSTONED`. -/
+theorem chainMktFrontCounterInv_of_resolved_or_tombstoned {progId : Pubkey} {a2 : ChainAcct}
+    (hSt : acctMktStatus a2 = STATUS_RESOLVED ∨ acctMktStatus a2 = STATUS_TOMBSTONED) :
+    ChainMktFrontCounterInv progId a2 := fun _ hAct => by
+  rcases hSt with hR | hT <;> rcases hAct with hA | hW
+  · exact absurd (hR.symm.trans hA) (by decide)
+  · exact absurd (hR.symm.trans hW) (by decide)
+  · exact absurd (hT.symm.trans hA) (by decide)
+  · exact absurd (hT.symm.trans hW) (by decide)
+
+/-- 1-line helper for `ChainMktFrontCounterInv` on fronting (`insFronted += d`, `cumFronted += d`). -/
+theorem chainMktFrontCounterInv_front {progId : Pubkey} {a1 a2 : ChainAcct} {d : UInt64}
+    (hLive1 : isLiveMktAcct progId a1)
+    (hSt : (acctMktStatus a2 = STATUS_ACTIVE ∨ acctMktStatus a2 = STATUS_WINDDOWN) →
+           (acctMktStatus a1 = STATUS_ACTIVE ∨ acctMktStatus a1 = STATUS_WINDDOWN))
+    (hF : acctMktInsFronted a2 = acctMktInsFronted a1 + d)
+    (hR : acctMktCumRepaid a2 = acctMktCumRepaid a1)
+    (hC : acctMktCumFronted a2 = acctMktCumFronted a1 + d) :
+    ChainMktFrontCounterInv progId a1 → ChainMktFrontCounterInv progId a2 := fun hInv _ hSt2 => by
+  rw [hF, hR, hC]; exact u64_front_counter_add (hInv hLive1 (hSt hSt2))
+
+/-- 1-line helper for `ChainMktFrontCounterInv` on repayment (`insFronted -= rep`, `cumRepaid += rep`). -/
+theorem chainMktFrontCounterInv_repay {progId : Pubkey} {a1 a2 : ChainAcct} {rep : UInt64}
+    (hLive1 : isLiveMktAcct progId a1)
+    (hSt : (acctMktStatus a2 = STATUS_ACTIVE ∨ acctMktStatus a2 = STATUS_WINDDOWN) →
+           (acctMktStatus a1 = STATUS_ACTIVE ∨ acctMktStatus a1 = STATUS_WINDDOWN))
+    (hF : acctMktInsFronted a2 = acctMktInsFronted a1 - rep)
+    (hR : acctMktCumRepaid a2 = acctMktCumRepaid a1 + rep)
+    (hC : acctMktCumFronted a2 = acctMktCumFronted a1) :
+    ChainMktFrontCounterInv progId a1 → ChainMktFrontCounterInv progId a2 := fun hInv _ hSt2 => by
+  rw [hF, hR, hC]; exact u64_front_counter_repay (hInv hLive1 (hSt hSt2))
 
 /-- **Core Insurance Custody & Origination-Cap Step Law (`MktInsStepLaw`)**:
     Captures EVERY possible Core transition `(I₁, F₁) → (I₂, F₂)` on a live market `a1 → a2`:
@@ -1374,9 +1452,10 @@ theorem oracleMarkClamped_of_unchanged {progId : Pubkey} {c1 c2 : Chain}
   · exact absurd hKS h
 
 /-- **P4 Whole-Trace Market Value-Conservation Event (`MktValueEvent`)**:
-    Pure-`Nat` value identity (ZERO `Int` casts!):
-      `haircut + frontWriteOff + P⁺₂ + R₁ + F₂ + loss = P⁺₁ + R₂ + F₁ + dust + gain + shortfall`
-    together with **S1(a)** (`adlTriggered = true → 0 < shortfall`) and **Item 5** (`AdlScaleBound`)! -/
+    Pure-`Nat` value identity (ZERO `Int` casts!) including the bad-debt buffer charge `bufCharge`:
+      `haircut + frontWriteOff + P⁺₂ + R₁ + F₂ + loss + bufCharge = P⁺₁ + R₂ + F₁ + dust + gain + shortfall`
+    with `bufCharge ≤ shortfall`, **S1(a)** (`adlTriggered = true → 0 < shortfall`),
+    and **Item 5** (`AdlScaleBound`)! -/
 structure MktValueEvent where
   mktKey        : Pubkey
   gain          : Nat
@@ -1387,11 +1466,12 @@ structure MktValueEvent where
   adlTriggered  : Bool
   effRemoved    : Nat
   frontWriteOff : Nat := 0
+  bufCharge     : Nat := 0
   deriving DecidableEq, Repr
 
 /-- Zero (no-op) market value event for an untouched or pure-oracle market. -/
 def MktValueEvent.zero (mktKey : Pubkey) : MktValueEvent :=
-  ⟨mktKey, 0, 0, 0, 0, 0, false, 0, 0⟩
+  ⟨mktKey, 0, 0, 0, 0, 0, false, 0, 0, 0⟩
 
 /-- Sequential composition of two value events on the same market. -/
 def MktValueEvent.compose (e1 e2 : MktValueEvent) : MktValueEvent :=
@@ -1403,19 +1483,22 @@ def MktValueEvent.compose (e1 e2 : MktValueEvent) : MktValueEvent :=
    e1.dust + e2.dust,
    e1.adlTriggered || e2.adlTriggered,
    e1.effRemoved + e2.effRemoved,
-   e1.frontWriteOff + e2.frontWriteOff⟩
+   e1.frontWriteOff + e2.frontWriteOff,
+   e1.bufCharge + e2.bufCharge⟩
 
 /-- Validity of `MktValueEvent` between pre/post market accounts `a₁ → a₂`:
     1. S1(a): `adlTriggered = true → 0 < shortfall`,
-    2. P4 pure-`Nat` value conservation identity,
-    3. Item 5 `AdlScaleBound` preservation AND unconditional post-state 1-ULP bracket whenever
+    2. Buffer charge bound: `bufCharge ≤ shortfall`,
+    3. P4 pure-`Nat` value conservation identity (with buffer charge `bufCharge`),
+    4. Item 5 `AdlScaleBound` preservation AND unconditional post-state 1-ULP bracket whenever
        `adlLong` or `adlShort` changes,
-    4. `NoNonBankruptcyAdlDilution`: when `shortfall = 0` and `AdlScaleBound a1`, neither
+    5. `NoNonBankruptcyAdlDilution`: when `shortfall = 0` and `AdlScaleBound a1`, neither
        `adlLong` nor `adlShort` ever decreases (`adl₁ ≤ adl₂`). -/
 def MktValueEvent.valid (e : MktValueEvent) (a1 a2 : ChainAcct) : Prop :=
   (e.adlTriggered = true → 0 < e.shortfall) ∧
+  e.bufCharge ≤ e.shortfall ∧
   e.haircut + e.frontWriteOff + (acctMktTotalPosPnl a2).toNat + (acctMktRealizedPool a1).toNat +
-    (acctMktInsFronted a2).toNat + e.loss =
+    (acctMktInsFronted a2).toNat + e.loss + e.bufCharge =
     (acctMktTotalPosPnl a1).toNat + (acctMktRealizedPool a2).toNat +
       (acctMktInsFronted a1).toNat + e.dust + e.gain + e.shortfall ∧
   (AdlScaleBound a1 → AdlScaleBound a2) ∧
@@ -1429,7 +1512,7 @@ theorem MktValueEvent.zero_valid (mktKey : Pubkey) (a : ChainAcct) :
     (MktValueEvent.zero mktKey).valid a a := by
   unfold MktValueEvent.valid MktValueEvent.zero
   dsimp only
-  refine ⟨(fun h => by cases h), by omega, fun h => h, fun h => ?_,
+  refine ⟨(fun h => by cases h), Nat.le_refl _, by omega, fun h => h, fun h => ?_,
     fun _ _ => ⟨Nat.le_refl _, Nat.le_refl _⟩⟩
   rcases h with hL | hS
   · exact absurd rfl hL
@@ -1440,9 +1523,10 @@ theorem MktValueEvent.compose_valid {e1 e2 : MktValueEvent} {a1 a2 a3 : ChainAcc
     (e1.compose e2).valid a1 a3 := by
   unfold MktValueEvent.valid MktValueEvent.compose at *
   dsimp only at *
-  rcases h1 with ⟨hAdl1, hEq1, hPres1, hChg1, hMono1⟩
-  rcases h2 with ⟨hAdl2, hEq2, hPres2, hChg2, hMono2⟩
-  refine ⟨fun hOr => ?_, by omega, fun hB => hPres2 (hPres1 hB), fun hNe => ?_, fun hSf0 hB1 => ?_⟩
+  rcases h1 with ⟨hAdl1, hBuf1, hEq1, hPres1, hChg1, hMono1⟩
+  rcases h2 with ⟨hAdl2, hBuf2, hEq2, hPres2, hChg2, hMono2⟩
+  refine ⟨fun hOr => ?_, Nat.add_le_add hBuf1 hBuf2, by omega, fun hB => hPres2 (hPres1 hB),
+    fun hNe => ?_, fun hSf0 hB1 => ?_⟩
   · rw [Bool.or_eq_true] at hOr
     rcases hOr with h | h
     · have := hAdl1 h; omega
@@ -1460,6 +1544,98 @@ theorem MktValueEvent.compose_valid {e1 e2 : MktValueEvent} {a1 a2 a3 : ChainAcc
     have ⟨hL1, hS1⟩ := hMono1 hSf1 hB1
     have ⟨hL2, hS2⟩ := hMono2 hSf2 (hPres1 hB1)
     exact ⟨Nat.le_trans hL1 hL2, Nat.le_trans hS1 hS2⟩
+
+/-- **Core Bad-Debt Buffer Step Law (`MktBufferStepLaw`)**:
+    Captures EVERY possible Core transition on a live market's bad-debt buffer `B₁ → B₂`:
+    1. `bufferAuth` is birth-frozen (`acctMktBufferAuth a2 = acctMktBufferAuth a1`).
+    2. Whenever `buffer` decreases (`B₂ < B₁`), ONE of three exhaustive cases holds:
+       - **Case 1 (`Op 25 WithdrawBuffer`)**: `bufferAuth ≠ 0 ∧ bufferAuth ∈ signers`,
+       - **Case 2 (`ResolveMarket` / `ClaimResolved` orphan sweep)**:
+         `status₂ = STATUS_RESOLVED ∧ bufferAuth = 0`,
+       - **Case 3 (Bad-debt charge on own market leg)**:
+         there is a byte-linked settlement record `r ∈ settleRecords` on `mKey` (`r.mktKey = mKey`)
+         such that `B₁ - B₂ = min r.shortfall B₁`, AND whenever the charge empties the buffer
+         (`B₂ = 0`), the market immediately enters `STATUS_WINDDOWN` (`status₂ = STATUS_WINDDOWN`). -/
+def MktBufferStepLaw (progId : Pubkey) (signers : List Pubkey)
+    (settleRecords : List SettleRecord) (mKey : Pubkey) (a1 a2 : ChainAcct) : Prop :=
+  isLiveMktAcct progId a1 → isLiveMktAcct progId a2 →
+    acctMktBufferAuth a2 = acctMktBufferAuth a1 ∧
+    ((acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat →
+      (acctMktBufferAuth a1 ≠ Pubkey.zero ∧ acctMktBufferAuth a1 ∈ signers) ∨
+      (acctMktStatus a2 = STATUS_RESOLVED ∧ acctMktBufferAuth a1 = Pubkey.zero) ∨
+      (∃ r ∈ settleRecords,
+        r.mktKey = mKey ∧
+        (acctMktBuffer a1).toNat - (acctMktBuffer a2).toNat =
+          min r.shortfall (acctMktBuffer a1).toNat ∧
+        (acctMktBuffer a2 = 0 → acctMktStatus a2 = STATUS_WINDDOWN)))
+
+/-- 1-line constructor for `MktBufferStepLaw` when `buffer` does not decrease (untouched or `Op 24 DepositBuffer`). -/
+theorem mktBufferStepLaw_of_nondec {progId : Pubkey} {signers : List Pubkey}
+    {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
+    (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
+    (hGe : (acctMktBuffer a1).toNat ≤ (acctMktBuffer a2).toNat) :
+    MktBufferStepLaw progId signers rs mKey a1 a2 := fun _ _ =>
+  ⟨hAuth, fun hLt => absurd hLt (Nat.not_lt.mpr hGe)⟩
+
+/-- 1-line constructor for `MktBufferStepLaw` when `bufferAuth` and `buffer` are unchanged. -/
+theorem mktBufferStepLaw_of_unchanged {progId : Pubkey} {signers : List Pubkey}
+    {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
+    (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
+    (hBuf : acctMktBuffer a2 = acctMktBuffer a1) :
+    MktBufferStepLaw progId signers rs mKey a1 a2 :=
+  mktBufferStepLaw_of_nondec hAuth (by rw [hBuf]; exact Nat.le_refl _)
+
+/-- 1-line constructor for `MktBufferStepLaw` on `Op 25 WithdrawBuffer`. -/
+theorem mktBufferStepLaw_of_withdraw {progId : Pubkey} {signers : List Pubkey}
+    {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
+    (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
+    (hNZ : acctMktBufferAuth a1 ≠ Pubkey.zero)
+    (hSig : acctMktBufferAuth a1 ∈ signers) :
+    MktBufferStepLaw progId signers rs mKey a1 a2 := fun _ _ =>
+  ⟨hAuth, fun _ => Or.inl ⟨hNZ, hSig⟩⟩
+
+/-- 1-line constructor for `MktBufferStepLaw` on `STATUS_RESOLVED` orphan buffer sweep (`Op 16` / `Op 17`). -/
+theorem mktBufferStepLaw_of_resolved_orphan {progId : Pubkey} {signers : List Pubkey}
+    {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
+    (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
+    (hRes : acctMktStatus a2 = STATUS_RESOLVED)
+    (hOrph : (acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat → acctMktBufferAuth a1 = Pubkey.zero) :
+    MktBufferStepLaw progId signers rs mKey a1 a2 := fun _ _ =>
+  ⟨hAuth, fun hLt => Or.inr (Or.inl ⟨hRes, hOrph hLt⟩)⟩
+
+/-- 1-line constructor for `MktBufferStepLaw` on a bad-debt buffer charge (`Op 12` / `Op 13`). -/
+theorem mktBufferStepLaw_of_charge {progId : Pubkey} {signers : List Pubkey}
+    {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
+    (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
+    (r : SettleRecord) (hMem : r ∈ rs) (hMkt : r.mktKey = mKey)
+    (hSub : (acctMktBuffer a1).toNat - (acctMktBuffer a2).toNat =
+              min r.shortfall (acctMktBuffer a1).toNat)
+    (hDeath : (acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat →
+              acctMktBuffer a2 = 0 → acctMktStatus a2 = STATUS_WINDDOWN) :
+    MktBufferStepLaw progId signers rs mKey a1 a2 := fun _ _ =>
+  ⟨hAuth, fun hLt => Or.inr (Or.inr ⟨r, hMem, hMkt, hSub, hDeath hLt⟩)⟩
+
+/-- Corollary: if `bufferAuth ∉ signers`, `mKey` is not resolved (or `bufferAuth ≠ 0`), and no
+    settlement record on `mKey` has positive shortfall, then `mKey`'s buffer NEVER decreases! -/
+theorem mktBufferStepLaw_nondec_of_no_auth_no_sf
+    {progId : Pubkey} {signers : List Pubkey} {rs : List SettleRecord} {mKey : Pubkey}
+    {a1 a2 : ChainAcct}
+    (hLaw : MktBufferStepLaw progId signers rs mKey a1 a2)
+    (hL1 : isLiveMktAcct progId a1) (hL2 : isLiveMktAcct progId a2)
+    (hNoSig : acctMktBufferAuth a1 ∉ signers)
+    (hGuard : acctMktStatus a2 ≠ STATUS_RESOLVED ∨ acctMktBufferAuth a1 ≠ Pubkey.zero)
+    (hNoSf : ∀ r ∈ rs, r.mktKey = mKey → r.shortfall = 0) :
+    (acctMktBuffer a1).toNat ≤ (acctMktBuffer a2).toNat :=
+  Classical.byContradiction fun hNotLe => by
+    have hLt : (acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat := Nat.lt_of_not_ge hNotLe
+    rcases (hLaw hL1 hL2).2 hLt with ⟨_, hSig⟩ | ⟨hRes, hZero⟩ | ⟨r, hMem, hMkt, hSub, _⟩
+    · exact hNoSig hSig
+    · rcases hGuard with hNe | hNZ
+      · exact hNe hRes
+      · exact hNZ hZero
+    · have hSf0 := hNoSf r hMem hMkt
+      rw [hSf0, Nat.zero_min] at hSub
+      omega
 
 /-- **P2 Compiled Liquidation Trigger & Fee Spec (`CompiledLiqTriggerAndFee`)**:
     Matches `handleLiquidate` lines 1767–1787 verbatim:
@@ -1667,14 +1843,18 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
 /-- **Unified Single-Pass Chain Step Summary (`ChainStepSummary`)**:
     Captures ALL core invariants & per-step event guarantees in ONE structure for
     any `Chain` transition `c₁ → c₂` with top-level `signers`:
-      1. Global 4-bucket conservation (`ChainDexConserved`).
+      1. Global 5-bucket conservation (`ChainDexConserved`).
       2. Explicit `dirtyKeys` write-set and untouched-account preservation.
-      3. Birth-frozen bytes preservation for live `Dex` & `Market` + `MAGIC_CLOSED` absorbing.
+      3. Birth-frozen bytes preservation for live `Dex` & `Market` (including `bufferAuth`)
+         + `MAGIC_CLOSED` absorbing.
       4. Owner-gating for `Portfolio` (`owner`, `dex`, `matcherCtx`).
-      5. Core Insurance Custody & Origination-Cap Law (`mktMaxFrontPres`, `mktInsStep`).
-      6. P1 byte-linked `settleRecords` (`r.valid ∧ r.linkedToChain` + cross-market isolation)
+      5. Core Insurance Custody, Origination-Cap Law, Pot Mutex & Wrapping Fronting Counters
+         (`mktMaxFrontPres`, `mktPotMutexPres`, `mktFrontCounterPres`, `mktInsStep`).
+      6. P1 byte-linked `settleRecords` (`r.valid ∧ r.linkedToChain` + cross-market isolation),
+         Core Bad-Debt Buffer Step Law (`mktBufferStep`),
          + `oracleMarkClamped` (`|ΔmarkPrice|, |ΔkLong|, |ΔkShort| ≤ maxMove` + 1-slot rate limit).
-      7. P4 `mktEvents` (pure-`Nat` value identity + S1(a) + `AdlScaleBound` + `ChainMktAdlProRataInv`).
+      7. P4 `mktEvents` (pure-`Nat` value identity with `bufCharge` + S1(a) + `AdlScaleBound`
+         + `ChainMktAdlProRataInv`).
       8. P10/P12 per-portfolio `BoundedStepEvent` classification with exact trade capital bounds. -/
 structure ChainStepSummary (df : DeploymentFacts) (c1 c2 : Chain) (signers : List Pubkey) where
   -- 1. Core global invariant preservation
@@ -1703,7 +1883,7 @@ structure ChainStepSummary (df : DeploymentFacts) (c1 c2 : Chain) (signers : Lis
         acctPflOwner a2 = acctPflOwner a1 ∧
         acctPflDex a2 = acctPflDex a1 ∧
         acctPflMatcherCtx a2 = acctPflMatcherCtx a1
-  -- 5. Core Insurance Custody & Origination-Cap Law (+ Refactor #3 Pot Mutex)
+  -- 5. Core Insurance Custody, Origination-Cap Law, Pot Mutex & Fronting Counters
   mktMaxFrontPres :
     ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
       ChainMktMaxFrontValid df.percProgId a1 →
@@ -1712,35 +1892,35 @@ structure ChainStepSummary (df : DeploymentFacts) (c1 c2 : Chain) (signers : Lis
     ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
       ChainMktPotMutex df.percProgId a1 →
       ChainMktPotMutex df.percProgId a2
+  mktFrontCounterPres :
+    ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
+      ChainMktFrontCounterInv df.percProgId a1 →
+      ChainMktFrontCounterInv df.percProgId a2
   mktInsStep :
     ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
       ChainMktMaxFrontValid df.percProgId a1 →
       MktInsStepLaw df.percProgId signers a1 a2
-  -- 6. P1 byte-linked settlement records + oracle/funding clamp bounds
+  -- 6. P1 byte-linked settlement records + buffer step law + oracle/funding clamp bounds
   settleRecords      : List SettleRecord
   settleRecordsValid : ∀ r ∈ settleRecords, r.valid ∧ r.linkedToChain df.percProgId c1
   settleCrossMktIso  : ∀ r ∈ settleRecords, ∀ bKey, r.mktKey ≠ bKey → ¬ dirtyKeys bKey → c2.accts bKey = c1.accts bKey
+  mktBufferStep :
+    ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
+      MktBufferStepLaw df.percProgId signers settleRecords mKey a1 a2
   oracleMarkClamped  : OracleMarkClamped df.percProgId c1 c2
-  -- 7. P4 market value events + S1(a) & ADL pro-rata preservation + P1/P4 shortfall coupling
+  -- 7. P4 market value events + ADL pro-rata preservation + P1/P4 shortfall coupling
   mktEvents          : List MktValueEvent
   mktShortfallFromSettle :
     ∀ e ∈ mktEvents,
       e.shortfall ≤ (settleRecords.filter (fun r => r.mktKey == e.mktKey)).foldl (fun acc r => acc + r.shortfall) 0
-  mktNoBankruptcyNoAdlPres :
-    ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
-      ChainMktNoBankruptcyNoAdl df.percProgId a1 →
-      ChainMktAdlProRataInv df.percProgId a1 →
-      ChainMktNoBankruptcyNoAdl df.percProgId a2
   mktAdlProRataPres :
     ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
-      ChainMktNoBankruptcyNoAdl df.percProgId a1 →
       ChainMktAdlProRataInv df.percProgId a1 →
       ChainMktAdlProRataInv df.percProgId a2
   mktValueConserved :
     ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
       isLiveMktAcct df.percProgId a1 → isLiveMktAcct df.percProgId a2 →
       acctMktDex a1 = df.dexKey →
-      ChainMktNoBankruptcyNoAdl df.percProgId a1 →
       ChainMktAdlProRataInv df.percProgId a1 →
       ChainMktMaxFrontValid df.percProgId a1 →
       ∃ e : MktValueEvent, (e ∈ mktEvents ∨ e = MktValueEvent.zero mKey) ∧
@@ -1754,8 +1934,8 @@ structure ChainStepSummary (df : DeploymentFacts) (c1 c2 : Chain) (signers : Lis
 def ChainStepSummary.ofAcctsEq (df : DeploymentFacts) {c1 c2 : Chain} (signers : List Pubkey)
     (hAccts : ∀ k, c2.accts k = c1.accts k) : ChainStepSummary df c1 c2 signers where
   dexConservedPres := fun h => by
-    rcases h with ⟨hVt, d, v, hd, hlive, hm, hp, h4, hv, hinit, hvm, hvo, hdel, hle⟩
-    exact ⟨hVt, d, v, by rw [hAccts]; exact hd, hlive, hm, hp, h4,
+    rcases h with ⟨hVt, d, v, hd, hlive, hm, hp, h5, hv, hinit, hvm, hvo, hdel, hle⟩
+    exact ⟨hVt, d, v, by rw [hAccts]; exact hd, hlive, hm, hp, h5,
       by rw [hAccts]; exact hv, hinit, hvm, hvo, hdel, hle⟩
   dirtyKeys := fun _ => False
   untouchedPres := fun k _ => hAccts k
@@ -1772,21 +1952,24 @@ def ChainStepSummary.ofAcctsEq (df : DeploymentFacts) {c1 c2 : Chain} (signers :
     rw [hAccts] at h2; rw [h1] at h2; cases h2; exact hInv
   mktPotMutexPres := fun mKey a1 a2 h1 h2 hInv => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2; exact hInv
+  mktFrontCounterPres := fun mKey a1 a2 h1 h2 hInv => by
+    rw [hAccts] at h2; rw [h1] at h2; cases h2; exact hInv
   mktInsStep := fun mKey a1 a2 h1 h2 _ => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2
     exact mktInsStepLaw_of_unchanged rfl rfl
   settleRecords := []
   settleRecordsValid := fun _ h => by cases h
   settleCrossMktIso := fun _ h => by cases h
+  mktBufferStep := fun mKey a1 a2 h1 h2 => by
+    rw [hAccts] at h2; rw [h1] at h2; cases h2
+    exact mktBufferStepLaw_of_unchanged rfl rfl
   oracleMarkClamped := oracleMarkClamped_of_unchanged fun mKey m1 m2 h1 h2 _ _ => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2; exact ⟨rfl, rfl, rfl⟩
   mktEvents := []
   mktShortfallFromSettle := fun _ h => by cases h
-  mktNoBankruptcyNoAdlPres := fun mKey a1 a2 h1 h2 hInv _ => by
+  mktAdlProRataPres := fun mKey a1 a2 h1 h2 hInv => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2; exact hInv
-  mktAdlProRataPres := fun mKey a1 a2 h1 h2 _ hInv => by
-    rw [hAccts] at h2; rw [h1] at h2; cases h2; exact hInv
-  mktValueConserved := fun mKey a1 a2 h1 h2 _ _ _ _ _ _ => by
+  mktValueConserved := fun mKey a1 a2 h1 h2 _ _ _ _ _ => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2
     exact ⟨MktValueEvent.zero mKey, Or.inr rfl, rfl, MktValueEvent.zero_valid mKey a1⟩
   pflBoundedEvent := fun u pKey hOk => by

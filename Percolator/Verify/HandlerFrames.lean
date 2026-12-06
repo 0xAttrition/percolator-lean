@@ -1,11 +1,11 @@
 /-
   Percolator.Verify.HandlerFrames
-  Master 20-Opcode + Dead-Op Dispatch Frame (`dispatch_chainStepSummary`):
+  Master 22-Opcode + Dead-Op Dispatch Frame (`dispatch_chainStepSummary`):
 
   Combines:
-    - `HandlerFramesA` (Ops 0, 2, 4, 5, 6, 7, 8, 9),
-    - `HandlerFramesB` (Ops 10, 11, 12, 13, 14, 16, 17 — incl. S1(a) Mode 0/1 Liquidate & Change 1 single-leg Op 13),
-    - `HandlerFramesC` (Ops 18, 19, 21, 22, 23 under W2 `CpiPolicyAgave` + dead ops `1, 3, 15, 20, ≥ 24`)
+    - `HandlerFramesA` (Ops 0, 2, 4, 5, 6, 7, 8, 9, 24, 25),
+    - `HandlerFramesB` (Ops 10, 11, 12, 13, 14, 16, 17 — incl. S1(a) Mode 0/1 Liquidate, Change 1 single-leg Op 13 & Change 2 buffer waterfall),
+    - `HandlerFramesC` (Ops 18, 19, 21, 22, 23 under W2 `CpiPolicyAgave` + dead ops `1, 3, 15, 20, ≥ 26`)
 
   into ONE master theorem `dispatch_chainStepSummary` discharging
   `Promises.PercolatorDispatchStepSummary df tcb` directly on compiled `Percolator.Program.dispatch`
@@ -37,41 +37,31 @@ private theorem packStepSummaryA
       (∀ m a1, c.accts m = some a1 → isLiveMktAcct df.percProgId a1 →
         ∃ a2, (commitTx c metas signers sPost).accts m = some a2 ∧
           (isLiveMktAcct df.percProgId a2 ∨ isClosedAcct df.percProgId a2)) ∧
-      (∀ m a1 a2, c.accts m = some a1 → (commitTx c metas signers sPost).accts m = some a2 →
-        isLiveMktAcct df.percProgId a1 → isLiveMktAcct df.percProgId a2 →
-        acctMktDeficitMode a1 = 0 → acctMktDeficitMode a2 ≠ 0 → False) ∧
       (∀ m a2, c.accts m = none → (commitTx c metas signers sPost).accts m = some a2 →
         ¬ isLiveMktAcct df.percProgId a2)) :
     Nonempty (PercolatorStepSummary df c (commitTx c metas signers sPost) signers) := by
-  rcases h with ⟨sum, _, _, hStay, hNoDef, hNoNone⟩
+  rcases h with ⟨sum, _, _, hStay, hNoNone⟩
   exact ⟨{
     core := sum
     noNoneToLiveMkt := hNoNone
     liveMktStayOrClose := hStay
-    noDeficitWithoutShortfall := fun m a1 a2 h1 h2 hL1 hL2 hD1 hD2 =>
-      False.elim (hNoDef m a1 a2 h1 h2 hL1 hL2 hD1 hD2)
   }⟩
 
 private theorem packStepSummaryB
     {df : DeploymentFacts} {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
     {sPost : SvmState}
-    (h : ∃ sum : Spec.ChainStepSummary df c (commitTx c metas signers sPost) signers,
+    (h : ∃ _sum : Spec.ChainStepSummary df c (commitTx c metas signers sPost) signers,
       (∀ m a1, c.accts m = some a1 → isLiveMktAcct df.percProgId a1 →
         ∃ a2, (commitTx c metas signers sPost).accts m = some a2 ∧
           (isLiveMktAcct df.percProgId a2 ∨ isClosedAcct df.percProgId a2)) ∧
-      (∀ m a1 a2, c.accts m = some a1 → (commitTx c metas signers sPost).accts m = some a2 →
-        isLiveMktAcct df.percProgId a1 → isLiveMktAcct df.percProgId a2 →
-        acctMktDeficitMode a1 = 0 → acctMktDeficitMode a2 ≠ 0 →
-        ∃ r ∈ sum.settleRecords, r.mktKey = m ∧ 0 < r.shortfall) ∧
       (∀ m a2, c.accts m = none → (commitTx c metas signers sPost).accts m = some a2 →
         ¬ isLiveMktAcct df.percProgId a2)) :
     Nonempty (PercolatorStepSummary df c (commitTx c metas signers sPost) signers) := by
-  rcases h with ⟨sum, hStay, hNoDef, hNoNone⟩
+  rcases h with ⟨sum, hStay, hNoNone⟩
   exact ⟨{
     core := sum
     noNoneToLiveMkt := hNoNone
     liveMktStayOrClose := hStay
-    noDeficitWithoutShortfall := hNoDef
   }⟩
 
 private theorem packStepSummaryC
@@ -83,17 +73,12 @@ private theorem packStepSummaryC
         ¬ isLiveMktAcct df.percProgId a2) ∧
       (∀ m a1, c.accts m = some a1 → isLiveMktAcct df.percProgId a1 →
         ∃ a2, (commitTx c metas signers sPost).accts m = some a2 ∧
-          (isLiveMktAcct df.percProgId a2 ∨ isClosedAcct df.percProgId a2)) ∧
-      (∀ m a1 a2, c.accts m = some a1 → (commitTx c metas signers sPost).accts m = some a2 →
-        isLiveMktAcct df.percProgId a1 → isLiveMktAcct df.percProgId a2 →
-        acctMktDeficitMode a1 = 0 → acctMktDeficitMode a2 ≠ 0 →
-        ∃ r ∈ sum.settleRecords, r.mktKey = m ∧ 0 < r.shortfall)) :
+          (isLiveMktAcct df.percProgId a2 ∨ isClosedAcct df.percProgId a2))) :
     Nonempty (PercolatorStepSummary df c (commitTx c metas signers sPost) signers) :=
   ⟨{
     core := sum
     noNoneToLiveMkt := hLife.1
-    liveMktStayOrClose := hLife.2.1
-    noDeficitWithoutShortfall := hLife.2.2
+    liveMktStayOrClose := hLife.2
   }⟩
 
 private theorem defaultCpi_of_ne_op23
@@ -105,11 +90,11 @@ private theorem defaultCpi_of_ne_op23
   · exact hDef
   · exact absurd hEq hNe
 
-/-- **Master 20-Opcode + Dead-Op Dispatch Frame (`dispatch_chainStepSummary`)**:
+/-- **Master 22-Opcode + Dead-Op Dispatch Frame (`dispatch_chainStepSummary`)**:
     For EVERY transaction targeting `Percolator.Program.dispatch` under Agave `AgaveTxBounds`
     and W2 `CpiPolicyAgave` (`defaultCpiHandler` on all opcodes, or ANY `CpiPolicyAgave`
     external matcher handler on Op 23), `executeChainTxnWithCpi` produces a complete
-    `Promises.PercolatorStepSummary` covering all 20 live opcodes and dead opcodes. -/
+    `Promises.PercolatorStepSummary` covering all 22 live opcodes and dead opcodes. -/
 theorem dispatch_chainStepSummary
     (df : DeploymentFacts) {vaultBump : UInt8}
     (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump) :
@@ -161,7 +146,7 @@ theorem dispatch_chainStepSummary
           simpa [u64_add_0] using hb
         exact ⟨hByte, rfl⟩
       rcases hOpEq with ⟨rfl, rfl⟩
-      -- Case-split across all 20 live opcodes + dead fallback
+      -- Case-split across all 22 live opcodes + dead fallback
       by_cases h0 : byteArrayRead ix 0 == IxOp.initDex
       · simp only [h0, ↓reduceIte] at hBranch
         have hDef := defaultCpi_of_ne_op23 hOpMode (by rw [beq_iff_eq.mp h0]; decide)
@@ -287,6 +272,18 @@ theorem dispatch_chainStepSummary
           (HandlerFramesC.op23_tradeWithMatcher_summary df c metas signers ix hCpi hPol hB hBranch)
           (HandlerFramesC.op23_mktLifecycle df c metas signers ix hCpi hPol hB hBranch)
       simp only [h23, Bool.false_eq_true, ↓reduceIte] at hBranch
+      by_cases h24 : byteArrayRead ix 0 == IxOp.depositBuffer
+      · simp only [h24, ↓reduceIte] at hBranch
+        have hDef := defaultCpi_of_ne_op23 hOpMode (by rw [beq_iff_eq.mp h24]; decide)
+        subst hDef; rw [serializeTxWithCpi_default] at hBranch
+        exact packStepSummaryA (HandlerFramesA.op24_depositBuffer_summary df tcb c metas signers ix sPost hNoVault hB hBranch)
+      simp only [h24, Bool.false_eq_true, ↓reduceIte] at hBranch
+      by_cases h25 : byteArrayRead ix 0 == IxOp.withdrawBuffer
+      · simp only [h25, ↓reduceIte] at hBranch
+        have hDef := defaultCpi_of_ne_op23 hOpMode (by rw [beq_iff_eq.mp h25]; decide)
+        subst hDef; rw [serializeTxWithCpi_default] at hBranch
+        exact packStepSummaryA (HandlerFramesA.op25_withdrawBuffer_summary df tcb c metas signers ix sPost hNoVault hB hBranch)
+      simp only [h25, Bool.false_eq_true, ↓reduceIte] at hBranch
       simp [SolanaM.fail] at hBranch
     · simp only [SolanaM.fail] at hReq; cases hReq
 
