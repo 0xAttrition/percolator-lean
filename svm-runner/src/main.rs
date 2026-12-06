@@ -1489,22 +1489,26 @@ fn ix_withdraw_insurance(
 // Standalone InsuranceModule Instruction Builders (`insurance_module.so`)
 // ============================================================================
 
+#[allow(clippy::too_many_arguments)]
 fn ix_ins_init_pool(
-    ins_prog: Address, pool: Address, mkt: Address, dex: Address, quote_mint: Address,
-    perc_prog: Address, bump: u8, cooldown_slots: u64,
+    ins_prog: Address, pool: Address, payer: Address, mkt: Address, dex: Address, quote_mint: Address,
+    perc_prog: Address, bump: u8, cooldown_slots: u64, rent_lamports: u64,
 ) -> Instruction {
-    let mut data = vec![0u8; 10];
+    let mut data = vec![0u8; 18];
     data[0] = 0;
     data[1] = bump;
     data[2..10].copy_from_slice(&cooldown_slots.to_le_bytes());
+    data[10..18].copy_from_slice(&rent_lamports.to_le_bytes());
     Instruction {
         program_id: ins_prog,
         accounts: vec![
             AccountMeta::new(pool, false),
+            AccountMeta::new(payer, true),
             AccountMeta::new_readonly(mkt, false),
             AccountMeta::new_readonly(dex, false),
             AccountMeta::new_readonly(quote_mint, false),
             AccountMeta::new_readonly(perc_prog, false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
         ],
         data,
     }
@@ -2534,8 +2538,8 @@ fn main() {
             let cur_p = read_u64(&svm, &f_mkts[mi], MKT_MARK_PRICE);
             let mut new_p = ((cur_p as i128) * (10_000 + bps_delta as i128) / 10_000) as u64;
             new_p = new_p.clamp(5 * POS_SCALE, 500 * POS_SCALE);
-            let fund_sign = rng.range(2) as u8;
-            let fund_e6 = rng.range(cur_p / 2000 + 1);
+            let fund_sign = 0u8;
+            let fund_e6 = 0u64; // S9: fundingCfg == 0 strictly enforces fundE6 == 0!
             if let Ok(cu) = send_ixs_try(&mut svm, &[ix_update_oracle(prog_id, f_mkts[mi], f_oracles[mi].pubkey(), new_p, fund_sign, fund_e6)], &payer, &[&payer, &f_oracles[mi]]) {
                 f_prices[mi] = new_p;
                 stats[0] += 1;
@@ -2685,7 +2689,7 @@ fn main() {
     init_adp_data[1] = orac_bump;
     init_adp_data[4..12].copy_from_slice(&10u64.to_le_bytes());
     init_adp_data[12..20].copy_from_slice(&100u64.to_le_bytes());
-    init_adp_data[20..28].copy_from_slice(&10u64.to_le_bytes());
+    init_adp_data[20..28].copy_from_slice(&0u64.to_le_bytes()); // S9: fundingCfg == 0 requires fundE6 == 0!
     // Security regression 1: a forged market account (not owned by `prog_id`, even with matching
     // magic + size) MUST be rejected with IllegalOwner!
     let rogue_admin = Keypair::new();
@@ -2807,7 +2811,7 @@ fn main() {
     }
     assert_eq!(read_u64(&svm, &comp_mkt2, MKT_MARK_PRICE), 115 * POS_SCALE, "OracleAdapter converged smoothly to $115!");
     let k_long_delta = read_u64(&svm, &comp_mkt2, MKT_K_LONG) - k_long_pre_crank;
-    assert!(k_long_delta > 15 * POS_SCALE, "PR #9 crank funding guard fix: step 4 MUST pay nonzero funding (kLong delta={} <= 15e6)!", k_long_delta);
+    assert_eq!(k_long_delta, 15 * POS_SCALE, "S9: fundingCfg == 0 market pays exact zero external funding (kLong delta == 15e6)!");
     // Cleanly close temporary 1.0 OI & withdraw so `all_pfls4` invariants remain exact!
     send_ok(&mut svm, ix_refresh_leg(prog_id, dex, comp_mkt2, c9_sp, false), &payer, &[&payer]);
     send_ok(&mut svm, ix_trade(prog_id, dex, comp_mkt2, c9_lp, c9_l.pubkey(), c9_sp, c9_s.pubkey(), 1, POS_SCALE), &payer, &[&payer, &c9_l, &c9_s]);
@@ -4208,31 +4212,32 @@ fn main() {
         }
 
         if i == 1 {
-            // R5 QUIET/CENSORED EPOCH VERIFICATION + #111 DUST-BID RATE COLLAPSE BLOCKED:
+            // R5 QUIET/CENSORED EPOCH VERIFICATION + ANTI-FREEZE 1-ATOM DUST DECAY:
             //   With `reserveRateE6 = 0.5`, 1 target-atom buys at most `floor(Q / (1 + Q/2)) = 1`
-            //   quote atom (0.00002% of pot!), >99.9999% rolls over intact, AND a dust bid (`0 < B < B_virt`)
-            //   leaves `reserveRateE6` UNCHANGED (blocks #111 dust-bid halving collapse!).
+            //   quote atom (0.00002% of pot!), >99.9999% rolls over intact, AND a 1-atom dust bid
+            //   (`B * 4 < B_virt`) CANNOT freeze `reserveRateE6` decay — it still halves to `250_000`!
             assert!((expected_q_paid as u128) * (b_virt as u128) <= (q_pot as u128), "R5: quiet_epoch_price_cap violated!");
             assert!(expected_q_paid <= 2, "R5: 1-atom bidder in quiet epoch extracted {} > 2 atoms!", expected_q_paid);
             assert_eq!(read_u64(&svm, &r_cfgs[1], 368), expected_roll, "R5: quiet epoch pot rolled over intact!");
-            assert_eq!(read_u64(&svm, &r_cfgs[1], 344), init_reserve_rate_e6, "#111: dust bid must NOT halve reserveRateE6!");
+            let rate_after_dust = init_reserve_rate_e6 / 2;
+            assert_eq!(read_u64(&svm, &r_cfgs[1], 344), rate_after_dust, "Anti-freeze: 1-atom dust bid must NOT freeze reserveRateE6 decay!");
 
             // Claiming the 1-atom spam receipt yields at most `expected_q_paid` (1 micro-USDC); Epoch 2 starts IMMEDIATELY!
             let sp_pre = token_amount(&svm, &r_spammer_q);
             send_ok(&mut svm, ix_claim_quote(rew_prog, r_cfgs[1], r_ep1[1], spam_rec_m1, r_spammer.pubkey(), r_pdas[1], r_q_vaults[1], r_spammer_q, mint, TOKEN_PROGRAM_ID), &payer, &[&payer, &r_spammer]);
             assert_eq!(token_amount(&svm, &r_spammer_q) - sp_pre, expected_q_paid, "R5: 1-atom attacker payout exact!");
 
-            // Overlapping Epoch 2 starts IMMEDIATELY from rolloverQuote with unchanged reserveRateE6;
-            // settling Epoch 2 with ZERO bids (`B == 0`) halves `reserveRateE6` (500k -> 250k, R3 anti-freeze)!
+            // Overlapping Epoch 2 starts IMMEDIATELY from rolloverQuote with decayed reserveRateE6;
+            // settling Epoch 2 with ZERO bids (`B == 0`) halves `reserveRateE6` again (250k -> 125k, R3 anti-freeze)!
             let ep2 = create_prog_acc(&mut svm, &rew_prog, EPOCH_SIZE);
             send_ok(&mut svm, ix_start_epoch(rew_prog, r_cfgs[1], ep2, r_dex, r_mkts[1], r_pdas[1], mint, r_vault, r_q_vaults[1], TOKEN_PROGRAM_ID, prog_id), &payer, &[&payer]);
             assert_eq!(read_u64(&svm, &ep2, 48), expected_roll, "Epoch 2 carries 100% of rolled-over quote!");
-            let exp_virt2 = ((expected_roll as u128 * init_reserve_rate_e6 as u128 + 999_999) / 1_000_000) as u64;
-            assert_eq!(read_u64(&svm, &ep2, 56), exp_virt2, "Epoch 2 virtBids reflects unchanged reserveRateE6 after dust bid!");
+            let exp_virt2 = ((expected_roll as u128 * rate_after_dust as u128 + 999_999) / 1_000_000) as u64;
+            assert_eq!(read_u64(&svm, &ep2, 56), exp_virt2, "Epoch 2 virtBids reflects decayed reserveRateE6 after dust bid!");
             let ep2_end = read_u64(&svm, &ep2, 88);
             set_slot(&mut svm, ep2_end);
             send_ok(&mut svm, ix_settle_epoch(rew_prog, r_cfgs[1], ep2, r_pdas[1], r_t_escrows[1], r_t_mints[1], r_t_progs[1], r_sinks[1]), &payer, &[&payer]);
-            assert_eq!(read_u64(&svm, &r_cfgs[1], 344), init_reserve_rate_e6 / 2, "R3: truly empty (B==0) epoch halves reserveRateE6!");
+            assert_eq!(read_u64(&svm, &r_cfgs[1], 344), rate_after_dust / 2, "R3: truly empty (B==0) epoch halves reserveRateE6!");
         } else {
             // Healthy epoch: bidder_a (10) & bidder_b (30) claim at EXACT uniform xy=k price AND reclaim BidReceipt rent!
             let qa_pre = token_amount(&svm, &r_bidder_a_q);

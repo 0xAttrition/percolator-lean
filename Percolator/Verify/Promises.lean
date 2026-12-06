@@ -54,7 +54,9 @@ import Percolator.Verify.T7BlackoutAndT8AmmEdge
 import Percolator.Verify.T9RewardModule
 import Percolator.Verify.T10Rounding
 import Percolator.Verify.T11InsuranceModule
+import Percolator.Verify.T12LimitMatcher
 import Percolator.Verify.Liveness
+import Percolator.Verify.HandlerFramesA
 
 namespace Percolator.Verify.Promises
 
@@ -1029,6 +1031,8 @@ theorem initDex_establishes_chainGlobalInv
   have ⟨_, hCall⟩ := KernelSpecs.bind_require_ok hCall
   rcases KernelSpecs.bind_pureM_ok (pureM_prog_requireSigner _) hCall with ⟨_, _, hCall⟩
   rcases KernelSpecs.bind_pureM_ok (pureM_prog_requireWritable _) hCall with ⟨_, hWrtV0, hCall⟩
+  rcases KernelSpecs.bind_pureM_ok (PureM.isSigner _) hCall with ⟨_, _, hCall⟩
+  have ⟨_, hCall⟩ := KernelSpecs.bind_require_ok hCall
   rcases (bind_ok_iff _ _ _ _ _).mp hCall with ⟨⟨⟩, sChk, hChkD, hCall⟩
   rcases (checkFreshAccount_ok_iff _ _ _ _ _).mp hChkD with ⟨hWrt0Raw, hOwn0Raw, hLen0Raw, _, rfl⟩
   rcases KernelSpecs.bind_pureM_ok (pureM_prog_checkTokenProg _) hCall with ⟨_, hChkTok, hCall⟩
@@ -1529,11 +1533,37 @@ structure MktTraceLedger (df : DeploymentFacts) (mKey : Pubkey) (c0 cN : Chain) 
       acctMktDeficitMode a0 = 0 →
       (∀ r ∈ linkedRecords.map Prod.snd, r.shortfall = 0) →
       acctMktDeficitMode aN = 0
+  composedValid :
+    ∀ a0 aN, c0.accts mKey = some a0 → cN.accts mKey = some aN →
+      (events.foldl MktValueEvent.compose (MktValueEvent.zero mKey)).valid a0 aN
+
+private theorem foldl_compose_shortfall_eq (es : List MktValueEvent) (acc : MktValueEvent) :
+    (es.foldl MktValueEvent.compose acc).shortfall = acc.shortfall + listSum (es.map (·.shortfall)) := by
+  induction es generalizing acc with
+  | nil => simp [listSum]
+  | cons e rest ih =>
+    simp only [List.foldl_cons, List.map_cons, listSum, ih, MktValueEvent.compose]
+    omega
 
 /-- Convenience projection: flat list of `SettleRecord`s in a `MktTraceLedger`. -/
 def MktTraceLedger.settleRecords {df : DeploymentFacts} {mKey : Pubkey} {c0 cN : Chain}
     (L : MktTraceLedger df mKey c0 cN) : List SettleRecord :=
   L.linkedRecords.map Prod.snd
+
+/-- Whole-trace `NoNonBankruptcyAdlDilution` projection from `MktTraceLedger.composedValid`:
+    whenever `AdlScaleBound a0` and cumulative shortfall across the trace is `0`, neither
+    `adlLong` nor `adlShort` can ever decrease (`adl₀ ≤ adlₙ`), even if `deficitMode ≠ 0`. -/
+theorem MktTraceLedger.adlNoDilute {df : DeploymentFacts} {mKey : Pubkey} {c0 cN : Chain}
+    (L : MktTraceLedger df mKey c0 cN) {a0 aN : ChainAcct}
+    (h0 : c0.accts mKey = some a0) (hN : cN.accts mKey = some aN)
+    (hScale0 : AdlScaleBound a0)
+    (hSf0 : listSum (L.events.map (·.shortfall)) = 0) :
+    (acctMktAdlLong a0).toNat ≤ (acctMktAdlLong aN).toNat ∧
+    (acctMktAdlShort a0).toNat ≤ (acctMktAdlShort aN).toNat := by
+  have hCv := (L.composedValid a0 aN h0 hN).2.2.2.2
+  have hCompSf : (L.events.foldl MktValueEvent.compose (MktValueEvent.zero mKey)).shortfall = 0 := by
+    rw [foldl_compose_shortfall_eq, hSf0]; rfl
+  exact hCv hCompSf hScale0
 
 theorem MktTraceLedger.recordsOk {df : DeploymentFacts} {mKey : Pubkey} {c0 cN : Chain}
     (L : MktTraceLedger df mKey c0 cN) :
@@ -1573,6 +1603,9 @@ theorem fold_mktTraceLedger_or_closed
         rw [h0] at h1 h2; cases h1; cases h2; simp [listSum]
       noDeficitIfNoShortfall := fun a0' aN' h1 h2 hD _ => by
         rw [h0] at h1 h2; cases h1; cases h2; exact hD
+      composedValid := fun a0' aN' h1 h2 => by
+        rw [h0] at h1 h2; cases h1; cases h2
+        exact MktValueEvent.zero_valid mKey a0
     }⟩⟩
   | @step c1 c2 signers hTr1 hS ih =>
     have hInv1 := PercolatorAgaveTrace.preserves_globalInv hDisp hAvoid hTr1 hInv0
@@ -1637,6 +1670,10 @@ theorem fold_mktTraceLedger_or_closed
                 List.mem_filter.mpr ⟨hrIn, beq_iff_eq.mpr hrMkt⟩
               have hrZero := hAllZ r (List.mem_append_right (L1.linkedRecords.map Prod.snd) hrStep)
               omega
+          composedValid := fun a0' a2' h0' h2' => by
+            rw [h0] at h0'; cases h0'; rw [h2] at h2'; cases h2'
+            rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
+            exact MktValueEvent.compose_valid (L1.composedValid a0 a1 h0 h1) heValid
         }⟩⟩
       · exact Or.inr ⟨a2, h2, hCl2⟩
     · exact Or.inr (w.core.closedAbsorbing mKey a1 h1 hCl1)
@@ -2608,6 +2645,58 @@ theorem adl_only_on_own_market_bankruptcy_and_value_bounded
   · rw [hN] at hN'; cases hN'
     exact absurd hCl (isLiveMktAcct_not_closed hLiveN)
 
+/-- **P4 Whole-Trace `NoNonBankruptcyAdlDilution` (`no_non_bankruptcy_adl_dilution_trace`)**:
+    Across **ANY** `PercolatorAgaveTrace c0 cN` starting from `ChainGlobalInv df c0` where market `B`
+    remains live (`a0 → aN`), via `MktValueEvent.compose_valid` and the 5th conjunct of
+    `MktValueEvent.valid`:
+    1. Whenever total bankruptcy shortfall on `B` across the trace is `0`
+       (`listSum (L.events.map (·.shortfall)) = 0`) — EVEN if `B` was ALREADY in `deficitMode ≠ 0`
+       from an earlier bankruptcy! — neither `adlLong` nor `adlShort` can EVER decrease:
+       `(acctMktAdlLong a0).toNat ≤ (acctMktAdlLong aN).toNat ∧ (acctMktAdlShort a0).toNat ≤ (acctMktAdlShort aN).toNat`.
+    2. In particular, whenever every byte-linked `SettleRecord` on `B` has `r.loss ≤ r.posPnl + r.lockedMm`
+       (or `r.shortfall = 0`), total shortfall is `0` and ADL scales are non-decreasing! -/
+theorem no_non_bankruptcy_adl_dilution_trace
+    {df : DeploymentFacts} {vaultBump : UInt8}
+    {tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump}
+    {allowedSigners allowedInboundPdas : Pubkey → Prop}
+    (hDisp : PercolatorDispatchStepSummary df tcb)
+    (hAvoid : InboundPdasAvoidVault df allowedInboundPdas)
+    {c0 cN : Chain} {B : Pubkey} {a0 aN : ChainAcct}
+    (hTr : PercolatorAgaveTrace df tcb allowedSigners allowedInboundPdas c0 cN)
+    (hInv0 : ChainGlobalInv df c0)
+    (h0 : c0.accts B = some a0) (hLive0 : isLiveMktAcct df.percProgId a0)
+    (hDex0 : acctMktDex a0 = df.dexKey)
+    (hN : cN.accts B = some aN) (hLiveN : isLiveMktAcct df.percProgId aN) :
+    ∃ L : MktTraceLedger df B c0 cN,
+      (L.events.foldl MktValueEvent.compose (MktValueEvent.zero B)).valid a0 aN ∧
+      (listSum (L.events.map (·.shortfall)) = 0 →
+        (acctMktAdlLong a0).toNat ≤ (acctMktAdlLong aN).toNat ∧
+        (acctMktAdlShort a0).toNat ≤ (acctMktAdlShort aN).toNat) ∧
+      ((∀ r ∈ L.settleRecords, r.loss ≤ r.posPnl + r.lockedMm) →
+        listSum (L.events.map (·.shortfall)) = 0 ∧
+        (acctMktAdlLong a0).toNat ≤ (acctMktAdlLong aN).toNat ∧
+        (acctMktAdlShort a0).toNat ≤ (acctMktAdlShort aN).toNat) := by
+  have hScale0 : AdlScaleBound a0 := hInv0.mktAdlScaleBound h0 hLive0
+  rcases fold_mktTraceLedger_or_closed hDisp hAvoid hTr hInv0 h0 hLive0 hDex0 with
+    ⟨aN', hN', _, _, ⟨L⟩⟩ | ⟨aN', hN', hCl⟩
+  · rw [hN] at hN'; cases hN'
+    have hFw : listSum (L.events.map (·.shortfall)) ≤
+        listSum (L.settleRecords.map (fun r => r.loss - r.posPnl - r.lockedMm)) :=
+      Nat.le_trans L.shortfallLe
+        (listSum_map_le L.settleRecords (·.shortfall) (fun r => r.loss - r.posPnl - r.lockedMm)
+          (fun r hr => (L.recordsOk r hr).2.1.2.2))
+    refine ⟨L, L.composedValid a0 aN h0 hN,
+      fun hSf0 => L.adlNoDilute h0 hN hScale0 hSf0, fun hAllSafe => ?_⟩
+    have hFwZero : listSum (L.settleRecords.map (fun r => r.loss - r.posPnl - r.lockedMm)) = 0 := by
+      apply listSum_eq_zero_of_all_zero
+      intro x hx
+      rcases List.mem_map.mp hx with ⟨r, hr, rfl⟩
+      have hS := hAllSafe r hr; omega
+    have hSf0 : listSum (L.events.map (·.shortfall)) = 0 := by omega
+    exact ⟨hSf0, L.adlNoDilute h0 hN hScale0 hSf0⟩
+  · rw [hN] at hN'; cases hN'
+    exact absurd hCl (isLiveMktAcct_not_closed hLiveN)
+
 /-! #### 9. Pro-Rata Winnings & No Queue-Jumping (P9) -/
 
 /-- **PROMISE 9 — Winnings Paid Pro-Rata with No Queue-Jumping (`winnings_paid_prorata_no_queue_jumping`)**. -/
@@ -3474,5 +3563,44 @@ theorem mainnet_frozen_loaderLinked_preserves_promises
     (binding := MainnetFacts.mainnetPercolatorBinding elfBytes)
     hDisp MainnetFacts.mainnetAllowedInboundPdas_ne_vault
     hTr hPd0 hFrzF hHolds0 hExactSize rfl hExecElf hInv0
+
+/-! ===========================================================================
+    SECTION 7: PDD HEADLINE THEOREM EXPORTS (WAVE A & WAVE B SECURITY AUDIT)
+    =========================================================================== -/
+
+-- S4 / Gap 4: Genesis `vaultPda` off-curve & non-signer authentication
+export _root_.Percolator.Verify.HandlerFramesA (op0_initDex_vaultPda_derived_and_offCurve)
+
+-- Gap 1 + S9: Exact oracle `k` direction, funding math, and `fundingCfg = 0` zero-funding
+export _root_.Percolator.Verify.T5 (op4_updateOracle_exact_k_direction_and_funding op4_updateOracle_fundingCfg0_zero_funding)
+
+-- `ActiveLegMarginPositive`: compiled active-leg margin floor (`≥ minMm`) & `effQtyPos`
+export _root_.Percolator.Verify.KernelSpecs (kernel_syncLegMargins_active_margin_spec kernel_tradeCore_effQtyPos_spec)
+export _root_.Percolator.Verify.Liveness (verifyLegFreshAgainstMkt_active_margin_ge_minMm)
+
+-- S8 / Gap 8 + Gap 5: Constructive deficit-mode wind-down & full P8 outage-exit opcode bundle
+export _root_.Percolator.Verify.Liveness (op14_startWindDown_deficitMode_succeeds p8_all_outage_exit_ops_constructive)
+
+-- Gaps 6, 7 & 10: Compiled saturating gain, senior repayment, and fronting payout guards
+export _root_.Percolator.Verify.T10 (compiled_creditSatGain_exact compiled_creditMarketFromLoser_senior_repayment
+  compiled_realizeWinnerPnl_exact_payout_and_fronting_guards)
+
+-- S5 + Gap 10: Compiled `InsuranceModule.initPool` checks & combined Core + Module cash floor
+export _root_.Percolator.Verify.T11 (compiled_initPool_checks combined_core_and_module_unconditional_cash_floor)
+
+-- T6: `PercolatorVault` DEX pinning & active-leg `≥ minMm` check
+export _root_.Percolator.Verify.T6 (pv_setVaultMatcher_dex_pinned pv_takeoverLiquidate_dex_pinned
+  pv_verifyLegMarketEntry_margin_ge_minMm)
+
+-- T7/T8: `OracleAmmMatcher` DEX pinning, unauthenticated Op 2 vol immutability, & post-ADL mode 4
+export _root_.Percolator.Verify.T7T8 (amm_quote_dex_pinned amm_unauthenticated_op2_no_vol_mutation
+  amm_post_adl_mode4_not_reducing)
+
+-- T9: `RewardModule` 2x reserve ratchet cap & dust-bid decay
+export _root_.Percolator.Verify.T9 (nextReserveRateU64_ratchet_bounded_2x nextReserveRateU64_dust_bid_decays)
+
+-- T12: `LimitMatcher` LP portfolio & `Sysvar1nstructions` caller auth + cross-owner grief impossibility
+export _root_.Percolator.Verify.T12 (limitMatcher_fillOrders_authenticates_lpPfl_and_caller
+  limitMatcher_cross_owner_grief_impossible)
 
 end Percolator.Verify.Promises

@@ -40,10 +40,11 @@ open Percolator
 
 /-! ### Constants & Error Codes -/
 
-def MAGIC_INS_POOL  : UInt32 := 0x50534E49         -- "INSP"
-def MAGIC_INS_RECPT : UInt32 := 0x52534E49         -- "INSR"
-def DEAD_INS_SHARES : UInt64 := 1_000              -- permanently locked dead shares (anti-ERC4626 inflation & permanent totalShares > 0!)
-def TAG_INS_POOL    : UInt64 := 0x6C6F6F705F736E69 -- "ins_pool" (8 bytes little-endian)
+def MAGIC_INS_POOL     : UInt32 := 0x50534E49         -- "INSP"
+def MAGIC_INS_RECPT    : UInt32 := 0x52534E49         -- "INSR"
+def DEAD_INS_SHARES    : UInt64 := 1_000              -- permanently locked dead shares (anti-ERC4626 inflation & permanent totalShares > 0!)
+def TAG_INS_POOL       : UInt64 := 0x6C6F6F705F736E69 -- "ins_pool" (8 bytes little-endian)
+def MAX_COOLDOWN_SLOTS : UInt64 := 1_512_000          -- ≈ 7 days at 400ms/slot
 
 def EVT_INS_INIT     : UInt64 := 51
 def EVT_INS_DEPOSIT  : UInt64 := 52
@@ -190,30 +191,6 @@ def checkInsPool (pool : AccountView) (progId : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen pool) >= InsPoolOff.size) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr pool) InsPoolOff.magic) == MAGIC_INS_POOL) PErr.invalidMagic
 
-/-- Cryptographically verify that `pool` is the exact off-curve Solana PDA
-    `SHA-256("ins_pool"(8B) || mkt.key(32B) || bump(1B) || progId(32B) || "ProgramDerivedAddress"(21B))`
-    AND is NOT a top-level signer (defeats EOA signer spoofing). -/
-@[noinline] def verifyInsPoolPda (pool mkt : AccountView) (bump : UInt8) (progId : Ptr) :
-    SolanaM Unit := do
-  SolanaM.require (!(← AccountView.isSigner pool)) IErr.pdaMismatch
-  let buf ← stackAlloc 160
-  storeU64 buf 0  TAG_INS_POOL         -- "ins_pool" (8B)
-  storeU8  buf 8  bump                 -- bump (1B)
-  storeU64 buf 16 0x446d6172676f7250   -- "ProgramD"
-  storeU64 buf 24 0x6441646576697265   -- "erivedAd"
-  storeU32 buf 32 0x73657264           -- "dres"
-  storeU8  buf 36 0x73                 -- "s"
-  let vec := buf + 40
-  storeU64 vec 0  buf;                       storeU64 vec 8  8
-  storeU64 vec 16 (AccountView.keyPtr mkt);  storeU64 vec 24 32
-  storeU64 vec 32 (buf + 8);                 storeU64 vec 40 1
-  storeU64 vec 48 progId;                    storeU64 vec 56 32
-  storeU64 vec 64 (buf + 16);                storeU64 vec 72 21
-  let outPtr := buf + 120
-  let rc ← sysSha256 vec 5 outPtr
-  SolanaM.require (rc == 0) Err.invalidAccountData
-  SolanaM.require (← pubkeyEq outPtr (AccountView.keyPtr pool)) IErr.pdaMismatch
-
 /-- Write PDA signer seeds `["ins_pool"(8B), mktKey(32B), bump(1B)]` into `sbuf` (80B). -/
 def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM Ptr := do
   let seedsArr   := sbuf + 16
@@ -226,6 +203,42 @@ def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM
   storeU64 signersArr 0 seedsArr
   storeU64 signersArr 8 3
   return signersArr
+
+/-- Invoke Solana `SystemProgram::Allocate` (opcode 8u32) with 3-seed PDA signer
+    `["ins_pool"(8B), mktKey(32B), bump(1B)]` to allocate `space` bytes for `pool`. -/
+@[noinline] def systemAllocateInsPoolSigned (sysProg pool : AccountView) (space : UInt64)
+    (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
+  let buf ← stackAlloc 208
+  let metas := buf + 40
+  let infos := buf + 56
+  let data  := buf + 112
+  let sbuf  := buf + 128
+  storeU32 data 0 8
+  storeU64 data 4 space
+  writeMeta metas pool 1 1
+  writeAccountInfo infos pool
+  writeInstruction buf (AccountView.keyPtr sysProg) metas 1 data 12
+  let signersArr ← writeInsPoolPdaSeeds sbuf mktKeyPtr bump
+  let rc ← sysInvokeSignedC buf infos 1 signersArr 1
+  SolanaM.require (rc == 0) rc
+
+/-- Invoke Solana `SystemProgram::Assign` (opcode 1u32) with 3-seed PDA signer
+    `["ins_pool"(8B), mktKey(32B), bump(1B)]` to assign ownership of `pool` to `newOwnerKeyPtr`. -/
+@[noinline] def systemAssignInsPoolSigned (sysProg pool : AccountView) (newOwnerKeyPtr : Ptr)
+    (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
+  let buf ← stackAlloc 232
+  let metas := buf + 40
+  let infos := buf + 56
+  let data  := buf + 112
+  let sbuf  := buf + 152
+  storeU32 data 0 1
+  pubkeyCopy (data + 4) newOwnerKeyPtr
+  writeMeta metas pool 1 1
+  writeAccountInfo infos pool
+  writeInstruction buf (AccountView.keyPtr sysProg) metas 1 data 36
+  let signersArr ← writeInsPoolPdaSeeds sbuf mktKeyPtr bump
+  let rc ← sysInvokeSignedC buf infos 1 signersArr 1
+  SolanaM.require (rc == 0) rc
 
 /-- Outlined 7-account unsigned CPI into Core `Percolator::DepositInsurance` (Op 8),
     forwarding top-level `owner` signature: `[dex(w), mkt(w), owner(s), srcTok(w), mint, vaultPda(w), tokProg]`. -/
@@ -302,21 +315,29 @@ def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM
 
 /-! ### 4 Zero-Admin-Key Instructions -/
 
-/-- Op 0 (`InitPool`): One-shot immutable setup binding `InsPool` PDA to a Core `Market`
-    whose `Mkt.insuranceAuth == pool.key`.
-    Accounts (5): `0. pool (W)`, `1. mkt`, `2. dex`, `3. quoteMint`, `4. percProg`.
-    Ix data (10 bytes): `[0, bump:u8, cooldownSlots:u64]`. -/
+/-- Op 0 (`InitPool`): One-shot immutable on-chain PDA creation & setup binding `InsPool` PDA
+    `["ins_pool", mkt.key, bump]` to a Core `Market` whose `Mkt.insuranceAuth == pool.key`.
+    Accounts (7): `0. pool (W)`, `1. payer (S, W)`, `2. mkt`, `3. dex`, `4. quoteMint`, `5. percProg`, `6. sysProg`.
+    Ix data (`>= 18` bytes): `[0, bump:u8, cooldownSlots:u64, rentLamports:u64]`. -/
 def handleInitPool (input : Ptr) : SolanaM Unit := do
-  let (pool, mkt, dex, quoteMint, percProg, ix, progId) ← parseStrict5 input PErr.aliasedAccounts
-  SolanaM.require (ix.len >= 10) Err.invalidInstructionData
+  let (pool, payer, mkt, dex, quoteMint, percProg, sysProg, ix, progId) ← parseStrict7 input PErr.aliasedAccounts
+  SolanaM.require (ix.len >= 18) Err.invalidInstructionData
+  SolanaM.require (← AccountView.isSigner payer) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable pool) Err.invalidAccountData
-  SolanaM.require (← pubkeyEq (AccountView.ownerPtr pool) progId) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen pool) >= InsPoolOff.size) Err.invalidAccountData
-  SolanaM.require ((← loadU32 (AccountView.dataPtr pool) 0) == 0) Err.accountAlreadyInitialized
+  SolanaM.require (← AccountView.isWritable payer) Err.invalidAccountData
+  checkSystemProg sysProg
+  SolanaM.require (!(← AccountView.isSigner pool)) PErr.invalidParams
 
   let bump          ← loadU8  ix.ptr 1
   let cooldownSlots ← loadU64 ix.ptr 2
-  verifyInsPoolPda pool mkt bump progId
+  let rentLamports  ← loadU64 ix.ptr 10
+  SolanaM.require (cooldownSlots <= MAX_COOLDOWN_SLOTS) PErr.invalidParams
+  SolanaM.require (rentLamports >= 2_039_280) PErr.invalidParams
+
+  -- Require `pool` is an uncreated System-owned 0-byte PDA (blocks re-init & dirty-buffer attacks
+  -- while staying 100% immune to 1-lamport pre-funding griefing on real clusters!).
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr pool) (AccountView.keyPtr sysProg)) Err.accountAlreadyInitialized
+  SolanaM.require ((← AccountView.dataLen pool) == 0) Err.accountAlreadyInitialized
 
   -- Verify genuine Core `Market` & `Dex` owned by `percProg` and `mkt.insuranceAuth == pool.key`!
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
@@ -331,6 +352,15 @@ def handleInitPool (input : Ptr) : SolanaM Unit := do
   let dData := AccountView.dataPtr dex
   SolanaM.require ((← loadU32 dData DexOff.magic) == MAGIC_DEX) PErr.invalidMagic
   SolanaM.require (← pubkeyEq (dData + DexOff.quoteMint) (AccountView.keyPtr quoteMint)) IErr.mintMismatch
+
+  -- Create `pool` PDA on-chain via SystemProgram Transfer + PDA-signed Allocate + Assign!
+  -- Combined with `!(isSigner pool)`, Agave runtime enforces exact off-curve PDA derivation
+  -- `["ins_pool", mkt.key, bump]`, making hand-rolled `sysSha256` redundant.
+  let curLam ← AccountView.lamports pool
+  if curLam < rentLamports then
+    systemTransfer sysProg payer pool (rentLamports - curLam)
+  systemAllocateInsPoolSigned sysProg pool InsPoolOff.size (AccountView.keyPtr mkt) bump
+  systemAssignInsPoolSigned   sysProg pool progId (AccountView.keyPtr mkt) bump
 
   let pData := AccountView.dataPtr pool
   zeroWords pData 0 (InsPoolOff.size >>> 3)

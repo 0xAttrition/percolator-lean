@@ -159,6 +159,124 @@ theorem deriveAdlNat_bracket {oi rawB : Nat} (hle : oi ≤ rawB) :
     (0 < rawB → ADL_ONE.toNat * oi < (deriveAdlNat oi rawB + 1) * rawB) :=
   ⟨deriveAdlNat_mul_le oi rawB hle, fun hPos => deriveAdlNat_lt_succ hPos hle⟩
 
+/-- **Non-Dilution Ratio Monotonicity (`deriveAdlNat_mono_of_ratio`)**:
+    If `(oi, r, adl)` satisfies the derived-ADL upper bound (`r = 0 → oi = 0 ∧ adl = ADL_ONE`,
+    `0 < r → oi ≤ r ∧ adl * r ≤ ADL_ONE * oi`), and `(oi', r')` satisfies `r = 0 → r' ≤ oi'`
+    and `(0 < r → oi * r' ≤ oi' * r)`, then `adl ≤ deriveAdlNat oi' r'`! -/
+theorem deriveAdlNat_mono_of_ratio {oi r adl oi' r' : Nat}
+    (hFlat : r = 0 → oi = 0 ∧ adl = ADL_ONE.toNat)
+    (hPos : 0 < r → oi ≤ r ∧ adl * r ≤ ADL_ONE.toNat * oi)
+    (hFlat' : r = 0 → r' ≤ oi')
+    (hRatio : 0 < r → oi * r' ≤ oi' * r) :
+    adl ≤ deriveAdlNat oi' r' := by
+  have hAdlLe : adl ≤ ADL_ONE.toNat := by
+    by_cases hr : r = 0
+    · rw [(hFlat hr).2]; exact Nat.le_refl _
+    · have hrPos : 0 < r := by omega
+      have ⟨hLe, hMul⟩ := hPos hrPos
+      have hBound : adl * r ≤ ADL_ONE.toNat * r :=
+        Nat.le_trans hMul (Nat.mul_le_mul_left ADL_ONE.toNat hLe)
+      exact Nat.le_of_mul_le_mul_right hBound hrPos
+  unfold deriveAdlNat
+  split
+  · exact hAdlLe
+  · next hNot =>
+    have hr'Pos : 0 < r' := by omega
+    have hrPos : 0 < r := by
+      by_cases hr0 : r = 0
+      · exact False.elim (hNot (Or.inr (hFlat' hr0)))
+      · omega
+    have ⟨_, hMul⟩ := hPos hrPos
+    have hRat := hRatio hrPos
+    have hProd : (adl * r') * r ≤ (ADL_ONE.toNat * oi') * r := by
+      calc (adl * r') * r
+          = (adl * r) * r' := by rw [Nat.mul_right_comm]
+        _ ≤ (ADL_ONE.toNat * oi) * r' := Nat.mul_le_mul_right r' hMul
+        _ = ADL_ONE.toNat * (oi * r') := Nat.mul_assoc _ _ _
+        _ ≤ ADL_ONE.toNat * (oi' * r) := Nat.mul_le_mul_left ADL_ONE.toNat hRat
+        _ = (ADL_ONE.toNat * oi') * r := (Nat.mul_assoc _ _ _).symm
+    have hMul' : adl * r' ≤ ADL_ONE.toNat * oi' :=
+      Nat.le_of_mul_le_mul_right hProd hrPos
+    unfold mulDivNat
+    exact (Nat.le_div_iff_mul_le hr'Pos).mpr hMul'
+
+/-- **Mode 0 Open Non-Dilution (`postAdlRawAdd_adl_mono`)**:
+    Floor raw-basis minting `postAdlRawAddU64` (`rawAdd = ⌊qty * r / oi⌋` when `0 < oi < r`,
+    else `qty`) guarantees `qty ≤ rawAdd`, `oi + qty ≤ r + rawAdd`, AND
+    `adl ≤ deriveAdlNat (oi + qty) (r + rawAdd)` (ZERO post-ADL rounding dilution on opens!). -/
+theorem postAdlRawAdd_adl_mono {oi r adl qty rawAdd : Nat}
+    (hFlat : r = 0 → oi = 0 ∧ adl = ADL_ONE.toNat)
+    (hPos : 0 < r → oi ≤ r ∧ adl * r ≤ ADL_ONE.toNat * oi)
+    (hRaw : (r = 0 ∧ rawAdd = qty) ∨
+            (0 < r ∧ oi = r ∧ rawAdd = qty) ∨
+            (0 < oi ∧ oi < r ∧ rawAdd = max qty (mulDivNat qty r oi))) :
+    qty ≤ rawAdd ∧
+    oi + qty ≤ r + rawAdd ∧
+    adl ≤ deriveAdlNat (oi + qty) (r + rawAdd) := by
+  have hQtyLe : qty ≤ rawAdd := by
+    rcases hRaw with ⟨_, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩
+    · exact Nat.le_refl _
+    · exact Nat.le_refl _
+    · exact Nat.le_max_left _ _
+  have hOiLeR : oi ≤ r := by
+    by_cases hr : r = 0
+    · rw [(hFlat hr).1]; omega
+    · exact (hPos (by omega)).1
+  have hLe' : oi + qty ≤ r + rawAdd := Nat.add_le_add hOiLeR hQtyLe
+  refine ⟨hQtyLe, hLe', deriveAdlNat_mono_of_ratio hFlat hPos ?_ ?_⟩
+  · intro hr0
+    rcases hRaw with ⟨_, rfl⟩ | ⟨hP, _, _⟩ | ⟨_, hLt, _⟩
+    · rw [hr0, (hFlat hr0).1]; exact Nat.le_refl _
+    · omega
+    · omega
+  · intro hrPos
+    rcases hRaw with ⟨hr0, _⟩ | ⟨_, hEq, rfl⟩ | ⟨hOiPos, hLt, rfl⟩
+    · omega
+    · rw [hEq, Nat.mul_comm]; exact Nat.le_refl _
+    · have hFloorGe : qty ≤ mulDivNat qty r oi := by
+        unfold mulDivNat
+        exact (Nat.le_div_iff_mul_le hOiPos).mpr (Nat.mul_le_mul_left qty (by omega))
+      have hMaxEq : max qty (mulDivNat qty r oi) = mulDivNat qty r oi :=
+        Nat.max_eq_right hFloorGe
+      rw [hMaxEq, Nat.mul_add, Nat.add_mul]
+      have hMulLe : oi * mulDivNat qty r oi ≤ qty * r := by
+        rw [Nat.mul_comm]; exact mulDivNat_mul_le qty r oi
+      omega
+
+/-- **Mode 1 Close Non-Dilution (`closeFloorCap_adl_mono`)**:
+    Floor close cap `cap = min ⌊rLeg * oi / r⌋ oi` with exact full-close snap (`red = rLeg` when
+    `qty = cap`, else `min ⌈qty * r / oi⌉ rLeg`) guarantees `qty * r ≤ red * oi` AND
+    `adl ≤ deriveAdlNat (oi - qty) (r - red)` (ZERO post-ADL rounding dilution on closes!). -/
+theorem closeFloorCap_adl_mono {oi r adl rLeg qty cap red : Nat}
+    (hPos : 0 < r)
+    (hLe : oi ≤ r)
+    (hAdlMul : adl * r ≤ ADL_ONE.toNat * oi)
+    (hQtyOi : qty ≤ oi)
+    (hRedR : red ≤ r)
+    (hCap : (oi = r ∧ cap = min rLeg oi) ∨ (oi ≠ r ∧ cap = min (mulDivNat rLeg oi r) oi))
+    (hQtyCap : qty ≤ cap)
+    (hRed : red = rLeg ∨ (0 < oi ∧ red = mulDivCeilNat qty r oi) ∨ (oi = r ∧ red = qty)) :
+    qty * r ≤ red * oi ∧
+    adl ≤ deriveAdlNat (oi - qty) (r - red) := by
+  have hCross : qty * r ≤ red * oi := by
+    rcases hRed with rfl | ⟨hOiPos, rfl⟩ | ⟨hEq, rfl⟩
+    · rcases hCap with ⟨hEq, hC⟩ | ⟨_, hC⟩
+      · have hQtyLeg : qty ≤ red := by rw [hC] at hQtyCap; omega
+        rw [hEq]; exact Nat.mul_le_mul_right r hQtyLeg
+      · have hQtyFl : qty ≤ mulDivNat red oi r := by rw [hC] at hQtyCap; omega
+        unfold mulDivNat at hQtyFl
+        exact (Nat.le_div_iff_mul_le hPos).mp hQtyFl
+    · exact mulDivCeilNat_mul_ge qty r oi hOiPos
+    · rw [hEq]; exact Nat.le_refl _
+  refine ⟨hCross, deriveAdlNat_mono_of_ratio (fun h0 => by omega) (fun _ => ⟨hLe, hAdlMul⟩)
+    (fun h0 => by omega) (fun _ => ?_)⟩
+  have h1 : oi * (r - red) + oi * red = oi * r := by
+    rw [← Nat.mul_add, Nat.sub_add_cancel hRedR]
+  have h2 : (oi - qty) * r + qty * r = oi * r := by
+    rw [← Nat.add_mul, Nat.sub_add_cancel hQtyOi]
+  have h3 : red * oi = oi * red := Nat.mul_comm red oi
+  omega
+
 /-- **Item 5 / P4 Pure Per-User ADL Scaling Bounds (`perUser_adl_effQty_bounds`)**:
     For ANY leg with `rawB`, `entryAdl > 0`, and ADL scaling step `adl1 → adl2` with
     `0 < oi`, `eff ≤ oi` satisfying the exact 1-ULP bracket
@@ -285,6 +403,21 @@ def marginReqNat (effQty markPrice bps : Nat) : Nat :=
 def marginWithFloorNat (effQty markPrice bps floor : Nat) : Nat :=
   if effQty = 0 then 0
   else max (marginReqNat effQty markPrice bps) floor
+
+/-- **Active-Leg Margin Floor (`ActiveLegMarginPositive` pure spec)**:
+    Matches `Program.syncLegMargins` and `Program.verifyLegFreshAgainstMkt` — any active
+    non-flat leg (`side ≠ SIDE_FLAT ∧ 0 < rawB`) is ALWAYS charged at least `minMm`,
+    even if post-ADL truncation reduces `effQty` to `0`! -/
+def marginWithFloorActiveNat (side : UInt8) (rawB effQty markPrice bps minMm : Nat) : Nat :=
+  if side ≠ SIDE_FLAT ∧ 0 < rawB then max (marginWithFloorNat effQty markPrice bps minMm) minMm
+  else marginWithFloorNat effQty markPrice bps minMm
+
+theorem marginWithFloorActiveNat_ge_minMm {side : UInt8} {rawB effQty markPrice bps minMm : Nat}
+    (hSide : side ≠ SIDE_FLAT) (hRaw : 0 < rawB) :
+    minMm ≤ marginWithFloorActiveNat side rawB effQty markPrice bps minMm := by
+  unfold marginWithFloorActiveNat
+  simp only [hSide, ne_eq, not_false_eq_true, hRaw, and_self, ↓reduceIte]
+  exact Nat.le_max_right _ _
 
 /-- Paced oracle move cap in bps matching `handleUpdateOracle` (`dt == 1` half-step pacing). -/
 def effOracleMaxMoveBps (lastSlot curSlot maxMoveBps : Nat) : Nat :=
@@ -1260,7 +1393,9 @@ def MktValueEvent.compose (e1 e2 : MktValueEvent) : MktValueEvent :=
     1. S1(a): `adlTriggered = true → 0 < shortfall`,
     2. P4 pure-`Nat` value conservation identity,
     3. Item 5 `AdlScaleBound` preservation AND unconditional post-state 1-ULP bracket whenever
-       `adlLong` or `adlShort` changes. -/
+       `adlLong` or `adlShort` changes,
+    4. `NoNonBankruptcyAdlDilution`: when `shortfall = 0` and `AdlScaleBound a1`, neither
+       `adlLong` nor `adlShort` ever decreases (`adl₁ ≤ adl₂`). -/
 def MktValueEvent.valid (e : MktValueEvent) (a1 a2 : ChainAcct) : Prop :=
   (e.adlTriggered = true → 0 < e.shortfall) ∧
   e.haircut + e.frontWriteOff + (acctMktTotalPosPnl a2).toNat + (acctMktRealizedPool a1).toNat +
@@ -1269,13 +1404,17 @@ def MktValueEvent.valid (e : MktValueEvent) (a1 a2 : ChainAcct) : Prop :=
       (acctMktInsFronted a1).toNat + e.dust + e.gain + e.shortfall ∧
   (AdlScaleBound a1 → AdlScaleBound a2) ∧
   ((acctMktAdlLong a2 ≠ acctMktAdlLong a1 ∨ acctMktAdlShort a2 ≠ acctMktAdlShort a1) →
-    AdlScaleBound a2)
+    AdlScaleBound a2) ∧
+  (e.shortfall = 0 → AdlScaleBound a1 →
+    (acctMktAdlLong a1).toNat ≤ (acctMktAdlLong a2).toNat ∧
+    (acctMktAdlShort a1).toNat ≤ (acctMktAdlShort a2).toNat)
 
 theorem MktValueEvent.zero_valid (mktKey : Pubkey) (a : ChainAcct) :
     (MktValueEvent.zero mktKey).valid a a := by
   unfold MktValueEvent.valid MktValueEvent.zero
   dsimp only
-  refine ⟨(fun h => by cases h), by omega, fun h => h, fun h => ?_⟩
+  refine ⟨(fun h => by cases h), by omega, fun h => h, fun h => ?_,
+    fun _ _ => ⟨Nat.le_refl _, Nat.le_refl _⟩⟩
   rcases h with hL | hS
   · exact absurd rfl hL
   · exact absurd rfl hS
@@ -1285,9 +1424,9 @@ theorem MktValueEvent.compose_valid {e1 e2 : MktValueEvent} {a1 a2 a3 : ChainAcc
     (e1.compose e2).valid a1 a3 := by
   unfold MktValueEvent.valid MktValueEvent.compose at *
   dsimp only at *
-  rcases h1 with ⟨hAdl1, hEq1, hPres1, hChg1⟩
-  rcases h2 with ⟨hAdl2, hEq2, hPres2, hChg2⟩
-  refine ⟨fun hOr => ?_, by omega, fun hB => hPres2 (hPres1 hB), fun hNe => ?_⟩
+  rcases h1 with ⟨hAdl1, hEq1, hPres1, hChg1, hMono1⟩
+  rcases h2 with ⟨hAdl2, hEq2, hPres2, hChg2, hMono2⟩
+  refine ⟨fun hOr => ?_, by omega, fun hB => hPres2 (hPres1 hB), fun hNe => ?_, fun hSf0 hB1 => ?_⟩
   · rw [Bool.or_eq_true] at hOr
     rcases hOr with h | h
     · have := hAdl1 h; omega
@@ -1300,6 +1439,11 @@ theorem MktValueEvent.compose_valid {e1 e2 : MktValueEvent} {a1 a2 a3 : ChainAcc
         Classical.byContradiction fun h => h23 (Or.inr h)
       rw [hL, hS] at hNe
       exact hPres2 (hChg1 hNe)
+  · have hSf1 : e1.shortfall = 0 := by omega
+    have hSf2 : e2.shortfall = 0 := by omega
+    have ⟨hL1, hS1⟩ := hMono1 hSf1 hB1
+    have ⟨hL2, hS2⟩ := hMono2 hSf2 (hPres1 hB1)
+    exact ⟨Nat.le_trans hL1 hL2, Nat.le_trans hS1 hS2⟩
 
 /-- **P2 Compiled Liquidation Trigger & Fee Spec (`CompiledLiqTriggerAndFee`)**:
     Matches `handleLiquidate` lines 1767–1787 verbatim:

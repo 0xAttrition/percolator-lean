@@ -413,6 +413,31 @@ theorem mainnet_adl_only_on_own_market_bankruptcy_and_value_bounded
     (mainnet_dispatch_summary hUnique) mainnet_inboundPdas_avoid_vault
     hTr hInv0 h0 hLive0 hDex0 hN hLiveN
 
+/-- **MAINNET P4 COROLLARY — Whole-Trace `NoNonBankruptcyAdlDilution`**:
+    Across ANY Mainnet-Beta trace with zero own-market bankruptcy shortfall (even starting from
+    `deficitMode ≠ 0`), neither `adlLong` nor `adlShort` can ever decrease (`adl₀ ≤ adlₙ`). -/
+theorem mainnet_no_non_bankruptcy_adl_dilution_trace
+    (hUnique : MainnetVaultUnique) {allowedSigners : Pubkey → Prop}
+    {c0 cN : Chain} {B : Pubkey} {a0 aN : ChainAcct}
+    (hTr : PercolatorAgaveTrace mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
+             allowedSigners mainnetAllowedInboundPdas c0 cN)
+    (hInv0 : ChainGlobalInv mainnetDeploymentFacts c0)
+    (h0 : c0.accts B = some a0) (hLive0 : isLiveMktAcct MAINNET_PERCOLATOR_PROG a0)
+    (hDex0 : acctMktDex a0 = MAINNET_DEX)
+    (hN : cN.accts B = some aN) (hLiveN : isLiveMktAcct MAINNET_PERCOLATOR_PROG aN) :
+    ∃ L : MktTraceLedger mainnetDeploymentFacts B c0 cN,
+      (L.events.foldl MktValueEvent.compose (MktValueEvent.zero B)).valid a0 aN ∧
+      (listSum (L.events.map (·.shortfall)) = 0 →
+        (acctMktAdlLong a0).toNat ≤ (acctMktAdlLong aN).toNat ∧
+        (acctMktAdlShort a0).toNat ≤ (acctMktAdlShort aN).toNat) ∧
+      ((∀ r ∈ L.settleRecords, r.loss ≤ r.posPnl + r.lockedMm) →
+        listSum (L.events.map (·.shortfall)) = 0 ∧
+        (acctMktAdlLong a0).toNat ≤ (acctMktAdlLong aN).toNat ∧
+        (acctMktAdlShort a0).toNat ≤ (acctMktAdlShort aN).toNat) :=
+  no_non_bankruptcy_adl_dilution_trace
+    (mainnet_dispatch_summary hUnique) mainnet_inboundPdas_avoid_vault
+    hTr hInv0 h0 hLive0 hDex0 hN hLiveN
+
 /-- **MAINNET PROMISE 9 — Winnings Paid Pro-Rata with No Queue-Jumping**:
     Deficit-mode escrow prevents early winners from draining the pool ahead of others, floored
     pro-rata payouts never dilute later claimants, and every `.claimResolved` pays exact pro-rata. -/
@@ -953,5 +978,35 @@ theorem mainnet_nonvacuous_agave_matcher_cpi :
   fun execPrice fillQty =>
     HandlerFramesC.agaveReallocLamportMatcherCpi_satisfies_cpiPolicyAgave
       MAINNET_PERCOLATOR_PROG execPrice fillQty
+
+/-! ===========================================================================
+    SECTION 6: PDD HEADLINE THEOREM EXPORTS (RE-EXPORTED FROM `Promises`)
+    =========================================================================== -/
+
+export _root_.Percolator.Verify.Promises (
+  op0_initDex_vaultPda_derived_and_offCurve
+  op4_updateOracle_exact_k_direction_and_funding
+  op4_updateOracle_fundingCfg0_zero_funding
+  kernel_syncLegMargins_active_margin_spec
+  kernel_tradeCore_effQtyPos_spec
+  verifyLegFreshAgainstMkt_active_margin_ge_minMm
+  op14_startWindDown_deficitMode_succeeds
+  p8_all_outage_exit_ops_constructive
+  compiled_creditSatGain_exact
+  compiled_creditMarketFromLoser_senior_repayment
+  compiled_realizeWinnerPnl_exact_payout_and_fronting_guards
+  compiled_initPool_checks
+  combined_core_and_module_unconditional_cash_floor
+  pv_setVaultMatcher_dex_pinned
+  pv_takeoverLiquidate_dex_pinned
+  pv_verifyLegMarketEntry_margin_ge_minMm
+  amm_quote_dex_pinned
+  amm_unauthenticated_op2_no_vol_mutation
+  amm_post_adl_mode4_not_reducing
+  nextReserveRateU64_ratchet_bounded_2x
+  nextReserveRateU64_dust_bid_decays
+  limitMatcher_fillOrders_authenticates_lpPfl_and_caller
+  limitMatcher_cross_owner_grief_impossible
+)
 
 end Percolator.Verify.Composition

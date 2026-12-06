@@ -72,7 +72,7 @@ theorem PercolatorTCB.vaultPda_not_in_sanitized_signers {percProgId dexKey vault
 
 /-- Certified v2 `oracle_amm_matcher.so` ELF SHA-256 hex digest (fail-closed Op 1/3 deleted). -/
 def CERTIFIED_AMM_MATCHER_V2_ELF_SHA256 : String :=
-  "6f82e04db47f3f98a6c2a8def70eef3efe1a3adccd1ffc3dfab77f106113ab4f"
+  "68624c5d04f53fcd7c7ed2004f17a9c7320e02f5c9af5bf6e4d1814bb48efb7f"
 
 /-- **Named v2 Mainnet Deployment Facts (`DeploymentFacts`)**:
     Every deployment-specific fact is an EXPLICIT hypothesis checked against live cluster state —
