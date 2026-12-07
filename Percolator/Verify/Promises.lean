@@ -312,7 +312,7 @@ noncomputable def PercolatorStepSummary.ofAgaveExternalIxStep
     mktInsStep := fun _ a1 a2 h1 h2 _ hLive1 hLive2 => by
       obtain ⟨lam', _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt h1 hLive1.1
       rw [hPost] at h2; cases h2
-      exact mktInsStepLaw_of_unchanged rfl rfl hLive1 hLive2
+      exact mktInsStepLaw_of_unchanged rfl rfl Iff.rfl hLive1 hLive2
     settleRecords := []
     settleRecordsValid := fun _ h => by cases h
     settleCrossMktIso := fun _ h => by cases h
@@ -320,6 +320,9 @@ noncomputable def PercolatorStepSummary.ofAgaveExternalIxStep
       obtain ⟨lam', _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt h1 hLive1.1
       rw [hPost] at h2; cases h2
       exact mktBufferStepLaw_of_unchanged rfl rfl hLive1 hLive2
+    mktActiveTransition := fun _ m1 h1 hLive1 hSt1 => by
+      obtain ⟨lam', _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt h1 hLive1.1
+      exact ⟨{ m1 with lamports := lam' }, hPost, hLive1, Or.inl hSt1⟩
     oracleMarkClamped := oracleMarkClamped_of_unchanged fun _ m1 m2 h1 h2 hLive1 _ => by
       obtain ⟨lam', _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt h1 hLive1.1
       rw [hPost] at h2; cases h2; exact ⟨rfl, rfl, rfl⟩
@@ -1960,11 +1963,11 @@ theorem fold_mkt_ins_floor_or_closed
           rcases hNonRes1 with ⟨hComb1, hFlr1⟩ | ⟨cMid, aMid, h0M, hM1', hGetM, hLiveM, hResM⟩
           · by_cases hRes2 : acctMktStatus m2 = STATUS_RESOLVED
             · exact Or.inr ⟨c2, m2, ProgramAgaveTrace.step hTr1 hS, ProgramAgaveTrace.refl c2, hM2, hLiveM2, hRes2⟩
-            · rcases hLaw12 hLiveM1 hLiveM2 with ⟨_, hSig1, _, _⟩ | ⟨hNonResLaw, _⟩
+            · rcases hLaw12 hLiveM1 hLiveM2 with ⟨_, _, ⟨_, hSig1, _, _⟩ | ⟨hNonResLaw, _⟩⟩
               · exact absurd hSig1 hNotSig1
               · obtain ⟨hSum12, hCashOrCap⟩ := hNonResLaw hRes2
                 refine Or.inl ⟨Nat.le_trans hComb1 hSum12, fun hInit => ?_⟩
-                rcases hCashOrCap with hI12 | ⟨hSumEq, hCap⟩
+                rcases hCashOrCap with ⟨hI12, _⟩ | ⟨hSumEq, hCap⟩
                 · exact Nat.le_trans (hFlr1 hInit) (Nat.mul_le_mul_right BPS_DEN.toNat hI12)
                 · have hBpsLe : (acctMktMaxFrontBps m0).toNat ≤ BPS_DEN.toNat := by
                     rw [← hMax1]; exact (hMaxFr1 hLiveM1).1
@@ -2022,7 +2025,7 @@ theorem mkt_ins_cash_mono_on_resolvedTrace
           ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hMax23, hAuth23, _⟩
         have hLaw23 := w.core.mktInsStep mKey m2 m3 hM2 hM3 (hInv2.2 mKey m2 hM2).2.1
         have hNotSig2 : acctMktInsuranceAuth m2 ∉ signers := by rw [hAuth2]; exact hS.signer_not_mem hNoInsSig
-        rcases hLaw23 hLiveM2 hLiveM3 with ⟨_, hSig2, _, _⟩ | ⟨_, hResLaw⟩
+        rcases hLaw23 hLiveM2 hLiveM3 with ⟨_, _, ⟨_, hSig2, _, _⟩ | ⟨_, hResLaw⟩⟩
         · exact absurd hSig2 hNotSig2
         · have hI23 := hResLaw (hSt3 m3 hM3 hLiveM3) (by rw [hAuth2]; exact hAuthNZ)
           exact Or.inl ⟨m3, hM3, hLiveM3, hMax23.trans hMax2, hAuth23.trans hAuth2, Nat.le_trans hILe2 hI23⟩

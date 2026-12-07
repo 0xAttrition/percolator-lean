@@ -786,13 +786,12 @@ theorem realTrace_fiveMoveKeeper_step_constructor
     (hAgave : PercolatorAgaveStep df tcb allowedSigners allowedInboundPdas c1 c2 signers)
     (w : Spec.ChainStepSummary df c1 c2 signers)
     (hRules : ChainMktCreationRules df c1 mktG)
-    (hActiveLaw : StepMktActiveTransitionLaw df mktG w)
     (hRef5 : StepRefreshedWithinFiveMoves df c1 mktG w)
     (hNoBuf : StepNoAuthBufWithdraw c1 mktG signers)
     (hNoIns : StepNoAuthInsWithdraw c1 mktG signers)
     (hNoStale : ¬ StepMktOracleStale c1 mktG) :
     PercolatorKeeperGuardedAgaveStep df tcb allowedSigners allowedInboundPdas mktG c1 c2 signers :=
-  ⟨hAgave, keeperGuardedStep_of_fiveMoves w hRules hActiveLaw hRef5 hNoBuf hNoIns hNoStale⟩
+  ⟨hAgave, keeperGuardedStep_of_fiveMoves w hRules hRef5 hNoBuf hNoIns hNoStale⟩
 
 /-- Pre-proved real-trace bridge: any `mktE`-only `ChainStepSummary` satisfies `StepHonestKeeper` for `mktG ≠ mktE`. -/
 theorem hostile_mktE_step_satisfies_keeper_for_mktG
@@ -864,7 +863,7 @@ theorem hostile_mktE_agaveStep_is_keeperGuarded_for_mktG
   refine ⟨w, hMktEq, hKeeper, hActLaw, fun hNoBufSig hNoInsSig hNoStale => ?_,
     fun hInv hPflClosed hLegsEq =>
       hostile_mktE_step_preserves_pnlSolvent_for_mktG hInv hMktEq hPflClosed hLegsEq⟩
-  exact ⟨hAg, keeperGuardedStep_of_summary w.core hActLaw hKeeper
+  exact ⟨hAg, keeperGuardedStep_of_summary w.core hKeeper
     (hAg.signer_not_mem hNoBufSig) (hAg.signer_not_mem hNoInsSig) hNoStale⟩
 
 private theorem keeperRelTrace_preserves_dex
@@ -882,10 +881,10 @@ private theorem keeperRelTrace_preserves_dex
     have hMain1 := keeper_real_trace_zero_shortfall_buffer_ins_equity hTr1 hRules0 hSt0 hDex0 hAdl0 hMaxFr0
     rcases hMain1.1 with ⟨m1, h1, hLive1, _⟩
     have hSt1 := hMain1.2.2.1
-    rcases hStep with ⟨w, hActiveLaw, _, _, _, _⟩
+    rcases hStep with ⟨w, _, _, _, _⟩
     have hM1St : acctMktStatus m1 = STATUS_ACTIVE := by
       unfold chainMktStatus Chain.acctOrEmpty at hSt1; rw [h1] at hSt1; exact hSt1
-    obtain ⟨m2, h2, hLive2, _⟩ := hActiveLaw m1 h1 hLive1 hM1St
+    obtain ⟨m2, h2, hLive2, _⟩ := w.mktActiveTransition mktKey m1 h1 hLive1 hM1St
     have hFrz := mktBirthFrozen_preserves_fields (w.mktBirthFrozen mktKey m1 m2 h1 h2 hLive1 hLive2)
     have hOr1 : c1.acctOrEmpty mktKey = m1 := by unfold Chain.acctOrEmpty; rw [h1]
     have hOr2 : c2.acctOrEmpty mktKey = m2 := by unfold Chain.acctOrEmpty; rw [h2]

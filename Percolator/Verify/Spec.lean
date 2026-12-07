@@ -1224,10 +1224,12 @@ theorem chainMktFrontCounterInv_repay {progId : Pubkey} {a1 a2 : ChainAcct} {rep
 
 /-- **Core Insurance Custody & Origination-Cap Step Law (`MktInsStepLaw`)**:
     Captures EVERY possible Core transition `(I₁, F₁) → (I₂, F₂)` on a live market `a1 → a2`:
+    - Status monotonicity on resolved: `acctMktStatus a1 = STATUS_RESOLVED → acctMktStatus a2 = STATUS_RESOLVED`.
+    - Zero fronted on resolved: once resolved from non-resolved (or already `F₁ = 0`), `F₂ = 0`.
     - **Case 1 (No `Op 9` withdrawal)**:
       - If `acctMktStatus a2 ≠ STATUS_RESOLVED`:
-        combined `I + F` never drops (`I₁ + F₁ ≤ I₂ + F₂`), AND either liquid cash `I` did not
-        drop (`I₁ ≤ I₂`, e.g., untouched / deposit / repayment) OR fronting ran
+        combined `I + F` never drops (`I₁ + F₁ ≤ I₂ + F₂`), AND either `(I₁ ≤ I₂ ∧ F₂ ≤ F₁)`
+        (e.g., untouched / deposit / repayment — no spontaneous fronting) OR fronting ran
         (`I₂ + F₂ = I₁ + F₁ ∧ F₂ * BPS_DEN ≤ (I₂ + F₂) * maxFrontBps`).
       - If `acctMktStatus a2 = STATUS_RESOLVED`:
         whenever `acctMktInsuranceAuth a1 ≠ Pubkey.zero` (an authorized custodian exists),
@@ -1241,42 +1243,58 @@ def MktInsStepLaw (progId : Pubkey) (signers : List Pubkey) (a1 a2 : ChainAcct) 
     let F1 := (acctMktInsFronted a1).toNat
     let I2 := (acctMktInsurance a2).toNat
     let F2 := (acctMktInsFronted a2).toNat
-    (acctMktInsuranceAuth a1 ≠ Pubkey.zero ∧ acctMktInsuranceAuth a1 ∈ signers ∧
+    (acctMktStatus a1 = STATUS_RESOLVED → acctMktStatus a2 = STATUS_RESOLVED) ∧
+    (acctMktStatus a2 = STATUS_RESOLVED → (acctMktStatus a1 ≠ STATUS_RESOLVED ∨ F1 = 0) → F2 = 0) ∧
+    ((acctMktInsuranceAuth a1 ≠ Pubkey.zero ∧ acctMktInsuranceAuth a1 ∈ signers ∧
       F2 = F1 ∧ I2 ≤ I1) ∨
-    ((acctMktStatus a2 ≠ STATUS_RESOLVED →
+     ((acctMktStatus a2 ≠ STATUS_RESOLVED →
         I1 + F1 ≤ I2 + F2 ∧
-        (I1 ≤ I2 ∨
+        ((I1 ≤ I2 ∧ F2 ≤ F1) ∨
           (I2 + F2 = I1 + F1 ∧ F2 * BPS_DEN.toNat ≤ (I2 + F2) * (acctMktMaxFrontBps a1).toNat))) ∧
-     (acctMktStatus a2 = STATUS_RESOLVED →
-        acctMktInsuranceAuth a1 ≠ Pubkey.zero → I1 ≤ I2))
+      (acctMktStatus a2 = STATUS_RESOLVED →
+        acctMktInsuranceAuth a1 ≠ Pubkey.zero → I1 ≤ I2)))
 
-/-- 1-line constructor for `MktInsStepLaw` when `(I, F)` are unchanged. -/
+/-- 1-line constructor for `MktInsStepLaw` when `(I, F)` and resolved status are unchanged. -/
 theorem mktInsStepLaw_of_unchanged {progId : Pubkey} {signers : List Pubkey} {a1 a2 : ChainAcct}
     (hI : acctMktInsurance a2 = acctMktInsurance a1)
+    (hF : acctMktInsFronted a2 = acctMktInsFronted a1)
+    (hResIff : acctMktStatus a2 = STATUS_RESOLVED ↔ acctMktStatus a1 = STATUS_RESOLVED) :
+    MktInsStepLaw progId signers a1 a2 := fun _ _ =>
+  ⟨hResIff.mpr,
+   fun h2 hDisj => hDisj.elim (fun hNe => absurd (hResIff.mp h2) hNe)
+     (fun hF1 => by rw [hF]; exact hF1),
+   Or.inr ⟨fun _ => by rw [hI, hF]; exact ⟨Nat.le_refl _, Or.inl ⟨Nat.le_refl _, Nat.le_refl _⟩⟩,
+           fun _ _ => by rw [hI]; exact Nat.le_refl _⟩⟩
+
+/-- 1-line constructor for `MktInsStepLaw` on insurance deposits (`Op 8`: non-resolved, `I₁ ≤ I₂`, `F₂ = F₁`). -/
+theorem mktInsStepLaw_of_deposit {progId : Pubkey} {signers : List Pubkey} {a1 a2 : ChainAcct}
+    (hNotRes1 : acctMktStatus a1 ≠ STATUS_RESOLVED)
+    (hNotRes2 : acctMktStatus a2 ≠ STATUS_RESOLVED)
+    (hI : (acctMktInsurance a1).toNat ≤ (acctMktInsurance a2).toNat)
     (hF : acctMktInsFronted a2 = acctMktInsFronted a1) :
     MktInsStepLaw progId signers a1 a2 := fun _ _ =>
-  Or.inr ⟨fun _ => by rw [hI, hF]; exact ⟨Nat.le_refl _, Or.inl (Nat.le_refl _)⟩,
-          fun _ _ => by rw [hI]; exact Nat.le_refl _⟩
-
-/-- 1-line constructor for `MktInsStepLaw` on insurance deposits (`I₁ ≤ I₂`, `F₁ ≤ F₂`). -/
-theorem mktInsStepLaw_of_deposit {progId : Pubkey} {signers : List Pubkey} {a1 a2 : ChainAcct}
-    (hI : (acctMktInsurance a1).toNat ≤ (acctMktInsurance a2).toNat)
-    (hF : (acctMktInsFronted a1).toNat ≤ (acctMktInsFronted a2).toNat) :
-    MktInsStepLaw progId signers a1 a2 := fun _ _ =>
-  Or.inr ⟨fun _ => ⟨Nat.add_le_add hI hF, Or.inl hI⟩, fun _ _ => hI⟩
+  let hF' : (acctMktInsFronted a2).toNat = (acctMktInsFronted a1).toNat :=
+    congrArg UInt64.toNat hF
+  ⟨fun h => absurd h hNotRes1, fun h => absurd h hNotRes2,
+   Or.inr ⟨fun _ => ⟨by omega, Or.inl ⟨hI, by omega⟩⟩, fun h => absurd h hNotRes2⟩⟩
 
 /-- 1-line constructor for `MktInsStepLaw` on `Op 9` (`WithdrawInsurance`). -/
 theorem mktInsStepLaw_of_withdraw {progId : Pubkey} {signers : List Pubkey} {a1 a2 : ChainAcct}
     (hNZ : acctMktInsuranceAuth a1 ≠ Pubkey.zero)
     (hSig : acctMktInsuranceAuth a1 ∈ signers)
     (hF : acctMktInsFronted a2 = acctMktInsFronted a1)
-    (hI : (acctMktInsurance a2).toNat ≤ (acctMktInsurance a1).toNat) :
+    (hI : (acctMktInsurance a2).toNat ≤ (acctMktInsurance a1).toNat)
+    (hSt : acctMktStatus a2 = acctMktStatus a1) :
     MktInsStepLaw progId signers a1 a2 := fun _ _ =>
-  Or.inl ⟨hNZ, hSig, by rw [hF], hI⟩
+  ⟨fun h => by rw [hSt]; exact h,
+   fun h hDisj => hDisj.elim (fun hNe => absurd (hSt ▸ h) hNe)
+     (fun hF1 => hF1.symm ▸ congrArg UInt64.toNat hF),
+   Or.inl ⟨hNZ, hSig, by rw [hF], hI⟩⟩
 
 /-- 1-line constructor for `MktInsStepLaw` on non-resolved settlement / fronting steps. -/
 theorem mktInsStepLaw_of_settle {progId : Pubkey} {signers : List Pubkey} {a1 a2 : ChainAcct}
     (hNotRes : acctMktStatus a2 ≠ STATUS_RESOLVED)
+    (hResMono : acctMktStatus a1 = STATUS_RESOLVED → acctMktStatus a2 = STATUS_RESOLVED)
     (hSum : (acctMktInsurance a2).toNat + (acctMktInsFronted a2).toNat =
             (acctMktInsurance a1).toNat + (acctMktInsFronted a1).toNat)
     (hCap : (acctMktInsurance a1).toNat ≤ (acctMktInsurance a2).toNat ∨
@@ -1284,19 +1302,36 @@ theorem mktInsStepLaw_of_settle {progId : Pubkey} {signers : List Pubkey} {a1 a2
               ((acctMktInsurance a2).toNat + (acctMktInsFronted a2).toNat) *
                 (acctMktMaxFrontBps a1).toNat) :
     MktInsStepLaw progId signers a1 a2 := fun _ _ =>
-  Or.inr ⟨fun _ => ⟨by omega, hCap.elim Or.inl (fun h => Or.inr ⟨hSum, h⟩)⟩,
-          fun hRes => absurd hRes hNotRes⟩
+  ⟨hResMono,
+   fun hRes => absurd hRes hNotRes,
+   Or.inr ⟨fun _ => ⟨by omega, hCap.elim (fun hI => Or.inl ⟨hI, by omega⟩) (fun h => Or.inr ⟨hSum, h⟩)⟩,
+           fun hRes => absurd hRes hNotRes⟩⟩
 
-/-- 1-line constructor for `MktInsStepLaw` on `STATUS_RESOLVED` steps (`Op 16` / `Op 17`). -/
-theorem mktInsStepLaw_of_resolved {progId : Pubkey} {signers : List Pubkey} {a1 a2 : ChainAcct}
-    (hRes : acctMktStatus a2 = STATUS_RESOLVED)
+/-- 1-line constructor for `MktInsStepLaw` on `Op 16` (`ResolveMarket`: `status2 = RESOLVED ∧ F₂ = 0`). -/
+theorem mktInsStepLaw_of_resolve_zero_f {progId : Pubkey} {signers : List Pubkey} {a1 a2 : ChainAcct}
+    (hRes2 : acctMktStatus a2 = STATUS_RESOLVED)
+    (hF2 : acctMktInsFronted a2 = 0)
     (hCash : acctMktInsuranceAuth a1 ≠ Pubkey.zero →
              (acctMktInsurance a1).toNat ≤ (acctMktInsurance a2).toNat) :
     MktInsStepLaw progId signers a1 a2 := fun _ _ =>
-  Or.inr ⟨fun hNe => absurd hRes hNe, fun _ => hCash⟩
+  ⟨fun _ => hRes2,
+   fun _ _ => by rw [hF2, UInt64.toNat_zero],
+   Or.inr ⟨fun hNe => absurd hRes2 hNe, fun _ => hCash⟩⟩
+
+/-- 1-line constructor for `MktInsStepLaw` on `Op 17` (`ClaimResolved`: `RESOLVED → RESOLVED`, `F₁ = 0 → F₂ = 0`). -/
+theorem mktInsStepLaw_of_resolved_keep_zero_f {progId : Pubkey} {signers : List Pubkey} {a1 a2 : ChainAcct}
+    (hRes1 : acctMktStatus a1 = STATUS_RESOLVED)
+    (hRes2 : acctMktStatus a2 = STATUS_RESOLVED)
+    (hFKeep : (acctMktInsFronted a1).toNat = 0 → (acctMktInsFronted a2).toNat = 0)
+    (hCash : acctMktInsuranceAuth a1 ≠ Pubkey.zero →
+             (acctMktInsurance a1).toNat ≤ (acctMktInsurance a2).toNat) :
+    MktInsStepLaw progId signers a1 a2 := fun _ _ =>
+  ⟨fun _ => hRes2,
+   fun _ hDisj => Or.elim hDisj (fun hNe => absurd hRes1 hNe) (fun hF1 => hFKeep hF1),
+   Or.inr ⟨fun h => absurd hRes2 h, fun _ hAuth => hCash hAuth⟩⟩
 
 /-- Transitive composition of two settlement / fronting sub-steps on the same market
-    (used by two-sided `Op 11` / `Op 15` and multi-leg `Op 23` baskets!). -/
+    (used by two-sided `Op 11` and multi-leg `Op 23` baskets!). -/
 theorem mktInsStepLaw_settle_trans {I1 F1 Im Fm I2 F2 maxBps : Nat}
     (hSum1 : Im + Fm = I1 + F1) (hSum2 : I2 + F2 = Im + Fm)
     (hStep1 : I1 ≤ Im ∨ Fm * BPS_DEN.toNat ≤ (Im + Fm) * maxBps)
@@ -1320,13 +1355,13 @@ theorem mktInsStepLaw_maxFrontZero_cash_mono {progId : Pubkey} {signers : List P
     (hNoSig : acctMktInsuranceAuth a1 ∉ signers)
     (hGuard : acctMktStatus a2 ≠ STATUS_RESOLVED ∨ acctMktInsuranceAuth a1 ≠ Pubkey.zero) :
     (acctMktInsurance a1).toNat ≤ (acctMktInsurance a2).toNat := by
-  rcases hLaw hL1 hL2 with ⟨_, hSig, _, _⟩ | ⟨hNonRes, hRes⟩
+  rcases hLaw hL1 hL2 with ⟨_, _, ⟨_, hSig, _, _⟩ | ⟨hNonRes, hRes⟩⟩
   · exact absurd hSig hNoSig
   · by_cases hSt : acctMktStatus a2 = STATUS_RESOLVED
     · rcases hGuard with hNe | hAuthNZ
       · exact absurd hSt hNe
       · exact hRes hSt hAuthNZ
-    · rcases (hNonRes hSt).2 with hLe | ⟨hSum, hCap⟩
+    · rcases (hNonRes hSt).2 with ⟨hLe, _⟩ | ⟨hSum, hCap⟩
       · exact hLe
       · have h0 : (0 : UInt16).toNat = 0 := rfl
         have hBps : BPS_DEN.toNat = 10_000 := rfl
@@ -1875,6 +1910,74 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
       (∀ j : Nat, j < MAX_LEGS.toNat → acctLegActive a1 j = 0 ∧ acctLegSide a1 j = SIDE_FLAT) ∧
       isClosedAcct df.percProgId a2
 
+/-- **Active-Status Transition Law (`MktActiveTransitionLaw`)**:
+    a live `STATUS_ACTIVE` market remains live and `STATUS_ACTIVE` unless either a
+    settlement record on `mKey` incurs positive bad-debt shortfall (`0 < r.shortfall`)
+    or the oracle is stale (`lastOracleSlot + maxStaleness < slot1`, enabling `Op 14`). -/
+def MktActiveTransitionLaw (progId : Pubkey) (slot1 : UInt64)
+    (settleRecords : List SettleRecord) (mKey : Pubkey) (a1 : ChainAcct) (c2 : Chain) : Prop :=
+  isLiveMktAcct progId a1 →
+  acctMktStatus a1 = STATUS_ACTIVE →
+  ∃ a2 : ChainAcct,
+    c2.accts mKey = some a2 ∧
+    isLiveMktAcct progId a2 ∧
+    (acctMktStatus a2 = STATUS_ACTIVE ∨
+      (∃ r ∈ settleRecords, r.mktKey = mKey ∧ 0 < r.shortfall) ∨
+      (acctMktLastOracleSlot a1).toNat + (acctMktMaxStaleness a1).toNat < slot1.toNat)
+
+theorem mktActiveTransitionLaw_of_not_active_pre
+    {progId : Pubkey} {slot1 : UInt64} {rs : List SettleRecord} {mKey : Pubkey}
+    {a1 : ChainAcct} {c2 : Chain}
+    (hNotAct : acctMktStatus a1 ≠ STATUS_ACTIVE) :
+    MktActiveTransitionLaw progId slot1 rs mKey a1 c2 :=
+  fun _ hAct1 => absurd hAct1 hNotAct
+
+theorem mktActiveTransitionLaw_of_status_eq
+    {progId : Pubkey} {slot1 : UInt64} {rs : List SettleRecord} {mKey : Pubkey}
+    {a1 a2 : ChainAcct} {c2 : Chain}
+    (hC2 : c2.accts mKey = some a2)
+    (hL2 : isLiveMktAcct progId a2)
+    (hSt : acctMktStatus a2 = acctMktStatus a1) :
+    MktActiveTransitionLaw progId slot1 rs mKey a1 c2 :=
+  fun _ hAct1 => ⟨a2, hC2, hL2, Or.inl (hSt.trans hAct1)⟩
+
+theorem mktActiveTransitionLaw_of_untouched
+    {progId : Pubkey} {slot1 : UInt64} {rs : List SettleRecord} {mKey : Pubkey}
+    {a1 : ChainAcct} {c1 c2 : Chain}
+    (hC1 : c1.accts mKey = some a1)
+    (hUnch : c2.accts mKey = c1.accts mKey) :
+    MktActiveTransitionLaw progId slot1 rs mKey a1 c2 :=
+  fun hL1 hAct1 => ⟨a1, hUnch.trans hC1, hL1, Or.inl hAct1⟩
+
+theorem mktActiveTransitionLaw_of_shortfall_pos
+    {progId : Pubkey} {slot1 : UInt64} {rs : List SettleRecord} {mKey : Pubkey}
+    {a1 a2 : ChainAcct} {c2 : Chain}
+    (hC2 : c2.accts mKey = some a2)
+    (hL2 : isLiveMktAcct progId a2)
+    (hDisj : acctMktStatus a2 = STATUS_ACTIVE ∨ ∃ r ∈ rs, r.mktKey = mKey ∧ 0 < r.shortfall) :
+    MktActiveTransitionLaw progId slot1 rs mKey a1 c2 := fun _ _ =>
+  ⟨a2, hC2, hL2, hDisj.elim Or.inl (Or.inr ∘ Or.inl)⟩
+
+theorem mktActiveTransitionLaw_of_op14_stale_bound
+    {progId : Pubkey} {slot1 : UInt64} {rs : List SettleRecord} {mKey : Pubkey}
+    {a1 a2 : ChainAcct} {c2 : Chain}
+    (hC2 : c2.accts mKey = some a2)
+    (hL2 : isLiveMktAcct progId a2)
+    (hAge : (acctMktMaxStaleness a1).toNat <
+      (if slot1 ≥ acctMktLastOracleSlot a1 then slot1 - acctMktLastOracleSlot a1 else 0).toNat) :
+    MktActiveTransitionLaw progId slot1 rs mKey a1 c2 := by
+  intro _ _
+  by_cases h : slot1 ≥ acctMktLastOracleSlot a1
+  · refine ⟨a2, hC2, hL2, Or.inr (Or.inr ?_)⟩
+    have hsub : (if slot1 ≥ acctMktLastOracleSlot a1 then slot1 - acctMktLastOracleSlot a1 else 0).toNat
+        = slot1.toNat - (acctMktLastOracleSlot a1).toNat := by
+      rw [ite_eq_left h, UInt64.toNat_sub_of_le]
+      exact UInt64.le_iff_toNat_le.mp h
+    rw [hsub] at hAge
+    omega
+  · rw [ite_eq_right h] at hAge
+    simp [UInt64.toNat_zero] at hAge
+
 /-- **Unified Single-Pass Chain Step Summary (`ChainStepSummary`)**:
     Captures ALL core invariants & per-step event guarantees in ONE structure for
     any `Chain` transition `c₁ → c₂` with top-level `signers`:
@@ -1942,6 +2045,13 @@ structure ChainStepSummary (df : DeploymentFacts) (c1 c2 : Chain) (signers : Lis
   mktBufferStep :
     ∀ mKey a1 a2, c1.accts mKey = some a1 → c2.accts mKey = some a2 →
       MktBufferStepLaw df.percProgId signers settleRecords mKey a1 a2
+  mktActiveTransition :
+    ∀ (mktKey : Pubkey) (m1 : ChainAcct),
+      c1.accts mktKey = some m1 → isLiveMktAcct df.percProgId m1 → acctMktStatus m1 = STATUS_ACTIVE →
+      ∃ m2 : ChainAcct, c2.accts mktKey = some m2 ∧ isLiveMktAcct df.percProgId m2 ∧
+        (acctMktStatus m2 = STATUS_ACTIVE ∨
+          (∃ r ∈ settleRecords, r.mktKey = mktKey ∧ 0 < r.shortfall) ∨
+          (acctMktLastOracleSlot m1).toNat + (acctMktMaxStaleness m1).toNat < c1.slot.toNat)
   oracleMarkClamped  : OracleMarkClamped df.percProgId c1 c2
   -- 7. P4 market value events + ADL pro-rata preservation + P1/P4 shortfall coupling
   mktEvents          : List MktValueEvent
@@ -1991,13 +2101,15 @@ def ChainStepSummary.ofAcctsEq (df : DeploymentFacts) {c1 c2 : Chain} (signers :
     rw [hAccts] at h2; rw [h1] at h2; cases h2; exact hInv
   mktInsStep := fun mKey a1 a2 h1 h2 _ => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2
-    exact mktInsStepLaw_of_unchanged rfl rfl
+    exact mktInsStepLaw_of_unchanged rfl rfl Iff.rfl
   settleRecords := []
   settleRecordsValid := fun _ h => by cases h
   settleCrossMktIso := fun _ h => by cases h
   mktBufferStep := fun mKey a1 a2 h1 h2 => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2
     exact mktBufferStepLaw_of_unchanged rfl rfl
+  mktActiveTransition := fun mktKey m1 h1 hLive1 hSt1 =>
+    ⟨m1, by rw [hAccts]; exact h1, hLive1, Or.inl hSt1⟩
   oracleMarkClamped := oracleMarkClamped_of_unchanged fun mKey m1 m2 h1 h2 _ _ => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2; exact ⟨rfl, rfl, rfl⟩
   mktEvents := []

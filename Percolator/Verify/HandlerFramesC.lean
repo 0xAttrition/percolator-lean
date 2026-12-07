@@ -598,13 +598,24 @@ private def op19_bundle
         (by unfold acctMktCumFronted; rw [hD]) hFC hLive2
     mktInsStep := fun mKey a1 a2 h1 h2 _ hLive1 hLive2 => by
       obtain ⟨_, hD, _⟩ := hMktEq mKey a1 a2 h1 h2 hLive2
-      exact mktInsStepLaw_of_unchanged (by unfold acctMktInsurance; rw [hD]) (by unfold acctMktInsFronted; rw [hD]) hLive1 hLive2
+      exact mktInsStepLaw_of_unchanged (by unfold acctMktInsurance; rw [hD]) (by unfold acctMktInsFronted; rw [hD])
+        (by unfold acctMktStatus; rw [hD]) hLive1 hLive2
     settleRecords := []
     settleRecordsValid := fun _ h => by cases h
     settleCrossMktIso := fun _ h => by cases h
     mktBufferStep := fun mKey a1 a2 h1 h2 hLive1 hLive2 => by
       obtain ⟨_, hD, _⟩ := hMktEq mKey a1 a2 h1 h2 hLive2
       exact mktBufferStepLaw_of_unchanged (by unfold acctMktBufferAuth; rw [hD]) (by unfold acctMktBuffer; rw [hD]) hLive1 hLive2
+    mktActiveTransition := fun mKey m1 h1 hLive1 hSt1 => by
+      by_cases hEq : mKey = k0
+      · subst hEq
+        obtain ⟨a0, h0, _, _, hK0⟩ := hAccPre; rw [h0] at h1; cases h1
+        rcases hK0 with ⟨hLP, _⟩ | ⟨_, hStRes⟩
+        · exact absurd hLive1.2.2 (by rw [hLP.2.2]; exact Ne.symm magic_mkt_ne_pfl)
+        · exact absurd (hStRes.symm.trans hSt1) (by decide)
+      · obtain ⟨a2, h2, hO, hD, _⟩ := hDataUnch mKey m1 hEq h1
+        refine ⟨a2, h2, ⟨hO.trans hLive1.1, hD ▸ hLive1.2.1, by unfold acctMagic; rw [hD]; exact hLive1.2.2⟩,
+          Or.inl (by unfold acctMktStatus at hSt1 ⊢; rw [hD]; exact hSt1)⟩
     oracleMarkClamped := oracleMarkClamped_of_unchanged fun mKey m1 m2 h1 h2 _ hLive2 => by
       obtain ⟨_, hD, _⟩ := hMktEq mKey m1 m2 h1 h2 hLive2
       unfold acctMktMarkPrice acctMktKLong acctMktKShort; rw [hD]; exact ⟨rfl, rfl, rfl⟩
@@ -827,12 +838,15 @@ private def op22_bundle
     mktFrontCounterPres := fun mKey a1 a2 h1 h2 hFC hLive2 => by
       have h1' := hMktPostEq mKey a2 h2 hLive2; rw [h1] at h1'; cases h1'; exact hFC hLive2
     mktInsStep := fun mKey a1 a2 h1 h2 _ hLive1 hLive2 => by
-      have h1' := hMktPostEq mKey a2 h2 hLive2; rw [h1] at h1'; cases h1'; exact mktInsStepLaw_of_unchanged rfl rfl hLive1 hLive2
+      have h1' := hMktPostEq mKey a2 h2 hLive2; rw [h1] at h1'; cases h1'; exact mktInsStepLaw_of_unchanged rfl rfl Iff.rfl hLive1 hLive2
     settleRecords := []
     settleRecordsValid := fun _ h => by cases h
     settleCrossMktIso := fun _ h => by cases h
     mktBufferStep := fun mKey a1 a2 h1 h2 hLive1 hLive2 => by
       have h1' := hMktPostEq mKey a2 h2 hLive2; rw [h1] at h1'; cases h1'; exact mktBufferStepLaw_of_unchanged rfl rfl hLive1 hLive2
+    mktActiveTransition := fun mKey m1 h1 hLive1 hSt1 =>
+      ⟨m1, hOtherSome mKey m1 (hNeOfMagic mKey m1 h1 (by rw [hLive1.2.2]; exact magic_mkt_ne_pfl)) h1,
+        hLive1, Or.inl hSt1⟩
     oracleMarkClamped := oracleMarkClamped_of_unchanged fun mKey m1 m2 h1 h2 hLive1 _ => by
       rw [hOtherSome mKey m1 (hNeOfMagic mKey m1 h1 (by rw [hLive1.2.2]; exact magic_mkt_ne_pfl)) h1] at h2; cases h2; exact ⟨rfl, rfl, rfl⟩
     mktEvents := []
@@ -2573,8 +2587,10 @@ private noncomputable def op21_bundle
       rcases hMktPostCases mKey a2 h2 hLive2 with ⟨_, m1, hm1, _, hB1⟩ | hm1
       · rw [hm1] at h1; cases h1
         obtain ⟨_, _, _, _, _, hIns, hFr, _⟩ := hMktInv a1 a2 hB1
-        exact mktInsStepLaw_of_unchanged hIns hFr hLive1 hLive2
-      · rw [hm1] at h1; cases h1; exact mktInsStepLaw_of_unchanged rfl rfl hLive1 hLive2
+        have hSt : acctMktStatus a2 = acctMktStatus a1 := by
+          unfold acctMktStatus; exact hB1 4 (Or.inl (by decide))
+        exact mktInsStepLaw_of_unchanged hIns hFr (by rw [hSt]) hLive1 hLive2
+      · rw [hm1] at h1; cases h1; exact mktInsStepLaw_of_unchanged rfl rfl Iff.rfl hLive1 hLive2
     settleRecords := []
     settleRecordsValid := fun _ h => by cases h
     settleCrossMktIso := fun _ h => by cases h
@@ -2584,6 +2600,23 @@ private noncomputable def op21_bundle
         obtain ⟨_, _, _, _, _, _, _, hBuf, hBA, _⟩ := hMktInv a1 a2 hB1
         exact mktBufferStepLaw_of_unchanged hBA hBuf hLive1 hLive2
       · rw [hm1] at h1; cases h1; exact mktBufferStepLaw_of_unchanged rfl rfl hLive1 hLive2
+    mktActiveTransition := fun mKey m1 h1 hLive1 hSt1 => by
+      by_cases hEq1 : mKey = k1
+      · subst hEq1
+        obtain ⟨m0, hm0, _, _, _⟩ := hLiveM; rw [hm0] at h1; cases h1
+        obtain ⟨m2, hm2, hO2, hS2, hB1⟩ := hMktPost m1 hm0
+        have hMag2 : acctMagic m2 = MAGIC_MARKET :=
+          (Spec.byteArrayReadU32_eq_of_bytes fun j hj => hB1 (0 + j) (Or.inl (by omega))).trans hLive1.2.2
+        have hLive2 : isLiveMktAcct df.percProgId m2 := ⟨hO2.trans hLive1.1, hS2.trans hLive1.2.1, hMag2⟩
+        have hSt2 : acctMktStatus m2 = STATUS_ACTIVE := by
+          unfold acctMktStatus at hSt1 ⊢
+          rw [show MktOff.status.toNat = 4 from rfl, hB1 4 (Or.inl (by decide))]; exact hSt1
+        exact ⟨m2, hm2, hLive2, Or.inl hSt2⟩
+      · have ⟨hNe4, hNe5⟩ := hPercNe45 mKey m1 h1 hLive1.1
+        have hNe0 : mKey ≠ k0 := fun hEq => by
+          obtain ⟨d0, hd0, _, _, hMD0⟩ := hLiveD; rw [hEq, hd0] at h1; cases h1
+          exact magic_mkt_ne_dex (hLive1.2.2.symm.trans hMD0)
+        exact ⟨m1, hOtherSome mKey m1 hNe0 hEq1 hNe4 hNe5 h1, hLive1, Or.inl hSt1⟩
     oracleMarkClamped := oracleMarkClamped_of_unchanged fun mKey m1 m2 h1 h2 _ hLive2 => by
       rcases hMktPostCases mKey m2 h2 hLive2 with ⟨_, m1', hm1, _, hB1⟩ | hm1
       · rw [hm1] at h1; cases h1
@@ -5833,6 +5866,7 @@ private theorem op23_post_facts
       exact hSvmFC2
     · apply mktInsStepLaw_of_settle
       · rw [hStEq, ← hPreSt]; exact hNotRes
+      · exact fun h => by rw [hStEq, h]
       · unfold acctMktInsurance acctMktInsFronted
         rw [hPstRd64 MktOff.insurance (by decide), hPstRd64 MktOff.insFronted (by decide),
             ← hPreRd64 MktOff.insurance (by decide), ← hPreRd64 MktOff.insFronted (by decide)]
@@ -6281,7 +6315,7 @@ private noncomputable def op23_bundle
       rcases hMktClass mKey a2 h2 hLive2 with ⟨j, rfl⟩ | hUnch
       · obtain ⟨m2, hm2, _, _, ⟨_, _, _, hLaw, _⟩, _⟩ := hP.hPostMkt j a1 h1
         rw [h2] at hm2; cases hm2; exact hLaw hLive1 hLive2
-      · rw [hUnch, h1] at h2; cases h2; exact mktInsStepLaw_of_unchanged rfl rfl hLive1 hLive2,
+      · rw [hUnch, h1] at h2; cases h2; exact mktInsStepLaw_of_unchanged rfl rfl Iff.rfl hLive1 hLive2,
     settleRecords := [],
     settleRecordsValid := (fun _ h => nomatch h),
     settleCrossMktIso := (fun _ h => nomatch h),
@@ -6290,6 +6324,20 @@ private noncomputable def op23_bundle
       · obtain ⟨m2, hm2, _, _, ⟨_, _, _, _, hBufLaw⟩, _⟩ := hP.hPostMkt j a1 h1
         rw [h2] at hm2; cases hm2; exact hBufLaw hLive1 hLive2
       · rw [hUnch, h1] at h2; cases h2; exact mktBufferStepLaw_of_unchanged rfl rfl hLive1 hLive2,
+    mktActiveTransition := fun mKey m1 h1 hLive1 hSt1 => by
+      by_cases hInM : ∃ j : Fin kCnt, mKey = mkts j
+      · rcases hInM with ⟨j, rfl⟩
+        obtain ⟨m2, hm2, hLive2, hFroz, _⟩ := hP.hPostMkt j m1 h1
+        have hSt2 : acctMktStatus m2 = STATUS_ACTIVE := by
+          unfold acctMktStatus at hSt1 ⊢
+          rw [show MktOff.status.toNat = 4 from rfl, hFroz 4 (Or.inr (Or.inl rfl))]; exact hSt1
+        exact ⟨m2, hm2, hLive2, Or.inl hSt2⟩
+      · have hNotM : ∀ j : Fin kCnt, mKey ≠ mkts j := fun j h => hInM ⟨j, h⟩
+        have hNe0 := hNotDexOfPre mKey m1 h1 (by rw [hLive1.2.2]; exact magic_mkt_ne_dex)
+        have ⟨hNe1, hNe3⟩ := hNotPflOfPre mKey m1 h1 (by rw [hLive1.2.2]; exact magic_mkt_ne_pfl)
+        have hNe5 := (hNotCoreOfPre mKey m1 h1).1 hLive1.1
+        have hUnch := hP.hUntouched mKey hNe0 hNe1 hNe3 hNe5 hNotM (fun ⟨hN, _⟩ => by rw [h1] at hN; cases hN)
+        exact ⟨m1, by rw [hUnch]; exact h1, hLive1, Or.inl hSt1⟩,
     oracleMarkClamped := oracleMarkClamped_of_unchanged fun mKey m1 m2 h1 h2 _ hLive2 => by
       rcases hMktClass mKey m2 h2 hLive2 with ⟨j, rfl⟩ | hUnch
       · obtain ⟨m2', hm2', _, hFroz, _⟩ := hP.hPostMkt j m1 h1

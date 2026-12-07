@@ -1646,4 +1646,505 @@ theorem active_flat_market_zero_fronted_full_pot_and_ins_noloss
       deposits withdrawals hCon hF0 hFrontNat0 hW
   exact ⟨hFront0, hPot, hCnt, hIns⟩
 
+/-! ### 6. Per-Opcode `ChainMktPnlSolventInv` Preservation & Composition Helpers -/
+
+theorem sumChainLegsInt_telescope_steps {α : Type}
+    (n k : Nat) (ks : List α)
+    (f : Nat → α → Nat → Int) (r : Nat → Int)
+    (hStep : ∀ t < k,
+      r (t + 1) + sumChainLegsInt (f (t + 1)) n ks ≥ r t + sumChainLegsInt (f t) n ks) :
+    r k + sumChainLegsInt (f k) n ks ≥ r 0 + sumChainLegsInt (f 0) n ks := by
+  induction k with
+  | zero => omega
+  | succ k ih =>
+    have hStepK : r (k + 1) + sumChainLegsInt (f (k + 1)) n ks ≥ r k + sumChainLegsInt (f k) n ks :=
+      hStep k (by omega)
+    have hIH : r k + sumChainLegsInt (f k) n ks ≥ r 0 + sumChainLegsInt (f 0) n ks := by
+      apply ih
+      intro t ht
+      exact hStep t (by omega)
+    omega
+
+theorem gap4_pnl_solvent_preserved_by_liq_mode0_active
+    (pool fronted totPnl D rawB kSide entryK loss pnlBurned capDeb sf buf : Nat)
+    (unrealOther : Int)
+    (hK : kSide ≤ entryK) (hLoss : rawB * (entryK - kSide) ≤ loss * D)
+    (hFull : pnlBurned + capDeb + sf = loss)
+    (hBurn : pnlBurned ≤ totPnl)
+    (hBufPos : 0 < buf - min sf buf)
+    (hInv : (pool : Int) * D + (unrealOther + (rawB : Int) * ((entryK : Int) - kSide)) ≥
+      ((totPnl : Int) + fronted) * D) :
+    let bufPaid := min sf buf
+    let capIn := capDeb + bufPaid
+    let repay := min fronted capIn
+    ((pool + (capIn - repay) : Nat) : Int) * D + unrealOther ≥
+      (((totPnl - pnlBurned : Nat) : Int) + ((fronted - repay : Nat) : Int)) * D := by
+  intro bufPaid capIn repay
+  have hbuf : min sf buf = sf :=
+    gap4_active_buffer_nonzero_implies_full_shortfall_paid sf buf hBufPos
+  have hcap : pnlBurned + capIn = loss := by
+    dsimp only [capIn, bufPaid]
+    rw [hbuf]
+    exact Nat.add_assoc pnlBurned capDeb sf ▸ hFull
+  exact gap4_pnl_solvent_preserved_by_loss_settle_active
+    pool fronted totPnl D rawB kSide entryK loss pnlBurned capIn unrealOther
+    hK hLoss hcap hBurn hInv
+
+theorem gap4_pnl_solvent_preserved_by_liq_mode1_takeover_arith
+    (rawLoser rawLiq rawClose kSide : Nat) (hLe : rawClose ≤ rawLoser) :
+    ((rawLoser - rawClose : Nat) : Int) * ((kSide : Int) - (kSide : Int)) +
+      ((rawLiq + rawClose : Nat) : Int) * ((kSide : Int) - (kSide : Int)) = 0 := by
+  let _ := hLe; omega
+
+theorem gap4_pnl_solvent_preserved_by_two_loss_settles_active
+    (pool fronted totPnl D raw1 k1 entry1 loss1 burn1 cap1 raw2 k2 entry2 loss2 burn2 cap2 : Nat)
+    (unrealOther : Int)
+    (hK1 : k1 ≤ entry1) (hLoss1 : raw1 * (entry1 - k1) ≤ loss1 * D) (hFull1 : burn1 + cap1 = loss1) (hB1 : burn1 ≤ totPnl)
+    (hK2 : k2 ≤ entry2) (hLoss2 : raw2 * (entry2 - k2) ≤ loss2 * D) (hFull2 : burn2 + cap2 = loss2) (hB2 : burn2 ≤ totPnl - burn1)
+    (hInv : (pool : Int) * D + (unrealOther + (raw1 : Int) * ((entry1 : Int) - k1) + (raw2 : Int) * ((entry2 : Int) - k2)) ≥
+      ((totPnl : Int) + fronted) * D) :
+    let rep1 := min fronted cap1
+    let pool1 := pool + (cap1 - rep1)
+    let fr1 := fronted - rep1
+    let rep2 := min fr1 cap2
+    ((pool1 + (cap2 - rep2) : Nat) : Int) * D + unrealOther ≥
+      (((totPnl - burn1 - burn2 : Nat) : Int) + ((fr1 - rep2 : Nat) : Int)) * D := by
+  intro rep1 pool1 fr1 rep2
+  have hInv1 : (pool : Int) * D + ((unrealOther + (raw2 : Int) * ((entry2 : Int) - k2)) + (raw1 : Int) * ((entry1 : Int) - k1)) ≥
+      ((totPnl : Int) + fronted) * D := by
+    have h1 : (pool : Int) * D + (unrealOther + (raw1 : Int) * ((entry1 : Int) - k1) + (raw2 : Int) * ((entry2 : Int) - k2)) =
+        (pool : Int) * D + ((unrealOther + (raw2 : Int) * ((entry2 : Int) - k2)) + (raw1 : Int) * ((entry1 : Int) - k1)) := by omega
+    rw [h1] at hInv
+    exact hInv
+  have hRes1 := gap4_pnl_solvent_preserved_by_loss_settle_active
+    pool fronted totPnl D raw1 k1 entry1 loss1 burn1 cap1
+    (unrealOther + (raw2 : Int) * ((entry2 : Int) - k2)) hK1 hLoss1 hFull1 hB1 hInv1
+  have hRes2 := gap4_pnl_solvent_preserved_by_loss_settle_active
+    (pool + (cap1 - min fronted cap1)) (fronted - min fronted cap1) (totPnl - burn1) D
+    raw2 k2 entry2 loss2 burn2 cap2 unrealOther hK2 hLoss2 hFull2 hB2 hRes1
+  simp only [rep1, pool1, fr1, rep2] at hRes2 ⊢
+  omega
+
+theorem gap4_pnl_solvent_preserved_by_two_win_settles
+    (pool fronted totPnl D raw1 k1 entry1 gain1 raw2 k2 entry2 gain2 : Nat)
+    (unrealOther : Int)
+    (hK1 : entry1 ≤ k1) (hGain1 : gain1 * D ≤ raw1 * (k1 - entry1))
+    (hK2 : entry2 ≤ k2) (hGain2 : gain2 * D ≤ raw2 * (k2 - entry2))
+    (hInv : (pool : Int) * D + (unrealOther + (raw1 : Int) * ((entry1 : Int) - k1) + (raw2 : Int) * ((entry2 : Int) - k2)) ≥
+      ((totPnl : Int) + fronted) * D) :
+    (pool : Int) * D + unrealOther ≥ (((totPnl + gain1 + gain2 : Nat) : Int) + fronted) * D := by
+  have h1 : (gain1 : Int) * (D : Int) ≤ (raw1 : Int) * ((k1 - entry1 : Nat) : Int) := by
+    have h := Int.ofNat_le.mpr hGain1
+    rwa [Int.natCast_mul, Int.natCast_mul] at h
+  have h3 : (entry1 : Int) - (k1 : Int) = -((k1 - entry1 : Nat) : Int) := by omega
+  have h3' : (raw1 : Int) * ((entry1 : Int) - k1) = -((raw1 : Int) * ((k1 - entry1 : Nat) : Int)) := by
+    rw [h3, Int.mul_neg]
+  have hInv1 : (pool : Int) * D + (unrealOther + (raw2 : Int) * ((entry2 : Int) - k2)) ≥
+      (((totPnl + gain1 : Nat) : Int) + fronted) * D := by
+    have hcast : (((totPnl + gain1 : Nat) : Int) + (fronted : Int)) * (D : Int) =
+        ((totPnl : Int) + (fronted : Int)) * (D : Int) + (gain1 : Int) * (D : Int) := by
+      rw [Int.natCast_add, Int.add_mul, Int.add_mul, Int.add_mul]; omega
+    rw [hcast]
+    have hInv' := hInv
+    rw [h3'] at hInv'
+    omega
+  exact gap4_pnl_solvent_preserved_by_win_settle pool fronted (totPnl + gain1) D raw2 k2 entry2 gain2
+    unrealOther hK2 hGain2 hInv1
+
+theorem gap4_pnl_solvent_preserved_by_win_then_loss_settle
+    (pool fronted totPnl D rawW kW entryW gain rawL kL entryL loss pnlBurned capIn : Nat)
+    (unrealOther : Int)
+    (hKW : entryW ≤ kW) (hGain : gain * D ≤ rawW * (kW - entryW))
+    (hKL : kL ≤ entryL) (hLoss : rawL * (entryL - kL) ≤ loss * D)
+    (hFull : pnlBurned + capIn = loss) (hBurn : pnlBurned ≤ totPnl + gain)
+    (hInv : (pool : Int) * D + (unrealOther + (rawW : Int) * ((entryW : Int) - kW) + (rawL : Int) * ((entryL : Int) - kL)) ≥
+      ((totPnl : Int) + fronted) * D) :
+    ((pool + (capIn - min fronted capIn) : Nat) : Int) * D + unrealOther ≥
+      (((totPnl + gain - pnlBurned : Nat) : Int) + ((fronted - min fronted capIn : Nat) : Int)) * D := by
+  have hInv' : (pool : Int) * D + ((unrealOther + (rawL : Int) * ((entryL : Int) - kL)) +
+        (rawW : Int) * ((entryW : Int) - kW)) ≥ ((totPnl : Int) + fronted) * D := by omega
+  have hstep1 : (pool : Int) * D + (unrealOther + (rawL : Int) * ((entryL : Int) - kL)) ≥
+      (((totPnl + gain : Nat) : Int) + fronted) * D :=
+    gap4_pnl_solvent_preserved_by_win_settle pool fronted totPnl D rawW kW entryW gain
+      (unrealOther + (rawL : Int) * ((entryL : Int) - kL)) hKW hGain hInv'
+  have hgoal : ((pool + (capIn - min fronted capIn) : Nat) : Int) * D + unrealOther ≥
+      (((totPnl + gain - pnlBurned : Nat) : Int) + ((fronted - min fronted capIn : Nat) : Int)) * D :=
+    gap4_pnl_solvent_preserved_by_loss_settle_active pool fronted (totPnl + gain) D
+      rawL kL entryL loss pnlBurned capIn unrealOther hKL hLoss hFull hBurn hstep1
+  exact hgoal
+
+theorem legSideRawBasis_entryK_zero_of_all_inactive
+    {df : DeploymentFacts} {c : Chain} {mktKey pKey : Pubkey} {p : ChainAcct}
+    (hGet : c.accts pKey = some p)
+    (hInact : ∀ i < MAX_LEGS.toNat, acctLegActive p i = 0) :
+    ∀ i < MAX_LEGS.toNat,
+      legSideRawBasis df c mktKey SIDE_LONG pKey i = 0 ∧
+      legSideRawBasis df c mktKey SIDE_SHORT pKey i = 0 ∧
+      legSideEntryK df c mktKey SIDE_LONG pKey i = 0 ∧
+      legSideEntryK df c mktKey SIDE_SHORT pKey i = 0 := by
+  intro i hi
+  have hAct : acctLegActive p i = 0 := hInact i hi
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · unfold legSideRawBasis; simp [hGet, hAct]
+  · unfold legSideRawBasis; simp [hGet, hAct]
+  · unfold legSideEntryK; simp [hGet, hAct]
+  · unfold legSideEntryK; simp [hGet, hAct]
+
+theorem legSideRawBasis_entryK_zero_of_closed
+    {df : DeploymentFacts} {c : Chain} {mktKey pKey : Pubkey} {a : ChainAcct}
+    (hGet : c.accts pKey = some a)
+    (hClosed : isClosedAcct df.percProgId a) :
+    ∀ i : Nat,
+      legSideRawBasis df c mktKey SIDE_LONG pKey i = 0 ∧
+      legSideRawBasis df c mktKey SIDE_SHORT pKey i = 0 ∧
+      legSideEntryK df c mktKey SIDE_LONG pKey i = 0 ∧
+      legSideEntryK df c mktKey SIDE_SHORT pKey i = 0 := by
+  intro i
+  have hBool : isLiveDexPflBool df a = false := by
+    cases h : isLiveDexPflBool df a with
+    | false => rfl
+    | true =>
+      obtain ⟨_, _, hMagic⟩ := (isLiveDexPflBool_eq_true_iff.mp h).1
+      exact absurd (hMagic.symm.trans hClosed.2.2) (by decide)
+  exact ⟨by simp [legSideRawBasis, hGet, hBool],
+         by simp [legSideRawBasis, hGet, hBool],
+         by simp [legSideEntryK, hGet, hBool],
+         by simp [legSideEntryK, hGet, hBool]⟩
+
+theorem pnlSolventInv_of_not_active_post
+    {df : DeploymentFacts} {c' : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hNd : pflKeys.Nodup)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hNotAct : ∀ m', c'.accts mktKey = some m' → isLiveMktAcct df.percProgId m' → acctMktDex m' = df.dexKey →
+      acctMktStatus m' ≠ STATUS_ACTIVE) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys :=
+  ⟨hNd, hCover', fun m' hM' hLM' hDM' hAct' => absurd hAct' (hNotAct m' hM' hLM' hDM')⟩
+
+theorem pnlSolventInv_preserved_by_close_empty_pfl
+    {df : DeploymentFacts} {c c' : Chain} {mktKey pClose : Pubkey} {pflKeys : List Pubkey}
+    {p1 p2 : ChainAcct}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hMktEq : c'.accts mktKey = c.accts mktKey)
+    (hOtherEq : ∀ pKey ∈ pflKeys, pKey ≠ pClose → c'.accts pKey = c.accts pKey)
+    (hPre : c.accts pClose = some p1)
+    (hPreInact : ∀ i < MAX_LEGS.toNat, acctLegActive p1 i = 0)
+    (hPost : c'.accts pClose = some p2)
+    (hClosed : isClosedAcct df.percProgId p2) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys := by
+  have hBool : isLiveDexPflBool df p2 = false := by
+    cases h : isLiveDexPflBool df p2 with
+    | false => rfl
+    | true => exact absurd ((isLiveDexPflBool_eq_true_iff.mp h).1.2.2.symm.trans hClosed.2.2) (by decide)
+  refine pnlSolventInv_preserved_by_frame hInv hCover' ?_ ?_
+  · intro pKey hk i hi
+    by_cases hPC : pKey = pClose
+    · subst hPC
+      simp [legSideRawBasis, legSideEntryK, hPre, hPost, hBool, hPreInact _ hi]
+    · simp [legSideRawBasis, legSideEntryK, hOtherEq pKey hk hPC]
+  · intro m' hM' hL hD hA
+    exact ⟨m', by rw [← hMktEq]; exact hM', hL, hD, hA,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem pnlSolventInv_preserved_by_createMarket_new
+    {df : DeploymentFacts} {c c' : Chain} {mktNew : Pubkey} {pflKeys : List Pubkey} {mNew : ChainAcct}
+    (hNd : pflKeys.Nodup)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hMkt : c'.accts mktNew = some mNew)
+    (hOiL0 : acctMktOiLong mNew = 0) (hOiS0 : acctMktOiShort mNew = 0)
+    (hRL0 : acctMktRawBasisLong mNew = 0) (hRS0 : acctMktRawBasisShort mNew = 0)
+    (hPool0 : acctMktRealizedPool mNew = 0) (hTot0 : acctMktTotalPosPnl mNew = 0)
+    (hFront0 : acctMktInsFronted mNew = 0)
+    (hPflsSame : ∀ pKey ∈ pflKeys, c'.accts pKey = c.accts pKey)
+    (hNoLegsPre : ∀ pKey ∈ pflKeys, ∀ p, c.accts pKey = some p → isLivePflAcct df.percProgId p →
+      acctPflDex p = df.dexKey → ∀ i < MAX_LEGS.toNat, acctLegActive p i ≠ 0 → acctLegMarket p i ≠ mktNew) :
+    ChainMktPnlSolventInv df c' mktNew pflKeys := by
+  refine pnlSolventInv_genesis hNd hCover' hMkt hOiL0 hOiS0 hRL0 hRS0 hPool0 hTot0 hFront0 ?_
+  intro pKey hk p hp hLive hDex i hi hA
+  exact hNoLegsPre pKey hk p (by rw [← hPflsSame pKey hk]; exact hp) hLive hDex i hi hA
+
+theorem pnlSolventInv_preserved_by_createMarket_other
+    {df : DeploymentFacts} {c c' : Chain} {mktKey mktNew : Pubkey} {pflKeys : List Pubkey}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hNe : mktKey ≠ mktNew)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hUntouched : ∀ k, k ≠ mktNew → c'.accts k = c.accts k)
+    (hPflsNe : ∀ pKey ∈ pflKeys, pKey ≠ mktNew) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys :=
+  pnlSolventInv_preserved_by_acct_frame hInv hCover' (hUntouched mktKey hNe) (fun k hk => hUntouched k (hPflsNe k hk))
+
+theorem pnlSolventInv_preserved_by_initPortfolio
+    {df : DeploymentFacts} {c c' : Chain} {mktKey pNew : Pubkey} {pflKeys : List Pubkey} {pAcct : ChainAcct}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hNotMem : pNew ∉ pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pNew :: pflKeys)
+    (hMktEq : c'.accts mktKey = c.accts mktKey)
+    (hOldEq : ∀ pKey ∈ pflKeys, c'.accts pKey = c.accts pKey)
+    (hNewGet : c'.accts pNew = some pAcct)
+    (hNewInact : ∀ i < MAX_LEGS.toNat, acctLegActive pAcct i = 0) :
+    ChainMktPnlSolventInv df c' mktKey (pNew :: pflKeys) := by
+  refine pnlSolventInv_preserved_by_add_fresh_pfl hInv hNotMem hCover' ?legs ?fresh ?mkt
+  · intro pKey hk i _
+    simp [legSideRawBasis, legSideEntryK, hOldEq pKey hk]
+  · intro i hi
+    exact ⟨legSideRawBasis_zero_of_inactive hNewGet (Or.inl (hNewInact i hi)),
+      legSideRawBasis_zero_of_inactive hNewGet (Or.inl (hNewInact i hi))⟩
+  · intro m' hM' hL hD hA
+    exact ⟨m', by rw [← hMktEq]; exact hM', hL, hD, hA,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem pnlSolventInv_preserved_by_kShift_and_settled_raw
+    {df : DeploymentFacts} {c0 c1 c2 : Chain} {mktKey p1 p2 : Pubkey} {i1 i2 : Nat}
+    {pflKeys : List Pubkey} (winLong : Bool) (deltaK dkW dkL : Nat)
+    (hInv0 : ChainMktPnlSolventInv df c0 mktKey pflKeys)
+    (hCover1 : ∀ pKey p, c1.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hLegsSame1 : ∀ pKey ∈ pflKeys, ∀ i < MAX_LEGS.toNat,
+      legSideRawBasis df c1 mktKey SIDE_LONG pKey i = legSideRawBasis df c0 mktKey SIDE_LONG pKey i ∧
+      legSideRawBasis df c1 mktKey SIDE_SHORT pKey i = legSideRawBasis df c0 mktKey SIDE_SHORT pKey i ∧
+      legSideEntryK df c1 mktKey SIDE_LONG pKey i = legSideEntryK df c0 mktKey SIDE_LONG pKey i ∧
+      legSideEntryK df c1 mktKey SIDE_SHORT pKey i = legSideEntryK df c0 mktKey SIDE_SHORT pKey i)
+    (hMktStep1 : ∀ m', c1.accts mktKey = some m' → isLiveMktAcct df.percProgId m' →
+      acctMktDex m' = df.dexKey → acctMktStatus m' = STATUS_ACTIVE →
+      ∃ m, c0.accts mktKey = some m ∧ isLiveMktAcct df.percProgId m ∧
+        acctMktDex m = df.dexKey ∧ acctMktStatus m = STATUS_ACTIVE ∧
+        acctMktOiLong m' = acctMktOiLong m ∧ acctMktOiShort m' = acctMktOiShort m ∧
+        acctMktRawBasisLong m' = acctMktRawBasisLong m ∧ acctMktRawBasisShort m' = acctMktRawBasisShort m ∧
+        acctMktAdlLong m' = acctMktAdlLong m ∧ acctMktAdlShort m' = acctMktAdlShort m ∧
+        acctMktRealizedPool m' = acctMktRealizedPool m ∧ acctMktTotalPosPnl m' = acctMktTotalPosPnl m ∧
+        acctMktInsFronted m' = acctMktInsFronted m ∧
+        (if winLong then
+          dkW = ((acctMktAdlLong m).toNat * deltaK) / ADL_ONE.toNat ∧
+          dkL = (if (acctMktRawBasisShort m).toNat = 0 then deltaK
+                 else ((acctMktOiShort m).toNat * deltaK + (acctMktRawBasisShort m).toNat - 1) / (acctMktRawBasisShort m).toNat) ∧
+          (acctMktKLong m').toNat = (acctMktKLong m).toNat + dkW ∧
+          dkL ≤ (acctMktKShort m).toNat ∧
+          (acctMktKShort m').toNat = (acctMktKShort m).toNat - dkL
+        else
+          dkW = ((acctMktAdlShort m).toNat * deltaK) / ADL_ONE.toNat ∧
+          dkL = (if (acctMktRawBasisLong m).toNat = 0 then deltaK
+                 else ((acctMktOiLong m).toNat * deltaK + (acctMktRawBasisLong m).toNat - 1) / (acctMktRawBasisLong m).toNat) ∧
+          (acctMktKShort m').toNat = (acctMktKShort m).toNat + dkW ∧
+          dkL ≤ (acctMktKLong m).toNat ∧
+          (acctMktKLong m').toNat = (acctMktKLong m).toNat - dkL))
+    (hCover2 : ∀ pKey p, c2.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hOtherSame2 : ∀ k ∈ pflKeys, ∀ i < MAX_LEGS.toNat,
+      (k ≠ p1 ∨ i ≠ i1) → (k ≠ p2 ∨ i ≠ i2) →
+      legSideRawBasis df c2 mktKey SIDE_LONG k i = legSideRawBasis df c1 mktKey SIDE_LONG k i ∧
+      legSideRawBasis df c2 mktKey SIDE_SHORT k i = legSideRawBasis df c1 mktKey SIDE_SHORT k i ∧
+      legSideEntryK df c2 mktKey SIDE_LONG k i = legSideEntryK df c1 mktKey SIDE_LONG k i ∧
+      legSideEntryK df c2 mktKey SIDE_SHORT k i = legSideEntryK df c1 mktKey SIDE_SHORT k i)
+    (hMktStep2 : ∀ m', c2.accts mktKey = some m' → isLiveMktAcct df.percProgId m' →
+      acctMktDex m' = df.dexKey → acctMktStatus m' = STATUS_ACTIVE →
+      ∃ m, c1.accts mktKey = some m ∧ isLiveMktAcct df.percProgId m ∧
+        acctMktDex m = df.dexKey ∧ acctMktStatus m = STATUS_ACTIVE ∧
+        acctMktKLong m' = acctMktKLong m ∧ acctMktKShort m' = acctMktKShort m ∧
+        acctMktRealizedPool m' = acctMktRealizedPool m ∧ acctMktTotalPosPnl m' = acctMktTotalPosPnl m ∧
+        acctMktInsFronted m' = acctMktInsFronted m ∧
+        (acctMktOiLong m').toNat = (acctMktOiShort m').toNat ∧
+        (acctMktRawBasisLong m').toNat = sumChainLegs (legSideRawBasis df c2 mktKey SIDE_LONG) MAX_LEGS.toNat pflKeys ∧
+        (acctMktRawBasisShort m').toNat = sumChainLegs (legSideRawBasis df c2 mktKey SIDE_SHORT) MAX_LEGS.toNat pflKeys ∧
+        (acctMktOiLong m').toNat ≤ (acctMktRawBasisLong m').toNat ∧
+        (acctMktOiShort m').toNat ≤ (acctMktRawBasisShort m').toNat ∧
+        (acctMktRawBasisLong m').toNat * (acctMktAdlLong m').toNat ≤ (acctMktOiLong m').toNat * ADL_ONE.toNat ∧
+        (acctMktRawBasisShort m').toNat * (acctMktAdlShort m').toNat ≤ (acctMktOiShort m').toNat * ADL_ONE.toNat ∧
+        (legSideRawBasis df c1 mktKey SIDE_LONG p1 i1 = 0 ∨ legSideEntryK df c1 mktKey SIDE_LONG p1 i1 = (acctMktKLong m).toNat) ∧
+        (legSideRawBasis df c1 mktKey SIDE_SHORT p1 i1 = 0 ∨ legSideEntryK df c1 mktKey SIDE_SHORT p1 i1 = (acctMktKShort m).toNat) ∧
+        (legSideRawBasis df c2 mktKey SIDE_LONG p1 i1 = 0 ∨ legSideEntryK df c2 mktKey SIDE_LONG p1 i1 = (acctMktKLong m).toNat) ∧
+        (legSideRawBasis df c2 mktKey SIDE_SHORT p1 i1 = 0 ∨ legSideEntryK df c2 mktKey SIDE_SHORT p1 i1 = (acctMktKShort m).toNat) ∧
+        (legSideRawBasis df c1 mktKey SIDE_LONG p2 i2 = 0 ∨ legSideEntryK df c1 mktKey SIDE_LONG p2 i2 = (acctMktKLong m).toNat) ∧
+        (legSideRawBasis df c1 mktKey SIDE_SHORT p2 i2 = 0 ∨ legSideEntryK df c1 mktKey SIDE_SHORT p2 i2 = (acctMktKShort m).toNat) ∧
+        (legSideRawBasis df c2 mktKey SIDE_LONG p2 i2 = 0 ∨ legSideEntryK df c2 mktKey SIDE_LONG p2 i2 = (acctMktKLong m).toNat) ∧
+        (legSideRawBasis df c2 mktKey SIDE_SHORT p2 i2 = 0 ∨ legSideEntryK df c2 mktKey SIDE_SHORT p2 i2 = (acctMktKShort m).toNat)) :
+    ChainMktPnlSolventInv df c2 mktKey pflKeys :=
+  pnlSolventInv_preserved_by_settled_raw_update
+    (pnlSolventInv_preserved_by_sidePay winLong deltaK dkW dkL hInv0 hCover1 hLegsSame1 hMktStep1)
+    hCover2 hOtherSame2 hMktStep2
+
+theorem pnlSolventInv_preserved_by_liq_mode0_winddown
+    {df : DeploymentFacts} {c c' : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hWindDown : ∀ m', c'.accts mktKey = some m' → isLiveMktAcct df.percProgId m' →
+      acctMktDex m' = df.dexKey → acctMktStatus m' = STATUS_WINDDOWN) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys := by
+  refine ⟨hInv.1, hCover', fun m' h1 h2 h3 hAct => ?_⟩
+  have hWD := hWindDown m' h1 h2 h3
+  rw [hWD] at hAct
+  exact absurd hAct (by decide)
+
+theorem pnlSolventInv_preserved_by_liq_mode1_takeover
+    {df : DeploymentFacts} {c c' : Chain} {mktKey pLoser pLiq : Pubkey} {iLoser iLiq : Nat}
+    {pflKeys : List Pubkey}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hOtherSame : ∀ k ∈ pflKeys, ∀ i < MAX_LEGS.toNat,
+      (k ≠ pLoser ∨ i ≠ iLoser) → (k ≠ pLiq ∨ i ≠ iLiq) →
+      legSideRawBasis df c' mktKey SIDE_LONG k i = legSideRawBasis df c mktKey SIDE_LONG k i ∧
+      legSideRawBasis df c' mktKey SIDE_SHORT k i = legSideRawBasis df c mktKey SIDE_SHORT k i ∧
+      legSideEntryK df c' mktKey SIDE_LONG k i = legSideEntryK df c mktKey SIDE_LONG k i ∧
+      legSideEntryK df c' mktKey SIDE_SHORT k i = legSideEntryK df c mktKey SIDE_SHORT k i)
+    (hMktStep : ∀ m', c'.accts mktKey = some m' → isLiveMktAcct df.percProgId m' →
+      acctMktDex m' = df.dexKey → acctMktStatus m' = STATUS_ACTIVE →
+      ∃ m, c.accts mktKey = some m ∧ isLiveMktAcct df.percProgId m ∧
+        acctMktDex m = df.dexKey ∧ acctMktStatus m = STATUS_ACTIVE ∧
+        acctMktKLong m' = acctMktKLong m ∧ acctMktKShort m' = acctMktKShort m ∧
+        acctMktRealizedPool m' = acctMktRealizedPool m ∧ acctMktTotalPosPnl m' = acctMktTotalPosPnl m ∧
+        acctMktInsFronted m' = acctMktInsFronted m ∧
+        (acctMktOiLong m').toNat = (acctMktOiShort m').toNat ∧
+        (acctMktRawBasisLong m').toNat = sumChainLegs (legSideRawBasis df c' mktKey SIDE_LONG) MAX_LEGS.toNat pflKeys ∧
+        (acctMktRawBasisShort m').toNat = sumChainLegs (legSideRawBasis df c' mktKey SIDE_SHORT) MAX_LEGS.toNat pflKeys ∧
+        (acctMktOiLong m').toNat ≤ (acctMktRawBasisLong m').toNat ∧
+        (acctMktOiShort m').toNat ≤ (acctMktRawBasisShort m').toNat ∧
+        (acctMktRawBasisLong m').toNat * (acctMktAdlLong m').toNat ≤ (acctMktOiLong m').toNat * ADL_ONE.toNat ∧
+        (acctMktRawBasisShort m').toNat * (acctMktAdlShort m').toNat ≤ (acctMktOiShort m').toNat * ADL_ONE.toNat ∧
+        (legSideRawBasis df c mktKey SIDE_LONG pLoser iLoser = 0 ∨ legSideEntryK df c mktKey SIDE_LONG pLoser iLoser = (acctMktKLong m).toNat) ∧
+        (legSideRawBasis df c mktKey SIDE_SHORT pLoser iLoser = 0 ∨ legSideEntryK df c mktKey SIDE_SHORT pLoser iLoser = (acctMktKShort m).toNat) ∧
+        (legSideRawBasis df c' mktKey SIDE_LONG pLoser iLoser = 0 ∨ legSideEntryK df c' mktKey SIDE_LONG pLoser iLoser = (acctMktKLong m).toNat) ∧
+        (legSideRawBasis df c' mktKey SIDE_SHORT pLoser iLoser = 0 ∨ legSideEntryK df c' mktKey SIDE_SHORT pLoser iLoser = (acctMktKShort m).toNat) ∧
+        (legSideRawBasis df c mktKey SIDE_LONG pLiq iLiq = 0 ∨ legSideEntryK df c mktKey SIDE_LONG pLiq iLiq = (acctMktKLong m).toNat) ∧
+        (legSideRawBasis df c mktKey SIDE_SHORT pLiq iLiq = 0 ∨ legSideEntryK df c mktKey SIDE_SHORT pLiq iLiq = (acctMktKShort m).toNat) ∧
+        (legSideRawBasis df c' mktKey SIDE_LONG pLiq iLiq = 0 ∨ legSideEntryK df c' mktKey SIDE_LONG pLiq iLiq = (acctMktKLong m).toNat) ∧
+        (legSideRawBasis df c' mktKey SIDE_SHORT pLiq iLiq = 0 ∨ legSideEntryK df c' mktKey SIDE_SHORT pLiq iLiq = (acctMktKShort m).toNat)) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys :=
+  pnlSolventInv_preserved_by_settled_raw_update hInv hCover' hOtherSame hMktStep
+
+theorem pnlSolventInv_preserved_by_mkt_closed_or_none
+    {df : DeploymentFacts} {c c' : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hDead : c'.accts mktKey = none ∨ ∃ a', c'.accts mktKey = some a' ∧ isClosedAcct df.percProgId a') :
+    ChainMktPnlSolventInv df c' mktKey pflKeys := by
+  obtain ⟨hNd, -, -⟩ := hInv
+  refine ⟨hNd, hCover', fun m' hM' hLiveM' _ _ => ?_⟩
+  rcases hDead with hNone | ⟨a', ha', hClosed⟩
+  · rw [hNone] at hM'
+    cases hM'
+  · have hEq : m' = a' := Option.some.inj (hM'.symm.trans ha')
+    subst hEq
+    exact absurd hClosed (isLiveMktAcct_not_closed hLiveM')
+
+theorem pnlSolventInv_preserved_by_non_active_transition
+    {df : DeploymentFacts} {c c' : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hNotAct : ∀ m', c'.accts mktKey = some m' → isLiveMktAcct df.percProgId m' → acctMktDex m' = df.dexKey →
+      acctMktStatus m' ≠ STATUS_ACTIVE) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys := by
+  obtain ⟨hNd, _, _⟩ := hInv
+  exact ⟨hNd, hCover', fun m' hM' hLM' hDM' hAct' => absurd hAct' (hNotAct m' hM' hLM' hDM')⟩
+
+theorem pnlSolventInv_preserved_by_non_pnl_mkt_fields
+    {df : DeploymentFacts} {c c' : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hLegsSame : ∀ pKey ∈ pflKeys, ∀ i < MAX_LEGS.toNat,
+      legSideRawBasis df c' mktKey SIDE_LONG pKey i = legSideRawBasis df c mktKey SIDE_LONG pKey i ∧
+      legSideRawBasis df c' mktKey SIDE_SHORT pKey i = legSideRawBasis df c mktKey SIDE_SHORT pKey i ∧
+      legSideEntryK df c' mktKey SIDE_LONG pKey i = legSideEntryK df c mktKey SIDE_LONG pKey i ∧
+      legSideEntryK df c' mktKey SIDE_SHORT pKey i = legSideEntryK df c mktKey SIDE_SHORT pKey i)
+    (hMktNonPnl : ∀ m', c'.accts mktKey = some m' → isLiveMktAcct df.percProgId m' →
+      acctMktDex m' = df.dexKey → acctMktStatus m' = STATUS_ACTIVE →
+      ∃ m, c.accts mktKey = some m ∧ isLiveMktAcct df.percProgId m ∧
+        acctMktDex m = df.dexKey ∧ acctMktStatus m = STATUS_ACTIVE ∧
+        acctMktOiLong m' = acctMktOiLong m ∧ acctMktOiShort m' = acctMktOiShort m ∧
+        acctMktRawBasisLong m' = acctMktRawBasisLong m ∧ acctMktRawBasisShort m' = acctMktRawBasisShort m ∧
+        acctMktAdlLong m' = acctMktAdlLong m ∧ acctMktAdlShort m' = acctMktAdlShort m ∧
+        acctMktKLong m' = acctMktKLong m ∧ acctMktKShort m' = acctMktKShort m ∧
+        acctMktRealizedPool m' = acctMktRealizedPool m ∧ acctMktTotalPosPnl m' = acctMktTotalPosPnl m ∧
+        acctMktInsFronted m' = acctMktInsFronted m) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys :=
+  pnlSolventInv_preserved_by_frame hInv hCover' hLegsSame hMktNonPnl
+
+theorem pnlSolventInv_preserved_by_other_mkt_op
+    {df : DeploymentFacts} {c c' : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hMktUnch : c'.accts mktKey = c.accts mktKey)
+    (hOtherLegs : ∀ pKey ∈ pflKeys, ∀ i < MAX_LEGS.toNat,
+      legSideRawBasis df c' mktKey SIDE_LONG pKey i = legSideRawBasis df c mktKey SIDE_LONG pKey i ∧
+      legSideRawBasis df c' mktKey SIDE_SHORT pKey i = legSideRawBasis df c mktKey SIDE_SHORT pKey i ∧
+      legSideEntryK df c' mktKey SIDE_LONG pKey i = legSideEntryK df c mktKey SIDE_LONG pKey i ∧
+      legSideEntryK df c' mktKey SIDE_SHORT pKey i = legSideEntryK df c mktKey SIDE_SHORT pKey i) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys := by
+  apply pnlSolventInv_preserved_by_frame hInv hCover' hOtherLegs
+  intro m' hM' hLiveM' hDexM' hAct'
+  refine ⟨m', ?_, hLiveM', hDexM', hAct', rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rw [← hMktUnch]; exact hM'
+
+theorem pnlSolventInv_preserved_by_three_step_compose
+    {df : DeploymentFacts} {c0 c1 c2 c3 : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hInv0 : ChainMktPnlSolventInv df c0 mktKey pflKeys)
+    (hStep1 : ChainMktPnlSolventInv df c0 mktKey pflKeys → ChainMktPnlSolventInv df c1 mktKey pflKeys)
+    (hStep2 : ChainMktPnlSolventInv df c1 mktKey pflKeys → ChainMktPnlSolventInv df c2 mktKey pflKeys)
+    (hStep3 : ChainMktPnlSolventInv df c2 mktKey pflKeys → ChainMktPnlSolventInv df c3 mktKey pflKeys) :
+    ChainMktPnlSolventInv df c3 mktKey pflKeys :=
+  hStep3 (hStep2 (hStep1 hInv0))
+
+theorem pnlSolventInv_preserved_by_two_step_compose
+    {df : DeploymentFacts} {c0 c1 c2 : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hInv0 : ChainMktPnlSolventInv df c0 mktKey pflKeys)
+    (hStep1 : ChainMktPnlSolventInv df c0 mktKey pflKeys → ChainMktPnlSolventInv df c1 mktKey pflKeys)
+    (hStep2 : ChainMktPnlSolventInv df c1 mktKey pflKeys → ChainMktPnlSolventInv df c2 mktKey pflKeys) :
+    ChainMktPnlSolventInv df c2 mktKey pflKeys :=
+  hStep2 (hStep1 hInv0)
+
+theorem op23_settled_two_pfl_pnlSolvent_pres
+    {df : DeploymentFacts} {c c' : Chain} {mktKey pT pL : Pubkey} {pflKeys : List Pubkey}
+    (hInv : ChainMktPnlSolventInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hOtherSame : ∀ k ∈ pflKeys, k ≠ pT → k ≠ pL → ∀ i < MAX_LEGS.toNat,
+      legSideRawBasis df c' mktKey SIDE_LONG k i = legSideRawBasis df c mktKey SIDE_LONG k i ∧
+      legSideRawBasis df c' mktKey SIDE_SHORT k i = legSideRawBasis df c mktKey SIDE_SHORT k i ∧
+      legSideEntryK df c' mktKey SIDE_LONG k i = legSideEntryK df c mktKey SIDE_LONG k i ∧
+      legSideEntryK df c' mktKey SIDE_SHORT k i = legSideEntryK df c mktKey SIDE_SHORT k i)
+    (hMktStep : ∀ m', c'.accts mktKey = some m' → isLiveMktAcct df.percProgId m' →
+      acctMktDex m' = df.dexKey → acctMktStatus m' = STATUS_ACTIVE →
+      ∃ m, c.accts mktKey = some m ∧ isLiveMktAcct df.percProgId m ∧
+        acctMktDex m = df.dexKey ∧ acctMktStatus m = STATUS_ACTIVE ∧
+        acctMktKLong m' = acctMktKLong m ∧ acctMktKShort m' = acctMktKShort m ∧
+        acctMktRealizedPool m' = acctMktRealizedPool m ∧ acctMktTotalPosPnl m' = acctMktTotalPosPnl m ∧
+        acctMktInsFronted m' = acctMktInsFronted m ∧
+        (acctMktOiLong m').toNat = (acctMktOiShort m').toNat ∧
+        (acctMktRawBasisLong m').toNat = sumChainLegs (legSideRawBasis df c' mktKey SIDE_LONG) MAX_LEGS.toNat pflKeys ∧
+        (acctMktRawBasisShort m').toNat = sumChainLegs (legSideRawBasis df c' mktKey SIDE_SHORT) MAX_LEGS.toNat pflKeys ∧
+        (acctMktOiLong m').toNat ≤ (acctMktRawBasisLong m').toNat ∧
+        (acctMktOiShort m').toNat ≤ (acctMktRawBasisShort m').toNat ∧
+        (acctMktRawBasisLong m').toNat * (acctMktAdlLong m').toNat ≤ (acctMktOiLong m').toNat * ADL_ONE.toNat ∧
+        (acctMktRawBasisShort m').toNat * (acctMktAdlShort m').toNat ≤ (acctMktOiShort m').toNat * ADL_ONE.toNat ∧
+        (∀ i < MAX_LEGS.toNat,
+          (legSideRawBasis df c mktKey SIDE_LONG pT i = 0 ∨ legSideEntryK df c mktKey SIDE_LONG pT i = (acctMktKLong m).toNat) ∧
+          (legSideRawBasis df c mktKey SIDE_SHORT pT i = 0 ∨ legSideEntryK df c mktKey SIDE_SHORT pT i = (acctMktKShort m).toNat) ∧
+          (legSideRawBasis df c' mktKey SIDE_LONG pT i = 0 ∨ legSideEntryK df c' mktKey SIDE_LONG pT i = (acctMktKLong m).toNat) ∧
+          (legSideRawBasis df c' mktKey SIDE_SHORT pT i = 0 ∨ legSideEntryK df c' mktKey SIDE_SHORT pT i = (acctMktKShort m).toNat) ∧
+          (legSideRawBasis df c mktKey SIDE_LONG pL i = 0 ∨ legSideEntryK df c mktKey SIDE_LONG pL i = (acctMktKLong m).toNat) ∧
+          (legSideRawBasis df c mktKey SIDE_SHORT pL i = 0 ∨ legSideEntryK df c mktKey SIDE_SHORT pL i = (acctMktKShort m).toNat) ∧
+          (legSideRawBasis df c' mktKey SIDE_LONG pL i = 0 ∨ legSideEntryK df c' mktKey SIDE_LONG pL i = (acctMktKLong m).toNat) ∧
+          (legSideRawBasis df c' mktKey SIDE_SHORT pL i = 0 ∨ legSideEntryK df c' mktKey SIDE_SHORT pL i = (acctMktKShort m).toNat))) :
+    ChainMktPnlSolventInv df c' mktKey pflKeys := by
+  apply pnlSolventInv_preserved_by_zero_unreal_raw_update hInv hCover'
+  intro m' hM' hLiveM' hDexM' hAct'
+  obtain ⟨m, hM, hLiveM, hDexM, hAct, hKL, hKS, hPool, hTot, hFr,
+    hOiEq', hSumL', hSumS', hLeL', hLeS', hAdlMulL', hAdlMulS', hSettled⟩ :=
+    hMktStep m' hM' hLiveM' hDexM' hAct'
+  refine ⟨m, hM, hLiveM, hDexM, hAct, hKL, hKS, hPool, hTot, hFr,
+    hOiEq', hSumL', hSumS', hLeL', hLeS', hAdlMulL', hAdlMulS', ?_⟩
+  intro k hk i hi
+  by_cases hkT : k = pT
+  · subst hkT
+    obtain ⟨h1L, h1S, h1L', h1S', _, _, _, _⟩ := hSettled i hi
+    exact ⟨by rw [legSideUnrealInt_zero_of_settled_or_zero h1L',
+                  legSideUnrealInt_zero_of_settled_or_zero h1L],
+           by rw [legSideUnrealInt_zero_of_settled_or_zero h1S',
+                  legSideUnrealInt_zero_of_settled_or_zero h1S]⟩
+  · by_cases hkL : k = pL
+    · subst hkL
+      obtain ⟨_, _, _, _, h2L, h2S, h2L', h2S'⟩ := hSettled i hi
+      exact ⟨by rw [legSideUnrealInt_zero_of_settled_or_zero h2L',
+                    legSideUnrealInt_zero_of_settled_or_zero h2L],
+             by rw [legSideUnrealInt_zero_of_settled_or_zero h2S',
+                    legSideUnrealInt_zero_of_settled_or_zero h2S]⟩
+    · have hs := hOtherSame k hk hkT hkL i hi
+      exact ⟨by rw [legSideUnrealInt_eq_mul, legSideUnrealInt_eq_mul, hs.1, hs.2.2.1],
+             by rw [legSideUnrealInt_eq_mul, legSideUnrealInt_eq_mul, hs.2.1, hs.2.2.2]⟩
+
 end Percolator.Verify.ChainPnlSolvent

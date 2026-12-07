@@ -287,6 +287,8 @@ private theorem mkEmptyEventsSummary
       ChainMktMaxFrontValid df.percProgId a1 → MktInsStepLaw df.percProgId signers a1 a2)
     (hBufStep : ∀ mKey a1 a2, DirtyKeys mKey → c.accts mKey = some a1 → (commitTx c metas signers sPost).accts mKey = some a2 →
       MktBufferStepLaw df.percProgId signers [] mKey a1 a2)
+    (hMktActive : ∀ mKey m1, DirtyKeys mKey → c.accts mKey = some m1 →
+      MktActiveTransitionLaw df.percProgId c.slot [] mKey m1 (commitTx c metas signers sPost))
     (hOracle : ∀ mKey m1 m2, DirtyKeys mKey → c.accts mKey = some m1 → (commitTx c metas signers sPost).accts mKey = some m2 →
       isLiveMktAcct df.percProgId m1 → isLiveMktAcct df.percProgId m2 → ChainMktAdlProRataInv df.percProgId m1 →
       (acctMktOiLong m1 ≠ 0 ∨ acctMktOiShort m1 ≠ 0 ∨ acctMktRawBasisLong m1 ≠ 0 ∨ acctMktRawBasisShort m1 ≠ 0) →
@@ -320,9 +322,10 @@ private theorem mkEmptyEventsSummary
     mktMaxFrontPres := fun k a1 a2 h1 h2 hMF => (Classical.em (DirtyKeys k)).elim (fun hd => hMaxFront k a1 a2 hd h1 h2 hMF) (fun hd => by rw [hUnch hd h1] at h2; cases h2; exact hMF)
     mktPotMutexPres := fun k a1 a2 h1 h2 hPM => (Classical.em (DirtyKeys k)).elim (fun hd => hPotMutex k a1 a2 hd h1 h2 hPM) (fun hd => by rw [hUnch hd h1] at h2; cases h2; exact hPM)
     mktFrontCounterPres := fun k a1 a2 h1 h2 hFC => (Classical.em (DirtyKeys k)).elim (fun hd => hFrontCtr k a1 a2 hd h1 h2 hFC) (fun hd => by rw [hUnch hd h1] at h2; cases h2; exact hFC)
-    mktInsStep := fun k a1 a2 h1 h2 hMF => (Classical.em (DirtyKeys k)).elim (fun hd => hInsStep k a1 a2 hd h1 h2 hMF) (fun hd => by rw [hUnch hd h1] at h2; cases h2; exact mktInsStepLaw_of_unchanged rfl rfl)
+    mktInsStep := fun k a1 a2 h1 h2 hMF => (Classical.em (DirtyKeys k)).elim (fun hd => hInsStep k a1 a2 hd h1 h2 hMF) (fun hd => by rw [hUnch hd h1] at h2; cases h2; exact mktInsStepLaw_of_unchanged rfl rfl Iff.rfl)
     settleRecords := [], settleRecordsValid := (fun _ h => nomatch h), settleCrossMktIso := (fun _ h => nomatch h)
     mktBufferStep := fun k a1 a2 h1 h2 => (Classical.em (DirtyKeys k)).elim (fun hd => hBufStep k a1 a2 hd h1 h2) (fun hd => by rw [hUnch hd h1] at h2; cases h2; exact mktBufferStepLaw_of_unchanged rfl rfl)
+    mktActiveTransition := fun k m1 h1 => (Classical.em (DirtyKeys k)).elim (fun hd => hMktActive k m1 hd h1) (fun hd hL1 hAct1 => ⟨m1, hUnch hd h1, hL1, Or.inl hAct1⟩)
     oracleMarkClamped := fun k m1 m2 h1 h2 h1L h2L hA hNE => (Classical.em (DirtyKeys k)).elim (fun hd => hOracle k m1 m2 hd h1 h2 h1L h2L hA hNE) (fun hd => by rw [hUnch hd h1] at h2; cases h2; exact oracleClamp_of_unchanged_fields rfl rfl rfl)
     mktEvents := [], mktShortfallFromSettle := (fun _ h => nomatch h)
     mktAdlProRataPres := fun k a1 a2 h1 h2 hA => (Classical.em (DirtyKeys k)).elim (fun hd => hAdlPr k a1 a2 hd h1 h2 hA) (fun hd => by rw [hUnch hd h1] at h2; cases h2; exact hA)
@@ -1358,7 +1361,9 @@ theorem op5_initPortfolio_summary
     (fun _ _ hd h1' hL1 _ => by rw [hd, hfPre] at h1'; cases h1'; exact absurd hL1 hNotLiveF.2.2.1)
     (fun _ _ _ hd _ h2' _ hL2 => absurd hL2 (hNoMkt2 _ _ hd h2')) (fun _ _ _ hd _ h2' _ hL2 => absurd hL2 (hNoMkt2 _ _ hd h2'))
     (fun _ _ _ hd _ h2' _ hL2 => absurd hL2 (hNoMkt2 _ _ hd h2')) (fun _ _ _ hd h1' _ _ hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1'))
-    (fun _ _ _ hd h1' _ hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1')) (fun _ _ _ hd h1' _ hL1 _ _ _ => absurd hL1 (hNoMkt1 _ _ hd h1'))
+    (fun _ _ _ hd h1' _ hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1'))
+    (fun _ _ hd h1' hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1'))
+    (fun _ _ _ hd h1' _ hL1 _ _ _ => absurd hL1 (hNoMkt1 _ _ hd h1'))
     (fun _ _ _ hd _ h2' _ hL2 => absurd hL2 (hNoMkt2 _ _ hd h2')) (fun _ _ _ hd h1' _ hL1 _ _ _ _ => absurd hL1 (hNoMkt1 _ _ hd h1'))
     (fun _ _ hd ⟨_, h1', hL1, _, _⟩ => by rw [hd, hfPre] at h1'; cases h1'; exact absurd hL1 hNotLiveF.2.2.1)
     (fun _ _ hd h1' hL1 => absurd hL1 (hNoMkt1 _ _ hd h1')) (fun _ _ hd hNone _ => by rw [hd, hfPre] at hNone; cases hNone)
@@ -1777,8 +1782,9 @@ theorem op4_updateOracle_summary
     (fun _ _ _ hd h1 h2 hMF1 _ => by subst hd; rw [hmPre] at h1; cases h1; rw [hmPost] at h2; cases h2; rw [hPostMaxFront, hPostFront]; exact hMF1 hmLive)
     (fun _ _ _ hd h1 h2 => by subst hd; rw [hmPre] at h1; cases h1; rw [hmPost] at h2; cases h2; exact chainMktPotMutex_of_unchanged hmLive hPostRP hPostFront)
     (fun _ _ _ hd h1 h2 => by subst hd; rw [hmPre] at h1; cases h1; rw [hmPost] at h2; cases h2; exact chainMktFrontCounterInv_of_unchanged hmLive (fun h => by rw [← hPostSt]; exact h) hPostFront hPostCumR hPostCumF)
-    (fun _ _ _ hd h1 h2 _ => by subst hd; rw [hmPre] at h1; cases h1; rw [hmPost] at h2; cases h2; exact mktInsStepLaw_of_unchanged hPostIns hPostFront)
+    (fun _ _ _ hd h1 h2 _ => by subst hd; rw [hmPre] at h1; cases h1; rw [hmPost] at h2; cases h2; exact mktInsStepLaw_of_unchanged hPostIns hPostFront (by rw [hPostSt]))
     (fun _ _ _ hd h1 h2 => by subst hd; rw [hmPre] at h1; cases h1; rw [hmPost] at h2; cases h2; exact mktBufferStepLaw_of_unchanged hPostBufAuth hPostBuf)
+    (fun _ _ hd h1 => by subst hd; rw [hmPre] at h1; cases h1; exact mktActiveTransitionLaw_of_status_eq hmPost hmPostLive hPostSt)
     (fun _ _ _ hd h1 h2 hL1 _ hAdl1 hNonEmpty => by
       subst hd; rw [hmPre] at h1; cases h1; rw [hmPost] at h2; cases h2
       have hNotEmpty : isEmpty = false := by
@@ -2110,6 +2116,7 @@ theorem op2_createMarket_summary
     (fun _ _ _ hd _ h2 _ hL2 _ => hd.elim (fun h => by rw [h, hdPost] at h2; cases h2; exact absurd hL2 (isLiveDexAcct_not_mkt hdPostLive)) (fun h => by rw [h, hmPost] at h2; cases h2; rw [hMPostZero.2.2.2.2.2.2.1, hMPostZero.2.2.2.2.2.2.2.2.2, hMPostZero.2.2.2.2.2.2.2.2.1]; rfl))
     (fun _ _ _ hd h1 _ _ hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1))
     (fun _ _ _ hd h1 _ hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1))
+    (fun _ _ hd h1 hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1))
     (fun _ _ _ hd h1 _ hL1 _ _ _ => absurd hL1 (hNoMkt1 _ _ hd h1))
     (fun _ _ _ hd _ h2 _ hL2 => hd.elim (fun h => by rw [h, hdPost] at h2; cases h2; exact absurd hL2 (isLiveDexAcct_not_mkt hdPostLive)) (fun h => by rw [h, hmPost] at h2; cases h2; rw [hMPostZero.1, hMPostZero.2.1, hMPostZero.2.2.1, hMPostZero.2.2.2.1, hMPostZero.2.2.2.2.1, hMPostZero.2.2.2.2.2.1]; exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, by simp, by simp, fun h0 => absurd h0 (by decide), fun h0 => absurd h0 (by decide), fun _ => rfl, fun _ => rfl⟩))
     (fun _ _ _ hd h1 _ hL1 _ _ _ _ => absurd hL1 (hNoMkt1 _ _ hd h1))
@@ -2610,6 +2617,7 @@ theorem op0_initDex_summary
     (fun _ _ _ hd _ h2 _ hL2 => absurd hL2 (hDirtyPostNoMkt _ _ hd h2))
     (fun _ _ _ hd h1 _ _ hL1 _ => absurd hL1 (hDirtyPreNone _ _ hd h1).2.1)
     (fun _ _ _ hd h1 _ hL1 _ => absurd hL1 (hDirtyPreNone _ _ hd h1).2.1)
+    (fun _ _ hd h1 hL1 _ => absurd hL1 (hDirtyPreNone _ _ hd h1).2.1)
     (fun _ _ _ hd h1 _ hL _ _ _ => absurd hL (hDirtyPreNone _ _ hd h1).2.1)
     (fun _ _ _ hd _ h2 _ hL2 => absurd hL2 (hDirtyPostNoMkt _ _ hd h2))
     (fun _ _ _ hd h1 _ hL _ _ _ _ => absurd hL (hDirtyPreNone _ _ hd h1).2.1)
@@ -3420,7 +3428,9 @@ private theorem mkEmptyEventsSummary_splPfl (df : DeploymentFacts) (c : Chain) (
     (fun _ _ hd h1 hL1 _ => by obtain ⟨rfl, rfl⟩ := hPflEq1 hd h1 hL1; exact ⟨fPost, hfPost, hfPostLive, hfOwn, hfDex, hfMC⟩)
     (fun _ _ _ hd _ h2 _ hL2 => absurd hL2 (hNoMkt2 _ _ hd h2)) (fun _ _ _ hd _ h2 _ hL2 => absurd hL2 (hNoMkt2 _ _ hd h2))
     (fun _ _ _ hd _ h2 _ hL2 => absurd hL2 (hNoMkt2 _ _ hd h2)) (fun _ _ _ hd h1 _ _ hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1))
-    (fun _ _ _ hd h1 _ hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1)) (fun _ _ _ hd h1 _ hL1 _ _ _ => absurd hL1 (hNoMkt1 _ _ hd h1))
+    (fun _ _ _ hd h1 _ hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1))
+    (fun _ _ hd h1 hL1 _ => absurd hL1 (hNoMkt1 _ _ hd h1))
+    (fun _ _ _ hd h1 _ hL1 _ _ _ => absurd hL1 (hNoMkt1 _ _ hd h1))
     (fun _ _ _ hd _ h2 _ hL2 => absurd hL2 (hNoMkt2 _ _ hd h2)) (fun _ _ _ hd h1 _ hL1 _ _ _ _ => absurd hL1 (hNoMkt1 _ _ hd h1))
     (fun u _ hd ⟨_, h1, hL1, hD1, hO1⟩ => by obtain ⟨rfl, rfl⟩ := hPflEq1 hd h1 hL1; exact hPflEv u hL1 hD1 hO1)
     (fun _ _ hd h1 hL1 => absurd hL1 (hNoMkt1 _ _ hd h1)) (fun _ _ hd _ h2 => hNoMkt2 _ _ hd h2)
@@ -3431,6 +3441,7 @@ private theorem mkEmptyEventsSummary_splMkt (df : DeploymentFacts) (c : Chain) (
     (hdBF : ∀ i, DexBirthFrozenOff i → byteArrayRead dPost.data i = byteArrayRead dPre.data i)
     (hmPre : c.accts k1 = some mPre) (hmLive : isLiveMktAcct df.percProgId mPre) (hmPost : (commitTx c metas signers sPost).accts k1 = some mPost) (hmPostLive : isLiveMktAcct df.percProgId mPost)
     (hmBF : ∀ i, MktBirthFrozenOff i → byteArrayRead mPost.data i = byteArrayRead mPre.data i)
+    (hmSt : acctMktStatus mPost = acctMktStatus mPre)
     (hmFront : acctMktInsFronted mPost = acctMktInsFronted mPre) (hmRP : acctMktRealizedPool mPost = acctMktRealizedPool mPre) (hmMaxF : acctMktMaxFrontBps mPost = acctMktMaxFrontBps mPre)
     (hmFrontCtr : ChainMktFrontCounterInv df.percProgId mPre → ChainMktFrontCounterInv df.percProgId mPost)
     (hmOrac : acctMktMarkPrice mPost = acctMktMarkPrice mPre ∧ acctMktKLong mPost = acctMktKLong mPre ∧ acctMktKShort mPost = acctMktKShort mPre)
@@ -3479,6 +3490,12 @@ private theorem mkEmptyEventsSummary_splMkt (df : DeploymentFacts) (c : Chain) (
     (fun _ _ _ hd h1 h2 hFC1 hL2 => by obtain ⟨rfl, rfl, rfl⟩ := hMktEq2 hd h1 h2 hL2; exact hmFrontCtr hFC1 hmPostLive)
     (fun _ _ _ hd h1 h2 _ hL1 _ => by obtain ⟨rfl, rfl⟩ := hMktEq1 hd h1 hL1; rw [hmPost] at h2; cases h2; exact hmInsLaw hmLive hmPostLive)
     (fun _ _ _ hd h1 h2 hL1 _ => by obtain ⟨rfl, rfl⟩ := hMktEq1 hd h1 hL1; rw [hmPost] at h2; cases h2; exact hmBufLaw hmLive hmPostLive)
+    (fun _ _ hd h1 => by
+      rcases hd with rfl | rfl | rfl | rfl
+      · rw [hdPre] at h1; cases h1; exact fun hL _ => absurd hL (isLiveDexAcct_not_mkt hdLive)
+      · rw [hmPre] at h1; cases h1; exact mktActiveTransitionLaw_of_status_eq hmPost hmPostLive hmSt
+      · exact fun hL _ => absurd hL (not_perc_of_splOwner df (hSPLA.1 _ h1).1).2.1
+      · exact fun hL _ => absurd hL (not_perc_of_splOwner df (hSPLB.1 _ h1).1).2.1)
     (fun _ _ _ hd h1 h2 hL1 _ _ _ => by obtain ⟨rfl, rfl⟩ := hMktEq1 hd h1 hL1; rw [hmPost] at h2; cases h2; exact oracleClamp_of_unchanged_fields hmOrac.1 hmOrac.2.1 hmOrac.2.2)
     (fun _ _ _ hd h1 h2 hAdl1 hL2 => by obtain ⟨rfl, rfl, rfl⟩ := hMktEq2 hd h1 h2 hL2; exact hmAdl hAdl1 hmPostLive)
     (fun _ _ _ hd h1 h2 hL1 _ _ _ _ => by obtain ⟨rfl, rfl⟩ := hMktEq1 hd h1 hL1; rw [hmPost] at h2; cases h2; exact hmVal)
@@ -3812,7 +3829,7 @@ theorem op8_depositInsurance_summary
   rcases bind_pureM_ok (pureM_prog_requireWritable _) k with ⟨_, _, k⟩; rcases bind_pureM_ok (pureM_prog_checkOwnedMagic _ _ _ _) k with ⟨_, hChk0, k⟩
   rcases bind_pureM_ok (pureM_prog_checkOwnedMagic _ _ _ _) k with ⟨_, hChk1, k⟩; rcases bind_pureM_ok (pureM_prog_requireKeyEq _ _ _) k with ⟨_, hDexEq, k⟩
   rcases bind_pureM_ok (pureM_prog_checkDexVaultAndMint _ _ _ _) k with ⟨_, hVM, k⟩; rcases bind_pureM_ok (pureM_prog_requireKeyNe _ _ _) k with ⟨_, hNe35, k⟩
-  have k := bind_loadU8_ok k; have ⟨_, k⟩ := bind_require_ok k; have k := bind_loadU64_ok k; have ⟨_, k⟩ := bind_require_ok k; have k := bind_loadU8_ok k
+  have k := bind_loadU8_ok k; have ⟨hStReq, k⟩ := bind_require_ok k; have k := bind_loadU64_ok k; have ⟨_, k⟩ := bind_require_ok k; have k := bind_loadU8_ok k
   let amt := s0.readU64 (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + 1)
   rcases (bind_ok_iff ..).mp k with ⟨_, s1, hCpi, k⟩; rcases (bind_ok_iff ..).mp k with ⟨_, s2, hAdd1, k⟩
   rcases (bind_ok_iff ..).mp k with ⟨_, s3, hAdd2, hAdd3⟩
@@ -3889,11 +3906,21 @@ theorem op8_depositInsurance_summary
   have hIPostNat : (acctDexTotalInsurance dPost).toNat = (acctDexTotalInsurance dPre).toNat + amt.toNat := by rw [hDPI, u64_add_toNat_noWrap (by rw [← hOldI]; exact hAdd2NW)]
   have hMInsPostNat : (acctMktInsurance mPost).toNat = (acctMktInsurance mPre).toNat + amt.toNat := by
     change (byteArrayReadU64 mPost.data MktOff.insurance.toNat).toNat = _; rw [hmIns, u64_add_toNat_noWrap (by rw [← hOldMIns]; exact hAdd1NW)]
+  have hStPreRd : s0.readU8 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1) + MktOff.status) = acctMktStatus mPre := by
+    have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h1 hnd1 (off := MktOff.status.toNat) (by unfold Chain.acctOrEmpty; rw [hmPre, hmLive.2.1]; decide)
+    have hOff : UInt64.ofNat MktOff.status.toNat = MktOff.status := rfl
+    rw [hOr1, hOff] at hR; unfold acctMktStatus; exact hR
+  have hNotRes1 : acctMktStatus mPre ≠ STATUS_RESOLVED := by
+    rw [← hStPreRd]
+    rcases Bool.or_eq_true_iff.mp hStReq with hA | hW
+    · rw [beq_iff_eq.mp hA]; decide
+    · rw [beq_iff_eq.mp hW]; decide
+  have hNotRes2 : acctMktStatus mPost ≠ STATUS_RESOLVED := by rw [hmSt]; exact hNotRes1
   exact mkEmptyEventsSummary_splMkt df c metas signers ix sPost hB hMem
-    hdPre hdLive hdPost hdPostLive hdBF hmPre hmLive hmPost hmPostLive hmBF hmFront hmRP hmMaxF
+    hdPre hdLive hdPost hdPostLive hdBF hmPre hmLive hmPost hmPostLive hmBF hmSt hmFront hmRP hmMaxF
     (chainMktFrontCounterInv_of_unchanged hmLive (fun h => by rw [← hmSt]; exact h) hmFront hmCumR hmCumF)
     hmOrac hmAdl hmVal
-    (Spec.mktInsStepLaw_of_deposit (by omega) (by rw [hmFront]; exact Nat.le_refl _))
+    (Spec.mktInsStepLaw_of_deposit hNotRes1 hNotRes2 (by omega) hmFront)
     (Spec.mktBufferStepLaw_of_unchanged hmBufAuth (hmBufEq rfl)) hSPL3 hSPL5
     (dexConserved_of_inflow4 df c metas signers ix sPost hB hMem hdPre hdLive hdPost hdPostLive hQM hVP hdVltKey hVPostNat
       (by unfold acctDexFiveBuckets; rw [hDPC, hIPostNat, hDPR, hDPF, hDPB]; omega) hmPre (isLiveMktAcct_not_dex hmLive) hmLive.1 hSPL3.1 hSPL5.1 hSrcNotVault hDstPost)
@@ -4030,10 +4057,10 @@ theorem op9_withdrawInsurance_summary
     change (byteArrayReadU64 mPost.data MktOff.insurance.toNat).toNat ≤ _
     rw [hmIns, u64_sub_toNat_noWrap (by rw [← hOldMIns]; exact hSub1Le)]; exact Nat.sub_le _ _
   exact mkEmptyEventsSummary_splMkt df c metas signers ix sPost hB hMem
-    hdPre hdLive hdPost hdPostLive hdBF hmPre hmLive hmPost hmPostLive hmBF hmFront hmRP hmMaxF
+    hdPre hdLive hdPost hdPostLive hdBF hmPre hmLive hmPost hmPostLive hmBF hmSt hmFront hmRP hmMaxF
     (chainMktFrontCounterInv_of_unchanged hmLive (fun h => by rw [← hmSt]; exact h) hmFront hmCumR hmCumF)
     hmOrac hmAdl hmVal
-    (Spec.mktInsStepLaw_of_withdraw hAuthNZ hAuthSig hmFront hMInsLe)
+    (Spec.mktInsStepLaw_of_withdraw hAuthNZ hAuthSig hmFront hMInsLe hmSt)
     (Spec.mktBufferStepLaw_of_unchanged hmBufAuth (hmBufEq rfl)) hSPL3 hSPL5
     (dexConserved_of_outflow4 df tcb c metas signers ix sPost hVaultNotSig hB hMem
       hdPre hdLive hdPost hdPostLive hQM hVP hdVltKey hVPostNat (by unfold acctDexFiveBuckets; rw [hDPC, hDPR, hDPF, hDPB]; omega) hPdaAuth
@@ -4068,7 +4095,7 @@ theorem op24_depositBuffer_summary
   rcases bind_pureM_ok (pureM_prog_requireWritable _) k with ⟨_, _, k⟩; rcases bind_pureM_ok (pureM_prog_checkOwnedMagic _ _ _ _) k with ⟨_, hChk0, k⟩
   rcases bind_pureM_ok (pureM_prog_checkOwnedMagic _ _ _ _) k with ⟨_, hChk1, k⟩; rcases bind_pureM_ok (pureM_prog_requireKeyEq _ _ _) k with ⟨_, hDexEq, k⟩
   rcases bind_pureM_ok (pureM_prog_checkDexVaultAndMint _ _ _ _) k with ⟨_, hVM, k⟩; rcases bind_pureM_ok (pureM_prog_requireKeyNe _ _ _) k with ⟨_, hNe35, k⟩
-  have k := bind_loadU8_ok k; have ⟨_, k⟩ := bind_require_ok k; have k := bind_loadU64_ok k; have ⟨_, k⟩ := bind_require_ok k; have k := bind_loadU8_ok k
+  have k := bind_loadU8_ok k; have ⟨hStReq, k⟩ := bind_require_ok k; have k := bind_loadU64_ok k; have ⟨_, k⟩ := bind_require_ok k; have k := bind_loadU8_ok k
   let amt := s0.readU64 (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + 1)
   rcases (bind_ok_iff ..).mp k with ⟨_, s1, hCpi, k⟩; rcases (bind_ok_iff ..).mp k with ⟨_, s2, hAdd1, k⟩
   rcases (bind_ok_iff ..).mp k with ⟨_, s3, hAdd2, hAdd3⟩
@@ -4145,10 +4172,10 @@ theorem op24_depositBuffer_summary
   have hMBufPostNat : (acctMktBuffer mPost).toNat = (acctMktBuffer mPre).toNat + amt.toNat := by
     change (byteArrayReadU64 mPost.data MktOff.buffer.toNat).toNat = _; rw [hmBuf, u64_add_toNat_noWrap (by rw [← hOldMBuf]; exact hAdd1NW)]
   exact mkEmptyEventsSummary_splMkt df c metas signers ix sPost hB hMem
-    hdPre hdLive hdPost hdPostLive hdBF hmPre hmLive hmPost hmPostLive hmBF hmFront hmRP hmMaxF
+    hdPre hdLive hdPost hdPostLive hdBF hmPre hmLive hmPost hmPostLive hmBF hmSt hmFront hmRP hmMaxF
     (chainMktFrontCounterInv_of_unchanged hmLive (fun h => by rw [← hmSt]; exact h) hmFront hmCumR hmCumF)
     hmOrac hmAdl hmVal
-    (Spec.mktInsStepLaw_of_unchanged (hmInsEq rfl) hmFront)
+    (Spec.mktInsStepLaw_of_unchanged (hmInsEq rfl) hmFront (by rw [hmSt]))
     (Spec.mktBufferStepLaw_of_nondec hmBufAuth (by omega)) hSPL3 hSPL5
     (dexConserved_of_inflow4 df c metas signers ix sPost hB hMem hdPre hdLive hdPost hdPostLive hQM hVP hdVltKey hVPostNat
       (by unfold acctDexFiveBuckets; rw [hDPC, hDPI, hDPR, hDPF, hBPostNat]; omega) hmPre (isLiveMktAcct_not_dex hmLive) hmLive.1 hSPL3.1 hSPL5.1 hSrcNotVault hDstPost)
@@ -4281,10 +4308,10 @@ theorem op25_withdrawBuffer_summary
   have hBPostNat : (acctDexTotalBuffer dPost).toNat + amt.toNat = (acctDexTotalBuffer dPre).toNat := by
     rw [hDPB, u64_sub_toNat_noWrap (by rw [← hOldB]; exact hSub2Le)]; exact Nat.sub_add_cancel (by rw [← hOldB]; exact hSub2Le)
   exact mkEmptyEventsSummary_splMkt df c metas signers ix sPost hB hMem
-    hdPre hdLive hdPost hdPostLive hdBF hmPre hmLive hmPost hmPostLive hmBF hmFront hmRP hmMaxF
+    hdPre hdLive hdPost hdPostLive hdBF hmPre hmLive hmPost hmPostLive hmBF hmSt hmFront hmRP hmMaxF
     (chainMktFrontCounterInv_of_unchanged hmLive (fun h => by rw [← hmSt]; exact h) hmFront hmCumR hmCumF)
     hmOrac hmAdl hmVal
-    (Spec.mktInsStepLaw_of_unchanged (hmInsEq rfl) hmFront)
+    (Spec.mktInsStepLaw_of_unchanged (hmInsEq rfl) hmFront (by rw [hmSt]))
     (Spec.mktBufferStepLaw_of_withdraw hmBufAuth hAuthNZ hAuthSig) hSPL3 hSPL5
     (dexConserved_of_outflow4 df tcb c metas signers ix sPost hVaultNotSig hB hMem
       hdPre hdLive hdPost hdPostLive hQM hVP hdVltKey hVPostNat (by unfold acctDexFiveBuckets; rw [hDPC, hDPI, hDPR, hDPF]; omega) hPdaAuth

@@ -3088,6 +3088,33 @@ theorem compiled_insWithdraw_refines_insPoolStep {input : Ptr} {s s' : SvmState}
   · rw [hI'Eq, hS'Eq, hPayNat]; unfold mulDivNat; exact hCash
   · rw [hI'Eq, hF'Eq, hS'Eq, hPayNat]; unfold mulDivNat; exact hComb
 
+/-- Along any `InsPoolTrace`, if `r0 = true → F0 = 0`, then `rN = true → FN = 0`. -/
+theorem insPoolTrace_res_implies_f_zero
+    {maxFrontBps I0 F0 S0 IN FN SN : Nat} {r0 rN : Bool}
+    (hTr : InsPoolTrace maxFrontBps (I0, F0, S0, r0) (IN, FN, SN, rN))
+    (hPre : r0 = true → F0 = 0)
+    (hRes : rN = true) :
+    FN = 0 := by
+  have hInv : ∀ st, InsPoolTrace maxFrontBps (I0, F0, S0, r0) st →
+      st.2.2.2 = true → st.2.1 = 0 := by
+    intro st hT
+    induction hT with
+    | refl => exact fun hR => hPre hR
+    | @step st1 st2 _ hStep ih =>
+      intro hR
+      cases hStep with
+      | deposit _ _ _ _ _ _ => exact ih hR
+      | donate _ _ _ _ _ => exact ih hR
+      | withdraw _ _ _ _ _ _ => exact ih hR
+      | fronting _ _ _ _ _ _ => cases hR
+      | repay _ F _ rep _ hLe =>
+        have hF : F = 0 := ih hR
+        have hrep0 : rep = 0 := by omega
+        rw [hrep0]
+        exact hF
+      | resolveSweep _ _ _ _ => rfl
+  exact hInv (IN, FN, SN, rN) hTr hRes
+
 /-- **T11K-a (`core_mktInsStepLaw_refines_insPoolTrace` — Core-to-Model Refinement)**:
     Every non-withdrawal Core market transition (`Spec.MktInsStepLaw percProgId signers m1 m2`
     with `acctMktInsuranceAuth m1 ≠ Pubkey.zero` and `acctMktInsuranceAuth m1 ∉ signers`)
@@ -3099,11 +3126,7 @@ theorem core_mktInsStepLaw_refines_insPoolTrace
     (hL1 : Spec.isLiveMktAcct percProgId m1) (hL2 : Spec.isLiveMktAcct percProgId m2)
     (hAuthNZ : Spec.acctMktInsuranceAuth m1 ≠ Pubkey.zero)
     (hNoSig : Spec.acctMktInsuranceAuth m1 ∉ signers)
-    (hResMono : Spec.acctMktStatus m1 = STATUS_RESOLVED → Spec.acctMktStatus m2 = STATUS_RESOLVED)
-    (hNoSpontF : Spec.acctMktStatus m2 ≠ STATUS_RESOLVED →
-      (Spec.acctMktInsurance m1).toNat ≤ (Spec.acctMktInsurance m2).toNat →
-      (Spec.acctMktInsFronted m2).toNat ≤ (Spec.acctMktInsFronted m1).toNat)
-    (hResZeroF : Spec.acctMktStatus m2 = STATUS_RESOLVED → (Spec.acctMktInsFronted m2).toNat = 0) :
+    (hPreResF : Spec.acctMktStatus m1 = STATUS_RESOLVED → (Spec.acctMktInsFronted m1).toNat = 0) :
     InsPoolTrace (Spec.acctMktMaxFrontBps m1).toNat
       ((Spec.acctMktInsurance m1).toNat, (Spec.acctMktInsFronted m1).toNat, S,
         decide (Spec.acctMktStatus m1 = STATUS_RESOLVED))
@@ -3114,7 +3137,13 @@ theorem core_mktInsStepLaw_refines_insPoolTrace
   let I2 := (Spec.acctMktInsurance m2).toNat
   let F2 := (Spec.acctMktInsFronted m2).toNat
   let maxBps := (Spec.acctMktMaxFrontBps m1).toNat
-  rcases hLaw hL1 hL2 with ⟨_, hSig, _, _⟩ | ⟨hNonRes, hRes⟩
+  obtain ⟨hResMono, hB, hC⟩ := hLaw hL1 hL2
+  have hResZeroF : Spec.acctMktStatus m2 = STATUS_RESOLVED → F2 = 0 := by
+    intro hSt2
+    by_cases hSt1 : Spec.acctMktStatus m1 = STATUS_RESOLVED
+    · exact hB hSt2 (Or.inr (hPreResF hSt1))
+    · exact hB hSt2 (Or.inl hSt1)
+  rcases hC with ⟨_, hSig, _, _⟩ | ⟨hNonRes, hRes⟩
   · exact absurd hSig hNoSig
   · by_cases hSt2 : Spec.acctMktStatus m2 = STATUS_RESOLVED
     · have hCash : I1 ≤ I2 := hRes hSt2 hAuthNZ
@@ -3135,9 +3164,8 @@ theorem core_mktInsStepLaw_refines_insPoolTrace
       change InsPoolTrace maxBps (I1, F1, S, decide (Spec.acctMktStatus m1 = STATUS_RESOLVED))
         (I2, F2, S, decide (Spec.acctMktStatus m2 = STATUS_RESOLVED))
       rw [hDec1, hDec2]
-      rcases hNonRes hSt2 with ⟨hSumLe, hILe | ⟨hSumEq, hCap⟩⟩
-      · have hFLe : F2 ≤ F1 := hNoSpontF hSt2 hILe
-        have h1 : InsPoolStep maxBps (I1, F1, S, false) (I1 + (F1 - F2), F1 - (F1 - F2), S, false) :=
+      rcases hNonRes hSt2 with ⟨hSumLe, ⟨hILe, hFLe⟩ | ⟨hSumEq, hCap⟩⟩
+      · have h1 : InsPoolStep maxBps (I1, F1, S, false) (I1 + (F1 - F2), F1 - (F1 - F2), S, false) :=
           InsPoolStep.repay I1 F1 S (F1 - F2) false (by omega)
         have h2 : InsPoolStep maxBps (I1 + (F1 - F2), F2, S, false) ((I1 + (F1 - F2)) + (I2 - (I1 + (F1 - F2))), F2, S, false) :=
           InsPoolStep.donate (I1 + (F1 - F2)) F2 S (I2 - (I1 + (F1 - F2))) false
@@ -3167,7 +3195,6 @@ theorem core_mktInsStepLaw_preserves_cash_floor
     (hBps : (Spec.acctMktMaxFrontBps m1).toNat ≤ 10_000)
     (hAuthNZ : Spec.acctMktInsuranceAuth m1 ≠ Pubkey.zero)
     (hNoSig : Spec.acctMktInsuranceAuth m1 ∉ signers)
-    (hResMono : Spec.acctMktStatus m1 = STATUS_RESOLVED → Spec.acctMktStatus m2 = STATUS_RESOLVED)
     (hNav1 : Spec.acctMktStatus m1 ≠ STATUS_RESOLVED →
       (I₀ + F₀) * S ≤ ((Spec.acctMktInsurance m1).toNat + (Spec.acctMktInsFronted m1).toNat) * S₀)
     (hFlr1 : (I₀ + F₀) * (10_000 - (Spec.acctMktMaxFrontBps m1).toNat) * S ≤
@@ -3181,14 +3208,14 @@ theorem core_mktInsStepLaw_preserves_cash_floor
   let I2 := (Spec.acctMktInsurance m2).toNat
   let F2 := (Spec.acctMktInsFronted m2).toNat
   let maxBps := (Spec.acctMktMaxFrontBps m1).toNat
-  rcases hLaw hL1 hL2 with ⟨_, hSig, _, _⟩ | ⟨hNonRes, hRes⟩
+  rcases hLaw hL1 hL2 with ⟨hResMono, _, ⟨_, hSig, _, _⟩ | ⟨hNonRes, hRes⟩⟩
   · exact absurd hSig hNoSig
   · by_cases hSt2 : Spec.acctMktStatus m2 = STATUS_RESOLVED
     · have hCash : I1 ≤ I2 := hRes hSt2 hAuthNZ
       exact ⟨fun hNe => absurd hSt2 hNe,
         Nat.le_trans hFlr1 (Nat.mul_le_mul_right S₀ (Nat.mul_le_mul_right 10_000 hCash))⟩
     · have hSt1 : Spec.acctMktStatus m1 ≠ STATUS_RESOLVED := fun h1 => hSt2 (hResMono h1)
-      rcases hNonRes hSt2 with ⟨hSumLe, hILe | ⟨hSumEq, hCap⟩⟩
+      rcases hNonRes hSt2 with ⟨hSumLe, ⟨hILe, _⟩ | ⟨hSumEq, hCap⟩⟩
       · exact ⟨fun _ => Nat.le_trans (hNav1 hSt1) (Nat.mul_le_mul_right S₀ hSumLe),
           Nat.le_trans hFlr1 (Nat.mul_le_mul_right S₀ (Nat.mul_le_mul_right 10_000 hILe))⟩
       · have hBpsEq : BPS_DEN.toNat = 10_000 := rfl
@@ -3286,12 +3313,7 @@ inductive CombinedInsStep (percProgId poolKey : Pubkey) (maxFrontBps : Nat) :
       (hAuthEq : Spec.acctMktInsuranceAuth m1 = poolKey)
       (hPoolNZ : poolKey ≠ Pubkey.zero)
       (hNoSig : poolKey ∉ signers)
-      (hMaxBps : (Spec.acctMktMaxFrontBps m1).toNat = maxFrontBps)
-      (hResMono : Spec.acctMktStatus m1 = STATUS_RESOLVED → Spec.acctMktStatus m2 = STATUS_RESOLVED)
-      (hNoSpontF : Spec.acctMktStatus m2 ≠ STATUS_RESOLVED →
-        (Spec.acctMktInsurance m1).toNat ≤ (Spec.acctMktInsurance m2).toNat →
-        (Spec.acctMktInsFronted m2).toNat ≤ (Spec.acctMktInsFronted m1).toNat)
-      (hResZeroF : Spec.acctMktStatus m2 = STATUS_RESOLVED → (Spec.acctMktInsFronted m2).toNat = 0) :
+      (hMaxBps : (Spec.acctMktMaxFrontBps m1).toNat = maxFrontBps) :
       CombinedInsStep percProgId poolKey maxFrontBps
         ((Spec.acctMktInsurance m1).toNat, (Spec.acctMktInsFronted m1).toNat, S,
           decide (Spec.acctMktStatus m1 = STATUS_RESOLVED))
@@ -3313,7 +3335,8 @@ inductive CombinedInsTrace (percProgId poolKey : Pubkey) (maxFrontBps : Nat) :
     `MktInsStepLaw` non-withdrawal transition) refines an `InsPoolTrace`! -/
 theorem combinedInsStep_refines_insPoolTrace
     {percProgId poolKey : Pubkey} {maxFrontBps : Nat} {st1 st2 : Nat × Nat × Nat × Bool}
-    (hStep : CombinedInsStep percProgId poolKey maxFrontBps st1 st2) :
+    (hStep : CombinedInsStep percProgId poolKey maxFrontBps st1 st2)
+    (hPreResF : st1.2.2.2 = true → st1.2.1 = 0) :
     InsPoolTrace maxFrontBps st1 st2 := by
   cases hStep with
   | modDeposit hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9 _ hPercKey hInit hLayout hCore =>
@@ -3338,10 +3361,11 @@ theorem combinedInsStep_refines_insPoolTrace
     rw [hC7] at hC7'; cases hC7'; rw [hC8] at hC8'; cases hC8'; rw [hC9] at hC9'; cases hC9'
     have hRes := hRef (by rw [hPercKey]; exact hMktOwn) hMktLen hMktMag hLayout (by rw [hPercKey]; exact hCore)
     exact InsPoolTrace.single ((hRes.2.2.2.2.2.2.2.2.2.2.2.2.2 hBurnLt).1 maxFrontBps)
-  | coreMktStep hLaw hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps hResMono hNoSpontF hResZeroF =>
+  | coreMktStep hLaw hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps =>
     rw [← hMaxBps]
     exact core_mktInsStepLaw_refines_insPoolTrace hLaw hL1 hL2
-      (by rw [hAuthEq]; exact hPoolNZ) (by rw [hAuthEq]; exact hNoSig) hResMono hNoSpontF hResZeroF
+      (by rw [hAuthEq]; exact hPoolNZ) (by rw [hAuthEq]; exact hNoSig)
+      (fun hSt1 => hPreResF (decide_eq_true hSt1))
 
 /-- **T11L-b (`combinedInsTrace_refines_insPoolTrace` — Gap 10 End-to-End Trace Refinement)**:
     ANY interleaved trace of compiled `InsuranceModule.handleDeposit`, compiled
@@ -3349,11 +3373,14 @@ theorem combinedInsStep_refines_insPoolTrace
     refines `InsPoolTrace`! -/
 theorem combinedInsTrace_refines_insPoolTrace
     {percProgId poolKey : Pubkey} {maxFrontBps : Nat} {st0 stN : Nat × Nat × Nat × Bool}
-    (hTr : CombinedInsTrace percProgId poolKey maxFrontBps st0 stN) :
+    (hTr : CombinedInsTrace percProgId poolKey maxFrontBps st0 stN)
+    (hPreResF : st0.2.2.2 = true → st0.2.1 = 0) :
     InsPoolTrace maxFrontBps st0 stN := by
   induction hTr with
   | refl => exact .refl _
-  | step _ hSt ih => exact InsPoolTrace.trans ih (combinedInsStep_refines_insPoolTrace hSt)
+  | @step st1 st2 _ hSt ih =>
+    exact InsPoolTrace.trans ih
+      (combinedInsStep_refines_insPoolTrace hSt (fun hR => insPoolTrace_res_implies_f_zero ih hPreResF hR))
 
 /-- **T11L-c (`combined_core_and_module_unconditional_cash_floor` — Gap 10 Headline Corollary)**:
     Across ANY interleaved sequence of compiled `InsuranceModule.handleDeposit`, compiled
@@ -3384,7 +3411,7 @@ theorem combined_core_and_module_unconditional_cash_floor
       (S₂ ≠ S₁) →
       I₁ * S₂ ≤ I₂ * S₁ ∧ (I₁ + F₁) * S₂ ≤ (I₂ + F₂) * S₁) := by
   have hMain := insurance_lp_unconditional_cash_floor hBps hS0 hInitFloor
-    (combinedInsTrace_refines_insPoolTrace hTr)
+    (combinedInsTrace_refines_insPoolTrace hTr (fun h => by cases h))
   refine ⟨hMain.1, hMain.2.1, hMain.2.2.1, hMain.2.2.2.1, hMain.2.2.2.2, ?_⟩
   intro I₁ F₁ S₁ I₂ F₂ S₂ res₁ res₂ hSt hSNe
   cases hSt with

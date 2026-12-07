@@ -390,7 +390,7 @@ def StepNoAuthInsWithdraw (c1 : Chain) (mktKey : Pubkey) (signers : List Pubkey)
 def StepMktOracleStale (c1 : Chain) (mktKey : Pubkey) : Prop :=
   (chainMktLastOracleSlot c1 mktKey).toNat + (chainMktMaxStaleness c1 mktKey).toNat < c1.slot.toNat
 
-/-- Active-status transition law for `Program.dispatch`:
+/-- Active-status transition law for `Program.dispatch` (now directly witnessed by `w.mktActiveTransition`):
     a live `STATUS_ACTIVE` market remains live and `STATUS_ACTIVE` unless either a
     settlement record on `mktKey` incurs positive bad-debt shortfall (`0 < r.shortfall`)
     or the oracle is stale (`StepMktOracleStale`, enabling `Op 14 StartWindDown`). -/
@@ -407,6 +407,20 @@ def StepMktActiveTransitionLaw (df : DeploymentFacts) (mktKey : Pubkey)
       (acctMktStatus m2 = STATUS_ACTIVE ∨
         (∃ r ∈ w.settleRecords, r.mktKey = mktKey ∧ 0 < r.shortfall) ∨
         StepMktOracleStale c1 mktKey)
+
+/-- Every `Spec.ChainStepSummary` automatically satisfies `StepMktActiveTransitionLaw`. -/
+theorem stepMktActiveTransitionLaw_of_summary
+    {df : DeploymentFacts} {mktKey : Pubkey} {c1 c2 : Chain} {signers : List Pubkey}
+    (w : Spec.ChainStepSummary df c1 c2 signers) :
+    StepMktActiveTransitionLaw df mktKey w := fun m1 h1 hL1 hSt1 => by
+  obtain ⟨m2, h2, hL2, hDisj⟩ := w.mktActiveTransition mktKey m1 h1 hL1 hSt1
+  refine ⟨m2, h2, hL2, ?_⟩
+  rcases hDisj with hAct | hSf | hStale
+  · exact Or.inl hAct
+  · exact Or.inr (Or.inl hSf)
+  · right; right
+    unfold StepMktOracleStale chainMktLastOracleSlot chainMktMaxStaleness Chain.acctOrEmpty
+    rw [h1]; exact hStale
 
 /-! ===========================================================================
     SECTION 4: SINGLE-STEP REAL-TRACE CONSEQUENCES FROM `Spec.ChainStepSummary`
@@ -521,7 +535,7 @@ theorem step_honestKeeper_buffer_adl_of_live_not_resolved
 
 /-- **Single-Step Buffer, ADL, and Active-Status Preservation**:
     directly from `w : Spec.ChainStepSummary df c1 c2 signers`, `StepHonestKeeper`,
-    `StepNoAuthBufWithdraw`, `StepMktActiveTransitionLaw`, and `¬ StepMktOracleStale`:
+    `StepNoAuthBufWithdraw`, and `¬ StepMktOracleStale`:
     - `chainMktBuffer c2 mktKey ≥ chainMktBuffer c1 mktKey`
     - ADL never drops (`adlLong`, `adlShort` non-decreasing, and `ADL_ONE` stays `ADL_ONE`)
     - `chainMktStatus c1 mktKey = STATUS_ACTIVE → ¬ StepMktOracleStale c1 mktKey → chainMktStatus c2 mktKey = STATUS_ACTIVE`
@@ -531,7 +545,6 @@ theorem step_honestKeeper_preserves_buffer_adl_active
     (w : Spec.ChainStepSummary df c1 c2 signers)
     (hKeeper : StepHonestKeeper df mktKey w)
     (hNoBuf : StepNoAuthBufWithdraw c1 mktKey signers)
-    (hActiveLaw : StepMktActiveTransitionLaw df mktKey w)
     {m1 : ChainAcct} (h1 : c1.accts mktKey = some m1) (hLive1 : isLiveMktAcct df.percProgId m1)
     (hDex1 : acctMktDex m1 = df.dexKey)
     (hAdl1 : ChainMktAdlProRataInv df.percProgId m1)
@@ -552,7 +565,8 @@ theorem step_honestKeeper_preserves_buffer_adl_active
     unfold chainMktStatus Chain.acctOrEmpty at hSt1
     rw [h1] at hSt1
     exact hSt1
-  obtain ⟨m2, h2, hLive2, hStDisj⟩ := hActiveLaw m1 h1 hLive1 hM1St
+  obtain ⟨m2, h2, hLive2, hStDisj⟩ :=
+    stepMktActiveTransitionLaw_of_summary w m1 h1 hLive1 hM1St
   have hNoSf := step_honestKeeper_zero_shortfall w hKeeper
   have hM2St : acctMktStatus m2 = STATUS_ACTIVE := by
     rcases hStDisj with hAct | ⟨r, hr, hMkt, hPos⟩ | hStale
@@ -606,14 +620,14 @@ theorem step_ins_equity_nondec
     rw [h2] at hSt2
     rw [hSt2]
     decide
-  rcases hInsLaw with ⟨_, hSig, _, _⟩ | ⟨hNonRes, _⟩
+  rcases hInsLaw with ⟨_, _, ⟨_, hSig, _, _⟩ | ⟨hNonRes, _⟩⟩
   · exact absurd hSig hNoSig1
   · obtain ⟨hSumLe, hCap⟩ := hNonRes hNotRes
     have hOr1 : c1.acctOrEmpty mktKey = m1 := by unfold Chain.acctOrEmpty; rw [h1]
     have hOr2 : c2.acctOrEmpty mktKey = m2 := by unfold Chain.acctOrEmpty; rw [h2]
     unfold chainMktInsurance chainMktInsFronted
     rw [hOr1, hOr2]
-    exact ⟨hSumLe, hCap⟩
+    exact ⟨hSumLe, hCap.elim (fun h => Or.inl h.1) Or.inr⟩
 
 /-- At `maxFrontBps ≤ 5000`, any fronting step under `MktInsStepLaw` caps fronted balance
     at most half of total insurance equity (`insFronted' ≤ insurance'`). -/
@@ -635,15 +649,14 @@ theorem mktInsStepLaw_maxFront5000_half_cap
 /-- **Real-Trace Keeper-Guarded Step (`KeeperGuardedStep`)**:
     A chain step `c1 → c2` (labeled by `signers`) carrying an actual
     `w : Spec.ChainStepSummary df c1 c2 signers` satisfying:
-    - `StepMktActiveTransitionLaw df mktKey w` (real Core status transition law),
     - `StepHonestKeeper df mktKey w` (every `r ∈ w.settleRecords` on `mktKey` obeys `loss ≤ posPnl + lockedMm`),
     - `StepNoAuthBufWithdraw c1 mktKey signers` (`bufferAuth ∉ signers`),
     - `StepNoAuthInsWithdraw c1 mktKey signers` (`insuranceAuth ∉ signers`),
-    - `¬ StepMktOracleStale c1 mktKey` (`¬ stallWindDown`: oracle stays fresh). -/
+    - `¬ StepMktOracleStale c1 mktKey` (`¬ stallWindDown`: oracle stays fresh).
+    (`StepMktActiveTransitionLaw` is already built into `w.mktActiveTransition`!) -/
 def KeeperGuardedStep (df : DeploymentFacts) (mktKey : Pubkey)
     (c1 c2 : Chain) (signers : List Pubkey) : Prop :=
   ∃ w : Spec.ChainStepSummary df c1 c2 signers,
-    StepMktActiveTransitionLaw df mktKey w ∧
     StepHonestKeeper df mktKey w ∧
     StepNoAuthBufWithdraw c1 mktKey signers ∧
     StepNoAuthInsWithdraw c1 mktKey signers ∧
@@ -653,13 +666,12 @@ def KeeperGuardedStep (df : DeploymentFacts) (mktKey : Pubkey)
 theorem keeperGuardedStep_of_summary
     {df : DeploymentFacts} {mktKey : Pubkey} {c1 c2 : Chain} {signers : List Pubkey}
     (w : Spec.ChainStepSummary df c1 c2 signers)
-    (hActiveLaw : StepMktActiveTransitionLaw df mktKey w)
     (hKeeper : StepHonestKeeper df mktKey w)
     (hNoBuf : StepNoAuthBufWithdraw c1 mktKey signers)
     (hNoIns : StepNoAuthInsWithdraw c1 mktKey signers)
     (hNoStale : ¬ StepMktOracleStale c1 mktKey) :
     KeeperGuardedStep df mktKey c1 c2 signers :=
-  ⟨w, hActiveLaw, hKeeper, hNoBuf, hNoIns, hNoStale⟩
+  ⟨w, hKeeper, hNoBuf, hNoIns, hNoStale⟩
 
 /-- Constructor for `KeeperGuardedStep` directly from the 5-move refresh window trigger
     (`StepRefreshedWithinFiveMoves`) under `ChainMktCreationRules`. -/
@@ -667,13 +679,12 @@ theorem keeperGuardedStep_of_fiveMoves
     {df : DeploymentFacts} {mktKey : Pubkey} {c1 c2 : Chain} {signers : List Pubkey}
     (w : Spec.ChainStepSummary df c1 c2 signers)
     (hRules : ChainMktCreationRules df c1 mktKey)
-    (hActiveLaw : StepMktActiveTransitionLaw df mktKey w)
     (hRef5 : StepRefreshedWithinFiveMoves df c1 mktKey w)
     (hNoBuf : StepNoAuthBufWithdraw c1 mktKey signers)
     (hNoIns : StepNoAuthInsWithdraw c1 mktKey signers)
     (hNoStale : ¬ StepMktOracleStale c1 mktKey) :
     KeeperGuardedStep df mktKey c1 c2 signers :=
-  ⟨w, hActiveLaw, stepRefreshedWithinFiveMoves_implies_honestKeeper hRules hRef5,
+  ⟨w, stepRefreshedWithinFiveMoves_implies_honestKeeper hRules hRef5,
     hNoBuf, hNoIns, hNoStale⟩
 
 /-- **Real-Trace Inductive State Invariant** maintained across `RelTrace (KeeperGuardedStep df mktKey) c0 cN`. -/
@@ -750,9 +761,9 @@ theorem keeper_real_trace_zero_shortfall_buffer_ins_equity
       rcases hRules1 with ⟨m1, h1, hLive1, h5, hGap, hCap⟩
       have hRules1' : ChainMktCreationRules df c1 mktKey := ⟨m1, h1, hLive1, h5, hGap, hCap⟩
       rcases hMkt1 m1 h1 with ⟨hDex1, hAdl1, hMaxFr1, hMaxFrBps1, hBufAuth1, hInsAuth1⟩
-      rcases hStep with ⟨w, hActiveLaw, hKeeper, hNoBuf, hNoIns, hNoStale⟩
+      rcases hStep with ⟨w, hKeeper, hNoBuf, hNoIns, hNoStale⟩
       obtain ⟨⟨m2, h2, hLive2⟩, hBuf12, hAdlL12, hAdlS12, _, _, hSt2, _⟩ :=
-        step_honestKeeper_preserves_buffer_adl_active w hKeeper hNoBuf hActiveLaw
+        step_honestKeeper_preserves_buffer_adl_active w hKeeper hNoBuf
           h1 hLive1 hDex1 hAdl1 hMaxFr1 hSt1 hNoStale
       have hIns12 :=
         (step_ins_equity_nondec w hNoIns h1 h2 hLive1 hLive2 hMaxFr1 hSt1 hSt2).1

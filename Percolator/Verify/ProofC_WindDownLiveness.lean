@@ -11614,4 +11614,116 @@ theorem dispatch_trade_preserves_sideRawSumInv
     Bool.false_eq_true, ↓reduceIte] at hOp
   exact chainAllMktsSideRawSumInv_preserved_by_op11_trade hB hAll hAllCoh hOp
 
+/-! ### Op 23 & Telescope Helpers -/
+
+theorem op23_loop_idx_noWrap
+    (i k : UInt64) (hi : i < k) (hk : k.toNat ≤ 8) :
+    (i + 1).toNat = i.toNat + 1 ∧
+    (k.toNat - (i + 1).toNat) * 2232 + 2232 = (k.toNat - i.toNat) * 2232 ∧
+    i.toNat * 8 < 64 ∧
+    (i * 8).toNat = i.toNat * 8 ∧
+    2 + i.toNat * 18 + 18 ≤ 2 + k.toNat * 18 ∧
+    16 + i.toNat * 16 + 16 ≤ 16 + k.toNat * 16 ∧
+    6 + i.toNat < 6 + k.toNat := by
+  have h1 : i.toNat < k.toNat := UInt64.lt_iff_toNat_lt.mp hi
+  have h8 : (8 : UInt64).toNat = 8 := by decide +kernel
+  have h1u : (1 : UInt64).toNat = 1 := by decide +kernel
+  have h2 : (i + 1).toNat = i.toNat + 1 := by
+    rw [u64_add_toNat_noWrap] <;> simp [h1u] <;> omega
+  have h3 : (i * 8).toNat = i.toNat * 8 := by
+    rw [UInt64.toNat_mul, h8]
+    have hb : i.toNat * 8 < 2 ^ 64 := by
+      have := UInt64.toNat_lt i
+      omega
+    rw [Nat.mod_eq_of_lt hb]
+  exact ⟨h2, by omega, by omega, h3, by omega, by omega, by omega⟩
+
+theorem op23_non_target_mkt_preserves_sideRawSumInv
+    {df : DeploymentFacts} {c c' : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey}
+    (hInv : ChainMktSideRawSumInv df c mktKey pflKeys)
+    (hCover' : ∀ pKey p, c'.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys)
+    (hMktUnch : c'.accts mktKey = c.accts mktKey)
+    (hLegsEq : ∀ pKey ∈ pflKeys, ∀ i < MAX_LEGS.toNat,
+      legSideRawBasis df c' mktKey SIDE_LONG pKey i = legSideRawBasis df c mktKey SIDE_LONG pKey i ∧
+      legSideRawBasis df c' mktKey SIDE_SHORT pKey i = legSideRawBasis df c mktKey SIDE_SHORT pKey i ∧
+      legOpenBool df c' mktKey pKey i = legOpenBool df c mktKey pKey i) :
+    ChainMktSideRawSumInv df c' mktKey pflKeys := by
+  have hInv0 := hInv
+  obtain ⟨_, _, m, hM, hLM, hDM, _⟩ := hInv0
+  refine sideRawSumInv_preserved_by_frame hInv hCover'
+    ⟨m, by rw [hMktUnch]; exact hM, hLM, hDM,
+      fun m0 hm0 => by rw [hm0] at hM; cases hM; exact ⟨rfl, rfl, rfl, rfl, rfl⟩⟩ hLegsEq
+
+theorem op23_side_sum_three_phase_compose
+    (mktK : Pubkey) (mData fLData fSData : Ptr) (s0 s1 s2 s3 : SvmState)
+    (hPre : s1.readU64 (mData + MktOff.rawBasisLong) = s0.readU64 (mData + MktOff.rawBasisLong) ∧
+            s1.readU64 (mData + MktOff.rawBasisShort) = s0.readU64 (mData + MktOff.rawBasisShort) ∧
+            s1.readU64 (mData + MktOff.activeLegs) = s0.readU64 (mData + MktOff.activeLegs) ∧
+            (∀ sd, svmPflSum mktK sd fLData s1 = svmPflSum mktK sd fLData s0) ∧
+            (∀ sd, svmPflSum mktK sd fSData s1 = svmPflSum mktK sd fSData s0) ∧
+            svmPflCount mktK fLData s1 = svmPflCount mktK fLData s0 ∧
+            svmPflCount mktK fSData s1 = svmPflCount mktK fSData s0)
+    (hMid : (s2.readU64 (mData + MktOff.rawBasisLong)).toNat + svmPflSum mktK SIDE_LONG fLData s1 + svmPflSum mktK SIDE_LONG fSData s1 =
+              (s1.readU64 (mData + MktOff.rawBasisLong)).toNat + svmPflSum mktK SIDE_LONG fLData s2 + svmPflSum mktK SIDE_LONG fSData s2 ∧
+            (s2.readU64 (mData + MktOff.rawBasisShort)).toNat + svmPflSum mktK SIDE_SHORT fLData s1 + svmPflSum mktK SIDE_SHORT fSData s1 =
+              (s1.readU64 (mData + MktOff.rawBasisShort)).toNat + svmPflSum mktK SIDE_SHORT fLData s2 + svmPflSum mktK SIDE_SHORT fSData s2 ∧
+            (s2.readU64 (mData + MktOff.activeLegs)).toNat + svmPflCount mktK fLData s1 + svmPflCount mktK fSData s1 =
+              (s1.readU64 (mData + MktOff.activeLegs)).toNat + svmPflCount mktK fLData s2 + svmPflCount mktK fSData s2)
+    (hPost : s3.readU64 (mData + MktOff.rawBasisLong) = s2.readU64 (mData + MktOff.rawBasisLong) ∧
+             s3.readU64 (mData + MktOff.rawBasisShort) = s2.readU64 (mData + MktOff.rawBasisShort) ∧
+             s3.readU64 (mData + MktOff.activeLegs) = s2.readU64 (mData + MktOff.activeLegs) ∧
+             (∀ sd, svmPflSum mktK sd fLData s3 = svmPflSum mktK sd fLData s2) ∧
+             (∀ sd, svmPflSum mktK sd fSData s3 = svmPflSum mktK sd fSData s2) ∧
+             svmPflCount mktK fLData s3 = svmPflCount mktK fLData s2 ∧
+             svmPflCount mktK fSData s3 = svmPflCount mktK fSData s2) :
+    (s3.readU64 (mData + MktOff.rawBasisLong)).toNat + svmPflSum mktK SIDE_LONG fLData s0 + svmPflSum mktK SIDE_LONG fSData s0 =
+      (s0.readU64 (mData + MktOff.rawBasisLong)).toNat + svmPflSum mktK SIDE_LONG fLData s3 + svmPflSum mktK SIDE_LONG fSData s3 ∧
+    (s3.readU64 (mData + MktOff.rawBasisShort)).toNat + svmPflSum mktK SIDE_SHORT fLData s0 + svmPflSum mktK SIDE_SHORT fSData s0 =
+      (s0.readU64 (mData + MktOff.rawBasisShort)).toNat + svmPflSum mktK SIDE_SHORT fLData s3 + svmPflSum mktK SIDE_SHORT fSData s3 ∧
+    (s3.readU64 (mData + MktOff.activeLegs)).toNat + svmPflCount mktK fLData s0 + svmPflCount mktK fSData s0 =
+      (s0.readU64 (mData + MktOff.activeLegs)).toNat + svmPflCount mktK fLData s3 + svmPflCount mktK fSData s3 := by
+  obtain ⟨hA1, hB1, hC1, hL1, hLS1, hCL1, hCS1⟩ := hPre
+  obtain ⟨hA2, hB2, hC2, hL2, hLS2, hCL2, hCS2⟩ := hPost
+  obtain ⟨hM1, hM2, hM3⟩ := hMid
+  have hA1n := congrArg UInt64.toNat hA1
+  have hB1n := congrArg UInt64.toNat hB1
+  have hC1n := congrArg UInt64.toNat hC1
+  have hA2n := congrArg UInt64.toNat hA2
+  have hB2n := congrArg UInt64.toNat hB2
+  have hC2n := congrArg UInt64.toNat hC2
+  have hL0 := hL1 SIDE_LONG
+  have hLS0 := hLS1 SIDE_LONG
+  have hS0 := hL1 SIDE_SHORT
+  have hSS0 := hLS1 SIDE_SHORT
+  have hL3 := hL2 SIDE_LONG
+  have hLS3 := hLS2 SIDE_LONG
+  have hS3 := hL2 SIDE_SHORT
+  have hSS3 := hLS2 SIDE_SHORT
+  constructor
+  · omega
+  · constructor
+    · omega
+    · omega
+
+theorem sumChainLegs_and_count_telescope_steps {α : Type}
+    (n k : Nat) (ks : List α)
+    (f : Nat → α → Nat → Nat) (p : Nat → α → Nat → Bool)
+    (r cnt : Nat → Nat)
+    (hSumStep : ∀ t < k,
+      r (t + 1) + sumChainLegs (f t) n ks = r t + sumChainLegs (f (t + 1)) n ks)
+    (hCntStep : ∀ t < k,
+      cnt (t + 1) + countChainLegs (p t) n ks = cnt t + countChainLegs (p (t + 1)) n ks) :
+    r k + sumChainLegs (f 0) n ks = r 0 + sumChainLegs (f k) n ks ∧
+    cnt k + countChainLegs (p 0) n ks = cnt 0 + countChainLegs (p k) n ks := by
+  induction k with
+  | zero => exact ⟨rfl, rfl⟩
+  | succ k ih =>
+    obtain ⟨ih1, ih2⟩ := ih (fun t ht => hSumStep t (Nat.lt_succ_of_lt ht))
+      (fun t ht => hCntStep t (Nat.lt_succ_of_lt ht))
+    have h1 := hSumStep k (Nat.lt_succ_self k)
+    have h2 := hCntStep k (Nat.lt_succ_self k)
+    constructor
+    · omega
+    · omega
+
 end Percolator.Verify.ProofC_WindDownLiveness

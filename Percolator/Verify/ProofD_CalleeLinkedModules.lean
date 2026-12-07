@@ -2231,12 +2231,7 @@ inductive CoreMktStep (percProgId poolKey : Pubkey) (maxFrontBps : Nat) :
       (hLaw : Spec.MktInsStepLaw percProgId signers m1 m2)
       (hL1 : Spec.isLiveMktAcct percProgId m1) (hL2 : Spec.isLiveMktAcct percProgId m2)
       (hAuthEq : Spec.acctMktInsuranceAuth m1 = poolKey) (hPoolNZ : poolKey ≠ Pubkey.zero)
-      (hNoSig : poolKey ∉ signers) (hMaxBps : (Spec.acctMktMaxFrontBps m1).toNat = maxFrontBps)
-      (hResMono : Spec.acctMktStatus m1 = STATUS_RESOLVED → Spec.acctMktStatus m2 = STATUS_RESOLVED)
-      (hNoSpontF : Spec.acctMktStatus m2 ≠ STATUS_RESOLVED →
-        (Spec.acctMktInsurance m1).toNat ≤ (Spec.acctMktInsurance m2).toNat →
-        (Spec.acctMktInsFronted m2).toNat ≤ (Spec.acctMktInsFronted m1).toNat)
-      (hResZeroF : Spec.acctMktStatus m2 = STATUS_RESOLVED → (Spec.acctMktInsFronted m2).toNat = 0) :
+      (hNoSig : poolKey ∉ signers) (hMaxBps : (Spec.acctMktMaxFrontBps m1).toNat = maxFrontBps) :
       CoreMktStep percProgId poolKey maxFrontBps
         ((Spec.acctMktInsurance m1).toNat, (Spec.acctMktInsFronted m1).toNat, S,
           decide (Spec.acctMktStatus m1 = STATUS_RESOLVED))
@@ -2329,10 +2324,11 @@ theorem proofD_calleeLinked_core_and_insurance_unconditional_cash_floor
       (fun st => InsPoolTrace maxFrontBps (I0, F0, S0, false) st)
       (fun st1 st2 hCore => ⟨trivial, fun hPre => by
         cases hCore with
-        | step hLaw hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps hResMono hNoSpontF hResZeroF =>
+        | step hLaw hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps =>
           subst hMaxBps
           exact InsPoolTrace.trans hPre (core_mktInsStepLaw_refines_insPoolTrace
-            hLaw hL1 hL2 (hAuthEq ▸ hPoolNZ) (hAuthEq ▸ hNoSig) hResMono hNoSpontF hResZeroF)⟩)
+            hLaw hL1 hL2 (hAuthEq ▸ hPoolNZ) (hAuthEq ▸ hNoSig)
+            (fun hSt1 => insPoolTrace_res_implies_f_zero hPre (fun h => by cases h) (decide_eq_true hSt1)))⟩)
       (fun _ st1 st2 hMod hPre => by
         cases hMod with
         | deposit hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9 _ hPercKey hInit hCpi hLay =>
@@ -2395,18 +2391,13 @@ theorem combinedInsStep_of_chainStepSummary
     (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
     (hPoolNZ : poolKey ≠ Pubkey.zero)
     (hNoSig : poolKey ∉ signers)
-    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps)
-    (hResMono : acctMktStatus m1 = STATUS_RESOLVED → acctMktStatus m2 = STATUS_RESOLVED)
-    (hNoSpontF : acctMktStatus m2 ≠ STATUS_RESOLVED →
-      (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
-      (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat)
-    (hResZeroF : acctMktStatus m2 = STATUS_RESOLVED → (acctMktInsFronted m2).toNat = 0) :
+    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps) :
     CombinedInsStep df.percProgId poolKey maxFrontBps
       ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S, decide (acctMktStatus m1 = STATUS_RESOLVED))
       ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, decide (acctMktStatus m2 = STATUS_RESOLVED)) :=
   CombinedInsStep.coreMktStep
     (w.mktInsStep mktKey m1 m2 hM1 hM2 hMaxF)
-    hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps hResMono hNoSpontF hResZeroF
+    hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps
 
 /-- Direct bridge from any real `Spec.ChainStepSummary df c1 c2 signers` (produced by compiled
     `Percolator.Program.dispatch`) to `CalleeLinkedJointStep` (`TwoProgStep.core`). -/
@@ -2420,19 +2411,14 @@ theorem calleeLinkedJointStep_of_chainStepSummary
     (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
     (hPoolNZ : poolKey ≠ Pubkey.zero)
     (hNoSig : poolKey ∉ signers)
-    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps)
-    (hResMono : acctMktStatus m1 = STATUS_RESOLVED → acctMktStatus m2 = STATUS_RESOLVED)
-    (hNoSpontF : acctMktStatus m2 ≠ STATUS_RESOLVED →
-      (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
-      (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat)
-    (hResZeroF : acctMktStatus m2 = STATUS_RESOLVED → (acctMktInsFronted m2).toNat = 0) :
+    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps) :
     CalleeLinkedJointStep df.percProgId poolKey maxFrontBps
       ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S, decide (acctMktStatus m1 = STATUS_RESOLVED))
       ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, decide (acctMktStatus m2 = STATUS_RESOLVED)) :=
   TwoProgStep.core
     (CoreMktStep.step
       (w.mktInsStep mktKey m1 m2 hM1 hM2 hMaxF)
-      hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps hResMono hNoSpontF hResZeroF)
+      hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps)
 
 /-- **Real-Chain Callee-Linked Joint Step (`RealChainCalleeLinkedStep`)**:
     Interleaves:
@@ -2502,12 +2488,7 @@ inductive RealChainCalleeLinkedStep (df : DeploymentFacts) (mktKey poolKey : Pub
       (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
       (hPoolNZ : poolKey ≠ Pubkey.zero)
       (hNoSig : poolKey ∉ signers)
-      (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps)
-      (hResMono : acctMktStatus m1 = STATUS_RESOLVED → acctMktStatus m2 = STATUS_RESOLVED)
-      (hNoSpontF : acctMktStatus m2 ≠ STATUS_RESOLVED →
-        (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
-        (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat)
-      (hResZeroF : acctMktStatus m2 = STATUS_RESOLVED → (acctMktInsFronted m2).toNat = 0) :
+      (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps) :
       RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps
         ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S, decide (acctMktStatus m1 = STATUS_RESOLVED))
         ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, decide (acctMktStatus m2 = STATUS_RESOLVED))
@@ -2532,9 +2513,8 @@ theorem realChainCalleeLinkedStep_to_calleeLinkedJointStep
   | modWithdraw hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9 hPoolKey hPercKey hMOwn hMLen hMMag hBurnLt hCpi hLay =>
     exact TwoProgStep.mod (LinkedModStep.withdraw hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9
       hPoolKey hPercKey hMOwn hMLen hMMag hBurnLt hCpi hLay)
-  | coreChainStep w hM1 hM2 hL1 hL2 hMaxF hAuthEq hPoolNZ hNoSig hMaxBps hResMono hNoSpontF hResZeroF =>
+  | coreChainStep w hM1 hM2 hL1 hL2 hMaxF hAuthEq hPoolNZ hNoSig hMaxBps =>
     exact calleeLinkedJointStep_of_chainStepSummary w hM1 hM2 hL1 hL2 hMaxF hAuthEq hPoolNZ hNoSig hMaxBps
-      hResMono hNoSpontF hResZeroF
   | extNoop =>
     exact TwoProgStep.ext rfl
 
@@ -2745,7 +2725,7 @@ theorem proofD_realChain_calleeLinked_ins5000_zero_loss_per_share_when_flat
         exact Nat.mul_div_mul_left (sh * (acctMktInsurance mN).toNat) SN hS0
 
 /-- Bridge a `KeeperTraceAlgebra.KeeperGuardedStep` directly into `RealChainCalleeLinkedStep`
-    (preserving `STATUS_ACTIVE` throughout, so `hResMono` and `hResZeroF` discharge automatically). -/
+    (preserving `STATUS_ACTIVE` throughout, with ZERO external `MktInsStepLaw` residual hypotheses). -/
 theorem keeperGuardedStep_to_realChainCalleeLinkedStep
     {df : DeploymentFacts} {mktKey poolKey : Pubkey} {c1 c2 : Chain} {signers : List Pubkey}
     {m1 m2 : ChainAcct} {maxFrontBps S : Nat}
@@ -2758,16 +2738,13 @@ theorem keeperGuardedStep_to_realChainCalleeLinkedStep
     (hSt1 : chainMktStatus c1 mktKey = STATUS_ACTIVE)
     (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
     (hPoolNZ : poolKey ≠ Pubkey.zero)
-    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps)
-    (hNoSpontF : acctMktStatus m2 ≠ STATUS_RESOLVED →
-      (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
-      (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat) :
+    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps) :
     RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps
       ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S, false)
       ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, false) := by
-  obtain ⟨w, hActiveLaw, hKeeper, hNoBuf, hNoIns, hNoStale⟩ := hK
+  obtain ⟨w, hKeeper, hNoBuf, hNoIns, hNoStale⟩ := hK
   obtain ⟨⟨m2', hM2', hL2'⟩, _, _, _, _, _, hSt2, _⟩ :=
-    step_honestKeeper_preserves_buffer_adl_active w hKeeper hNoBuf hActiveLaw
+    step_honestKeeper_preserves_buffer_adl_active w hKeeper hNoBuf
       hM1 hL1 hDex1 hAdl1 hMaxF1 hSt1 hNoStale
   rw [hM2] at hM2'; cases hM2'
   have hM1St : acctMktStatus m1 = STATUS_ACTIVE := by
@@ -2780,12 +2757,12 @@ theorem keeperGuardedStep_to_realChainCalleeLinkedStep
   have hDec1 : decide (acctMktStatus m1 = STATUS_RESOLVED) = false := by rw [hM1St]; decide
   have hDec2 : decide (acctMktStatus m2 = STATUS_RESOLVED) = false := by rw [hM2St]; decide
   have hCore := RealChainCalleeLinkedStep.coreChainStep (S := S) w hM1 hM2 hL1 hL2' hMaxF1 hAuthEq hPoolNZ hNoSig
-    hMaxBps (fun h1 => by rw [hM1St] at h1; cases h1) hNoSpontF (fun h2 => by rw [hM2St] at h2; cases h2)
+    hMaxBps
   rwa [hDec1, hDec2] at hCore
 
 /-- Lift an entire real honest-keeper `RelTrace (KeeperGuardedStep df mktKey) c0 cN` into
     `RealChainCalleeLinkedTrace df mktKey (chainMktInsuranceAuth c0 mktKey) (chainMktMaxFrontBps c0 mktKey).toNat`
-    (keeping `STATUS_ACTIVE` and pool shares `S` fixed across Core steps). -/
+    (keeping `STATUS_ACTIVE` and pool shares `S` fixed across Core steps, with ZERO residual hypotheses). -/
 theorem keeper_relTrace_to_realChainCalleeLinkedTrace
     {df : DeploymentFacts} {mktKey : Pubkey} {c0 cN : Chain} {S : Nat}
     (hTr : RelTrace (KeeperGuardedStep df mktKey) c0 cN)
@@ -2794,13 +2771,7 @@ theorem keeper_relTrace_to_realChainCalleeLinkedTrace
     (hDex0 : chainMktDex c0 mktKey = df.dexKey)
     (hAdl0 : ∀ m0 : ChainAcct, c0.accts mktKey = some m0 → ChainMktAdlProRataInv df.percProgId m0)
     (hMaxFr0 : ∀ m0 : ChainAcct, c0.accts mktKey = some m0 → ChainMktMaxFrontValid df.percProgId m0)
-    (hAuthNZ0 : chainMktInsuranceAuth c0 mktKey ≠ Pubkey.zero)
-    (hNoSpontF : ∀ c1 c2 signers m1 m2,
-      Spec.ChainStepSummary df c1 c2 signers →
-      c1.accts mktKey = some m1 → c2.accts mktKey = some m2 →
-      acctMktStatus m2 ≠ STATUS_RESOLVED →
-      (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
-      (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat) :
+    (hAuthNZ0 : chainMktInsuranceAuth c0 mktKey ≠ Pubkey.zero) :
     RealChainCalleeLinkedTrace df mktKey (chainMktInsuranceAuth c0 mktKey) (chainMktMaxFrontBps c0 mktKey).toNat
       ((chainMktInsurance c0 mktKey).toNat, (chainMktInsFronted c0 mktKey).toNat, S, false)
       ((chainMktInsurance cN mktKey).toNat, (chainMktInsFronted cN mktKey).toNat, S, false) := by
@@ -2830,17 +2801,17 @@ theorem keeper_relTrace_to_realChainCalleeLinkedTrace
       rcases hRules1 with ⟨m1, h1, hLive1, h5, hGap, hCap⟩
       have hRules1' : ChainMktCreationRules df c1 mktKey := ⟨m1, h1, hLive1, h5, hGap, hCap⟩
       rcases hMkt1 m1 h1 with ⟨hDex1, hAdl1, hMaxFr1, hMaxFrBps1, hInsAuth1⟩
-      rcases hStep with ⟨w, hActiveLaw, hKeeper, hNoBuf, hNoIns, hNoStale⟩
+      rcases hStep with ⟨w, hKeeper, hNoBuf, hNoIns, hNoStale⟩
       obtain ⟨⟨m2, h2, hLive2⟩, _, _, _, _, _, hSt2, _⟩ :=
-        step_honestKeeper_preserves_buffer_adl_active w hKeeper hNoBuf hActiveLaw
+        step_honestKeeper_preserves_buffer_adl_active w hKeeper hNoBuf
           h1 hLive1 hDex1 hAdl1 hMaxFr1 hSt1 hNoStale
       have hRules2 := creationRules_preserved_by_step w hRules1' h2 hLive2
       rcases mktBirthFrozen_preserves_fields (w.mktBirthFrozen mktKey m1 m2 h1 h2 hLive1 hLive2) with
         ⟨_, _, hFrzDex, _, _, _, _, _, _, _, _, _, _, _, _, hFrzMaxFr, hFrzInsAuth, _⟩
       have hStepRC := keeperGuardedStep_to_realChainCalleeLinkedStep (S := S)
-        ⟨w, hActiveLaw, hKeeper, hNoBuf, hNoIns, hNoStale⟩
+        ⟨w, hKeeper, hNoBuf, hNoIns, hNoStale⟩
         h1 h2 hLive1 hDex1 hAdl1 hMaxFr1 hSt1 hInsAuth1 hAuthNZ0
-        (by rw [hMaxFrBps1]) (hNoSpontF c1 c2 signers m1 m2 w h1 h2)
+        (by rw [hMaxFrBps1])
       have hOr1 : c1.acctOrEmpty mktKey = m1 := by unfold Chain.acctOrEmpty; rw [h1]
       have hOr2 : c2.acctOrEmpty mktKey = m2 := by unfold Chain.acctOrEmpty; rw [h2]
       have hStepRC' : RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps
