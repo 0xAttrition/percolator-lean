@@ -5264,14 +5264,15 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
     let taker1 = e.create_trader(20_000 * POS_SCALE, 5_000 * POS_SCALE);
     let taker2 = e.create_trader(20_000 * POS_SCALE, 5_000 * POS_SCALE);
 
-    // 2a. Worst-of-Two Lag Shield: live feed jumps to $100.60 (±$0.10 conf) while Market markPrice = $100.00!
-    //     With Issue #14 Finding 1 fail-closed fix, `ask = $100.80 + edgeBps > markHi ($101.00)` rejects
-    //     immediately inside CPI with `Custom(604)` (`AErr.oracleDiverged`) instead of clamping to `$101.00`!
-    //     And for a smaller jump ($100.40 ± $0.10 -> `ask ≈ $100.85 <= $101.00`), taker limit `$100.50` rejects `Custom(130)`!
-    write_feed(&mut e.svm, 100_600_000, 100_000, e.slot);
+    // 2a. Worst-of-Two Lag Shield: live feed jumps to $103.80 (±$0.10 conf) while Market markPrice = $100.00
+    //     (openCapBps = min(8*maxMove, im-mm) = 400 bps -> markHi = $104.00)!
+    //     With Issue #14 Finding 1 fail-closed fix, `ask = $104.00 + edgeBps > markHi ($104.00)` rejects
+    //     immediately inside CPI with `Custom(604)` (`AErr.oracleDiverged`) instead of clamping to `$104.00`!
+    //     And for a smaller jump ($100.40 ± $0.10 -> `ask ≈ $100.85 <= $104.00`), taker limit `$100.50` rejects `Custom(130)`!
+    write_feed(&mut e.svm, 103_800_000, 100_000, e.slot);
     send_err_custom(
         &mut e.svm,
-        ix_trade_with_matcher(e.prog_id, e.dex, m_amm, taker1.pfl, taker1.kp.pubkey(), pfl_b, amm_prog, amm_ctx, Some(feed_acc), 0, true, 5 * POS_SCALE, 100_500_000),
+        ix_trade_with_matcher(e.prog_id, e.dex, m_amm, taker1.pfl, taker1.kp.pubkey(), pfl_b, amm_prog, amm_ctx, Some(feed_acc), 0, true, 5 * POS_SCALE, 105_000_000),
         &e.payer, &[&e.payer, &taker1.kp], 604, "OracleAmm lag shield + Issue #14 fail-closed rejects truncated ask (604)",
     );
     write_feed(&mut e.svm, 100_400_000, 100_000, e.slot);
@@ -8051,26 +8052,26 @@ pub fn test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(
     );
     send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, lp.pfl, lp.kp.pubkey(), Some(amm_ctx)), &e.payer, &[&e.payer, &lp.kp]);
 
-    // Case 1 (Buy): Spot rises to $100.60 (`refP = $100.60 <= markHi = $100.75`),
-    // while `edgeBps >= 30 bps` pushes `ask >= $100.90 > markHi = $100.75`.
-    // Old buggy code clamped `ask` down to `$100.75` (stripping spread + fee-on-top!);
+    // Case 1 (Buy): Spot rises to $104.80 (`openCapBps = min(8*75, 1000-500) = 500 bps` -> `markHi = $105.00`,
+    // `refP = $104.80 <= markHi = $105.00`), while `edgeBps >= 30 bps` pushes `ask >= $105.11 > markHi = $105.00`.
+    // Old buggy code clamped `ask` down to `$105.00` (stripping spread + fee-on-top!);
     // Fixed code MUST reject with Custom(604) (`AErr.oracleDiverged`)!
-    write_feed(&mut e.svm, 100_600_000, 0, e.slot);
+    write_feed(&mut e.svm, 104_800_000, 0, e.slot);
     send_err_custom(
         &mut e.svm,
-        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, true, 1 * POS_SCALE, 101 * POS_SCALE),
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, true, 1 * POS_SCALE, 106 * POS_SCALE),
         &e.payer, &[&e.payer, &taker.kp], 604,
         "Issue #14 Finding 1: Buy with refP <= markHi < ask MUST reject Custom(604) instead of stripping edgeBps",
     );
     assert_eq!(find_leg(&e, lp.pfl, mkt), (0, 0), "AMM must remain flat after rejected buy");
 
-    // Case 2 (Sell): Spot drops to $99.40 (`refP = $99.40 >= markLo = $99.25`),
-    // while `edgeBps >= 30 bps` pushes `bid <= $99.10 < markLo = $99.25`.
+    // Case 2 (Sell): Spot drops to $95.20 (`refP = $95.20 >= markLo = $95.00`),
+    // while `edgeBps >= 30 bps` pushes `bid <= $94.91 < markLo = $95.00`.
     // Fixed code MUST reject with Custom(604) (`AErr.oracleDiverged`)!
-    write_feed(&mut e.svm, 99_400_000, 0, e.slot);
+    write_feed(&mut e.svm, 95_200_000, 0, e.slot);
     send_err_custom(
         &mut e.svm,
-        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, false, 1 * POS_SCALE, 99 * POS_SCALE),
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 4, false, 1 * POS_SCALE, 94 * POS_SCALE),
         &e.payer, &[&e.payer, &taker.kp], 604,
         "Issue #14 Finding 1: Sell with bid < markLo <= refP MUST reject Custom(604) instead of stripping edgeBps",
     );
@@ -10266,6 +10267,140 @@ pub fn test_53_issue20_k200_spread_decoupling(elf: &[u8]) {
     println!("       [t53] Issue #20 K=200 Spread Decoupling PASSED: maxMoveBps=4 allows +/-32 bps & rejects +/-33 bps (130); imGap=20 caps at +20 bps & rejects +21 bps (130)!");
 }
 
+/// 54. Issue #20 AMM Follow-up Regression (`/tmp/bugs.md`):
+///     1. `prepMatcherOffersLoop` passes `openCapBps = min(8 * maxMoveBps, imBps - mmBps)` to matchers
+///        instead of raw `maxMoveBps`, so at `maxMove = 4` (`mm = 500`, `im = 1000` -> `openCapBps = 32 bps`)
+///        with realistic Pyth `conf = 5 bps`, zero-lag `OracleAmmMatcher` opens SUCCEED (previously rejected 604!),
+///        while opens outside `32 bps` STILL reject `Custom(604)`.
+///     2. `OracleAmmMatcher` reduce-only (`mode = 1`) exits are NOT band-limited at all: during a fast `+5%`
+///        feed move (15x outside `openCapBps = 32 bps`), `mode = 1` exits SUCCEED both when the AMM reduces its
+///        own inventory AND when the AMM is flat/absorbing at live feed price + edge, while `mode = 0` opens STILL reject 604.
+pub fn test_54_amm_open_cap_decoupled_and_unbanded_reduce_only(
+    elf: &[u8],
+    oracle_adapter_elf: &[u8],
+    oracle_amm_elf: &[u8],
+) {
+    let mut e = BoringEnv::new(elf);
+    let adp_prog = Address::new_unique();
+    let amm_prog = Address::new_unique();
+    e.svm.add_program(adp_prog, oracle_adapter_elf).expect("load oracle_adapter.so");
+    e.svm.add_program(amm_prog, oracle_amm_elf).expect("load oracle_amm_matcher.so");
+
+    let feed_owner = Address::new_unique();
+    let feed_acc = create_prog_acc(&mut e.svm, &feed_owner, 32);
+    let write_feed = |svm: &mut LiteSVM, price: u64, conf: u64, slot: u64| {
+        let mut acc = svm.get_account(&feed_acc).unwrap();
+        acc.data[0..4].copy_from_slice(&0x44454546u32.to_le_bytes()); // "FEED"
+        acc.data[8..16].copy_from_slice(&price.to_le_bytes());
+        acc.data[16..24].copy_from_slice(&conf.to_le_bytes());
+        acc.data[24..32].copy_from_slice(&slot.to_le_bytes());
+        svm.set_account(feed_acc, acc).unwrap();
+    };
+    // Mark = $100.00, live feed = $100.00 ± $0.05 (5 bps conf — matches devnet Pyth BTC!)
+    write_feed(&mut e.svm, 100 * POS_SCALE, 50_000, e.slot);
+
+    let adp_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_SIZE);
+    let adp_acc = adp_kp.pubkey();
+    let (orac_pda, orac_bump) = Address::find_program_address(&[b"orac", adp_acc.as_ref()], &adp_prog);
+    let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    // K=200 regime: `im = 1000`, `mm = 500`, `liqFee = 50`, `tradeFee = 5`, `maxMove = 4` -> `openCapBps = 32 bps`!
+    send_ok(
+        &mut e.svm,
+        ix_create_market(e.prog_id, e.dex, mkt, e.mint, orac_pda, e.admin.pubkey(), 100 * POS_SCALE, 20, 500, 1000, 500, 50, 5, 4, 1_000_000 * POS_SCALE),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+    e.markets.push(mkt);
+    let mid = read_u64(&e.svm, &mkt, 8);
+    let mut adp_ix = vec![0u8; 28];
+    adp_ix[0] = 0; adp_ix[1] = orac_bump; adp_ix[2] = 0;
+    adp_ix[4..12].copy_from_slice(&20u64.to_le_bytes());
+    adp_ix[12..20].copy_from_slice(&500u64.to_le_bytes());
+    send_ok(&mut e.svm, Instruction { program_id: adp_prog, accounts: vec![
+        AccountMeta::new(adp_acc, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+        AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(mkt, false),
+        AccountMeta::new_readonly(feed_acc, false),
+    ], data: adp_ix }, &e.payer, &[&e.payer, &adp_kp]);
+
+    let lp = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let taker = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let taker2 = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    let amm_ctx = amm_ctx_kp.pubkey();
+    // Tight AMM profile: baseSpread=10, reduceSpread=5, maxSkew=10, impact=5, confMult=10_000 (1.0x conf = 5 bps)
+    // -> zero-lag open edge = 10 + 5 + 5(conf) = ~20 bps <= 32 bps (previously rejected 604 when band was 4 bps!)
+    send_ok(
+        &mut e.svm,
+        ix_init_oracle_amm(
+            amm_prog, amm_ctx, lp.kp.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+            0, 0, mid, 10, 5, 10, 5, 10_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
+        ),
+        &e.payer, &[&e.payer, &amm_ctx_kp],
+    );
+    send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, lp.pfl, lp.kp.pubkey(), Some(amm_ctx)), &e.payer, &[&e.payer, &lp.kp]);
+
+    // 1. Zero-lag open at maxMove=4 with 5 bps Pyth conf SUCCEEDS (taker opens Long 2, AMM Short 2)!
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 0, true, 2 * POS_SCALE, 100_320_000),
+        &e.payer, &[&e.payer, &taker.kp],
+    );
+    assert_eq!(find_leg(&e, taker.pfl, mkt), (1, 2 * POS_SCALE));
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (2, 2 * POS_SCALE));
+
+    // Also let taker2 open Short 1 against AMM at zero lag (so after taker1 closes Long 2, AMM is Long 1 for -5% exit test!)
+    // Actually: first let taker1 close Long 2 during +5% fast move, then reset to $100, open taker2 Short 1 (AMM Long 1),
+    // and test -5% fast-move drop!
+
+    // 2. Fast-move UP (+5%): live feed jumps to $105.00 while mark stays $100.00 (openCapBps = 32 bps -> markHi = $100.32).
+    //    2a. Opening fill (`mode = 0`) STILL rejects `Custom(604)`!
+    write_feed(&mut e.svm, 105 * POS_SCALE, 50_000, e.slot);
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker2.pfl, taker2.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 0, true, POS_SCALE, 110 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker2.kp], 604,
+        "Fast-move UP mode=0 open via OracleAmmMatcher MUST still reject Custom(604)",
+    );
+
+    //    2b. Reduce-only exit (`mode = 1`, taker1 closes Long 2 against AMM Short 2) SUCCEEDS during +5% fast move!
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 1, true, 2 * POS_SCALE, 90 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp],
+    );
+    assert_eq!(find_leg(&e, taker.pfl, mkt), (0, 0), "taker Long 2 exited cleanly via unbanded mode=1!");
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (0, 0), "AMM back to flat after mode=1 exit!");
+
+    // 3. Zero-lag Short open (`mode = 0`, taker2 Short 1 vs AMM Long 1 at $100 ± 5 bps), then Fast-move DOWN (-5% to $95):
+    write_feed(&mut e.svm, 100 * POS_SCALE, 50_000, e.slot);
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker2.pfl, taker2.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 0, false, POS_SCALE, 99_680_000),
+        &e.payer, &[&e.payer, &taker2.kp],
+    );
+    assert_eq!(find_leg(&e, taker2.pfl, mkt), (2, POS_SCALE));
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (1, POS_SCALE));
+
+    write_feed(&mut e.svm, 95 * POS_SCALE, 50_000, e.slot);
+    //    3a. Opening Short (`mode = 0`) during -5% fast move STILL rejects `Custom(604)`!
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 0, false, POS_SCALE, 90 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp], 604,
+        "Fast-move DOWN mode=0 open via OracleAmmMatcher MUST still reject Custom(604)",
+    );
+    //    3b. Reduce-only exit (`mode = 1`, taker2 closes Short 1 against AMM Long 1) SUCCEEDS during -5% fast move!
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker2.pfl, taker2.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 1, false, POS_SCALE, 105 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker2.kp],
+    );
+    assert_eq!(find_leg(&e, taker2.pfl, mkt), (0, 0), "taker2 Short 1 exited cleanly via unbanded mode=1 during -5% move!");
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (0, 0), "AMM back to flat after -5% mode=1 exit!");
+
+    e.check("t54-amm-open-cap-and-unbanded-reduce-only");
+    println!("       [t54] Issue #20 AMM Follow-up PASSED: maxMove=4 zero-lag AMM Long/Short opens OK, +/-5% fast-move mode=0 rejected (604), +/-5% mode=1 exits SUCCEEDED!");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10346,4 +10481,5 @@ mod tests {
     #[test] fn boring_51_change4_keeper_refresh_window_4_5_vs_6_7_moves() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_51_change4_keeper_refresh_window_4_5_vs_6_7_moves(&e); }
     #[test] fn boring_52_change3_k_scale_eliminates_reduced_side_bleed() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_52_change3_k_scale_eliminates_reduced_side_bleed(&e); }
     #[test] fn boring_53_issue20_k200_spread_decoupling() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_53_issue20_k200_spread_decoupling(&e); }
+    #[test] fn boring_54_amm_open_cap_decoupled_and_unbanded_reduce_only() { let (e, _, _, adp, _, _, oamm, _, _) = load_elfs(); test_54_amm_open_cap_decoupled_and_unbanded_reduce_only(&e, &adp, &oamm); }
 }

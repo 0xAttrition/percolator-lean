@@ -923,8 +923,11 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
             let net := redSp - skewBps
             let dlt ← mulDiv64 refP net BPS_DEN
             checkedAdd64 refP dlt
-        SolanaM.require (rawExec <= markHi) AErr.oracleDiverged
-        pure (if rawExec < markLo then markLo else rawExec)
+        if mode == 1 then
+          pure rawExec
+        else do
+          SolanaM.require (rawExec <= markHi) AErr.oracleDiverged
+          pure (if rawExec < markLo then markLo else rawExec)
       else do
         let lo := if markP < feedP then markP else feedP
         let refP := if lo > confPad then lo - confPad else 1
@@ -937,8 +940,11 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
             let net := redSp - skewBps
             let dlt ← mulDiv64 refP net BPS_DEN
             pure (if refP > dlt then refP - dlt else 1)
-        SolanaM.require (rawExec >= markLo) AErr.oracleDiverged
-        pure (if rawExec > markHi then markHi else rawExec)
+        if mode == 1 then
+          pure rawExec
+        else do
+          SolanaM.require (rawExec >= markLo) AErr.oracleDiverged
+          pure (if rawExec > markHi then markHi else rawExec)
     else do
       -- Inventory-increasing fill: strictly gated on !paused, per-market maxInvQty,
       -- AND portfolio-wide split utilization `postNot <= (lpEquity * maxUtilBps / 10_000) / nAllowed`!
@@ -1028,21 +1034,25 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
         let refP ← checkedAdd64 (if markP > feedP then markP else feedP) confPad
         let dlt  ← mulDiv64 refP edgeBps BPS_DEN
         let ask  ← checkedAdd64 refP dlt
-        -- Issue #14 Finding 1 fix: fail closed (`AErr.oracleDiverged`) if `ask > markHi`
-        -- instead of silently clamping `ask` down to `markHi` and stripping `edgeBps`/`mktFeeBps`!
-        SolanaM.require (ask <= markHi) AErr.oracleDiverged
+        -- Issue #14 Finding 1 fix: fail closed (`AErr.oracleDiverged`) if `ask > markHi` on
+        -- non-reduce-only fills (`mode != 1`), instead of silently clamping `ask` down to `markHi`
+        -- and stripping `edgeBps`/`mktFeeBps`! Reduce-only exits (`mode == 1`) stay unbanded so
+        -- traders can always exit at the live feed price during fast moves.
+        if mode != 1 then
+          SolanaM.require (ask <= markHi) AErr.oracleDiverged
         pure ask
       else do
         let lo := if markP < feedP then markP else feedP
         -- Issue #14 Finding 1 hardened clean-room fix: fail closed (`AErr.oracleDiverged`) if
         -- `lo <= confPad`, `refP <= dlt` (prevents `bid = 1` floor-underflow when `markLo == 1`!),
-        -- or `bid < markLo` instead of silently clamping `bid` up to `markLo` / `1`!
+        -- or (`mode != 1` and `bid < markLo`) instead of silently clamping `bid` up to `markLo` / `1`!
         SolanaM.require (lo > confPad) AErr.oracleDiverged
         let refP := lo - confPad
         let dlt  ← mulDiv64 refP edgeBps BPS_DEN
         SolanaM.require (refP > dlt) AErr.oracleDiverged
         let bid  := refP - dlt
-        SolanaM.require (bid >= markLo) AErr.oracleDiverged
+        if mode != 1 then
+          SolanaM.require (bid >= markLo) AErr.oracleDiverged
         pure bid
 
   SolanaM.require (execPrice > 0 && execPrice <= MAX_PRICE) PErr.invalidParams

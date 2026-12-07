@@ -1062,6 +1062,17 @@ local macro "peel_loads" h:ident : tactic =>
   `(tactic| repeat (first | rw [bind_loadU8_ok] at $h:ident | rw [bind_loadU16_ok] at $h:ident
                           | rw [bind_loadU32_ok] at $h:ident | rw [bind_loadU64_ok] at $h:ident))
 
+private theorem peel_if_req_jp {β : Type} {c p : Bool} {e : UInt64} {f : Unit → SolanaM β}
+    {s s' : SvmState} {r : β}
+    (h : (if c = true then SolanaM.require p e >>= f else f ()) s = .ok r s') :
+    (c = true → p = true) ∧ f () s = .ok r s' := by
+  cases c
+  · simp only [Bool.false_eq_true, ↓reduceIte] at h
+    exact ⟨fun hc => (by cases hc), h⟩
+  · simp only [↓reduceIte] at h
+    rcases peel_req h with ⟨hp, h'⟩
+    exact ⟨fun _ => hp, h'⟩
+
 /-- **T8G (`compiled_oracleAmmQuoteBody_nonReducing_refines_quote` — Un-Vacuated Direct Compiled Refinement)** -/
 theorem compiled_oracleAmmQuoteBody_nonReducing_refines_quote
     (d sPtr fData : Ptr) (feedAcc : AccountView)
@@ -1118,11 +1129,19 @@ theorem compiled_oracleAmmQuoteBody_nonReducing_refines_quote
         0 < execPrice ∧ execPrice ≤ MAX_PRICE.toNat ∧
         (baseSp.toNat - crossMax.toNat) + mktFeeBps.toNat ≤ edgeBps.toNat ∧
         (isBuying = true →
-          ammNonReducingBuyQuote markP.toNat feedP.toNat confPad edgeBps.toNat markHi =
-            some execPrice) ∧
+          execPrice = (max markP.toNat feedP.toNat + confPad) +
+            ((max markP.toNat feedP.toNat + confPad) * edgeBps.toNat) / BPS_DEN.toNat ∧
+          (mode ≠ 1 →
+            ammNonReducingBuyQuote markP.toNat feedP.toNat confPad edgeBps.toNat markHi =
+              some execPrice)) ∧
         (isBuying = false →
-          ammNonReducingSellQuote markP.toNat feedP.toNat confPad edgeBps.toNat markLo =
-            some execPrice)) := by
+          let lo := min markP.toNat feedP.toNat
+          let refP := lo - confPad
+          let dlt := (refP * edgeBps.toNat) / BPS_DEN.toNat
+          confPad < lo ∧ dlt < refP ∧ execPrice = refP - dlt ∧
+          (mode ≠ 1 →
+            ammNonReducingSellQuote markP.toNat feedP.toNat confPad edgeBps.toNat markLo =
+              some execPrice))) := by
   have hdSize : AmmOff.size.toNat = 1712 := rfl; have hsSize : AmmOff.slotStride.toNat = 176 := rfl
   have hdNW : d.toNat + 32 ≤ 2 ^ 64 := by omega
   unfold OracleAmmMatcher.oracleAmmQuoteBody at hOk
@@ -1278,7 +1297,8 @@ theorem compiled_oracleAmmQuoteBody_nonReducing_refines_quote
       rcases peel_req hOk with ⟨hLoGtConf, hOk⟩
       rw [bind_ok_iff] at hOk; rcases hOk with ⟨dlt, _, hDlt, hOk⟩
       have ⟨_, hDltNat0, _, _⟩ := Math.mulDiv64_ok_spec _ _ _ _ _ _ hSpQuote hDlt
-      rcases peel_req hOk with ⟨hRefGtDlt, hOk⟩; rcases peel_req hOk with ⟨hBidGeLo, hOk⟩
+      rcases peel_req hOk with ⟨hRefGtDlt, hOk⟩
+      rcases peel_if_req_jp hOk with ⟨hBidGeLoOfNe, hOk⟩
       rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, _, hPure, hTail⟩
       rcases (pure_ok_iff _ _ _ _).mp hPure with ⟨hExecEqBid, rfl⟩
       have ⟨hRP, hRQ, hPos, hMaxP⟩ := amm_jp_readback d execPrice fillQty reqSeq _ s' hdNW hTail
@@ -1291,9 +1311,12 @@ theorem compiled_oracleAmmQuoteBody_nonReducing_refines_quote
       have hRefGtNat : dlt.toNat < min markP.toNat feedP.toNat - confPad.toNat := by rw [← hRefNat]; exact UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hRefGtDlt)
       have hBidNat : execPrice.toNat = (min markP.toNat feedP.toNat - confPad.toNat) - ((min markP.toNat feedP.toNat - confPad.toNat) * edgeBps.toNat) / BPS_DEN.toNat := by
         rw [hExecEqBid, u64_sub_toNat_noWrap (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hRefGtDlt))), hRefNat, hDltNat]
-      have hBidGeNat : markLo.toNat ≤ execPrice.toNat := by rw [hExecEqBid]; exact UInt64.le_iff_toNat_le.mp (of_decide_eq_true hBidGeLo)
       refine ⟨by rw [hRQ]; exact hFillEqMin, by rw [hRQ]; exact hPostInvLeMax,
         by rw [hRP]; exact hPos, by rw [hRP]; exact hMaxP, hEdgeLower, fun h => by simp [hBuy] at h, fun _ => ?_⟩
+      refine ⟨by rw [← hConfPadNat]; exact hLoGtNat, by rw [← hConfPadNat, ← hDltNat]; exact hRefGtNat,
+        by rw [hRP, ← hConfPadNat]; exact hBidNat, fun hmNe => ?_⟩
+      have hBidGeNat : markLo.toNat ≤ execPrice.toNat := by
+        rw [hExecEqBid]; exact UInt64.le_iff_toNat_le.mp (of_decide_eq_true (hBidGeLoOfNe (bne_iff_ne.mpr hmNe)))
       rw [hRP, ← hConfPadNat, ← hMarkLoEq]; unfold ammNonReducingSellQuote; dsimp only
       rw [ite_eq_left_of_eq_true _ _ (eq_true (show min markP.toNat feedP.toNat > confPad.toNat from hLoGtNat)),
           ite_eq_left_of_eq_true _ _ (eq_true (by rw [← hDltNat]; exact hRefGtNat)),
@@ -1303,15 +1326,18 @@ theorem compiled_oracleAmmQuoteBody_nonReducing_refines_quote
       rcases peel_add hOk with ⟨refP, hRefNat, hOk⟩
       rw [bind_ok_iff] at hOk; rcases hOk with ⟨dlt, _, hDlt, hOk⟩
       have ⟨_, hDltNat0, _, _⟩ := Math.mulDiv64_ok_spec _ _ _ _ _ _ hSpQuote hDlt
-      rcases peel_add hOk with ⟨ask, hAskNat, hOk⟩; rcases peel_req hOk with ⟨hAskLeHi, hOk⟩
+      rcases peel_add hOk with ⟨ask, hAskNat, hOk⟩
+      rcases peel_if_req_jp hOk with ⟨hAskLeHiOfNe, hOk⟩
       rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, _, hPure, hTail⟩
       rcases (pure_ok_iff _ _ _ _).mp hPure with ⟨hExecEqAsk, rfl⟩
       have ⟨hRP, hRQ, hPos, hMaxP⟩ := amm_jp_readback d execPrice fillQty reqSeq _ s' hdNW hTail
       have hAskEq : execPrice.toNat = (max markP.toNat feedP.toNat + confPad.toNat) + ((max markP.toNat feedP.toNat + confPad.toNat) * edgeBps.toNat) / BPS_DEN.toNat := by
         rw [hExecEqAsk, hAskNat, hDltNat0, hRefNat, u64_max_toNat]
-      have hAskLe : execPrice.toNat ≤ markHi.toNat := by rw [hExecEqAsk]; exact UInt64.le_iff_toNat_le.mp (of_decide_eq_true hAskLeHi)
       refine ⟨by rw [hRQ]; exact hFillEqMin, by rw [hRQ]; exact hPostInvLeMax,
         by rw [hRP]; exact hPos, by rw [hRP]; exact hMaxP, hEdgeLower, fun _ => ?_, fun h => by simp [hBuy] at h⟩
+      refine ⟨by rw [hRP, ← hConfPadNat]; exact hAskEq, fun hmNe => ?_⟩
+      have hAskLe : execPrice.toNat ≤ markHi.toNat := by
+        rw [hExecEqAsk]; exact UInt64.le_iff_toNat_le.mp (of_decide_eq_true (hAskLeHiOfNe (bne_iff_ne.mpr hmNe)))
       rw [hRP, ← hConfPadNat, ← hMarkHiEq]; unfold ammNonReducingBuyQuote; dsimp only
       rw [← hAskEq, ite_eq_left_of_eq_true _ _ (eq_true hAskLe)]
 
@@ -1363,11 +1389,23 @@ theorem compiled_oracleAmmQuoteBody_s3_any_taker_bound
     have hQtyLe : (s'.readU64 (d + (AmmOff.quotesBase + 8))).toNat ≤ (s.readU64 (sPtr + AmmSlotOff.maxInvQty)).toNat := by omega
     refine ⟨feedP, feedC, edgeBps, hPF, hFillEq, hPostLe, hEdgeLo, ?_, ?_⟩
     · intro P Δ f hB hD
-      have ⟨h1, h2, h3⟩ := amm_any_taker_pyth_staleness_buy_edge_bounded markP.toNat feedP.toNat _ edgeBps.toNat _ _ P Δ f _ _ (hBuy hB) hD hQtyLe
-      exact ⟨h1, h2, fun hC => (h3 hC).1⟩
+      have ⟨hEq, _⟩ := hBuy hB
+      have hMax : feedP.toNat ≤ max markP.toNat feedP.toNat := Nat.le_max_right _ _
+      have hU := unit_and_fill_edge_bound
+        (unitEdge := P - ((s'.readU64 (d + AmmOff.quotesBase)).toNat + f))
+        (Δ := Δ)
+        (pad := (if feedC.toNat > 0 ∧ (s.readU64 (d + AmmOff.confMultBps)).toNat > 0 then (feedC.toNat * (s.readU64 (d + AmmOff.confMultBps)).toNat + BPS_DEN.toNat - 1) / BPS_DEN.toNat else 0) + ((max markP.toNat feedP.toNat + (if feedC.toNat > 0 ∧ (s.readU64 (d + AmmOff.confMultBps)).toNat > 0 then (feedC.toNat * (s.readU64 (d + AmmOff.confMultBps)).toNat + BPS_DEN.toNat - 1) / BPS_DEN.toNat else 0)) * edgeBps.toNat) / BPS_DEN.toNat + f)
+        (by omega) hQtyLe
+      exact ⟨hU.1, hU.2, fun hC => by omega⟩
     · intro P Δ f hS hD
-      have ⟨h1, h2, h3⟩ := amm_any_taker_pyth_staleness_sell_edge_bounded markP.toNat feedP.toNat _ edgeBps.toNat _ _ P Δ f _ _ (hSell hS) hD hQtyLe
-      exact ⟨h1, h2, fun hC => (h3 hC).1⟩
+      have ⟨h1, h2, hEq, _⟩ := hSell hS
+      have hMin : min markP.toNat feedP.toNat ≤ feedP.toNat := Nat.min_le_right _ _
+      have hU := unit_and_fill_edge_bound
+        (unitEdge := ((s'.readU64 (d + AmmOff.quotesBase)).toNat - f) - P)
+        (Δ := Δ)
+        (pad := (if feedC.toNat > 0 ∧ (s.readU64 (d + AmmOff.confMultBps)).toNat > 0 then (feedC.toNat * (s.readU64 (d + AmmOff.confMultBps)).toNat + BPS_DEN.toNat - 1) / BPS_DEN.toNat else 0) + ((min markP.toNat feedP.toNat - (if feedC.toNat > 0 ∧ (s.readU64 (d + AmmOff.confMultBps)).toNat > 0 then (feedC.toNat * (s.readU64 (d + AmmOff.confMultBps)).toNat + BPS_DEN.toNat - 1) / BPS_DEN.toNat else 0)) * edgeBps.toNat) / BPS_DEN.toNat + f)
+        (by omega) hQtyLe
+      exact ⟨hU.1, hU.2, fun hC => by omega⟩
 
 /-- **T8I (`compiled_oracleAmmQuoteBody_flat_forces_nonReducing` — Non-Vacuity Sanity Check)** -/
 theorem compiled_oracleAmmQuoteBody_flat_forces_nonReducing
@@ -1395,8 +1433,15 @@ theorem compiled_oracleAmmQuoteBody_flat_forces_nonReducing
       let confPad := if feedC.toNat > 0 ∧ confMult.toNat > 0 then (feedC.toNat * confMult.toNat + BPS_DEN.toNat - 1) / BPS_DEN.toNat else 0
       fillQty = min maxQty.toNat maxFill.toNat ∧ fillQty ≤ maxInv.toNat ∧
       0 < execPrice ∧ execPrice ≤ MAX_PRICE.toNat ∧ (baseSp.toNat - crossMax.toNat) + mktFeeBps.toNat ≤ edgeBps.toNat ∧
-      (isBuying = true → ammNonReducingBuyQuote markP.toNat feedP.toNat confPad edgeBps.toNat markHi = some execPrice) ∧
-      (isBuying = false → ammNonReducingSellQuote markP.toNat feedP.toNat confPad edgeBps.toNat markLo = some execPrice) := by
+      (isBuying = true →
+        execPrice = (max markP.toNat feedP.toNat + confPad) + ((max markP.toNat feedP.toNat + confPad) * edgeBps.toNat) / BPS_DEN.toNat ∧
+        (mode ≠ 1 → ammNonReducingBuyQuote markP.toNat feedP.toNat confPad edgeBps.toNat markHi = some execPrice)) ∧
+      (isBuying = false →
+        let lo := min markP.toNat feedP.toNat
+        let refP := lo - confPad
+        let dlt := (refP * edgeBps.toNat) / BPS_DEN.toNat
+        confPad < lo ∧ dlt < refP ∧ execPrice = refP - dlt ∧
+        (mode ≠ 1 → ammNonReducingSellQuote markP.toNat feedP.toNat confPad edgeBps.toNat markLo = some execPrice)) := by
   obtain ⟨ammSlot, hSlot, hBody⟩ := compiled_oracleAmmQuoteBody_nonReducing_refines_quote
     d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping
     s s' hdLo hdHi hsLo hsHi hfLo hfHi hSpLo hSpHi hOk
@@ -1668,20 +1713,34 @@ private theorem oracleAmmQuoteBody_mem_footprint
         (r_ite (fun _ => r_md_pure (by have := hInv.spLo; omega) hInv.spHi)
                (fun _ h => r_bind (k2 := 0) (sd_md64 _ _ _) (by have := hInv.spLo; omega) hInv.spHi
                  (fun _ _ _ hSp hHi h => r_last (hCheckAddSD _ _) (by omega) hHi h) h) hOk)
-      have hOk := (peel_req hOk).2
-      rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, sPre, hP, hAfterExec⟩
-      rcases (pure_ok_iff ..).mp hP with ⟨_, rfl⟩
-      exact hTailFinish _ execPrice _ _ _ sPre ⟨Nat.zero_le _, hInv.spHi, hInv.mem⟩ hAfterExec
+      by_cases hm1 : (mode == 1) = true
+      · simp -zeta only [hm1, ↓reduceIte] at hOk
+        rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, sPre, hP, hAfterExec⟩
+        rcases (pure_ok_iff ..).mp hP with ⟨_, rfl⟩
+        exact hTailFinish _ execPrice _ _ _ sPre ⟨Nat.zero_le _, hInv.spHi, hInv.mem⟩ hAfterExec
+      · have hm1F : (mode == 1) = false := Bool.eq_false_iff.mpr hm1
+        simp -zeta only [hm1F, Bool.false_eq_true, ↓reduceIte] at hOk
+        have hOk := (peel_req hOk).2
+        rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, sPre, hP, hAfterExec⟩
+        rcases (pure_ok_iff ..).mp hP with ⟨_, rfl⟩
+        exact hTailFinish _ execPrice _ _ _ sPre ⟨Nat.zero_le _, hInv.spHi, hInv.mem⟩ hAfterExec
     · have hBuyF : isBuying = false := Bool.eq_false_iff.mpr hBuy
       dsimp only [isBuying] at hBuyF; simp -zeta only [hBuyF, Bool.false_eq_true, ↓reduceIte] at hOk
       obtain ⟨_, sCur, hInv, hOk⟩ := r_invT (rem := 144) (k := 8) hInv
         (r_ite (fun _ h => r_bind (k2 := 0) (sd_md64 _ _ _) (by have := hInv.spLo; omega) hInv.spHi
                  (fun _ _ _ hSp hHi h => r_last (hCheckAddSD _ _) (by omega) hHi h) h)
                (fun _ => r_md_pure (by have := hInv.spLo; omega) hInv.spHi) hOk)
-      have hOk := (peel_req hOk).2
-      rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, sPre, hP, hAfterExec⟩
-      rcases (pure_ok_iff ..).mp hP with ⟨_, rfl⟩
-      exact hTailFinish _ execPrice _ _ _ sPre ⟨Nat.zero_le _, hInv.spHi, hInv.mem⟩ hAfterExec
+      by_cases hm1 : (mode == 1) = true
+      · simp -zeta only [hm1, ↓reduceIte] at hOk
+        rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, sPre, hP, hAfterExec⟩
+        rcases (pure_ok_iff ..).mp hP with ⟨_, rfl⟩
+        exact hTailFinish _ execPrice _ _ _ sPre ⟨Nat.zero_le _, hInv.spHi, hInv.mem⟩ hAfterExec
+      · have hm1F : (mode == 1) = false := Bool.eq_false_iff.mpr hm1
+        simp -zeta only [hm1F, Bool.false_eq_true, ↓reduceIte] at hOk
+        have hOk := (peel_req hOk).2
+        rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, sPre, hP, hAfterExec⟩
+        rcases (pure_ok_iff ..).mp hP with ⟨_, rfl⟩
+        exact hTailFinish _ execPrice _ _ _ sPre ⟨Nat.zero_le _, hInv.spHi, hInv.mem⟩ hAfterExec
   · have hRedF : ((isBuying && ammSide == SIDE_LONG && ammInv > 0) || (!isBuying && ammSide == SIDE_SHORT && ammInv > 0)) = false :=
       Bool.eq_false_iff.mpr hRed
     dsimp only [ammSide, ammInv, isBuying] at hRedF
@@ -1727,7 +1786,7 @@ private theorem oracleAmmQuoteBody_mem_footprint
     · dsimp only [isBuying] at hBuy; simp -zeta only [hBuy, ↓reduceIte] at hOk
       rcases peel_add hOk with ⟨_, _, hOk⟩
       obtain ⟨_, sCur, hInv, hOk⟩ := r_invT (rem := 56) hInv (r_last (sd_md64 _ _ _) (by have := hInv.spLo; omega) hInv.spHi hOk)
-      rcases peel_add hOk with ⟨_, _, hOk⟩; have hOk := (peel_req hOk).2
+      rcases peel_add hOk with ⟨_, _, hOk⟩; have hOk := (peel_if_req_jp hOk).2
       rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, sPre, hP, hAfterExec⟩
       rcases (pure_ok_iff ..).mp hP with ⟨_, rfl⟩
       exact hTailFinish _ execPrice _ _ _ sPre ⟨Nat.zero_le _, hInv.spHi, hInv.mem⟩ hAfterExec
@@ -1735,7 +1794,7 @@ private theorem oracleAmmQuoteBody_mem_footprint
       dsimp only [isBuying] at hBuyF; simp -zeta only [hBuyF, Bool.false_eq_true, ↓reduceIte] at hOk
       have hOk := (peel_req hOk).2
       obtain ⟨_, sCur, hInv, hOk⟩ := r_invT (rem := 56) hInv (r_last (sd_md64 _ _ _) (by have := hInv.spLo; omega) hInv.spHi hOk)
-      have hOk := (peel_req (peel_req hOk).2).2
+      have hOk := (peel_if_req_jp (peel_req hOk).2).2
       rw [bind_ok_iff] at hOk; rcases hOk with ⟨execPrice, sPre, hP, hAfterExec⟩
       rcases (pure_ok_iff ..).mp hP with ⟨_, rfl⟩
       exact hTailFinish _ execPrice _ _ _ sPre ⟨Nat.zero_le _, hInv.spHi, hInv.mem⟩ hAfterExec

@@ -3172,6 +3172,8 @@ private theorem prepMatcherOffersLoop_spec
       have hok := bind_loadU64_ok hok
       obtain ⟨s8, hok, sp8, cp8, id8, _, m8⟩ := storeU64_bind_step (by rw [hROffAdd 32 (by decide)]; have : (32 : UInt64).toNat = 32 := rfl; omega) hok
       have hok := bind_loadU64_ok hok
+      have hok := bind_loadU64_ok hok
+      have hok := bind_loadU64_ok hok
       obtain ⟨s9, hok, sp9, cp9, id9, _, m9⟩ := storeU64_bind_step (by rw [hROffAdd 40 (by decide)]; have : (40 : UInt64).toNat = 40 := rfl; omega) hok
       have hS9Frame : ∀ x : UInt64, (x.toNat < reqBuf.toNat + 32 ∨ reqBuf.toNat + 416 ≤ x.toNat) → s9.mem x = s1.mem x := by
         intro x hx

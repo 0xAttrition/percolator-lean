@@ -12,8 +12,8 @@ Every theorem in `Percolator.Verify.*` is verified directly in the Lean 4 kernel
 - **Proof discipline:** `0 sorry`, `0` compiler warnings, `0` `maxHeartbeats` bumps, `0 bv_decide`, `0 native_decide`.
 - **Statement hygiene (`LeanSVM.Verify.Hygiene.auditNamespace "Percolator.Verify."`):** Fails `lake build` if any theorem in `Percolator.Verify.*` introduces an unused or unconstrained existential binder (`∃ x, ...`) or non-standard axiom.
 - **Record-field linkage (`Hygiene.auditRecordLinkage` / `auditRecordLinkageMulti`):** Audits `Spec.SettleRecord` (`valid` + `linkedToChain`), `Spec.MktValueEvent` (`valid`), and `Spec.MatcherTradeLeg` (`valid`) to ensure every record field is constrained against serialized chain bytes.
-- **Scale:** 24 verification modules under `Percolator/Verify/` totaling **72,880 LoC** (**4,397** audited kernel declarations reported by `Hygiene.auditNamespace`).
-- **End-to-end runtime verification:** **17/17** LiteSVM suites plus **53/53** Rust/LiteSVM `boring_tests` (`cargo test --manifest-path svm-runner/Cargo.toml --release`, both run automatically by `./scripts/build-and-test.sh`).
+- **Scale:** 24 verification modules under `Percolator/Verify/` totaling **72,880 LoC** (**4,401** audited kernel declarations reported by `Hygiene.auditNamespace`).
+- **End-to-end runtime verification:** **17/17** LiteSVM suites plus **54/54** Rust/LiteSVM `boring_tests` (`cargo test --manifest-path svm-runner/Cargo.toml --release`, both run automatically by `./scripts/build-and-test.sh`).
 
 ---
 
@@ -60,8 +60,8 @@ LeanSVM.Verify ──► Assumptions ──┬──► MainnetFacts ───�
 | [`ProofB_MarketIsolation.lean`](Percolator/Verify/ProofB_MarketIsolation.lean) | 732 | **Proof B (Two-Market Isolation & Keeper Hypothesis):** Explicit `mktE ≠ mktG` isolation (`two_market_isolation_E_vs_G_trace`) and pure `mktG`-only keeper-hypothesis corollary (`keeper_hypothesis_zero_bad_debt_zero_buffer_charge_zero_adl_trace`) + Mainnet & W4 frozen `LoaderLinkedTrace` lifts. |
 | [`ProofC_WindDownLiveness.lean`](Percolator/Verify/ProofC_WindDownLiveness.lean) | 1,150 | **Proof C (Whole-Trace Wind-Down Liveness):** Chain-level `ChainMktSideRawSumInv` via `LeanSVM.Verify.ChainLegSum`, discharging `rawB ≤ rSide` across compiled permissionless `Op 13 ClearDeadLeg` steps and joining progress + `liveness_bounded_steps` termination into `Op 16 ResolveMarket` & `Op 17 ClaimResolved` (`proofC_winddown_joined_progress_and_termination`, plus Mainnet + W4 frozen lift). |
 | [`ProofD_CalleeLinkedModules.lean`](Percolator/Verify/ProofD_CalleeLinkedModules.lean) | 2,353 | **Proof D (Callee-Linked Core + Modules):** Concrete Agave CPI linkage via `LeanSVM.Verify.CalleeLink` proving `CoreInsDepositCpiContract` & `CoreInsWithdrawCpiContract` directly from compiled `Percolator.Program.dispatch` Ops `8`/`9`, yielding `proofD_calleeLinked_core_and_insurance_unconditional_cash_floor` with zero assumed CPI contracts. |
-| [`HygieneCheck.lean`](Percolator/Verify/HygieneCheck.lean) | 29 | Build-enforced `Hygiene.auditNamespace` (`4,397` audited kernel declarations) + 3 `auditRecordLinkage` checks on every `lake build`. |
-| **Total (`Percolator/Verify/`)** | **72,880** | **24 modules · `4,397` audited kernel declarations · 0 `sorry`, 0 warnings, 0 heartbeat bumps, pure `[propext, Classical.choice, Quot.sound]`** |
+| [`HygieneCheck.lean`](Percolator/Verify/HygieneCheck.lean) | 29 | Build-enforced `Hygiene.auditNamespace` (`4,401` audited kernel declarations) + 3 `auditRecordLinkage` checks on every `lake build`. |
+| **Total (`Percolator/Verify/`)** | **72,880** | **24 modules · `4,401` audited kernel declarations · 0 `sorry`, 0 warnings, 0 heartbeat bumps, pure `[propext, Classical.choice, Quot.sound]`** |
 
 ---
 
@@ -69,7 +69,7 @@ LeanSVM.Verify ──► Assumptions ──┬──► MainnetFacts ───�
 
 | TCB Component | Formal Status | Verification / Assumption Boundary |
 |---|---|---|
-| **Lean 4 Kernel & Build Hygiene** | `[propext, Classical.choice, Quot.sound]` | Enforced automatically on every `lake build` by `HygieneCheck` across all `4,397` audited kernel declarations (`0 sorry`, `0` warnings, `0` heartbeat bumps, `0 bv_decide`, `0 native_decide`, `0` unconstrained existentials). |
+| **Lean 4 Kernel & Build Hygiene** | `[propext, Classical.choice, Quot.sound]` | Enforced automatically on every `lake build` by `HygieneCheck` across all `4,401` audited kernel declarations (`0 sorry`, `0` warnings, `0` heartbeat bumps, `0 bv_decide`, `0 native_decide`, `0` unconstrained existentials). |
 | **Cryptographic PDA & Signature Assumptions** | `PercolatorTCB` (`Assumptions.lean`, `MainnetFacts.lean`) | Concrete SHA-256 PDA derivations and 255-bit Ed25519 off-curve checks are decided in-kernel (`by decide`, `0` axioms). Bounded `≤ 512 B` SHA-256 second-preimage resistance for `DexVault` (`hUnique`) and Ed25519 signature unforgeability (`Ed25519CryptoAssumptions`) remain explicit assumptions. |
 | **`lean-svm` World Model (W1–W4)** | `LeanSVM.Verify` | Agave runtime/syscall faithfulness (`SanitizedTx`, `CpiPolicyAgave`, `AgaveExternalIxStep`, `LoaderLinkedTrace`, `HandlerFootprint`, `ProgramTrace`, `CalleeLink`) and classic SPL Token v1 (`Tokenkeg…`) semantics remain in the runtime TCB. |
 | **sBPF Compiler Pipeline (`--certify`)** | `lean-svm build ... --certify` | All 9 production binaries pass `--certify` (`certifyLoweredProg`, `validateOptProgram`, `validateProgramRefinement` with `0` unverified peephole rewrites). The lowering/optimization validators and ELF encoder remain in the compiler TCB. |
@@ -83,11 +83,11 @@ All 9 production sBPF v3 binaries are built with `lean-svm build ... --certify` 
 
 | Binary (`build/*.so`) | Lean Module | Size (Bytes) | Certification | ELF SHA-256 (`sha256sum build/*.so` & `MainnetFacts.lean`) |
 |---|---|---:|---|---|
-| `percolator.so` | [`Percolator.Program`](Percolator/Program.lean) | **103,480** | `--certify` | `c24f57abd006a3c07380ae446dafa7ff89a9fa3039337136a943b6bed6525a0b` |
+| `percolator.so` | [`Percolator.Program`](Percolator/Program.lean) | **103,536** | `--certify` | `395fdd2fce72761efe021f1badef6dfac6266c77842485c4d4584962c2df0e93` |
 | `insurance_module.so` | [`Percolator.InsuranceModule`](Percolator/InsuranceModule.lean) | **15,824** | `--certify` | `f9114dfcbe44acd451ae105ea9688d7fdd0b53f0252109cd6cff110d6a8071c2` |
 | `matcher.so` | [`Percolator.Matcher`](Percolator/Matcher.lean) | **7,408** | `--certify` | `58ed5ca1e41944aa1b711ce5123af3781fe8791c9bea731b946f741758bc8f27` |
 | `limit_matcher.so` | [`Percolator.LimitMatcher`](Percolator/LimitMatcher.lean) | **16,536** | `--certify` | `42a92ca709ee7f6cf967e8084a488af1b1568bcab28851ecdb06e77f778f69f5` |
-| `oracle_amm_matcher.so` | [`Percolator.OracleAmmMatcher`](Percolator/OracleAmmMatcher.lean) | **24,976** | `--certify` | `60a6cb9842d293629fcb92e05dc33b1e03bad77f000deed79e026f3c347a4241` |
+| `oracle_amm_matcher.so` | [`Percolator.OracleAmmMatcher`](Percolator/OracleAmmMatcher.lean) | **25,248** | `--certify` | `943a6756eb1386f7f65536186e83856a0eb2b815dc1edb3e72e8cab5ccc571e1` |
 | `oracle_adapter.so` | [`Percolator.OracleAdapter`](Percolator/OracleAdapter.lean) | **20,048** | `--certify` | `aa40b29e832eca748e04271ed3cd5b28551b21d65cb2ef78c533e589a0715cba` |
 | `ewma_oracle.so` | [`Percolator.EwmaOracle`](Percolator/EwmaOracle.lean) | **23,408** | `--certify` | `daf3f3c476a46e65b125bed571dbec6a44e2470f4c08d35b8ed1dbf50f03b6d6` |
 | `percolator_vault.so` | [`Percolator.PercolatorVault`](Percolator/PercolatorVault.lean) | **30,944** | `--certify` | `0737a198fa2046ba1d3163c36f386652777069f628d0b587db66420c5163aa70` |

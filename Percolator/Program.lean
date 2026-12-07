@@ -2339,7 +2339,13 @@ def prepMatcherOffersLoop (curMkt ctxBuf : Ptr) (i : UInt64) : SolanaM Ptr := do
       storeU64 rOff 16 maxQty
       storeU64 rOff 24 limitPrice
       storeU64 rOff 32 (← loadU64 mData MktOff.markPrice)
-      storeU64 rOff 40 (← loadU64 mData MktOff.maxMoveBps)
+      let rawMaxMove ← loadU64 mData MktOff.maxMoveBps
+      let imBps      ← loadU64 mData MktOff.imBps
+      let mmBps      ← loadU64 mData MktOff.mmBps
+      let imGap      := imBps - mmBps
+      let eightM     := rawMaxMove * 8
+      let openCapBps := if eightM < imGap then eightM else imGap
+      storeU64 rOff 40 openCapBps
 
       let nxt ← AccountView.nextCursor curMkt
       prepMatcherOffersLoop nxt ctxBuf (i + 1)

@@ -100,11 +100,11 @@ def MAINNET_ETH_REW_AUTH : Pubkey :=
     SECTION 2: VERIFIED v2 ELF SHA-256 DIGESTS (`sha256sum build/*.so`)
     =========================================================================== -/
 
-def V2_PERCOLATOR_ELF_SHA256       : String := "c24f57abd006a3c07380ae446dafa7ff89a9fa3039337136a943b6bed6525a0b"
+def V2_PERCOLATOR_ELF_SHA256       : String := "395fdd2fce72761efe021f1badef6dfac6266c77842485c4d4584962c2df0e93"
 def V2_ORACLE_ADAPTER_ELF_SHA256   : String := "aa40b29e832eca748e04271ed3cd5b28551b21d65cb2ef78c533e589a0715cba"
 def V2_REWARD_MODULE_ELF_SHA256    : String := "7f067ab8dfc04e8c7bd3ccbcdf996bd19b493b300cbb8f1298986a60755a279c"
 def V2_INSURANCE_MODULE_ELF_SHA256 : String := "f9114dfcbe44acd451ae105ea9688d7fdd0b53f0252109cd6cff110d6a8071c2"
-def V2_AMM_MATCHER_ELF_SHA256      : String := "60a6cb9842d293629fcb92e05dc33b1e03bad77f000deed79e026f3c347a4241"
+def V2_AMM_MATCHER_ELF_SHA256      : String := "943a6756eb1386f7f65536186e83856a0eb2b815dc1edb3e72e8cab5ccc571e1"
 def V2_VAULT_ELF_SHA256            : String := "0737a198fa2046ba1d3163c36f386652777069f628d0b587db66420c5163aa70"
 def V2_EWMA_ORACLE_ELF_SHA256      : String := "daf3f3c476a46e65b125bed571dbec6a44e2470f4c08d35b8ed1dbf50f03b6d6"
 def V2_LIMIT_MATCHER_ELF_SHA256    : String := "42a92ca709ee7f6cf967e8084a488af1b1568bcab28851ecdb06e77f778f69f5"
