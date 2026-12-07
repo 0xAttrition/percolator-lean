@@ -11,6 +11,7 @@ import Percolator.Verify.Composition
 import Percolator.Verify.ProofA_ExactRules
 import Percolator.Verify.ProofB_MarketIsolation
 import Percolator.Verify.ProofC_WindDownLiveness
+import Percolator.Verify.ProofC_Op12Liquidate
 import Percolator.Verify.ProofD_CalleeLinkedModules
 import LeanSVM.Verify.Hygiene
 

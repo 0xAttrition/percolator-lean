@@ -272,11 +272,8 @@ namespace EvtTag
   def oracle       : UInt64 := 1
   def trade        : UInt64 := 2
   def liquidate    : UInt64 := 3
-  def deposit      : UInt64 := 4
   def withdraw     : UInt64 := 5
-  def forceClose   : UInt64 := 6
   def resolve      : UInt64 := 7
-  def claimReward  : UInt64 := 9
 end EvtTag
 
 end Percolator

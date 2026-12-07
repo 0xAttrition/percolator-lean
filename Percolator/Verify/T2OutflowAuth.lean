@@ -1,6 +1,6 @@
 /-
   Percolator.Verify.T2OutflowAuth
-  **T2 (`vault_debit_authorized` — Complete Outflow Authorization Across All 22 Live Opcodes)**:
+  **T2 (`vault_debit_authorized` — Complete Outflow Authorization Across All 21 Live Opcodes)**:
   Directly on compiled `Percolator.Program.dispatch` using `LeanSVM.Verify` (`PureM`,
   `DoStep`, `Specs`, `prog_*_ok_iff`):
     Every successful SPL Token transfer out of the DEX vault (`vaultPda`) is provably
@@ -30,9 +30,9 @@
         `0 < amount ≤ mkt.buffer`, `mkt.dex = dex.key`,
         `vaultPda.key = dex.vaultPda`, `mint.key = dex.quoteMint`,
         `tokProg.key = splTokenProgId`, `destTok.key ≠ vaultPda.key`.
-      - **All 16 other live opcodes (`0, 2, 4, 5, 6, 8, 10, 11, 13, 14, 16, 18, 19, 22, 23, 24`)**:
+      - **All 15 other live opcodes (`0, 2, 4, 5, 6, 8, 10, 11, 13, 14, 16, 19, 22, 23, 24`)**:
         ZERO SPL debits out of `vaultTok` (Op 2 `CreateMarket` and Op 24 `DepositBuffer` perform
-        ZERO vault SPL debits; deleted opcodes `1`, `3`, `15`, `20` and all unknown opcodes unconditionally fail!).
+        ZERO vault SPL debits; deleted opcodes `1`, `3`, `15`, `18`, `20` and all unknown opcodes unconditionally fail!).
 
   STRICTLY PURE KERNEL LEAN: `[propext, Classical.choice, Quot.sound]` ONLY —
   ZERO `sorry`, ZERO `bv_decide`, ZERO `maxHeartbeats` bumps, ZERO warnings!
@@ -211,8 +211,6 @@ theorem op9_withdrawInsurance_outflow_authorized {input : Ptr} {s s' : SvmState}
   iterate 4 (rcases (do_bind_pure_ok_iff (pureM_prog_requireWritable _) ..).mp k with ⟨_, _, k⟩)
   iterate 2 (rcases (do_bind_pure_ok_iff (pureM_prog_checkOwnedMagic _ _ _ _) ..).mp k with ⟨_, _, k⟩)
   rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, hDex, k⟩
-  have k := peel_ld8 k
-  rcases (do_require_bind_ok ..).mp k with ⟨_, k⟩
   rcases (do_bind_pure_ok_iff (pureM_prog_pubkeyIsZero _) ..).mp k with ⟨isZ, hZ, k⟩
   rcases (prog_pubkeyIsZero_ok_iff ..).mp hZ with ⟨rfl, _⟩
   rcases (do_require_bind_ok ..).mp k with ⟨hNZB, k⟩
@@ -259,7 +257,7 @@ theorem op12_liquidate_outflow_authorized {input : Ptr} {s s' : SvmState}
       Program.loadOptU8 ix.ptr ix.len 1 s = .ok mode s ∧
       Program.getClockSlot s = .ok curSlot sClk ∧
       Program.settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
-        (AccountView.dataPtr pfl) slotIdx curSlot false (mode == 0) sClk = .ok shortfall sSettle ∧
+        (AccountView.dataPtr pfl) slotIdx curSlot (mode == 0) sClk = .ok shortfall sSettle ∧
       mode ≤ 1 ∧
       (mode = 0 → 0 < shortfall.toNat) ∧
       (mode = 1 → shortfall = 0) ∧
@@ -455,11 +453,12 @@ theorem op21_claimReward_outflow_authorized {input : Ptr} {s s' : SvmState}
   rcases (do_bind_pure_ok_iff (pureM_prog_pubkeyIsZero _) ..).mp k with ⟨isZ, hZ, k⟩
   rcases (prog_pubkeyIsZero_ok_iff ..).mp hZ with ⟨rfl, _⟩
   rcases (do_require_bind_ok ..).mp k with ⟨hNZB, k⟩
+  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq (AccountView.keyPtr rewAuth) (AccountView.dataPtr mkt + MktOff.rewardRecipient) PErr.unauthorized) (s := s) (s' := s') (b := ()) _) |>.mp k with ⟨_, hRewEq, k⟩
   have hNZ : readPubkey s (AccountView.dataPtr mkt + MktOff.rewardRecipient) ≠ Pubkey.zero := by
     intro heq; rw [heq] at hNZB; simp at hNZB
-  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, hRewEq, k⟩
-  have k := peel_ld64 (peel_ld64 k)
-  rcases (do_require_bind_ok ..).mp k with ⟨hAB, _⟩
+  have k1 := peel_ld64 k
+  have k2 := peel_ld64 k1
+  rcases (do_require_bind_ok ..).mp k2 with ⟨hAB, _⟩
   rcases Bool.and_eq_true _ _ |>.mp hAB with ⟨hPosB, hLeB⟩
   exact ⟨dex, mkt, rewAuth, mint, vaultPda, destTok, tokProg, ix, progId,
     if s.readU64 (ix.ptr + 1) == 0 then s.readU64 (AccountView.dataPtr mkt + MktOff.rewardAccrued) else s.readU64 (ix.ptr + 1),
@@ -500,8 +499,6 @@ theorem op25_withdrawBuffer_outflow_authorized {input : Ptr} {s s' : SvmState}
   iterate 4 (rcases (do_bind_pure_ok_iff (pureM_prog_requireWritable _) ..).mp k with ⟨_, _, k⟩)
   iterate 2 (rcases (do_bind_pure_ok_iff (pureM_prog_checkOwnedMagic _ _ _ _) ..).mp k with ⟨_, _, k⟩)
   rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, hDex, k⟩
-  have k := peel_ld8 k
-  rcases (do_require_bind_ok ..).mp k with ⟨_, k⟩
   rcases (do_bind_pure_ok_iff (pureM_prog_pubkeyIsZero _) ..).mp k with ⟨isZ, hZ, k⟩
   rcases (prog_pubkeyIsZero_ok_iff ..).mp hZ with ⟨rfl, _⟩
   rcases (do_require_bind_ok ..).mp k with ⟨hNZB, k⟩
@@ -524,18 +521,18 @@ theorem op25_withdrawBuffer_outflow_authorized {input : Ptr} {s s' : SvmState}
     UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hPosB),
     UInt64.le_iff_toNat_le.mp (of_decide_eq_true hLeB)⟩
 
-/-! ### 3. Master T2 Theorem (`vault_debit_authorized` Across ALL 22 Live Opcodes of `Program.dispatch`) -/
+/-! ### 3. Master T2 Theorem (`vault_debit_authorized` Across ALL 21 Live Opcodes of `Program.dispatch`) -/
 
 /-- Classification of EVERY succeeding `Program.dispatch` opcode's vault-outflow authority (v2). -/
 inductive VaultOutflowClass (input : Ptr) (s s' : SvmState) : Prop where
-  /-- Non-debiting opcodes (`0, 2, 4, 5, 6, 8, 10, 11, 13, 14, 16, 18, 19, 22, 23, 24`):
-      ZERO SPL debits from `vaultTok` (deleted ops 1, 3, 15, 20 & unknown ops unconditionally fail!). -/
+  /-- Non-debiting opcodes (`0, 2, 4, 5, 6, 8, 10, 11, 13, 14, 16, 19, 22, 23, 24`):
+      ZERO SPL debits from `vaultTok` (deleted ops 1, 3, 15, 18, 20 & unknown ops unconditionally fail!). -/
   | nonDebiting (op : UInt8)
       (hOp : op = IxOp.initDex ∨ op = IxOp.createMarket ∨ op = IxOp.updateOracle ∨
              op = IxOp.initPortfolio ∨ op = IxOp.depositCollateral ∨ op = IxOp.depositInsurance ∨
              op = IxOp.refreshLeg ∨ op = IxOp.trade ∨ op = IxOp.clearDeadLeg ∨
              op = IxOp.startWindDown ∨ op = IxOp.resolveMarket ∨
-             op = IxOp.tombstoneMarket ∨ op = IxOp.closeAccount ∨
+             op = IxOp.closeAccount ∨
              op = IxOp.setPortfolioMatcher ∨ op = IxOp.tradeWithMatcher ∨
              op = IxOp.depositBuffer)
   /-- Op 7 (`WithdrawCollateral`): strictly owner-signed! -/
@@ -597,10 +594,10 @@ inductive VaultOutflowClass (input : Ptr) (s s' : SvmState) : Prop where
       (hBound : 0 < amount.toNat ∧
                 amount.toNat ≤ (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat)
 
-/-- **THEOREM T2 (`vault_debit_authorized` — Complete v2 22-Opcode Outflow Authorization)**:
+/-- **THEOREM T2 (`vault_debit_authorized` — Complete v2 21-Opcode Outflow Authorization)**:
     Directly on compiled `Program.dispatch input s = .ok () s'`:
     EVERY succeeding Percolator v2 transaction satisfies `VaultOutflowClass input s s'` —
-    deleted opcodes `1`, `3`, `15`, `20` and all unknown opcodes fail, 16 opcodes perform zero vault
+    deleted opcodes `1`, `3`, `15`, `18`, `20` and all unknown opcodes fail, 15 opcodes perform zero vault
     debits (including Op 2 `CreateMarket` and Op 24 `DepositBuffer`), and all 5 direct outflow
     opcodes (`7, 9, 12, 21, 25`) plus Op 17 (`ClaimResolved`) satisfy their exact proved key-binding,
     authorization, and S1(a) mode/shortfall separation guards! -/
@@ -642,7 +639,6 @@ theorem vault_debit_authorized {input : Ptr} {s s' : SvmState}
   rcases (do_ite_ok_iff ..).mp k with ⟨_, k17⟩ | ⟨_, k⟩
   · obtain ⟨dex, mkt, pfl, _, _, slotIdx, _, _, _, hRes, _, hAct, _, _, hFlat, _⟩ := op17_claimResolved_authorized k17
     exact .claimResolved dex mkt pfl slotIdx hRes hAct hFlat
-  rcases (do_ite_ok_iff ..).mp k with ⟨h, _⟩ | ⟨_, k⟩; · exact .nonDebiting op (by simp [op, beq_iff_eq.mp h])
   rcases (do_ite_ok_iff ..).mp k with ⟨h, _⟩ | ⟨_, k⟩; · exact .nonDebiting op (by simp [op, beq_iff_eq.mp h])
   rcases (do_ite_ok_iff ..).mp k with ⟨_, k21⟩ | ⟨_, k⟩
   · obtain ⟨dex, mkt, rewAuth, mint, vaultPda, destTok, tokProg, _, _, amt, _, hSig, hNZ, hRew, _, hTok, _, hVault, _, hPos, hLe⟩ :=

@@ -433,39 +433,24 @@ theorem effOracleMaxMoveBps_le (lastSlot curSlot maxMoveBps : Nat) :
   · exact Nat.div_le_self _ _
   · exact Nat.le_refl _
 
-/-- Compiled opening execution-spread cap in bps (`Program.applyExecSpread`):
-    `min (rawMaxMove * 8) (imBps - mmBps)` in `UInt64`, equal to
-    `min (8 * rawMaxMove.toNat) (imBps.toNat - mmBps.toNat) ≤ imBps.toNat - mmBps.toNat`
-    for every birth-valid market (`mmBps < imBps ≤ BPS_DEN`, `maxMoveBps ≤ 1500`). -/
-def openExecSpreadCapBps (maxMoveBps imBps mmBps : UInt64) : UInt64 :=
-  let imGap := imBps - mmBps
-  let eightM := maxMoveBps * 8
-  if eightM < imGap then eightM else imGap
+/-- Compiled opening execution-spread cap in bps (`Program.applyExecSpread`, Cut 9a):
+    `imBps - mmBps` in `UInt64`, equal to `imBps.toNat - mmBps.toNat`
+    for every birth-valid market (`mmBps < imBps ≤ BPS_DEN`). -/
+def openExecSpreadCapBps (_maxMoveBps imBps mmBps : UInt64) : UInt64 :=
+  imBps - mmBps
 
 theorem openExecSpreadCapBps_toNat_eq {maxMoveBps imBps mmBps : UInt64}
-    (hMmLe : mmBps.toNat ≤ imBps.toNat) (hMax : maxMoveBps.toNat * 8 < 2 ^ 64) :
+    (hMmLe : mmBps.toNat ≤ imBps.toNat) (_hMax : maxMoveBps.toNat * 8 < 2 ^ 64) :
     (openExecSpreadCapBps maxMoveBps imBps mmBps).toNat =
-      min (8 * maxMoveBps.toNat) (imBps.toNat - mmBps.toNat) := by
+      imBps.toNat - mmBps.toNat := by
   unfold openExecSpreadCapBps
-  dsimp only
-  have hSub : (imBps - mmBps).toNat = imBps.toNat - mmBps.toNat := by
-    rw [UInt64.toNat_sub_of_le imBps mmBps (UInt64.le_iff_toNat_le.mpr hMmLe)]
-  have hMul : (maxMoveBps * 8).toNat = maxMoveBps.toNat * 8 := by
-    rw [UInt64.toNat_mul, show (8 : UInt64).toNat = 8 from rfl, Nat.mod_eq_of_lt hMax]
-  split
-  · next h =>
-    have hlt : (maxMoveBps * 8).toNat < (imBps - mmBps).toNat := UInt64.lt_iff_toNat_lt.mp h
-    rw [hMul, hSub] at hlt; rw [hMul]; omega
-  · next h =>
-    have hge : (imBps - mmBps).toNat ≤ (maxMoveBps * 8).toNat :=
-      Nat.le_of_not_lt fun hlt => h (UInt64.lt_iff_toNat_lt.mpr hlt)
-    rw [hMul, hSub] at hge; rw [hSub]; omega
+  exact UInt64.toNat_sub_of_le imBps mmBps (UInt64.le_iff_toNat_le.mpr hMmLe)
 
 theorem openExecSpreadCapBps_le_imGap {maxMoveBps imBps mmBps : UInt64}
     (hMmLe : mmBps.toNat ≤ imBps.toNat) (hMax : maxMoveBps.toNat * 8 < 2 ^ 64) :
     (openExecSpreadCapBps maxMoveBps imBps mmBps).toNat ≤ imBps.toNat - mmBps.toNat := by
   rw [openExecSpreadCapBps_toNat_eq hMmLe hMax]
-  exact Nat.min_le_right _ _
+  exact Nat.le_refl _
 
 /-- Exact upper bound on trade fee paid by one portfolio in `tradeCore` (`mode ∈ {0,1,2,3}`)
     or `tradeNettedCore` (`mode = 4`, at most 2 fee sub-steps: hand-off + open). -/
@@ -1703,14 +1688,11 @@ def CompiledLiqTriggerAndFee.valid (l : CompiledLiqTriggerAndFee) : Prop :=
   let closeEff := mulDivNat l.rawClose l.adlSide ADL_ONE.toNat
   let notional := mulDivCeilNat closeEff l.markPrice POS_SCALE.toNat
   let maxFee := mulDivNat notional l.liqFeeBps BPS_DEN.toNat
-  let deficit := l.legMm - eq
-  let feeFloor := maxFee / 4
-  let targetFee := if 0 < l.shortfall then maxFee else min maxFee (max deficit feeFloor)
   (l.mode = 0 ∨ l.mode = 1) ∧
   (0 < l.shortfall ∨ eq < l.legMm) ∧
   (l.mode = 1 ∨ 0 < l.shortfall) ∧
   (l.mode = 1 → l.shortfall = 0) ∧
-  l.liqFee = min targetFee (l.freeCap + l.legLock) ∧
+  l.liqFee = min maxFee (l.freeCap + l.legLock) ∧
   l.liqFee ≤ maxFee ∧
   l.liqFee ≤ l.freeCap + l.legLock
 
@@ -1889,7 +1871,8 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
     u ∈ signers ∧
     ∃ a1 a2, c1.accts pKey = some a1 ∧ c2.accts pKey = some a2 ∧
       isLivePflAcct df.percProgId a1 ∧
-      acctPflCapital a1 = 0 ∧ acctPflTotalLockedMm a1 = 0 ∧ acctPflLegCount a1 = 0 ∧
+      acctPflCapital a1 = 0 ∧ acctPflTotalLockedMm a1 = 0 ∧
+      (∀ j : Nat, j < MAX_LEGS.toNat → acctLegActive a1 j = 0 ∧ acctLegSide a1 j = SIDE_FLAT) ∧
       isClosedAcct df.percProgId a2
 
 /-- **Unified Single-Pass Chain Step Summary (`ChainStepSummary`)**:

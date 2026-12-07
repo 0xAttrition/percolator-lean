@@ -6,8 +6,8 @@
              `p3_compiled_handleUpdateOracle_speed_limit`,
              `p3_compiled_oracle_clamp_and_survival_slots`)**:
 
-  Formal verification of oracle authentication, S2 runtime funding-config enforcement
-  (100%-trade-fees-to-rewards ABI: `MktOff.size = 360`, 3-arg `Program.checkFundingCfg`),
+  Formal verification of oracle authentication, birth-frozen funding-config enforcement
+  (`MktOff.size = 464`, 1-arg `Program.checkFundingCfg`), external-funding safety budgets,
   zero-admin dispatch surfaces, and P3 compiled price speed-limit & survival-slot bounds
   directly on compiled `percolator-lean` v2:
     1. `Percolator.Program.handleUpdateOracle` (`Op 4`):
@@ -16,12 +16,14 @@
        - `accKey oracleAuth = mkt.oracleAuth` (birth-immutable; `Op 3` deleted → `PErr.invalidInstruction`),
        - `curSlot > mkt.lastOracleSlot` (strictly at most 1 oracle update per slot),
        - `0 < newPrice ≤ MAX_PRICE`,
-       - **S2**: when loaded & `fundingCfg ≠ 0`, 3-arg `checkFundingCfg` is enforced at runtime
-         directly against `tradeFeeBps * SLOTS_PER_8H`,
-       - **S9**: when loaded & `fundingCfg = 0`, external `fundE6 = 0` is enforced AND
-         `effFundSign = 0, effFundE6 = 0` unconditionally (`op4_updateOracle_fundingCfg0_zero_funding`),
-         so `kLong'`/`kShort'` move strictly by the pure clamped price delta `diff ≤ maxAllowed`
-         with zero funding injection,
+       - **Empty-market fast-snap**: when `oiL = 0 ∧ oiS = 0 ∧ rL = 0 ∧ rS = 0`,
+         `fundSign = 0 ∧ fundE6 = 0` is enforced and `markPrice` snaps directly,
+       - **Non-empty market (`fundingCfg = 0`)**: external `fundSign = 0 ∧ fundE6 = 0`
+         and `diff ≤ maxAllowed` (`op4_updateOracle_nonempty_cfg0_zero_funding`,
+         `op4_updateOracle_fundingCfg0_zero_funding`),
+       - **Non-empty market (`fundingCfg ≠ 0`)**: `diff ≤ maxAllowed`, `fundSign ≤ 1`,
+         `diff + fundE6 ≤ maxAllowed` (combined price + funding budget), and
+         `fundE6 ≤ maxFundDelta` (birth-frozen `maxFund8hBps` rate cap over `dtCap = min dt (10 * SLOTS_PER_8H)`),
        - **P3**: loaded markets enforce `dt = 1` half-step pacing (`maxMoveBps >>> 1`),
          `natAbsDiff newPrice oldPrice ≤ (oldPrice * effMaxMove) / BPS_DEN`, and 1-slot &
          `k`-slot survival above MM from IM.
@@ -128,6 +130,14 @@ private theorem readU64_of_stack_frame {base off size : UInt64} {s1 s2 : SvmStat
   have ha := u64_add_toNat_noWrap (a := base) (b := off) (by omega)
   exact readU64_eq_of_mem_eq_outside (by omega) hFr (fun x hx => by unfold inSpan at hx; omega)
 
+private theorem readU8_of_stack_frame {base off size : UInt64} {s1 s2 : SvmState}
+    (hHi : STACK_MEM_HI.toNat ≤ base.toNat) (hNW : base.toNat + size.toNat < 2 ^ 64)
+    (hFr : memEqOutside s2.mem s1.mem (fun x => x.toNat < STACK_MEM_HI.toNat))
+    (hFit : off.toNat + 1 ≤ size.toNat) :
+    s2.readU8 (base + off) = s1.readU8 (base + off) := by
+  have ha := u64_add_toNat_noWrap (a := base) (b := off) (by omega)
+  exact readU8_eq_of_mem_eq_outside hFr (by omega)
+
 private theorem do_if_unit_ok {P : Prop} [Decidable P] {α : Type}
     {t : SolanaM Unit} {k : Unit → SolanaM α} {s s' : SvmState} {a : α}
     (h : (if P then do let r ← t; k r else k ()) s = .ok a s') :
@@ -153,74 +163,55 @@ private theorem do_if2_unit_ok {P Q : Prop} [Decidable P] [Decidable Q] {α : Ty
     · exact ⟨s1, Or.inr (Or.inl ⟨hp, hq, ht⟩), hk⟩
     · exact ⟨s1, Or.inr (Or.inr ⟨hp, hnq, rfl⟩), hk⟩
 
+private theorem do_if_val_ok {P : Prop} [Decidable P] {α β : Type}
+    {t e : SolanaM α} {k : α → SolanaM β} {s s' : SvmState} {b : β}
+    (h : (if P then t >>= k else e >>= k) s = .ok b s') :
+    ∃ a s1, (if P then t else e) s = .ok a s1 ∧ k a s1 = .ok b s' := by
+  by_cases hp : P
+  · simp only [hp, ↓reduceIte] at h ⊢; exact (do_bind_ok_iff ..).mp h
+  · simp only [hp, ↓reduceIte] at h ⊢; exact (do_bind_ok_iff ..).mp h
+
+private theorem ite_sol_cases {P : Prop} [Decidable P] {α : Type} {t e : SolanaM α}
+    {s s' : SvmState} {a : α} (h : (if P then t else e) s = .ok a s') :
+    (P ∧ t s = .ok a s') ∨ (¬ P ∧ e s = .ok a s') := by
+  by_cases hp : P
+  · simp only [hp, ↓reduceIte] at h; exact Or.inl ⟨hp, h⟩
+  · simp only [hp, ↓reduceIte] at h; exact Or.inr ⟨hp, h⟩
+
 /-! ===========================================================================
-    SECTION 1: S2 `checkFundingCfg` & `Program.handleUpdateOracle` (`Op 4`)
+    SECTION 1: `checkFundingCfg` & `Program.handleUpdateOracle` (`Op 4`)
     =========================================================================== -/
 
-/-- **S2 (`checkFundingCfg_ok_spec`)**:
-    Directly on compiled 3-arg `Program.checkFundingCfg` (100%-trade-fees-to-rewards ABI):
-    Pure guard (`s' = s`) that, whenever `fundingCfg ≠ 0`, enforces all built-in funding
-    bounds strictly against `feeBudget = tradeFeeBps * SLOTS_PER_8H` with zero `UInt64` overflow! -/
-theorem checkFundingCfg_ok_spec (fundingCfg tradeFeeBps maxMoveBps : UInt64)
+/-- **Funding-Config Validation (`checkFundingCfg_ok_spec`)**:
+    Directly on compiled 1-arg `Program.checkFundingCfg`:
+    Pure guard (`s' = s`) that, whenever `fundingCfg ≠ 0`, enforces
+    `1 ≤ maxFund8hBps ≤ MAX_FUND_8H_BPS` where `maxFund8hBps = (fundingCfg >>> 32) &&& 0xFFFF`. -/
+theorem checkFundingCfg_ok_spec (fundingCfg : UInt64)
     (s s' : SvmState)
-    (h : Program.checkFundingCfg fundingCfg tradeFeeBps maxMoveBps s = .ok () s') :
+    (h : Program.checkFundingCfg fundingCfg s = .ok () s') :
     s' = s ∧
     (fundingCfg ≠ 0 →
-      let baseIntE6  := (fundingCfg &&& 0xFFFF).toNat
-      let deadbandE6 := ((fundingCfg >>> 16) &&& 0xFFFF).toNat
       let maxFundBps := ((fundingCfg >>> 32) &&& 0xFFFF).toNat
-      let decaySlots := ((fundingCfg >>> 48) &&& 0xFFFF).toNat
-      let feeBudget  := tradeFeeBps.toNat * SLOTS_PER_8H.toNat
-      0 < tradeFeeBps.toNat ∧
-      tradeFeeBps.toNat ≤ 1000 ∧
-      maxMoveBps.toNat ≤ 1500 ∧
-      1 ≤ maxFundBps ∧ maxFundBps ≤ MAX_FUND_8H_BPS.toNat ∧
-      1 ≤ decaySlots ∧
-      baseIntE6 ≤ maxFundBps * 100 ∧
-      deadbandE6 ≤ MAX_FUND_DEADBAND_E6.toNat ∧
-      maxFundBps * decaySlots ≤ feeBudget ∧
-      maxMoveBps.toNat * decaySlots ≤ feeBudget) := by
+      1 ≤ maxFundBps ∧ maxFundBps ≤ MAX_FUND_8H_BPS.toNat) := by
   unfold Program.checkFundingCfg at h
   by_cases hnz : fundingCfg != 0
   · simp only [hnz, ↓reduceIte] at h
     rcases (do_require_ok_iff ..).mp h with ⟨hReq, hs'⟩
     refine ⟨hs', fun _ => ?_⟩
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hReq
-    rcases hReq with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hTfPos, hTfLe⟩, hMm⟩, hMf1⟩, hMfMax⟩, hDec1⟩, hBi⟩, hDb⟩, hMfBud⟩, hMmBud⟩
-    have hTfN : tradeFeeBps.toNat ≤ 1000 := UInt64.le_iff_toNat_le.mp hTfLe
-    have hMmN : maxMoveBps.toNat ≤ 1500 := UInt64.le_iff_toNat_le.mp hMm
-    have hS8hN : SLOTS_PER_8H.toNat = 72000 := rfl
-    have h100N : (100 : UInt64).toNat = 100 := rfl
-    have hMfLe65 : ((fundingCfg >>> 32) &&& 0xFFFF).toNat ≤ 65535 := u64_and_ffff_toNat_le _
-    have hDecLe65 : ((fundingCfg >>> 48) &&& 0xFFFF).toNat ≤ 65535 := u64_and_ffff_toNat_le _
-    have hBudNW : tradeFeeBps.toNat * SLOTS_PER_8H.toNat < 2 ^ 64 := by
-      have := Nat.mul_le_mul hTfN (show SLOTS_PER_8H.toNat ≤ 72000 by omega); omega
-    have hMf100NW : ((fundingCfg >>> 32) &&& 0xFFFF).toNat * (100 : UInt64).toNat < 2 ^ 64 := by
-      rw [h100N]; omega
-    have hMfDecNW : ((fundingCfg >>> 32) &&& 0xFFFF).toNat *
-        ((fundingCfg >>> 48) &&& 0xFFFF).toNat < 2 ^ 64 := by
-      have := Nat.mul_le_mul hMfLe65 hDecLe65; omega
-    have hMmDecNW : maxMoveBps.toNat * ((fundingCfg >>> 48) &&& 0xFFFF).toNat < 2 ^ 64 := by
-      have := Nat.mul_le_mul hMmN hDecLe65; omega
-    refine ⟨UInt64.lt_iff_toNat_lt.mp hTfPos, hTfN, hMmN,
-      UInt64.le_iff_toNat_le.mp hMf1, UInt64.le_iff_toNat_le.mp hMfMax,
-      UInt64.le_iff_toNat_le.mp hDec1, ?_, UInt64.le_iff_toNat_le.mp hDb, ?_, ?_⟩
-    · have := UInt64.le_iff_toNat_le.mp hBi; rw [u64_mul_toNat_noWrap hMf100NW, h100N] at this; exact this
-    · have := UInt64.le_iff_toNat_le.mp hMfBud
-      rw [u64_mul_toNat_noWrap hMfDecNW, u64_mul_toNat_noWrap hBudNW] at this; exact this
-    · have := UInt64.le_iff_toNat_le.mp hMmBud
-      rw [u64_mul_toNat_noWrap hMmDecNW, u64_mul_toNat_noWrap hBudNW] at this; exact this
+    exact ⟨UInt64.le_iff_toNat_le.mp hReq.1, UInt64.le_iff_toNat_le.mp hReq.2⟩
   · simp only [hnz, Bool.false_eq_true, ↓reduceIte] at h
     rcases (do_pure_ok_iff ..).mp h with ⟨_, hs'⟩
     refine ⟨hs', fun hne => absurd (bne_iff_ne.mpr hne) hnz⟩
 
 /-- Shared compiled core decomposition of v2 `Program.handleUpdateOracle` (`Op 4`),
     extracting authentication, slot monotonicity, final `(markPrice, lastOracleSlot)` writes,
-    P3 loaded-market speed-limit bounds, AND S2 runtime 3-arg `checkFundingCfg` enforcement. -/
+    P3 loaded-market speed-limit bounds, AND external-funding budget/cap enforcement. -/
 private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
     (hSpLo : 64 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : Program.handleUpdateOracle input s = .ok () s') :
-    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr) (newPrice : UInt64),
+    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
+      (newPrice : UInt64) (fundSign : UInt8) (fundE6 : UInt64),
       parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
       s.readU8 (oracleAuth + ABI.accIsSignerOffset) ≠ 0 ∧
       accOwner s mkt = readPubkey s progId ∧
@@ -228,7 +219,9 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
       s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE ∧
       accKey s oracleAuth = readPubkey s (AccountView.dataPtr mkt + MktOff.oracleAuth) ∧
       (STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
-        newPrice = s.readU64 (ix.ptr + 1)) ∧
+        newPrice = s.readU64 (ix.ptr + 1) ∧
+        fundSign = s.readU8 (ix.ptr + 9) ∧
+        fundE6 = s.readU64 (ix.ptr + 10)) ∧
       (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
        (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
         let mData := AccountView.dataPtr mkt
@@ -236,26 +229,36 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
         let maxMoveBps := s.readU64 (mData + MktOff.maxMoveBps)
         let lastSlot := s.readU64 (mData + MktOff.lastOracleSlot)
         let effMaxMove := if s.slot == lastSlot + 1 && maxMoveBps > 1 then maxMoveBps >>> 1 else maxMoveBps
+        let maxAllowed := (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat
+        let diff := natAbsDiff newPrice.toNat oldPrice.toNat
         lastSlot.toNat < s.slot.toNat ∧
         0 < newPrice.toNat ∧ newPrice.toNat ≤ MAX_PRICE.toNat ∧
         s'.readU64 (mData + MktOff.markPrice) = newPrice ∧
         s'.readU64 (mData + MktOff.lastOracleSlot) = s.slot ∧
+        (((s.readU64 (mData + MktOff.oiLong)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.oiShort)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.rawBasisLong)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.rawBasisShort)).toNat = 0) →
+          fundSign = 0 ∧ fundE6 = 0) ∧
         ((0 < (s.readU64 (mData + MktOff.oiLong)).toNat ∨
           0 < (s.readU64 (mData + MktOff.oiShort)).toNat ∨
           0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
           0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
-          natAbsDiff newPrice.toNat oldPrice.toNat ≤ (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat ∧
-          natAbsDiff newPrice.toNat oldPrice.toNat ≤ (oldPrice.toNat * maxMoveBps.toNat) / BPS_DEN.toNat ∧
+          diff ≤ maxAllowed ∧
+          diff ≤ (oldPrice.toNat * maxMoveBps.toNat) / BPS_DEN.toNat ∧
           (s.slot.toNat = lastSlot.toNat + 1 → 1 < maxMoveBps.toNat →
-            natAbsDiff newPrice.toNat oldPrice.toNat ≤ (oldPrice.toNat * (maxMoveBps.toNat / 2)) / BPS_DEN.toNat) ∧
+            diff ≤ (oldPrice.toNat * (maxMoveBps.toNat / 2)) / BPS_DEN.toNat) ∧
+          (s.readU64 (mData + MktOff.fundingCfg) = 0 →
+            fundSign = 0 ∧ fundE6 = 0) ∧
           (s.readU64 (mData + MktOff.fundingCfg) ≠ 0 →
             let fCfg := s.readU64 (mData + MktOff.fundingCfg)
-            let tf := s.readU64 (mData + MktOff.tradeFeeBps)
-            0 < tf.toNat ∧
-            ((fCfg >>> 32) &&& 0xFFFF).toNat * ((fCfg >>> 48) &&& 0xFFFF).toNat ≤
-              tf.toNat * SLOTS_PER_8H.toNat ∧
-            maxMoveBps.toNat * ((fCfg >>> 48) &&& 0xFFFF).toNat ≤
-              tf.toNat * SLOTS_PER_8H.toNat))) := by
+            let maxFundE6 := ((fCfg >>> 32) &&& 0xFFFF).toNat * 100
+            let dtCap := min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10)
+            let maxFundDelta :=
+              mulDivNat oldPrice.toNat (maxFundE6 * dtCap) (POS_SCALE.toNat * SLOTS_PER_8H.toNat)
+            fundSign.toNat ≤ 1 ∧
+            diff + fundE6.toNat ≤ maxAllowed ∧
+            fundE6.toNat ≤ maxFundDelta))) := by
   unfold Program.handleUpdateOracle at h
   rw [do_bind_pure_ok_iff (PureM.parseStrict2 input PErr.aliasedAccounts)] at h
   rcases h with ⟨⟨mkt, oracleAuth, ix, progId⟩, h0, k⟩
@@ -277,8 +280,8 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨lastSlot, ha2, k⟩; have hLsEq := (do_readU64_ok ha2).1
   rw [do_require_bind_ok] at k; rcases k with ⟨hGtB, k⟩
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨newPrice, ha4, k⟩; have hNpEq := (do_readU64_ok ha4).1
-  rw [do_bind_pure_ok_iff (PureM.loadU8 _ _)] at k; rcases k with ⟨_, _, k⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨fundE6, _, k⟩
+  rw [do_bind_pure_ok_iff (PureM.loadU8 _ _)] at k; rcases k with ⟨fundSign, ha5, k⟩; have hFsEq := (do_readU8_ok ha5).1
+  rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨fundE6, ha6, k⟩; have hFeEq := (do_readU64_ok ha6).1
   rw [do_require_bind_ok] at k; rcases k with ⟨hPB, k⟩
   rcases Bool.and_eq_true _ _ |>.mp hPB with ⟨hPosB, hMaxB⟩
   have hNpPos : 0 < newPrice.toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hPosB)
@@ -288,12 +291,16 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨oiS, ha10, k⟩; have hOiSEq := (do_readU64_ok ha10).1
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨rL, ha11, k⟩; have hRLEq := (do_readU64_ok ha11).1
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨rS, ha12, k⟩; have hRSEq := (do_readU64_ok ha12).1
-  refine ⟨mkt, oracleAuth, ix, progId, newPrice, h0, hSig, hOwn, hMag, beq_iff_eq.mp hActB, hAuthEq, ?_, ?_⟩
+  refine ⟨mkt, oracleAuth, ix, progId, newPrice, fundSign, fundE6,
+    h0, hSig, hOwn, hMag, beq_iff_eq.mp hActB, hAuthEq, ?_, ?_⟩
   · intro hixHi hixNW
-    rw [hNpEq]
-    have h1n : (1 : UInt64).toNat = 1 := rfl
-    have ha := u64_add_toNat_noWrap (a := ix.ptr) (b := 1) (by omega)
-    exact readU64_eq_of_mem_eq_outside (by omega) hClkFrame (fun x hx => by unfold inSpan at hx; omega)
+    refine ⟨?_, ?_, ?_⟩
+    · rw [hNpEq]
+      exact readU64_of_stack_frame (size := 18) hixHi hixNW hClkFrame (by decide)
+    · rw [hFsEq]
+      exact readU8_of_stack_frame (size := 18) hixHi hixNW hClkFrame (by decide)
+    · rw [hFeEq]
+      exact readU64_of_stack_frame (size := 18) hixHi hixNW hClkFrame (by decide)
   · intro hmHi hmNW
     let mData := AccountView.dataPtr mkt
     have hmHi' : STACK_MEM_HI.toNat ≤ mData.toNat := hmHi
@@ -312,7 +319,7 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
     have hSlotLt : (s.readU64 (mData + MktOff.lastOracleSlot)).toNat < s.slot.toNat := by
       rw [← hLsS]; exact UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hGtB)
     let diffU := if newPrice >= oldPrice then newPrice - oldPrice else oldPrice - newPrice
-    let tailEmpty (efs : UInt8) (efe : UInt64) : SolanaM Unit := do
+    let tailAfter : SolanaM Unit := do
       let maxOiCur := if oiL > oiS then oiL else oiS
       if maxOiCur > 0 then do
         let curNot ← Math.mulDiv64Ceil maxOiCur newPrice POS_SCALE
@@ -321,23 +328,21 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
         Program.applySidePay mData true diffU
       else if oldPrice > newPrice then
         Program.applySidePay mData false diffU
-      if efe > 0 then
-        Program.applySidePay mData (efs != 0) efe
+      if fundE6 > 0 then
+        Program.applySidePay mData (fundSign != 0) fundE6
       storeU64 mData MktOff.markPrice newPrice
       storeU64 mData MktOff.lastOracleSlot s.slot
-      log64 EvtTag.oracle (← loadU64 mData MktOff.marketId) newPrice efs.toUInt64 efe
-    have hPostEmpty : ∀ (sA : SvmState) (efs : UInt8) (efe : UInt64),
-        tailEmpty efs efe sA = .ok () s' →
+    have hPostTail : ∀ (sA : SvmState),
+        tailAfter sA = .ok () s' →
         s'.readU64 (mData + MktOff.markPrice) = newPrice ∧
         s'.readU64 (mData + MktOff.lastOracleSlot) = s.slot := by
-      intro sA efs efe hT; dsimp only [tailEmpty] at hT
+      intro sA hT; dsimp only [tailAfter] at hT
       have ⟨sB, hT⟩ : ∃ sB, (do
           if newPrice > oldPrice then Program.applySidePay mData true diffU
           else if oldPrice > newPrice then Program.applySidePay mData false diffU
-          if efe > 0 then Program.applySidePay mData (efs != 0) efe
+          if fundE6 > 0 then Program.applySidePay mData (fundSign != 0) fundE6
           storeU64 mData MktOff.markPrice newPrice
-          storeU64 mData MktOff.lastOracleSlot s.slot
-          log64 EvtTag.oracle (← loadU64 mData MktOff.marketId) newPrice efs.toUInt64 efe) sB = .ok () s' := by
+          storeU64 mData MktOff.lastOracleSlot s.slot) sB = .ok () s' := by
         by_cases hMo : (if oiL > oiS then oiL else oiS) > 0
         · simp only [hMo, ↓reduceIte] at hT
           rw [do_bind_ok_iff] at hT; rcases hT with ⟨_, _, _, hT⟩
@@ -346,30 +351,24 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
         · simp only [hMo, ↓reduceIte] at hT; exact ⟨sA, hT⟩
       rcases do_if2_unit_ok hT with ⟨_, _, hT⟩
       rcases do_if_unit_ok hT with ⟨sF, _, hFin⟩
-      simp only [do_bind_ok_iff, storeU64_ok_iff, loadU64_ok_iff] at hFin
-      rcases hFin with ⟨_, sG, hsG, _, sH, hsH, _, sI, ⟨_, hsI⟩, hLog⟩
-      subst sI
-      have hLogMem : s'.mem = sH.mem := by
-        unfold log64 sysLog64 at hLog; injection hLog with _ hs'; rw [← hs']
-      have hReadLog : ∀ p, s'.readU64 p = sH.readU64 p := fun p => by
-        unfold SvmState.readU64 SvmState.readU32; rw [hLogMem]
+      simp only [do_bind_ok_iff, storeU64_ok_iff] at hFin
+      rcases hFin with ⟨_, sG, hsG, hs'⟩
       have hMpFit : MktOff.markPrice.toNat + 8 ≤ MktOff.size.toNat := by decide
       have hLsFit : MktOff.lastOracleSlot.toNat + 8 ≤ MktOff.size.toNat := by decide
-      exact ⟨by rw [hReadLog, hsH, readU64_writeU64_field_disj sG mData MktOff.markPrice MktOff.lastOracleSlot s.slot
+      exact ⟨by rw [hs', readU64_writeU64_field_disj sG mData MktOff.markPrice MktOff.lastOracleSlot s.slot
                       (by decide) (by omega) (by omega), hsG, SvmState.readU64_writeU64_same],
-             by rw [hReadLog, hsH, SvmState.readU64_writeU64_same]⟩
+             by rw [hs', SvmState.readU64_writeU64_same]⟩
     by_cases hEmp : (oiL == 0 && oiS == 0 && rL == 0 && rS == 0) = true
     · simp only [hEmp, ↓reduceIte] at k
-      rw [do_require_bind_ok] at k; rcases k with ⟨_, k⟩
-      rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-      have ⟨hMp', hLs'⟩ := hPostEmpty _ 0 0 k
-      simp only [Bool.and_eq_true, beq_iff_eq] at hEmp
+      rw [do_require_bind_ok] at k; rcases k with ⟨hEmpReq, k⟩
+      have ⟨hMp', hLs'⟩ := hPostTail _ k
+      simp only [Bool.and_eq_true, beq_iff_eq] at hEmp hEmpReq
       rcases hEmp with ⟨⟨⟨hE1, hE2⟩, hE3⟩, hE4⟩
       have h0L : (s.readU64 (mData + MktOff.oiLong)).toNat = 0 := by rw [← hOiLS, hE1]; rfl
       have h0S : (s.readU64 (mData + MktOff.oiShort)).toNat = 0 := by rw [← hOiSS, hE2]; rfl
       have h0RL : (s.readU64 (mData + MktOff.rawBasisLong)).toNat = 0 := by rw [← hRLS, hE3]; rfl
       have h0RS : (s.readU64 (mData + MktOff.rawBasisShort)).toNat = 0 := by rw [← hRSS, hE4]; rfl
-      exact ⟨hSlotLt, hNpPos, hNpMax, hMp', hLs', fun hNonEmp => by
+      exact ⟨hSlotLt, hNpPos, hNpMax, hMp', hLs', fun _ => hEmpReq, fun hNonEmp => by
         dsimp only [mData] at h0L h0S h0RL h0RS
         rcases hNonEmp with h | h | h | h <;> omega⟩
     · simp only [hEmp, Bool.false_eq_true, ↓reduceIte] at k
@@ -382,52 +381,18 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
       have h40 : (40 : UInt64).toNat = 40 := rfl
       have hSpA1Nat : a1.stackSp.toNat = s.stackSp.toNat - 40 := by
         rw [hSpA1]; exact u64_sub_toNat_noWrap (by omega)
-      have hRoomA1 : StackRoom a1 8 := ⟨by omega, by omega⟩
-      have ⟨_, hMaEq, _, _, _, hMemM, _, _⟩ :=
-        mulDiv64_full_spec oldPrice effMaxMove BPS_DEN maxAllowed a1 aM hRoomA1 haM
+      have hRoomA1 : StackRoom a1 16 := ⟨by omega, by omega⟩
+      have ⟨_, hMaEq, _, _, hStM, hMemM, _, _⟩ :=
+        mulDiv64_full_spec oldPrice effMaxMove BPS_DEN maxAllowed a1 aM (hRoomA1.mono (by omega)) haM
       have hFrameAM : memEqOutside aM.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) :=
         memEqOutside_trans hMemM hClkFrame
+      rw [do_require_bind_ok] at k; rcases k with ⟨hClB, k⟩
+      have hDiffLeMa : diffU.toNat ≤ maxAllowed.toNat :=
+        UInt64.le_iff_toNat_le.mp (of_decide_eq_true hClB)
       rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨fundingCfg, ht2, k⟩
       have hFcEq := (do_readU64_ok ht2).1
       have hFcS : fundingCfg = s.readU64 (mData + MktOff.fundingCfg) :=
         hFcEq.trans (hReadOutside hFrameAM _ (by decide))
-      have hBranch : diffU.toNat ≤ maxAllowed.toNat ∧
-          s'.readU64 (mData + MktOff.markPrice) = newPrice ∧
-          s'.readU64 (mData + MktOff.lastOracleSlot) = s.slot ∧
-          (fundingCfg ≠ 0 →
-            let tf := s.readU64 (mData + MktOff.tradeFeeBps)
-            0 < tf.toNat ∧
-            ((fundingCfg >>> 32) &&& 0xFFFF).toNat * ((fundingCfg >>> 48) &&& 0xFFFF).toNat ≤
-              tf.toNat * SLOTS_PER_8H.toNat ∧
-            rawMaxMove.toNat * ((fundingCfg >>> 48) &&& 0xFFFF).toNat ≤
-              tf.toNat * SLOTS_PER_8H.toNat) := by
-        by_cases hFc : (fundingCfg != 0) = true
-        · simp only [hFc, ↓reduceIte] at k
-          rw [do_require_bind_ok] at k; rcases k with ⟨_, k⟩
-          rw [do_require_bind_ok] at k; rcases k with ⟨hClB, k⟩
-          rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨tf, ht5, k⟩
-          have hTfEq := (do_readU64_ok ht5).1
-          rw [do_bind_ok_iff] at k; rcases k with ⟨_, s6, ht6, k⟩
-          have ⟨hs6, hS2⟩ := checkFundingCfg_ok_spec fundingCfg tf rawMaxMove aM s6 ht6
-          subst s6
-          rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-          rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-          rw [do_bind_ok_iff] at k; rcases k with ⟨⟨fs, fe, _⟩, _, _, k⟩
-          rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, _, k⟩
-          have ⟨hMp', hLs'⟩ := hPostEmpty _ fs fe k
-          have hTfS : tf = s.readU64 (mData + MktOff.tradeFeeBps) :=
-            hTfEq.trans (hReadOutside hFrameAM _ (by decide))
-          refine ⟨UInt64.le_iff_toNat_le.mp (of_decide_eq_true hClB), hMp', hLs', fun hne => ?_⟩
-          have hSpec := hS2 hne
-          rw [hTfS] at hSpec
-          exact ⟨hSpec.1, hSpec.2.2.2.2.2.2.2.2.1, hSpec.2.2.2.2.2.2.2.2.2⟩
-        · simp only [hFc, Bool.false_eq_true, ↓reduceIte] at k
-          rw [do_require_bind_ok] at k; rcases k with ⟨_, k⟩
-          rw [do_require_bind_ok] at k; rcases k with ⟨hClB, k⟩
-          have ⟨hMp', hLs'⟩ := hPostEmpty _ 0 0 k
-          exact ⟨UInt64.le_iff_toNat_le.mp (of_decide_eq_true hClB), hMp', hLs',
-            fun hne => absurd (bne_iff_ne.mpr hne) hFc⟩
-      obtain ⟨hDiffLeMa, hMp', hLs', hS2Out⟩ := hBranch
       have hDiffEq : diffU.toNat = natAbsDiff newPrice.toNat oldPrice.toNat := by
         dsimp only [diffU]; unfold natAbsDiff MathSpecs.natAbsDiff
         by_cases hge : newPrice ≥ oldPrice
@@ -435,6 +400,95 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
           simp only [hge, hgeN, ↓reduceIte]; exact u64_sub_toNat_noWrap hgeN
         · have hltN : ¬ newPrice.toNat ≥ oldPrice.toNat := fun hc => hge (UInt64.le_iff_toNat_le.mpr hc)
           simp only [hge, hltN, ↓reduceIte]; exact u64_sub_toNat_noWrap (by omega)
+      have hBranch :
+          s'.readU64 (mData + MktOff.markPrice) = newPrice ∧
+          s'.readU64 (mData + MktOff.lastOracleSlot) = s.slot ∧
+          (fundingCfg = 0 → fundSign = 0 ∧ fundE6 = 0) ∧
+          (fundingCfg ≠ 0 →
+            let maxFundE6 := ((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100
+            let dtCap := min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10)
+            let maxFundDelta :=
+              mulDivNat oldPrice.toNat (maxFundE6 * dtCap) (POS_SCALE.toNat * SLOTS_PER_8H.toNat)
+            fundSign.toNat ≤ 1 ∧
+            diffU.toNat + fundE6.toNat ≤ maxAllowed.toNat ∧
+            fundE6.toNat ≤ maxFundDelta) := by
+        by_cases hFc0 : (fundingCfg == 0) = true
+        · simp only [hFc0, ↓reduceIte] at k
+          rw [do_require_bind_ok] at k; rcases k with ⟨hZeroReq, k⟩
+          have ⟨hMp', hLs'⟩ := hPostTail _ k
+          simp only [Bool.and_eq_true, beq_iff_eq] at hZeroReq
+          exact ⟨hMp', hLs', fun _ => hZeroReq, fun hne => absurd (beq_iff_eq.mp hFc0) hne⟩
+        · simp only [hFc0, Bool.false_eq_true, ↓reduceIte] at k
+          let maxFundE6U := ((fundingCfg >>> 32) &&& 0xFFFF) * 100
+          let remBudget := maxAllowed - diffU
+          let dt := s.slot - lastSlot
+          let dtCapU := if dt < SLOTS_PER_8H * 10 then dt else SLOTS_PER_8H * 10
+          rcases do_if_val_ok k with ⟨maxFundDeltaU, sFD, hFD, k⟩
+          rw [do_require_bind_ok] at k; rcases k with ⟨hFundReq, k⟩
+          have ⟨hMp', hLs'⟩ := hPostTail _ k
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hFundReq
+          have hFsLe1 : fundSign.toNat ≤ 1 := UInt8.le_iff_toNat_le.mp hFundReq.1
+          have hFeLeCap : fundE6.toNat ≤
+              (if maxFundDeltaU < remBudget then maxFundDeltaU else remBudget).toNat :=
+            UInt64.le_iff_toNat_le.mp hFundReq.2
+          have hFeLeRem : fundE6.toNat ≤ remBudget.toNat := by
+            by_cases hlt : maxFundDeltaU < remBudget
+            · simp only [hlt, ↓reduceIte] at hFeLeCap
+              exact Nat.le_trans hFeLeCap (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hlt))
+            · simp only [hlt, ↓reduceIte] at hFeLeCap; exact hFeLeCap
+          have hFeLeFD : fundE6.toNat ≤ maxFundDeltaU.toNat := by
+            by_cases hlt : maxFundDeltaU < remBudget
+            · simp only [hlt, ↓reduceIte] at hFeLeCap; exact hFeLeCap
+            · simp only [hlt, ↓reduceIte] at hFeLeCap
+              have hle : remBudget.toNat ≤ maxFundDeltaU.toNat :=
+                Nat.le_of_not_lt fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
+              exact Nat.le_trans hFeLeCap hle
+          have hRemNat : remBudget.toNat = maxAllowed.toNat - diffU.toNat :=
+            u64_sub_toNat_noWrap hDiffLeMa
+          have hDtCapNat : dtCapU.toNat = min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10) := by
+            dsimp only [dtCapU, dt]
+            have hDtEq : (s.slot - lastSlot).toNat = s.slot.toNat - lastSlot.toNat := by
+              rw [u64_sub_toNat_noWrap (by rw [hLsS]; exact Nat.le_of_lt hSlotLt)]
+            have hTen : (SLOTS_PER_8H * 10 : UInt64).toNat = SLOTS_PER_8H.toNat * 10 := by decide
+            by_cases hlt : s.slot - lastSlot < SLOTS_PER_8H * 10
+            · simp only [hlt, ↓reduceIte]
+              have hltN : (s.slot - lastSlot).toNat < (SLOTS_PER_8H * 10 : UInt64).toNat :=
+                UInt64.lt_iff_toNat_lt.mp hlt
+              rw [hDtEq]; rw [hDtEq, hTen] at hltN; exact (Nat.min_eq_left (Nat.le_of_lt hltN)).symm
+            · simp only [hlt, ↓reduceIte]
+              have hgeN : (SLOTS_PER_8H * 10 : UInt64).toNat ≤ (s.slot - lastSlot).toNat :=
+                Nat.le_of_not_lt fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
+              rw [hTen]; rw [hDtEq, hTen] at hgeN; exact (Nat.min_eq_right hgeN).symm
+          have hMfLe65 : ((fundingCfg >>> 32) &&& 0xFFFF).toNat ≤ 65535 := u64_and_ffff_toNat_le _
+          have h100N : (100 : UInt64).toNat = 100 := rfl
+          have hMfE6Nat : maxFundE6U.toNat = ((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 := by
+            dsimp only [maxFundE6U]
+            rw [u64_mul_toNat_noWrap (by rw [h100N]; omega), h100N]
+          have hFDLe : maxFundDeltaU.toNat ≤
+              mulDivNat oldPrice.toNat (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dtCapU.toNat)
+                (POS_SCALE.toNat * SLOTS_PER_8H.toNat) := by
+            rcases ite_sol_cases hFD with ⟨_, hFD⟩ | ⟨_, hFD⟩
+            · rcases (do_pure_ok_iff ..).mp hFD with ⟨rfl, _⟩
+              exact Nat.zero_le _
+            · have hRoomAM : StackRoom aM 8 := hStM.room_after (need := 8) hRoomA1
+              have ⟨_, hFDEq, _, _, _, _, _, _⟩ :=
+                mulDiv64_full_spec oldPrice (maxFundE6U * dtCapU) (POS_SCALE * SLOTS_PER_8H)
+                  maxFundDeltaU aM sFD hRoomAM hFD
+              have hDtCapLe : dtCapU.toNat ≤ SLOTS_PER_8H.toNat * 10 := by
+                rw [hDtCapNat]; exact Nat.min_le_right _ _
+              have hSl8hN : SLOTS_PER_8H.toNat = 72000 := rfl
+              have hMulNW : maxFundE6U.toNat * dtCapU.toNat < 2 ^ 64 := by
+                have := Nat.mul_le_mul (show maxFundE6U.toNat ≤ 65535 * 100 by omega) hDtCapLe
+                omega
+              have hDenEq : (POS_SCALE * SLOTS_PER_8H).toNat = POS_SCALE.toNat * SLOTS_PER_8H.toNat := by decide
+              rw [hFDEq, MathSpecs.floorMulDiv_eq_mulDivNat, hDenEq,
+                  u64_mul_toNat_noWrap hMulNW, hMfE6Nat]
+              exact Nat.le_refl _
+          refine ⟨hMp', hLs', fun h0 => absurd (beq_iff_eq.mpr h0) hFc0, fun _ => ?_⟩
+          refine ⟨hFsLe1, by omega, ?_⟩
+          rw [← hDtCapNat]
+          exact Nat.le_trans hFeLeFD hFDLe
+      obtain ⟨hMp', hLs', hCfg0Out, hCfgNzOut⟩ := hBranch
       have hShr1 : ∀ v : UInt64, (v >>> 1).toNat = v.toNat / 2 := fun v => by
         rw [UInt64.toNat_shiftRight]; simp [Nat.shiftRight_eq_div_pow]
       have hEffLeRaw : effMaxMove.toNat ≤ rawMaxMove.toNat := by
@@ -446,34 +500,50 @@ private theorem handleUpdateOracle_core_spec {input : Ptr} {s s' : SvmState}
         rw [← hDiffEq]; rw [hMaEq] at hDiffLeMa; exact hDiffLeMa
       have hB2 : natAbsDiff newPrice.toNat oldPrice.toNat ≤ (oldPrice.toNat * rawMaxMove.toNat) / BPS_DEN.toNat :=
         Nat.le_trans hB1 (Nat.div_le_div_right (Nat.mul_le_mul_left _ hEffLeRaw))
-      refine ⟨hSlotLt, hNpPos, hNpMax, hMp', hLs', fun _ => ?_⟩
-      rw [← hOpS, ← hMmS, ← hLsS, ← hFcS]
-      refine ⟨hB1, hB2, fun hDt1 hGt1 => ?_, hS2Out⟩
-      have hDt1U : s.slot = lastSlot + 1 := UInt64.toNat_inj.mp (by
-        have h1n : (1 : UInt64).toNat = 1 := rfl
-        rw [u64_add_toNat_noWrap (by have := s.slot.toNat_lt; omega), h1n]
-        exact hDt1)
-      have hCond : (s.slot == lastSlot + 1 && rawMaxMove > 1) = true := by
-        rw [Bool.and_eq_true]
-        exact ⟨beq_iff_eq.mpr hDt1U, decide_eq_true (UInt64.lt_iff_toNat_lt.mpr hGt1)⟩
-      have hEffHalf : effMaxMove.toNat = rawMaxMove.toNat / 2 := by
-        dsimp only [effMaxMove]; simp only [hCond, ↓reduceIte, hShr1]
-      rwa [hEffHalf] at hB1
+      refine ⟨hSlotLt, hNpPos, hNpMax, hMp', hLs', fun hEmpFields => ?_, fun _ => ?_⟩
+      · exfalso
+        have h1L : oiL = 0 := UInt64.toNat_inj.mp (by rw [hOiLS]; exact hEmpFields.1)
+        have h1S : oiS = 0 := UInt64.toNat_inj.mp (by rw [hOiSS]; exact hEmpFields.2.1)
+        have h1RL : rL = 0 := UInt64.toNat_inj.mp (by rw [hRLS]; exact hEmpFields.2.2.1)
+        have h1RS : rS = 0 := UInt64.toNat_inj.mp (by rw [hRSS]; exact hEmpFields.2.2.2)
+        have hT : (oiL == 0 && oiS == 0 && rL == 0 && rS == 0) = true := by
+          simp [h1L, h1S, h1RL, h1RS]
+        exact hEmp hT
+      · rw [← hOpS, ← hMmS, ← hLsS, ← hFcS]
+        refine ⟨hB1, hB2, fun hDt1 hGt1 => ?_, hCfg0Out, fun hFcNe => ?_⟩
+        · have hDt1U : s.slot = lastSlot + 1 := UInt64.toNat_inj.mp (by
+            have h1n : (1 : UInt64).toNat = 1 := rfl
+            rw [u64_add_toNat_noWrap (by have := s.slot.toNat_lt; omega), h1n]
+            exact hDt1)
+          have hCond : (s.slot == lastSlot + 1 && rawMaxMove > 1) = true := by
+            rw [Bool.and_eq_true]
+            exact ⟨beq_iff_eq.mpr hDt1U, decide_eq_true (UInt64.lt_iff_toNat_lt.mpr hGt1)⟩
+          have hEffHalf : effMaxMove.toNat = rawMaxMove.toNat / 2 := by
+            dsimp only [effMaxMove]; simp only [hCond, ↓reduceIte, hShr1]
+          rwa [hEffHalf] at hB1
+        · have hNz := hCfgNzOut hFcNe
+          have hMaDiv : maxAllowed.toNat = oldPrice.toNat * effMaxMove.toNat / BPS_DEN.toNat :=
+            hMaEq.trans (MathSpecs.floorMulDiv_eq_mulDivNat _ _ _)
+          refine ⟨hNz.1, ?_, hNz.2.2⟩
+          rw [← hDiffEq, ← hMaDiv]
+          exact hNz.2.1
 
 /-- **T5A (`op4_updateOracle_authenticated`)**:
-    Directly on compiled v2 `Percolator.Program.handleUpdateOracle` (`MktOff.size = 360`):
+    Directly on compiled v2 `Percolator.Program.handleUpdateOracle` (`MktOff.size = 464`):
     EVERY succeeding `Op 4` update proves:
       1. `oracleAuth` signed the tx (`oracleAuth.isSigner ≠ 0`),
       2. `mkt` is owned by `progId` with `magic = MAGIC_MARKET` and `status = STATUS_ACTIVE`,
       3. `accKey s oracleAuth = readPubkey s (mkt.dataPtr + MktOff.oracleAuth)` (birth-immutable!),
       4. `s.slot > s.readU64 (mkt.dataPtr + MktOff.lastOracleSlot)` (strictly 1 step per slot!),
       5. `0 < newPrice ≤ MAX_PRICE`,
-      6. **S2**: when loaded and `fundingCfg ≠ 0`, 3-arg `checkFundingCfg` holds directly against
-         `tradeFeeBps * SLOTS_PER_8H`! -/
+      6. Empty market ⇒ `fundSign = 0 ∧ fundE6 = 0`;
+         Non-empty & `fundingCfg = 0` ⇒ `fundSign = 0 ∧ fundE6 = 0`;
+         Non-empty & `fundingCfg ≠ 0` ⇒ `fundSign ≤ 1 ∧ diff + fundE6 ≤ maxAllowed ∧ fundE6 ≤ maxFundDelta`! -/
 theorem op4_updateOracle_authenticated {input : Ptr} {s s' : SvmState}
     (hSpLo : 64 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : Program.handleUpdateOracle input s = .ok () s') :
-    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr) (newPrice : UInt64),
+    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
+      (newPrice : UInt64) (fundSign : UInt8) (fundE6 : UInt64),
       parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
       s.readU8 (oracleAuth + ABI.accIsSignerOffset) ≠ 0 ∧
       accOwner s mkt = readPubkey s progId ∧
@@ -484,29 +554,47 @@ theorem op4_updateOracle_authenticated {input : Ptr} {s s' : SvmState}
        (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
        STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
        let mData := AccountView.dataPtr mkt
-       s.slot > s.readU64 (mData + MktOff.lastOracleSlot) ∧
+       let oldPrice := s.readU64 (mData + MktOff.markPrice)
+       let maxMoveBps := s.readU64 (mData + MktOff.maxMoveBps)
+       let lastSlot := s.readU64 (mData + MktOff.lastOracleSlot)
+       let effMaxMove := if s.slot == lastSlot + 1 && maxMoveBps > 1 then maxMoveBps >>> 1 else maxMoveBps
+       let maxAllowed := (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat
+       let diff := natAbsDiff newPrice.toNat oldPrice.toNat
+       s.slot > lastSlot ∧
        newPrice = s.readU64 (ix.ptr + 1) ∧
+       fundSign = s.readU8 (ix.ptr + 9) ∧
+       fundE6 = s.readU64 (ix.ptr + 10) ∧
        0 < newPrice.toNat ∧ newPrice.toNat ≤ MAX_PRICE.toNat ∧
+       (((s.readU64 (mData + MktOff.oiLong)).toNat = 0 ∧
+         (s.readU64 (mData + MktOff.oiShort)).toNat = 0 ∧
+         (s.readU64 (mData + MktOff.rawBasisLong)).toNat = 0 ∧
+         (s.readU64 (mData + MktOff.rawBasisShort)).toNat = 0) →
+         fundSign = 0 ∧ fundE6 = 0) ∧
        ((0 < (s.readU64 (mData + MktOff.oiLong)).toNat ∨
          0 < (s.readU64 (mData + MktOff.oiShort)).toNat ∨
          0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
          0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
-        s.readU64 (mData + MktOff.fundingCfg) ≠ 0 →
-        let fCfg := s.readU64 (mData + MktOff.fundingCfg)
-        let tf := s.readU64 (mData + MktOff.tradeFeeBps)
-        let mm := s.readU64 (mData + MktOff.maxMoveBps)
-        0 < tf.toNat ∧
-        ((fCfg >>> 32) &&& 0xFFFF).toNat * ((fCfg >>> 48) &&& 0xFFFF).toNat ≤
-          tf.toNat * SLOTS_PER_8H.toNat ∧
-        mm.toNat * ((fCfg >>> 48) &&& 0xFFFF).toNat ≤
-          tf.toNat * SLOTS_PER_8H.toNat)) := by
-  obtain ⟨mkt, oracleAuth, ix, progId, newPrice, h0, hSig, hOwn, hMag, hAct, hAuth, hIx, hMkt⟩ :=
+        (s.readU64 (mData + MktOff.fundingCfg) = 0 →
+          fundSign = 0 ∧ fundE6 = 0 ∧ diff ≤ maxAllowed) ∧
+        (s.readU64 (mData + MktOff.fundingCfg) ≠ 0 →
+          let fCfg := s.readU64 (mData + MktOff.fundingCfg)
+          let maxFundE6 := ((fCfg >>> 32) &&& 0xFFFF).toNat * 100
+          let dtCap := min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10)
+          let maxFundDelta :=
+            mulDivNat oldPrice.toNat (maxFundE6 * dtCap) (POS_SCALE.toNat * SLOTS_PER_8H.toNat)
+          fundSign.toNat ≤ 1 ∧
+          diff + fundE6.toNat ≤ maxAllowed ∧
+          fundE6.toNat ≤ maxFundDelta))) := by
+  obtain ⟨mkt, oracleAuth, ix, progId, newPrice, fundSign, fundE6,
+    h0, hSig, hOwn, hMag, hAct, hAuth, hIx, hMkt⟩ :=
     handleUpdateOracle_core_spec hSpLo hSpHi h
-  refine ⟨mkt, oracleAuth, ix, progId, newPrice, h0, hSig, hOwn, hMag, hAct, hAuth,
-    fun hmHi hmNW hixHi hixNW => ?_⟩
-  obtain ⟨hSl, hPos, hMax, _, _, hLoaded⟩ := hMkt hmHi hmNW
-  exact ⟨UInt64.lt_iff_toNat_lt.mpr hSl, hIx hixHi hixNW, hPos, hMax,
-    fun hNE hFc => (hLoaded hNE).2.2.2 hFc⟩
+  refine ⟨mkt, oracleAuth, ix, progId, newPrice, fundSign, fundE6,
+    h0, hSig, hOwn, hMag, hAct, hAuth, fun hmHi hmNW hixHi hixNW => ?_⟩
+  obtain ⟨hNp, hFs, hFe⟩ := hIx hixHi hixNW
+  obtain ⟨hSl, hPos, hMax, _, _, hEmp, hLoaded⟩ := hMkt hmHi hmNW
+  refine ⟨UInt64.lt_iff_toNat_lt.mpr hSl, hNp, hFs, hFe, hPos, hMax, hEmp, fun hNE => ?_⟩
+  obtain ⟨hDiff, _, _, hCfg0, hCfgNz⟩ := hLoaded hNE
+  exact ⟨fun h0 => ⟨(hCfg0 h0).1, (hCfg0 h0).2, hDiff⟩, hCfgNz⟩
 
 /-! ===========================================================================
     SECTION 2: ZERO-ADMIN SURFACE OF `OracleAdapter` & `OracleAmmMatcher`
@@ -2725,10 +2813,10 @@ theorem p3_compiled_handleUpdateOracle_speed_limit {input : Ptr} {s s' : SvmStat
           natAbsDiff newPrice.toNat oldPrice.toNat ≤ (oldPrice.toNat * maxMoveBps.toNat) / BPS_DEN.toNat ∧
           (s.slot.toNat = lastSlot.toNat + 1 → 1 < maxMoveBps.toNat →
             natAbsDiff newPrice.toNat oldPrice.toNat ≤ (oldPrice.toNat * (maxMoveBps.toNat / 2)) / BPS_DEN.toNat))) := by
-  obtain ⟨mkt, oracleAuth, ix, progId, newPrice, h0, hSig, _, _, _, hAuth, _, hMkt⟩ :=
+  obtain ⟨mkt, oracleAuth, ix, progId, newPrice, _, _, h0, hSig, _, _, _, hAuth, _, hMkt⟩ :=
     handleUpdateOracle_core_spec hSpLo hSpHi h
   refine ⟨mkt, oracleAuth, ix, progId, h0, hSig, hAuth, fun hmHi hmNW => ?_⟩
-  obtain ⟨hSl, hPos, hMax, hMp', hLs', hLoaded⟩ := hMkt hmHi hmNW
+  obtain ⟨hSl, hPos, hMax, hMp', hLs', _, hLoaded⟩ := hMkt hmHi hmNW
   dsimp only at hSl hPos hMax hMp' hLs' hLoaded ⊢
   rw [hMp']
   exact ⟨hSl, hPos, hMax, hLs', fun hNE =>
@@ -2833,7 +2921,7 @@ theorem p3_compiled_oracle_clamp_and_survival_slots
     _ ≤ equity₀ := hIm
 
 /-! ===========================================================================
-    SECTION 4: GAP-1 EXACT DIRECTIONAL `k`-ACCUMULATOR & BUILT-IN FUNDING SPEC
+    SECTION 4: EXACT DIRECTIONAL `k`-ACCUMULATOR & EXTERNAL FUNDING SAFETY SPEC
     =========================================================================== -/
 
 /-- Exact winning-side `k`-accumulator step (`⌊adl * (d * K_SCALE) / ADL_ONE⌋`), matching
@@ -2876,82 +2964,6 @@ theorem oracleWinDelta_pos {adl d : Nat} (hGe : ADL_ONE.toNat ≤ adl * (d * K_S
   unfold oracleWinDelta mulDivNat
   have hOnePos : 0 < ADL_ONE.toNat := by decide
   exact (Nat.le_div_iff_mul_le hOnePos).mpr (by omega)
-
-private theorem fundingRateDt_bound
-    (rawSign : UInt8) (rateMagRaw maxFundE6 baseDb premDt dt : UInt64)
-    (hMf : maxFundE6.toNat ≤ 100000) (hDt : dt.toNat ≤ SLOTS_PER_8H.toNat)
-    (hPremLe : premDt.toNat ≤ dt.toNat) :
-    let rateMagE6 := if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6
-    let zeroPremRateE6 := if baseDb < maxFundE6 then baseDb else maxFundE6
-    let premAcc := rateMagE6 * premDt
-    let baseAcc := zeroPremRateE6 * (dt - premDt)
-    (if rawSign == 0 then premAcc + baseAcc
-     else if premAcc >= baseAcc then premAcc - baseAcc
-     else baseAcc - premAcc).toNat ≤ maxFundE6.toNat * dt.toNat := by
-  dsimp only
-  have hS8 : SLOTS_PER_8H.toNat = 72000 := rfl
-  have hRmLe : (if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6).toNat ≤ maxFundE6.toNat := by
-    by_cases h : rateMagRaw < maxFundE6
-    · simp only [h, ↓reduceIte]; exact Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp h)
-    · simp only [h, ↓reduceIte]; exact Nat.le_refl _
-  have hZrLe : (if baseDb < maxFundE6 then baseDb else maxFundE6).toNat ≤ maxFundE6.toNat := by
-    by_cases h : baseDb < maxFundE6
-    · simp only [h, ↓reduceIte]; exact Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp h)
-    · simp only [h, ↓reduceIte]; exact Nat.le_refl _
-  have hTail : (dt - premDt).toNat = dt.toNat - premDt.toNat := u64_sub_toNat_noWrap hPremLe
-  have hPremNW : (if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6).toNat * premDt.toNat < 2 ^ 64 := by
-    have := Nat.mul_le_mul hRmLe hPremLe
-    have := Nat.mul_le_mul hMf hDt
-    omega
-  have hBaseNW : (if baseDb < maxFundE6 then baseDb else maxFundE6).toNat * (dt - premDt).toNat < 2 ^ 64 := by
-    have h1 : (dt - premDt).toNat ≤ dt.toNat := by omega
-    have := Nat.mul_le_mul hZrLe h1
-    have := Nat.mul_le_mul hMf hDt
-    omega
-  have hPremEq := u64_mul_toNat_noWrap hPremNW
-  have hBaseEq := u64_mul_toNat_noWrap hBaseNW
-  have hSumLe : ((if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6) * premDt).toNat +
-      ((if baseDb < maxFundE6 then baseDb else maxFundE6) * (dt - premDt)).toNat ≤
-      maxFundE6.toNat * dt.toNat := by
-    rw [hPremEq, hBaseEq, hTail]
-    have h1 := Nat.mul_le_mul_right premDt.toNat hRmLe
-    have h2 := Nat.mul_le_mul_right (dt.toNat - premDt.toNat) hZrLe
-    calc (if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6).toNat * premDt.toNat +
-          (if baseDb < maxFundE6 then baseDb else maxFundE6).toNat * (dt.toNat - premDt.toNat)
-        ≤ maxFundE6.toNat * premDt.toNat + maxFundE6.toNat * (dt.toNat - premDt.toNat) := Nat.add_le_add h1 h2
-      _ = maxFundE6.toNat * (premDt.toNat + (dt.toNat - premDt.toNat)) := (Nat.mul_add ..).symm
-      _ = maxFundE6.toNat * dt.toNat := by rw [Nat.add_sub_of_le hPremLe]
-  have hSumNW : ((if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6) * premDt).toNat +
-      ((if baseDb < maxFundE6 then baseDb else maxFundE6) * (dt - premDt)).toNat < 2 ^ 64 := by
-    have := Nat.mul_le_mul hMf hDt; omega
-  by_cases hs : (rawSign == 0) = true
-  · simp only [hs, ↓reduceIte]
-    rw [u64_add_toNat_noWrap hSumNW]; exact hSumLe
-  · simp only [hs, Bool.false_eq_true, ↓reduceIte]
-    by_cases hge : (if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6) * premDt ≥
-        (if baseDb < maxFundE6 then baseDb else maxFundE6) * (dt - premDt)
-    · simp only [hge, ↓reduceIte]
-      rw [u64_sub_toNat_noWrap (UInt64.le_iff_toNat_le.mp hge)]; omega
-    · simp only [hge, ↓reduceIte]
-      have hle : ((if rateMagRaw < maxFundE6 then rateMagRaw else maxFundE6) * premDt).toNat ≤
-          ((if baseDb < maxFundE6 then baseDb else maxFundE6) * (dt - premDt)).toNat :=
-        Nat.le_of_not_lt fun hlt => hge (UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt hlt))
-      rw [u64_sub_toNat_noWrap hle]; omega
-
-private theorem do_if_val_ok {P : Prop} [Decidable P] {α β : Type}
-    {t e : SolanaM α} {k : α → SolanaM β} {s s' : SvmState} {b : β}
-    (h : (if P then t >>= k else e >>= k) s = .ok b s') :
-    ∃ a s1, (if P then t else e) s = .ok a s1 ∧ k a s1 = .ok b s' := by
-  by_cases hp : P
-  · simp only [hp, ↓reduceIte] at h ⊢; exact (do_bind_ok_iff ..).mp h
-  · simp only [hp, ↓reduceIte] at h ⊢; exact (do_bind_ok_iff ..).mp h
-
-private theorem ite_sol_cases {P : Prop} [Decidable P] {α : Type} {t e : SolanaM α}
-    {s s' : SvmState} {a : α} (h : (if P then t else e) s = .ok a s') :
-    (P ∧ t s = .ok a s') ∨ (¬ P ∧ e s = .ok a s') := by
-  by_cases hp : P
-  · simp only [hp, ↓reduceIte] at h; exact Or.inl ⟨hp, h⟩
-  · simp only [hp, ↓reduceIte] at h; exact Or.inr ⟨hp, h⟩
 
 /-- Exact compiled specification of `Program.applySidePay mData winLong delta`:
     1. Stack budget `StackStep s s' 16` (at most 8 B for `mulDiv64` + 8 B for `mulDiv64Ceil`),
@@ -3111,208 +3123,6 @@ private theorem readU64_eq_of_applySidePay_frame {mData off : UInt64} {s s' : Sv
     unfold inSpan at hx ⊢
     intro hc; rcases hc with hStk | hL | hS <;> omega)
 
-/-- Compiled specification of `Program.computeBuiltInFunding`:
-    1. Pure stack-only footprint (`StackStep s s' 16`, zero writes outside `[0, STACK_MEM_HI)`),
-    2. Strict remaining-budget cap (`fundE6 ≤ remBudget`),
-    3. Birth-frozen `dt`-scaled `maxFund8hBps` cap (`fundE6 ≤ oldPrice * (maxFundBps * 100 * dt) / (POS_SCALE * SLOTS_PER_8H)`
-       and equivalently `(oldPrice * maxFundBps * dt) / (BPS_DEN * SLOTS_PER_8H)`),
-    4. Exact inside-deadband zero-funding guarantee (`baseIntE6 = 0 ∧ |cur - PREM_ZERO| ≤ deadbandE6 → fundE6 = 0`). -/
-theorem computeBuiltInFunding_ok_spec
-    (fundingCfg premBiased oldPrice remBudget dt : UInt64)
-    (fSign : UInt8) (fundE6 nextPrem : UInt64) (s s' : SvmState)
-    (hSp : StackRoom s 16)
-    (hOk : Program.computeBuiltInFunding fundingCfg premBiased oldPrice remBudget dt s =
-      .ok (fSign, fundE6, nextPrem) s') :
-    let baseIntE6  := (fundingCfg &&& 0xFFFF).toNat
-    let deadbandE6 := ((fundingCfg >>> 16) &&& 0xFFFF).toNat
-    let maxFundBps := ((fundingCfg >>> 32) &&& 0xFFFF).toNat
-    let cur        := if premBiased == 0 then PREM_ZERO else premBiased
-    StackStep s s' 16 ∧
-    memEqOutside s'.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) ∧
-    fundE6.toNat ≤ remBudget.toNat ∧
-    (maxFundBps ≤ MAX_FUND_8H_BPS.toNat → dt.toNat ≤ SLOTS_PER_8H.toNat →
-      fundE6.toNat ≤ mulDivNat oldPrice.toNat (maxFundBps * 100 * dt.toNat)
-        (POS_SCALE.toNat * SLOTS_PER_8H.toNat) ∧
-      fundE6.toNat ≤ (oldPrice.toNat * maxFundBps * dt.toNat) /
-        (BPS_DEN.toNat * SLOTS_PER_8H.toNat)) ∧
-    (baseIntE6 = 0 → natAbsDiff cur.toNat PREM_ZERO.toNat ≤ deadbandE6 → fundE6 = 0) := by
-  unfold Program.computeBuiltInFunding at hOk
-  dsimp only at hOk ⊢
-  let baseIntU  := fundingCfg &&& 0xFFFF
-  let deadbandU := (fundingCfg >>> 16) &&& 0xFFFF
-  let maxFundU  := ((fundingCfg >>> 32) &&& 0xFFFF) * 100
-  let decayU    := (fundingCfg >>> 48) &&& 0xFFFF
-  let cur       := if premBiased == 0 then PREM_ZERO else premBiased
-  let baseBiased := PREM_ZERO + baseIntU
-  let rateBiased :=
-    if baseBiased >= cur then
-      let d := baseBiased - cur
-      cur + (if d < deadbandU then d else deadbandU)
-    else
-      let d := cur - baseBiased
-      cur - (if d < deadbandU then d else deadbandU)
-  let rawSign : UInt8 := if rateBiased >= PREM_ZERO then 0 else 1
-  let rateMagRaw := if rateBiased >= PREM_ZERO then rateBiased - PREM_ZERO else PREM_ZERO - rateBiased
-  let rateMagE6 := if rateMagRaw < maxFundU then rateMagRaw else maxFundU
-  let premDt := if decayU == 0 || dt < decayU then dt else decayU
-  let tailDt := dt - premDt
-  let baseDb := if baseIntU < deadbandU then baseIntU else deadbandU
-  let zeroPremRateE6 := if baseDb < maxFundU then baseDb else maxFundU
-  let premAcc := rateMagE6 * premDt
-  let baseAcc := zeroPremRateE6 * tailDt
-  let totalRateDt :=
-    if rawSign == 0 then premAcc + baseAcc
-    else if premAcc >= baseAcc then premAcc - baseAcc
-    else baseAcc - premAcc
-  rcases do_if_val_ok hOk with ⟨rawFundE6, s1, hRaw, hTail⟩
-  have hStep1 : StackStep s s1 8 ∧
-      memEqOutside s1.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) ∧
-      (totalRateDt = 0 → rawFundE6 = 0) ∧
-      (((fundingCfg >>> 32) &&& 0xFFFF).toNat ≤ MAX_FUND_8H_BPS.toNat → dt.toNat ≤ SLOTS_PER_8H.toNat →
-        rawFundE6.toNat ≤ mulDivNat oldPrice.toNat
-          (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dt.toNat)
-          (POS_SCALE.toNat * SLOTS_PER_8H.toNat)) := by
-    rcases ite_sol_cases hRaw with ⟨_, hZero⟩ | ⟨hNz, hMul⟩
-    · rcases (do_pure_ok_iff ..).mp hZero with ⟨rfl, hs1⟩; subst s1
-      exact ⟨StackStep.refl s 8, memEqOutside_refl s.mem _, fun _ => rfl, fun _ _ => Nat.zero_le _⟩
-    · have ⟨_, hEq, _, _, hSt1, hFr1, _, _⟩ :=
-        mulDiv64_full_spec oldPrice totalRateDt (POS_SCALE * SLOTS_PER_8H) rawFundE6 s s1
-          (hSp.mono (by omega)) hMul
-      refine ⟨hSt1, hFr1, fun hTr0 => ?_, fun hMfLe hDtLe => ?_⟩
-      · exfalso
-        have hTrue : (totalRateDt == 0 || dt == 0 || remBudget == 0) = true := by
-          rw [hTr0]; simp
-        exact hNz hTrue
-      · have hDenEq : (POS_SCALE * SLOTS_PER_8H).toNat = POS_SCALE.toNat * SLOTS_PER_8H.toNat := by decide
-        have hMfMax : MAX_FUND_8H_BPS.toNat = 1000 := rfl
-        have h100 : (100 : UInt64).toNat = 100 := rfl
-        have hMf100 : maxFundU.toNat = ((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 := by
-          dsimp only [maxFundU]
-          rw [u64_mul_toNat_noWrap (by rw [h100]; omega), h100]
-        have hPremLe : premDt.toNat ≤ dt.toNat := by
-          dsimp only [premDt]
-          by_cases hc : (decayU == 0 || dt < decayU) = true
-          · simp only [hc, ↓reduceIte]; exact Nat.le_refl _
-          · simp only [hc, Bool.false_eq_true, ↓reduceIte]
-            simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, not_or] at hc
-            exact Nat.le_of_not_lt fun hlt => hc.2 (UInt64.lt_iff_toNat_lt.mpr hlt)
-        rw [hEq, MathSpecs.floorMulDiv_eq_mulDivNat, hDenEq, ← hMf100]
-        unfold mulDivNat
-        exact Nat.div_le_div_right (Nat.mul_le_mul_left oldPrice.toNat
-          (fundingRateDt_bound rawSign rateMagRaw maxFundU baseDb premDt dt (by omega) hDtLe hPremLe))
-  rcases hStep1 with ⟨hSt1, hFr1, hRawZero, hRawBd⟩
-  have hSp1 : StackRoom s1 8 := hSt1.room_after (need := 8) hSp
-  have hStep2 : StackStep s1 s' 8 ∧
-      memEqOutside s'.mem s1.mem (fun x => x.toNat < STACK_MEM_HI.toNat) ∧
-      fundE6 = (if rawFundE6 < remBudget then rawFundE6 else remBudget) := by
-    rcases ite_sol_cases hTail with ⟨_, hDec⟩ | ⟨_, hKeep⟩
-    · rw [do_bind_ok_iff] at hDec; rcases hDec with ⟨_, s2, hP1, hP2⟩
-      rcases (do_pure_ok_iff ..).mp hP1 with ⟨_, hs2⟩; subst s2
-      rcases (do_pure_ok_iff ..).mp hP2 with ⟨hProd, hs'⟩; subst s'
-      exact ⟨StackStep.refl s1 8, memEqOutside_refl s1.mem _, (Prod.mk.inj (Prod.mk.inj hProd).2).1⟩
-    · rcases ite_sol_cases hKeep with ⟨_, hPos⟩ | ⟨_, hNeg⟩
-      · rw [do_bind_ok_iff] at hPos; rcases hPos with ⟨dec, s2a, hMul, hRet2⟩
-        rw [do_bind_ok_iff] at hRet2; rcases hRet2 with ⟨_, s2b, hP1, hP2⟩
-        rcases (do_pure_ok_iff ..).mp hP1 with ⟨_, hs2b⟩; subst s2b
-        rcases (do_pure_ok_iff ..).mp hP2 with ⟨hProd, hs'⟩; subst s'
-        have ⟨_, _, _, _, hSt2, hFr2, _, _⟩ := mulDiv64_full_spec _ _ _ dec s1 s2a hSp1 hMul
-        exact ⟨hSt2, hFr2, (Prod.mk.inj (Prod.mk.inj hProd).2).1⟩
-      · rw [do_bind_ok_iff] at hNeg; rcases hNeg with ⟨dec, s2a, hMul, hRet2⟩
-        rw [do_bind_ok_iff] at hRet2; rcases hRet2 with ⟨_, s2b, hP1, hP2⟩
-        rcases (do_pure_ok_iff ..).mp hP1 with ⟨_, hs2b⟩; subst s2b
-        rcases (do_pure_ok_iff ..).mp hP2 with ⟨hProd, hs'⟩; subst s'
-        have ⟨_, _, _, _, hSt2, hFr2, _, _⟩ := mulDiv64_full_spec _ _ _ dec s1 s2a hSp1 hMul
-        exact ⟨hSt2, hFr2, (Prod.mk.inj (Prod.mk.inj hProd).2).1⟩
-  rcases hStep2 with ⟨hSt2, hFr2, hFeEq⟩
-  have hFundLeRem : fundE6.toNat ≤ remBudget.toNat := by
-    rw [hFeEq]; by_cases hlt : rawFundE6 < remBudget
-    · simp only [hlt, ↓reduceIte]; exact Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hlt)
-    · simp only [hlt, ↓reduceIte]; exact Nat.le_refl _
-  have hFundLeRaw : fundE6.toNat ≤ rawFundE6.toNat := by
-    rw [hFeEq]; by_cases hlt : rawFundE6 < remBudget
-    · simp only [hlt, ↓reduceIte]; exact Nat.le_refl _
-    · simp only [hlt, ↓reduceIte]; exact Nat.le_of_not_lt fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
-  refine ⟨hSt1.trans hSt2, memEqOutside_trans hFr2 hFr1, hFundLeRem, ?_, ?_⟩
-  · intro hMfLe hDtLe
-    have hB := Nat.le_trans hFundLeRaw (hRawBd hMfLe hDtLe)
-    refine ⟨hB, ?_⟩
-    have hDivEq : mulDivNat oldPrice.toNat (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dt.toNat)
-        (POS_SCALE.toNat * SLOTS_PER_8H.toNat) =
-        (oldPrice.toNat * ((fundingCfg >>> 32) &&& 0xFFFF).toNat * dt.toNat) /
-        (BPS_DEN.toNat * SLOTS_PER_8H.toNat) := by
-      unfold mulDivNat
-      have hNum : oldPrice.toNat * (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dt.toNat) =
-          (oldPrice.toNat * ((fundingCfg >>> 32) &&& 0xFFFF).toNat * dt.toNat) * 100 := by
-        rw [Nat.mul_right_comm ((fundingCfg >>> 32) &&& 0xFFFF).toNat 100 dt.toNat,
-            ← Nat.mul_assoc, ← Nat.mul_assoc]
-      have hDen : POS_SCALE.toNat * SLOTS_PER_8H.toNat =
-          (BPS_DEN.toNat * SLOTS_PER_8H.toNat) * 100 := by decide
-      rw [hNum, hDen, Nat.mul_div_mul_right _ _ (by omega)]
-    rwa [hDivEq] at hB
-  · intro hBase0 hDead
-    have hBaseU0 : baseIntU = 0 := UInt64.toNat_inj.mp hBase0
-    have hBaseBiased : baseBiased = PREM_ZERO := by
-      dsimp only [baseBiased]; rw [hBaseU0]; exact u64_add_0 PREM_ZERO
-    have hRateEq : rateBiased = PREM_ZERO := by
-      dsimp only [rateBiased]
-      rw [hBaseBiased]
-      have hDead' : natAbsDiff cur.toNat PREM_ZERO.toNat ≤ deadbandU.toNat := hDead
-      unfold natAbsDiff MathSpecs.natAbsDiff at hDead'
-      by_cases hge : PREM_ZERO ≥ cur
-      · have hgeN : cur.toNat ≤ PREM_ZERO.toNat := UInt64.le_iff_toNat_le.mp hge
-        have hdLe : (PREM_ZERO - cur).toNat ≤ deadbandU.toNat := by
-          rw [u64_sub_toNat_noWrap hgeN]
-          by_cases hrev : cur.toNat ≥ PREM_ZERO.toNat
-          · simp only [hrev, ↓reduceIte] at hDead'; omega
-          · simp only [hrev, ↓reduceIte] at hDead'; exact hDead'
-        simp only [hge, ↓reduceIte]
-        have hMin : (if PREM_ZERO - cur < deadbandU then PREM_ZERO - cur else deadbandU) = PREM_ZERO - cur := by
-          by_cases hlt : PREM_ZERO - cur < deadbandU
-          · simp only [hlt, ↓reduceIte]
-          · simp only [hlt, ↓reduceIte]
-            have hgeD : deadbandU.toNat ≤ (PREM_ZERO - cur).toNat :=
-              Nat.le_of_not_lt fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
-            exact UInt64.toNat_inj.mp (by omega)
-        rw [hMin]
-        exact UInt64.toNat_inj.mp (by
-          rw [u64_add_toNat_noWrap (by rw [u64_sub_toNat_noWrap hgeN]; have := PREM_ZERO.toNat_lt; omega),
-              u64_sub_toNat_noWrap hgeN]; omega)
-      · have hltN : PREM_ZERO.toNat < cur.toNat :=
-          Nat.lt_of_not_le fun h => hge (UInt64.le_iff_toNat_le.mpr h)
-        have hrev : cur.toNat ≥ PREM_ZERO.toNat := by omega
-        simp only [hrev, ↓reduceIte] at hDead'
-        have hdLe : (cur - PREM_ZERO).toNat ≤ deadbandU.toNat := by
-          rw [u64_sub_toNat_noWrap (by omega)]; exact hDead'
-        simp only [hge, ↓reduceIte]
-        have hMin : (if cur - PREM_ZERO < deadbandU then cur - PREM_ZERO else deadbandU) = cur - PREM_ZERO := by
-          by_cases hlt : cur - PREM_ZERO < deadbandU
-          · simp only [hlt, ↓reduceIte]
-          · simp only [hlt, ↓reduceIte]
-            have hgeD : deadbandU.toNat ≤ (cur - PREM_ZERO).toNat :=
-              Nat.le_of_not_lt fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
-            exact UInt64.toNat_inj.mp (by omega)
-        rw [hMin]
-        exact UInt64.toNat_inj.mp (by
-          rw [u64_sub_toNat_noWrap (by rw [u64_sub_toNat_noWrap (by omega)]; omega),
-              u64_sub_toNat_noWrap (by omega)]; omega)
-    have hZeroMin : ∀ a : UInt64, (if (0 : UInt64) < a then (0 : UInt64) else a) = 0 := fun a => by
-      by_cases h : (0 : UInt64) < a
-      · simp only [h, ↓reduceIte]
-      · simp only [h, ↓reduceIte]
-        have h0 : a.toNat = 0 := Nat.eq_zero_of_not_pos fun hpos => h (UInt64.lt_iff_toNat_lt.mpr hpos)
-        exact UInt64.toNat_inj.mp h0
-    have hRmRaw0 : rateMagRaw = 0 := by
-      dsimp only [rateMagRaw]; rw [hRateEq]; simp
-    have hRmE60 : rateMagE6 = 0 := by dsimp only [rateMagE6]; rw [hRmRaw0]; exact hZeroMin _
-    have hPremAcc0 : premAcc = 0 := by dsimp only [premAcc]; rw [hRmE60]; simp
-    have hBaseDb0 : baseDb = 0 := by dsimp only [baseDb]; rw [hBaseU0]; exact hZeroMin _
-    have hZr0 : zeroPremRateE6 = 0 := by dsimp only [zeroPremRateE6]; rw [hBaseDb0]; exact hZeroMin _
-    have hBaseAcc0 : baseAcc = 0 := by dsimp only [baseAcc]; rw [hZr0]; simp
-    have hTr0 : totalRateDt = 0 := by
-      dsimp only [totalRateDt]; rw [hPremAcc0, hBaseAcc0]; split <;> simp
-    have hRaw0 := hRawZero hTr0
-    rw [hFeEq, hRaw0]; exact hZeroMin _
-
 /-- **Gap-1 Master Theorem (`op4_updateOracle_exact_k_direction_and_funding`)**:
     Directly on compiled v2 `Percolator.Program.handleUpdateOracle` (`Op 4`) on any non-empty
     market (`oiLong > 0 ∨ oiShort > 0 ∨ rawBasisLong > 0 ∨ rawBasisShort > 0`):
@@ -3332,21 +3142,17 @@ theorem computeBuiltInFunding_ok_spec
          - When `effFundE6 > 0` and `newPrice = oldPrice`:
              `effFundSign = 0` ⇒ longs pay shorts (`kL' ≤ kL ∧ kS' ≥ kS`);
              `effFundSign ≠ 0` ⇒ shorts pay longs (`kS' ≤ kS ∧ kL' ≥ kL`).
-      2. **Exact built-in funding linkage (closes funding-cap gap!):**
+      2. **External-funding budget & birth-frozen cap linkage (`fundingCfg ≠ 0`):**
          - Combined clamp `diff + effFundE6 ≤ maxAllowed` ALWAYS holds.
          - Whenever `fundingCfg ≠ 0`:
-           - External caller-supplied `fundE6 == 0` is strictly enforced,
-           - `Program.checkFundingCfg` succeeded (birth-frozen cap & wash-manipulation guard),
-           - `(effFundSign, effFundE6, nextPrem)` is literally the output of compiled
-             `Program.computeBuiltInFunding fundingCfg curPrem oldPrice (maxAllowed - diff) dt`
-             with `premiumEwma' = nextPrem`,
+           - `effFundSign = s.readU8 (ix.ptr + 9) ≤ 1` and `effFundE6 = s.readU64 (ix.ptr + 10)`,
            - `effFundE6 ≤ maxAllowed - diff` AND `diff + effFundE6 ≤ maxAllowed`,
-           - For `dt ≤ SLOTS_PER_8H`, `effFundE6` is strictly bounded by the `dt`-scaled
-             birth-frozen `maxFund8hBps` cap `⌊oldPrice * (maxFundBps * 100 * dt) / (POS_SCALE * SLOTS_PER_8H)⌋`
-             (`= ⌊oldPrice * maxFundBps * dt / (BPS_DEN * SLOTS_PER_8H)⌋`),
-           - Inside deadband (`baseIntE6 = 0 ∧ |curPrem - PREM_ZERO| ≤ deadbandE6`), `effFundE6 = 0`!
-      3. **S9 zero-funding enforcement when `fundingCfg = 0`:**
-         - External caller-supplied `fundE6 == 0` is strictly enforced,
+           - `effFundE6` is strictly bounded by the `dtCap`-scaled birth-frozen
+             `maxFund8hBps` cap `⌊oldPrice * (maxFundBps * 100 * dtCap) / (POS_SCALE * SLOTS_PER_8H)⌋`
+             (`= ⌊oldPrice * maxFundBps * dtCap / (BPS_DEN * SLOTS_PER_8H)⌋`),
+             where `dtCap = min (curSlot - lastSlot) (SLOTS_PER_8H * 10)`.
+      3. **Zero-funding enforcement when `fundingCfg = 0`:**
+         - External caller-supplied `fundSign = 0 ∧ fundE6 = 0` is strictly enforced,
          - `effFundSign = 0` AND `effFundE6 = 0` unconditionally,
          - `diff ≤ maxAllowed` and `kLong'`/`kShort'` move STRICTLY by the pure clamped price delta
            (`kL' + pLossL = kL + pGainL` and `kS' + pLossS = kS + pGainS`) with ZERO funding injection! -/
@@ -3422,40 +3228,20 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
            kS'.toNat + oracleLoseDelta oiS.toNat rS.toNat effFundE6.toNat = kS.toNat ∧
            kL.toNat ≤ kL'.toNat ∧
            kL'.toNat = kL.toNat + oracleWinDelta adlL.toNat effFundE6.toNat)) ∧
-       -- (5) Built-in funding linkage when `fundingCfg ≠ 0`
+       -- (5) External-funding budget & birth-frozen cap linkage when `fundingCfg ≠ 0`
        (fundingCfg ≠ 0 →
-         let baseIntE6  := (fundingCfg &&& 0xFFFF).toNat
-         let deadbandE6 := ((fundingCfg >>> 16) &&& 0xFFFF).toNat
          let maxFundBps := ((fundingCfg >>> 32) &&& 0xFFFF).toNat
-         let decaySlots := ((fundingCfg >>> 48) &&& 0xFFFF).toNat
-         let tf         := s.readU64 (mData + MktOff.tradeFeeBps)
-         let dtRaw      := s.slot - lastSlot
-         let maxStale   := s.readU64 (mData + MktOff.maxStaleness)
-         let dt         := if dtRaw < maxStale then dtRaw else maxStale
-         let curPrem    := s.readU64 (mData + MktOff.premiumEwma)
-         let diffU      := if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice
-         extFundE6 = 0 ∧
-         0 < tf.toNat ∧ tf.toNat ≤ 1000 ∧ rawMaxMove.toNat ≤ 1500 ∧
-         1 ≤ maxFundBps ∧ maxFundBps ≤ MAX_FUND_8H_BPS.toNat ∧ 1 ≤ decaySlots ∧
-         baseIntE6 ≤ maxFundBps * 100 ∧ deadbandE6 ≤ MAX_FUND_DEADBAND_E6.toNat ∧
-         maxFundBps * decaySlots ≤ tf.toNat * SLOTS_PER_8H.toNat ∧
-         rawMaxMove.toNat * decaySlots ≤ tf.toNat * SLOTS_PER_8H.toNat ∧
-         (∃ (sF1 sF2 : SvmState) (maxAllowedU nextPrem : UInt64),
-           maxAllowedU.toNat = maxAllowed ∧
-           Program.computeBuiltInFunding fundingCfg curPrem oldPrice (maxAllowedU - diffU) dt sF1 =
-             .ok (effFundSign, effFundE6, nextPrem) sF2 ∧
-           s'.readU64 (mData + MktOff.premiumEwma) = nextPrem) ∧
+         let dtCap      := min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10)
+         effFundSign = s.readU8 (ix.ptr + 9) ∧
+         effFundE6 = extFundE6 ∧
+         effFundSign.toNat ≤ 1 ∧
          effFundE6.toNat ≤ maxAllowed - diff ∧
          diff + effFundE6.toNat ≤ maxAllowed ∧
-         (dt.toNat ≤ SLOTS_PER_8H.toNat →
-           effFundE6.toNat ≤ mulDivNat oldPrice.toNat (maxFundBps * 100 * dt.toNat)
-             (POS_SCALE.toNat * SLOTS_PER_8H.toNat) ∧
-           effFundE6.toNat ≤ (oldPrice.toNat * maxFundBps * dt.toNat) /
-             (BPS_DEN.toNat * SLOTS_PER_8H.toNat)) ∧
-         (baseIntE6 = 0 →
-           natAbsDiff (if curPrem == 0 then PREM_ZERO else curPrem).toNat PREM_ZERO.toNat ≤ deadbandE6 →
-           effFundE6 = 0)) ∧
-        -- (6) S9 zero-funding enforcement when `fundingCfg = 0` (blocks external funding injection!)
+         effFundE6.toNat ≤ mulDivNat oldPrice.toNat (maxFundBps * 100 * dtCap)
+           (POS_SCALE.toNat * SLOTS_PER_8H.toNat) ∧
+         effFundE6.toNat ≤ (oldPrice.toNat * maxFundBps * dtCap) /
+           (BPS_DEN.toNat * SLOTS_PER_8H.toNat)) ∧
+        -- (6) Zero-funding enforcement when `fundingCfg = 0`
         (fundingCfg = 0 →
           extFundE6 = 0 ∧
           effFundSign = 0 ∧
@@ -3483,9 +3269,9 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
     have h40 : (40 : UInt64).toNat = 40 := rfl
     rw [hSpA1]; exact u64_sub_toNat_noWrap (by omega)
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨lastSlot, ha2, k⟩; have hLsEq := (do_readU64_ok ha2).1
-  rw [do_require_bind_ok] at k; rcases k with ⟨_, k⟩
+  rw [do_require_bind_ok] at k; rcases k with ⟨hGtB, k⟩
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨newPrice, ha4, k⟩; have hNpEq := (do_readU64_ok ha4).1
-  rw [do_bind_pure_ok_iff (PureM.loadU8 _ _)] at k; rcases k with ⟨_, _, k⟩
+  rw [do_bind_pure_ok_iff (PureM.loadU8 _ _)] at k; rcases k with ⟨fundSign, ha5, k⟩; have hFsEq := (do_readU8_ok ha5).1
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨fundE6, ha6, k⟩; have hFe6Eq := (do_readU64_ok ha6).1
   rw [do_require_bind_ok] at k; rcases k with ⟨_, k⟩
   rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨oldPrice, ha8, k⟩; have hOpEq := (do_readU64_ok ha8).1
@@ -3534,10 +3320,13 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
     have hRoomAM : StackRoom aM 56 := hStM.room_after (need := 56) hRoomA1
     have hFrameAM : memEqOutside aM.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) :=
       memEqOutside_trans hMemM hClkFrame
+    rw [do_require_bind_ok] at k; rcases k with ⟨hDiffLeMaB, k⟩
+    have hDiffLeMa : diffU.toNat ≤ maxAllowedU.toNat :=
+      UInt64.le_iff_toNat_le.mp (of_decide_eq_true hDiffLeMaB)
     rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨fundingCfg, ht2, k⟩
     have hFcEq := (do_readU64_ok ht2).1
-    -- Shared linear tail specification through `log64` (via `applySidePay_ok_spec`)
-    let tailEmpty (efs : UInt8) (efe : UInt64) : SolanaM Unit := do
+    -- Shared linear tail specification through final `storeU64` (via `applySidePay_ok_spec`)
+    let tailAfter (efs : UInt8) (efe : UInt64) : SolanaM Unit := do
       let maxOiCur := if oiL > oiS then oiL else oiS
       if maxOiCur > 0 then do
         let curNot ← Math.mulDiv64Ceil maxOiCur newPrice POS_SCALE
@@ -3550,7 +3339,6 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         Program.applySidePay mData (efs != 0) efe
       storeU64 mData MktOff.markPrice newPrice
       storeU64 mData MktOff.lastOracleSlot s.slot
-      log64 EvtTag.oracle (← loadU64 mData MktOff.marketId) newPrice efs.toUInt64 efe
     have hTailExact : ∀ (sR : SvmState) (efs : UInt8) (efe : UInt64),
         STACK_MEM_HI.toNat ≤ mData.toNat →
         mData.toNat + MktOff.size.toNat < 2 ^ 64 →
@@ -3559,7 +3347,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         sR.readU64 (mData + MktOff.oiShort) = oiS →
         sR.readU64 (mData + MktOff.rawBasisLong) = rL →
         sR.readU64 (mData + MktOff.rawBasisShort) = rS →
-        tailEmpty efs efe sR = .ok () s' →
+        tailAfter efs efe sR = .ok () s' →
         let adlL := sR.readU64 (mData + MktOff.adlLong)
         let adlS := sR.readU64 (mData + MktOff.adlShort)
         let kL   := sR.readU64 (mData + MktOff.kLong)
@@ -3575,14 +3363,13 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         let fLossS := if 0 < efe.toNat ∧ efs ≠ 0 then oracleLoseDelta oiS.toNat rS.toNat efe.toNat else 0
         s'.readU64 (mData + MktOff.markPrice) = newPrice ∧
         s'.readU64 (mData + MktOff.lastOracleSlot) = s.slot ∧
-        s'.readU64 (mData + MktOff.premiumEwma) = sR.readU64 (mData + MktOff.premiumEwma) ∧
         (s'.readU64 (mData + MktOff.kLong)).toNat + pLossL + fLossL = kL.toNat + pGainL + fGainL ∧
         (s'.readU64 (mData + MktOff.kShort)).toNat + pLossS + fLossS = kS.toNat + pGainS + fGainS := by
       intro sR efs efe hmHi hmNW hSpR hOiLR hOiSR hRLR hRSR hT
       have hFit : ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
           mData.toNat + off.toNat + 8 ≤ 2 ^ 64 := fun off hfit => by omega
       -- Step 1: optional notional cap check (`sR → sB`)
-      dsimp only [tailEmpty] at hT
+      dsimp only [tailAfter] at hT
       have ⟨sB, hSpB, hEqB, hT⟩ : ∃ sB, StackRoom sB 32 ∧
           (∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
             sB.readU64 (mData + off) = sR.readU64 (mData + off)) ∧
@@ -3590,8 +3377,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
               else if oldPrice > newPrice then Program.applySidePay mData false diffU
               if efe > 0 then Program.applySidePay mData (efs != 0) efe
               storeU64 mData MktOff.markPrice newPrice
-              storeU64 mData MktOff.lastOracleSlot s.slot
-              log64 EvtTag.oracle (← loadU64 mData MktOff.marketId) newPrice efs.toUInt64 efe) sB = .ok () s' := by
+              storeU64 mData MktOff.lastOracleSlot s.slot) sB = .ok () s' := by
         by_cases hMo : (if oiL > oiS then oiL else oiS) > 0
         · simp only [hMo, ↓reduceIte] at hT
           rw [do_bind_ok_iff] at hT; rcases hT with ⟨curNot, sB, h1, hT⟩
@@ -3648,7 +3434,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
             by rw [hEqB MktOff.kShort (by decide)]⟩
       -- Step 3: funding `applySidePay` (`s1 → s2`)
       rcases do_if_unit_ok hT with ⟨s2, hFundStep, hFin⟩
-      have ⟨hPr2, hKL2, hKS2⟩ : s2.readU64 (mData + MktOff.premiumEwma) = sR.readU64 (mData + MktOff.premiumEwma) ∧
+      have ⟨hKL2, hKS2⟩ :
           (s2.readU64 (mData + MktOff.kLong)).toNat +
             (if 0 < efe.toNat ∧ efs = 0 then oracleLoseDelta oiL.toNat rL.toNat efe.toNat else 0) =
             (s1.readU64 (mData + MktOff.kLong)).toNat +
@@ -3657,11 +3443,9 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
             (if 0 < efe.toNat ∧ efs ≠ 0 then oracleLoseDelta oiS.toNat rS.toNat efe.toNat else 0) =
             (s1.readU64 (mData + MktOff.kShort)).toNat +
               (if 0 < efe.toNat ∧ efs = 0 then oracleWinDelta (sR.readU64 (mData + MktOff.adlShort)).toNat efe.toNat else 0) := by
-        have hPr1 : s1.readU64 (mData + MktOff.premiumEwma) = sR.readU64 (mData + MktOff.premiumEwma) :=
-          (hEq1 MktOff.premiumEwma (by decide) (by decide) (by decide)).trans (hEqB MktOff.premiumEwma (by decide))
         rcases hFundStep with ⟨he, hPay⟩ | ⟨hne, rfl⟩
         · have hePos : 0 < efe.toNat := UInt64.lt_iff_toNat_lt.mp he
-          obtain ⟨_, hFr2, hL, hS⟩ :=
+          obtain ⟨_, _, hL, hS⟩ :=
             applySidePay_ok_spec mData (efs != 0) efe s1 s2 hmHi hmNW hSp1 hPay
           rw [(hEq1 MktOff.adlLong (by decide) (by decide) (by decide)).trans (hEqB MktOff.adlLong (by decide)),
               (hEq1 MktOff.oiLong (by decide) (by decide) (by decide)).trans ((hEqB MktOff.oiLong (by decide)).trans hOiLR),
@@ -3669,43 +3453,35 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
           rw [(hEq1 MktOff.adlShort (by decide) (by decide) (by decide)).trans (hEqB MktOff.adlShort (by decide)),
               (hEq1 MktOff.oiShort (by decide) (by decide) (by decide)).trans ((hEqB MktOff.oiShort (by decide)).trans hOiSR),
               (hEq1 MktOff.rawBasisShort (by decide) (by decide) (by decide)).trans ((hEqB MktOff.rawBasisShort (by decide)).trans hRSR)] at hS
-          have hPr2' := (readU64_eq_of_applySidePay_frame hmHi hmNW hFr2
-            (off := MktOff.premiumEwma) (by decide) (by decide) (by decide)).trans hPr1
           by_cases hfs : efs = 0
           · have hb : (efs != 0) = false := bne_eq_false_iff_eq.mpr hfs
             simp only [hb, Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at hL hS
             have hA : (0 < efe.toNat ∧ efs ≠ 0) = False := eq_false fun hc => hc.2 hfs
             have hB : (0 < efe.toNat ∧ efs = 0) = True := eq_true ⟨hePos, hfs⟩
             simp only [hA, hB, ↓reduceIte, Nat.add_zero]
-            exact ⟨hPr2', hL, hS⟩
+            exact ⟨hL, hS⟩
           · have hb : (efs != 0) = true := bne_iff_ne.mpr hfs
             simp only [hb, ↓reduceIte, Nat.add_zero] at hL hS
             have hA : (0 < efe.toNat ∧ efs ≠ 0) = True := eq_true ⟨hePos, hfs⟩
             have hB : (0 < efe.toNat ∧ efs = 0) = False := eq_false fun hc => hfs hc.2
             simp only [hA, hB, ↓reduceIte, Nat.add_zero]
-            exact ⟨hPr2', hL, hS⟩
+            exact ⟨hL, hS⟩
         · have he0 : ¬ (0 < efe.toNat) := fun hlt => hne (UInt64.lt_iff_toNat_lt.mpr hlt)
           simp only [he0, false_and, ↓reduceIte, Nat.add_zero]
-          exact ⟨hPr1, trivial, trivial⟩
-      -- Step 4: final `markPrice`, `lastOracleSlot`, `log64` (`s2 → s'`)
-      simp only [do_bind_ok_iff, storeU64_ok_iff, loadU64_ok_iff] at hFin
-      rcases hFin with ⟨_, sG, hsG, _, sH, hsH, _, sI, ⟨_, hsI⟩, hLog⟩
-      subst sI
-      have hLogMem : s'.mem = sH.mem := by
-        unfold log64 sysLog64 at hLog; injection hLog with _ hs'; rw [← hs']
-      have hReadLog : ∀ p, s'.readU64 p = sH.readU64 p := fun p => by
-        unfold SvmState.readU64 SvmState.readU32; rw [hLogMem]
+          exact ⟨trivial, trivial⟩
+      -- Step 4: final `markPrice`, `lastOracleSlot` (`s2 → s'`)
+      simp only [do_bind_ok_iff, storeU64_ok_iff] at hFin
+      rcases hFin with ⟨_, sG, hsG, hs'⟩
       have hKeepFin : ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
           ({ off := off, size := 8 } : FieldSpan).disjoint { off := MktOff.lastOracleSlot, size := 8 } = true →
           ({ off := off, size := 8 } : FieldSpan).disjoint { off := MktOff.markPrice, size := 8 } = true →
           s'.readU64 (mData + off) = s2.readU64 (mData + off) := fun off hf d1 d2 => by
-        rw [hReadLog, hsH, readU64_writeU64_field_disj sG mData off MktOff.lastOracleSlot s.slot d1 (hFit _ hf) (hFit _ (by decide)),
+        rw [hs', readU64_writeU64_field_disj sG mData off MktOff.lastOracleSlot s.slot d1 (hFit _ hf) (hFit _ (by decide)),
             hsG, readU64_writeU64_field_disj s2 mData off MktOff.markPrice newPrice d2 (hFit _ hf) (hFit _ (by decide))]
       dsimp only
-      refine ⟨by rw [hReadLog, hsH, readU64_writeU64_field_disj sG mData MktOff.markPrice MktOff.lastOracleSlot s.slot
+      refine ⟨by rw [hs', readU64_writeU64_field_disj sG mData MktOff.markPrice MktOff.lastOracleSlot s.slot
                       (by decide) (hFit _ (by decide)) (hFit _ (by decide)), hsG, SvmState.readU64_writeU64_same],
-              by rw [hReadLog, hsH, SvmState.readU64_writeU64_same],
-              (hKeepFin MktOff.premiumEwma (by decide) (by decide) (by decide)).trans hPr2, ?_, ?_⟩
+              by rw [hs', SvmState.readU64_writeU64_same], ?_, ?_⟩
       · rw [hKeepFin MktOff.kLong (by decide) (by decide) (by decide)]; omega
       · rw [hKeepFin MktOff.kShort (by decide) (by decide) (by decide)]; omega
     -- Helper to derive the directional corollaries from the exact Nat equations
@@ -3795,6 +3571,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         STACK_MEM_HI.toNat ≤ mData.toNat → mData.toNat + MktOff.size.toNat < 2 ^ 64 →
         STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
         newPrice   = s.readU64 (ix.ptr + 1) ∧
+        fundSign   = s.readU8  (ix.ptr + 9) ∧
         fundE6     = s.readU64 (ix.ptr + 10) ∧
         lastSlot   = s.readU64 (mData + MktOff.lastOracleSlot) ∧
         oldPrice   = s.readU64 (mData + MktOff.markPrice) ∧
@@ -3805,6 +3582,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
         rawMaxMove = s.readU64 (mData + MktOff.maxMoveBps) ∧
         fundingCfg = s.readU64 (mData + MktOff.fundingCfg) := fun hmHi hmNW hixHi hixNW =>
       ⟨hNpEq.trans (readU64_of_stack_frame (size := 18) hixHi hixNW hClkFrame (by decide)),
+       hFsEq.trans (readU8_of_stack_frame  (size := 18) hixHi hixNW hClkFrame (by decide)),
        hFe6Eq.trans (readU64_of_stack_frame (size := 18) hixHi hixNW hClkFrame (by decide)),
        hLsEq.trans (readU64_of_stack_frame hmHi hmNW hClkFrame (by decide)),
        hOpEq.trans (readU64_of_stack_frame hmHi hmNW hClkFrame (by decide)),
@@ -3814,111 +3592,29 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
        hRSEq.trans (readU64_of_stack_frame hmHi hmNW hClkFrame (by decide)),
        hMmEq.trans (readU64_of_stack_frame hmHi hmNW hClkFrame (by decide)),
        hFcEq.trans (readU64_of_stack_frame hmHi hmNW hFrameAM (by decide))⟩
-    -- Now branch on `fundingCfg != 0`
-    by_cases hFc : (fundingCfg != 0) = true
-    · simp only [hFc, ↓reduceIte] at k
+    -- Now branch on `fundingCfg == 0`
+    by_cases hFc0 : (fundingCfg == 0) = true
+    · simp only [hFc0, ↓reduceIte] at k
       rw [do_require_bind_ok] at k; rcases k with ⟨hExtZ, k⟩
-      rw [do_require_bind_ok] at k; rcases k with ⟨hDiffLeMaB, k⟩
-      rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨tf, ht5, k⟩
-      have hTfEq := (do_readU64_ok ht5).1
-      rw [do_bind_ok_iff] at k; rcases k with ⟨_, s6, ht6, k⟩
-      have ⟨hs6, hCfgSpec⟩ := checkFundingCfg_ok_spec fundingCfg tf rawMaxMove aM s6 ht6
-      subst s6
-      rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨maxStale, ht7, k⟩
-      have hMsEq := (do_readU64_ok ht7).1
-      rw [do_bind_pure_ok_iff (PureM.loadU64 _ _)] at k; rcases k with ⟨curPrem, ht8, k⟩
-      have hCpEq := (do_readU64_ok ht8).1
-      let remBudget := maxAllowedU - diffU
-      let dtRaw := s.slot - lastSlot
-      let dt := if dtRaw < maxStale then dtRaw else maxStale
-      rw [do_bind_ok_iff] at k; rcases k with ⟨⟨fs, fe, nextPrem⟩, sF2, hComp, k⟩
-      have ⟨hStF, hFrF, hFeLeRem, hFeCap, hFeDead⟩ :=
-        computeBuiltInFunding_ok_spec fundingCfg curPrem oldPrice remBudget dt fs fe nextPrem aM sF2
-          (hRoomAM.mono (by omega)) hComp
-      rw [do_bind_ok_iff] at k; rcases k with ⟨_, sP, hStoreP, k⟩
-      rw [storeU64_ok_iff] at hStoreP; subst hStoreP
-      have hRoomSP : StackRoom (sF2.writeU64 (mData + MktOff.premiumEwma) nextPrem) 40 := by
-        have hSpF2 := hStF.room_after (need := 40) hRoomAM
-        exact ⟨hSpF2.1, hSpF2.2⟩
-      have hFrameF2 : memEqOutside sF2.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) :=
-        memEqOutside_trans hFrF hFrameAM
-      refine ⟨mkt, oracleAuth, ix, progId, newPrice, fs, fe, h0, hSig, hAuthEq,
-        fun hmHi hmNW hixHi hixNW _ => ?_⟩
-      obtain ⟨hNpS, hFe6S, hLsS, hOpS, hOiLS, hOiSS, hRLS, hRSS, hMmS, hFcS⟩ :=
-        hInitReads hmHi hmNW hixHi hixNW
-      have hmNW' : mData.toNat + MktOff.size.toNat < 2 ^ 64 := hmNW
-      have hFit : ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
-          mData.toNat + off.toNat + 8 ≤ 2 ^ 64 := fun off hfit => by omega
-      have hTfS : tf       = s.readU64 (mData + MktOff.tradeFeeBps)  := hTfEq.trans (readU64_of_stack_frame hmHi hmNW hFrameAM (by decide))
-      have hMsS : maxStale = s.readU64 (mData + MktOff.maxStaleness) := hMsEq.trans (readU64_of_stack_frame hmHi hmNW hFrameAM (by decide))
-      have hCpS : curPrem  = s.readU64 (mData + MktOff.premiumEwma)  := hCpEq.trans (readU64_of_stack_frame hmHi hmNW hFrameAM (by decide))
-      have hReadP : ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
-          ({ off := off, size := 8 } : FieldSpan).disjoint { off := MktOff.premiumEwma, size := 8 } = true →
-          (sF2.writeU64 (mData + MktOff.premiumEwma) nextPrem).readU64 (mData + off) = s.readU64 (mData + off) :=
-        fun off hf hd =>
-          (readU64_writeU64_field_disj sF2 mData off MktOff.premiumEwma nextPrem hd (hFit _ hf) (hFit _ (by decide))).trans
-            (readU64_of_stack_frame hmHi hmNW hFrameF2 hf)
-      have hTail := hTailExact _ fs fe hmHi hmNW hRoomSP
-        ((hReadP MktOff.oiLong (by decide) (by decide)).trans hOiLS.symm)
-        ((hReadP MktOff.oiShort (by decide) (by decide)).trans hOiSS.symm)
-        ((hReadP MktOff.rawBasisLong (by decide) (by decide)).trans hRLS.symm)
-        ((hReadP MktOff.rawBasisShort (by decide) (by decide)).trans hRSS.symm) k
-      dsimp only at hTail
-      rw [hReadP MktOff.adlLong (by decide) (by decide),
-          hReadP MktOff.adlShort (by decide) (by decide),
-          hReadP MktOff.kLong (by decide) (by decide),
-          hReadP MktOff.kShort (by decide) (by decide),
-          SvmState.readU64_writeU64_same] at hTail
-      obtain ⟨hMp', hLs', hPrem', hEqL, hEqS⟩ := hTail
-      have hDiffLeMa : diffU.toNat ≤ maxAllowedU.toNat :=
-        UInt64.le_iff_toNat_le.mp (of_decide_eq_true hDiffLeMaB)
-      have hRemEq : remBudget.toNat = maxAllowedU.toNat - diffU.toNat :=
-        u64_sub_toNat_noWrap hDiffLeMa
-      have hMaNat : maxAllowedU.toNat = mulDivNat oldPrice.toNat effMaxMove.toNat BPS_DEN.toNat := hMaEq
-      have hComb : natAbsDiff newPrice.toNat oldPrice.toNat + fe.toNat ≤
-          mulDivNat oldPrice.toNat effMaxMove.toNat BPS_DEN.toNat := by
-        rw [← hDiffEq, ← hMaNat]; omega
-      have hDir := hDirOfEq
-        (s.readU64 (mData + MktOff.kLong)) (s.readU64 (mData + MktOff.kShort))
-        (s'.readU64 (mData + MktOff.kLong)) (s'.readU64 (mData + MktOff.kShort))
-        (s.readU64 (mData + MktOff.adlLong)) (s.readU64 (mData + MktOff.adlShort))
-        fs fe hEqL hEqS
-      dsimp only
-      change _
-      rw [← hOiLS, ← hOiSS, ← hRLS, ← hRSS, ← hOpS, ← hLsS, ← hMmS, ← hFcS, ← hFe6S]
-      refine ⟨hNpS, hMp', hLs', hComb, hEqL, hEqS, hDir.1, hDir.2.1,
-        hDir.2.2.1, hDir.2.2.2.1, hDir.2.2.2.2, fun hFcNe => ?_, fun hFc0 => ?_⟩
-      · have hC := hCfgSpec hFcNe
-        rw [← hTfS, ← hMsS, ← hCpS]
-        refine ⟨beq_iff_eq.mp hExtZ, hC.1, hC.2.1, hC.2.2.1, hC.2.2.2.1, hC.2.2.2.2.1,
-          hC.2.2.2.2.2.1, hC.2.2.2.2.2.2.1, hC.2.2.2.2.2.2.2.1, hC.2.2.2.2.2.2.2.2.1,
-          hC.2.2.2.2.2.2.2.2.2,
-          ⟨aM, sF2, maxAllowedU, nextPrem, hMaNat, hComp, hPrem'⟩,
-          by rw [← hDiffEq, ← hMaNat]; omega,
-          hComb,
-          fun hDtLe => hFeCap hC.2.2.2.2.1 hDtLe,
-          hFeDead⟩
-      · rw [hFc0] at hFc; exact absurd hFc (by decide)
-    · simp only [hFc, Bool.false_eq_true, ↓reduceIte] at k
-      rw [do_require_bind_ok] at k; rcases k with ⟨hExtZ, k⟩
-      rw [do_require_bind_ok] at k; rcases k with ⟨hDiffLeMaB, k⟩
+      simp only [Bool.and_eq_true, beq_iff_eq] at hExtZ
+      rcases hExtZ with ⟨hFs0, hFe0⟩
+      have k0 := k
+      rw [hFs0, hFe0] at k0
       refine ⟨mkt, oracleAuth, ix, progId, newPrice, 0, 0, h0, hSig, hAuthEq,
         fun hmHi hmNW hixHi hixNW _ => ?_⟩
-      obtain ⟨hNpS, hFe6S, hLsS, hOpS, hOiLS, hOiSS, hRLS, hRSS, hMmS, hFcS⟩ :=
+      obtain ⟨hNpS, _, hFe6S, hLsS, hOpS, hOiLS, hOiSS, hRLS, hRSS, hMmS, hFcS⟩ :=
         hInitReads hmHi hmNW hixHi hixNW
       have hTail := hTailExact aM 0 0 hmHi hmNW (hRoomAM.mono (by omega))
         ((readU64_of_stack_frame hmHi hmNW hFrameAM (by decide)).trans hOiLS.symm)
         ((readU64_of_stack_frame hmHi hmNW hFrameAM (by decide)).trans hOiSS.symm)
         ((readU64_of_stack_frame hmHi hmNW hFrameAM (by decide)).trans hRLS.symm)
-        ((readU64_of_stack_frame hmHi hmNW hFrameAM (by decide)).trans hRSS.symm) k
+        ((readU64_of_stack_frame hmHi hmNW hFrameAM (by decide)).trans hRSS.symm) k0
       dsimp only at hTail
       rw [readU64_of_stack_frame (off := MktOff.adlLong) hmHi hmNW hFrameAM (by decide),
           readU64_of_stack_frame (off := MktOff.adlShort) hmHi hmNW hFrameAM (by decide),
           readU64_of_stack_frame (off := MktOff.kLong) hmHi hmNW hFrameAM (by decide),
           readU64_of_stack_frame (off := MktOff.kShort) hmHi hmNW hFrameAM (by decide)] at hTail
-      obtain ⟨hMp', hLs', _, hEqL, hEqS⟩ := hTail
-      have hDiffLeMa : diffU.toNat ≤ maxAllowedU.toNat :=
-        UInt64.le_iff_toNat_le.mp (of_decide_eq_true hDiffLeMaB)
+      obtain ⟨hMp', hLs', hEqL, hEqS⟩ := hTail
       have hMaNat : maxAllowedU.toNat = mulDivNat oldPrice.toNat effMaxMove.toNat BPS_DEN.toNat := hMaEq
       have hDiffBound : natAbsDiff newPrice.toNat oldPrice.toNat ≤
           mulDivNat oldPrice.toNat effMaxMove.toNat BPS_DEN.toNat := by
@@ -3945,22 +3641,139 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
       rw [← hOiLS, ← hOiSS, ← hRLS, ← hRSS, ← hOpS, ← hLsS, ← hMmS, ← hFcS, ← hFe6S]
       exact ⟨hNpS, hMp', hLs', hComb, hEqL, hEqS, hDir.1, hDir.2.1,
         hDir.2.2.1, hDir.2.2.2.1, hDir.2.2.2.2,
-        fun hFcNe => absurd (bne_iff_ne.mpr hFcNe) hFc,
-        fun _ => ⟨beq_iff_eq.mp hExtZ, rfl, rfl, hDiffBound, hEqLPure, hEqSPure⟩⟩
+        fun hFcNe => absurd (beq_iff_eq.mp hFc0) hFcNe,
+        fun _ => ⟨hFe0, rfl, rfl, hDiffBound, hEqLPure, hEqSPure⟩⟩
+    · simp only [hFc0, Bool.false_eq_true, ↓reduceIte] at k
+      let maxFundE6U := ((fundingCfg >>> 32) &&& 0xFFFF) * 100
+      let remBudget := maxAllowedU - diffU
+      let dt := s.slot - lastSlot
+      let dtCapU := if dt < SLOTS_PER_8H * 10 then dt else SLOTS_PER_8H * 10
+      rcases do_if_val_ok k with ⟨maxFundDeltaU, sFD, hFD, k⟩
+      rw [do_require_bind_ok] at k; rcases k with ⟨hFundReq, k⟩
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hFundReq
+      have hFsLe1 : fundSign.toNat ≤ 1 := UInt8.le_iff_toNat_le.mp hFundReq.1
+      have hFeLeCap : fundE6.toNat ≤
+          (if maxFundDeltaU < remBudget then maxFundDeltaU else remBudget).toNat :=
+        UInt64.le_iff_toNat_le.mp hFundReq.2
+      have hFeLeRem : fundE6.toNat ≤ remBudget.toNat := by
+        by_cases hlt : maxFundDeltaU < remBudget
+        · simp only [hlt, ↓reduceIte] at hFeLeCap
+          exact Nat.le_trans hFeLeCap (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hlt))
+        · simp only [hlt, ↓reduceIte] at hFeLeCap; exact hFeLeCap
+      have hFeLeFD : fundE6.toNat ≤ maxFundDeltaU.toNat := by
+        by_cases hlt : maxFundDeltaU < remBudget
+        · simp only [hlt, ↓reduceIte] at hFeLeCap; exact hFeLeCap
+        · simp only [hlt, ↓reduceIte] at hFeLeCap
+          have hle : remBudget.toNat ≤ maxFundDeltaU.toNat :=
+            Nat.le_of_not_lt fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
+          exact Nat.le_trans hFeLeCap hle
+      have hSlotLtNat : lastSlot.toNat < s.slot.toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hGtB)
+      have hDtCapNat : dtCapU.toNat = min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10) := by
+        dsimp only [dtCapU, dt]
+        have hDtEq : (s.slot - lastSlot).toNat = s.slot.toNat - lastSlot.toNat :=
+          u64_sub_toNat_noWrap (Nat.le_of_lt hSlotLtNat)
+        have hTen : (SLOTS_PER_8H * 10 : UInt64).toNat = SLOTS_PER_8H.toNat * 10 := by decide
+        by_cases hlt : s.slot - lastSlot < SLOTS_PER_8H * 10
+        · simp only [hlt, ↓reduceIte]
+          have hltN : (s.slot - lastSlot).toNat < (SLOTS_PER_8H * 10 : UInt64).toNat :=
+            UInt64.lt_iff_toNat_lt.mp hlt
+          rw [hDtEq]; rw [hDtEq, hTen] at hltN; exact (Nat.min_eq_left (Nat.le_of_lt hltN)).symm
+        · simp only [hlt, ↓reduceIte]
+          have hgeN : (SLOTS_PER_8H * 10 : UInt64).toNat ≤ (s.slot - lastSlot).toNat :=
+            Nat.le_of_not_lt fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)
+          rw [hTen]; rw [hDtEq, hTen] at hgeN; exact (Nat.min_eq_right hgeN).symm
+      have hMfLe65 : ((fundingCfg >>> 32) &&& 0xFFFF).toNat ≤ 65535 := u64_and_ffff_toNat_le _
+      have h100N : (100 : UInt64).toNat = 100 := rfl
+      have hMfE6Nat : maxFundE6U.toNat = ((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 := by
+        dsimp only [maxFundE6U]
+        rw [u64_mul_toNat_noWrap (by rw [h100N]; omega), h100N]
+      have ⟨hStFD, hFrFD, hFDLe⟩ : StackStep aM sFD 8 ∧
+          memEqOutside sFD.mem aM.mem (fun x => x.toNat < STACK_MEM_HI.toNat) ∧
+          maxFundDeltaU.toNat ≤
+            mulDivNat oldPrice.toNat (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dtCapU.toNat)
+              (POS_SCALE.toNat * SLOTS_PER_8H.toNat) := by
+        rcases ite_sol_cases hFD with ⟨_, hFD⟩ | ⟨_, hFD⟩
+        · rcases (do_pure_ok_iff ..).mp hFD with ⟨rfl, hsFD⟩; subst sFD
+          exact ⟨StackStep.refl aM 8, memEqOutside_refl aM.mem _, Nat.zero_le _⟩
+        · have ⟨_, hFDEq, _, _, hStF, hFrF, _, _⟩ :=
+            mulDiv64_full_spec oldPrice (maxFundE6U * dtCapU) (POS_SCALE * SLOTS_PER_8H)
+              maxFundDeltaU aM sFD (hRoomAM.mono (by omega)) hFD
+          have hDtCapLe : dtCapU.toNat ≤ SLOTS_PER_8H.toNat * 10 := by
+            rw [hDtCapNat]; exact Nat.min_le_right _ _
+          have hSl8hN : SLOTS_PER_8H.toNat = 72000 := rfl
+          have hMulNW : maxFundE6U.toNat * dtCapU.toNat < 2 ^ 64 := by
+            have := Nat.mul_le_mul (show maxFundE6U.toNat ≤ 65535 * 100 by omega) hDtCapLe
+            omega
+          have hDenEq : (POS_SCALE * SLOTS_PER_8H).toNat = POS_SCALE.toNat * SLOTS_PER_8H.toNat := by decide
+          rw [hFDEq, MathSpecs.floorMulDiv_eq_mulDivNat, hDenEq,
+              u64_mul_toNat_noWrap hMulNW, hMfE6Nat]
+          exact ⟨hStF, hFrF, Nat.le_refl _⟩
+      have hRoomFD : StackRoom sFD 40 := hStFD.room_after (need := 40) (hRoomAM.mono (by omega))
+      have hFrameFD : memEqOutside sFD.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) :=
+        memEqOutside_trans hFrFD hFrameAM
+      refine ⟨mkt, oracleAuth, ix, progId, newPrice, fundSign, fundE6, h0, hSig, hAuthEq,
+        fun hmHi hmNW hixHi hixNW _ => ?_⟩
+      obtain ⟨hNpS, hFsS, hFe6S, hLsS, hOpS, hOiLS, hOiSS, hRLS, hRSS, hMmS, hFcS⟩ :=
+        hInitReads hmHi hmNW hixHi hixNW
+      have hTail := hTailExact sFD fundSign fundE6 hmHi hmNW hRoomFD
+        ((readU64_of_stack_frame hmHi hmNW hFrameFD (by decide)).trans hOiLS.symm)
+        ((readU64_of_stack_frame hmHi hmNW hFrameFD (by decide)).trans hOiSS.symm)
+        ((readU64_of_stack_frame hmHi hmNW hFrameFD (by decide)).trans hRLS.symm)
+        ((readU64_of_stack_frame hmHi hmNW hFrameFD (by decide)).trans hRSS.symm) k
+      dsimp only at hTail
+      rw [readU64_of_stack_frame (off := MktOff.adlLong) hmHi hmNW hFrameFD (by decide),
+          readU64_of_stack_frame (off := MktOff.adlShort) hmHi hmNW hFrameFD (by decide),
+          readU64_of_stack_frame (off := MktOff.kLong) hmHi hmNW hFrameFD (by decide),
+          readU64_of_stack_frame (off := MktOff.kShort) hmHi hmNW hFrameFD (by decide)] at hTail
+      obtain ⟨hMp', hLs', hEqL, hEqS⟩ := hTail
+      have hRemEq : remBudget.toNat = maxAllowedU.toNat - diffU.toNat :=
+        u64_sub_toNat_noWrap hDiffLeMa
+      have hMaNat : maxAllowedU.toNat = mulDivNat oldPrice.toNat effMaxMove.toNat BPS_DEN.toNat := hMaEq
+      have hComb : natAbsDiff newPrice.toNat oldPrice.toNat + fundE6.toNat ≤
+          mulDivNat oldPrice.toNat effMaxMove.toNat BPS_DEN.toNat := by
+        rw [← hDiffEq, ← hMaNat]; omega
+      have hFeCap1 : fundE6.toNat ≤ mulDivNat oldPrice.toNat
+          (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dtCapU.toNat)
+          (POS_SCALE.toNat * SLOTS_PER_8H.toNat) := Nat.le_trans hFeLeFD hFDLe
+      have hFeCap2 : fundE6.toNat ≤
+          (oldPrice.toNat * ((fundingCfg >>> 32) &&& 0xFFFF).toNat * dtCapU.toNat) /
+          (BPS_DEN.toNat * SLOTS_PER_8H.toNat) := by
+        have hDivEq : mulDivNat oldPrice.toNat (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dtCapU.toNat)
+            (POS_SCALE.toNat * SLOTS_PER_8H.toNat) =
+            (oldPrice.toNat * ((fundingCfg >>> 32) &&& 0xFFFF).toNat * dtCapU.toNat) /
+            (BPS_DEN.toNat * SLOTS_PER_8H.toNat) := by
+          unfold mulDivNat
+          have hNum : oldPrice.toNat * (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dtCapU.toNat) =
+              (oldPrice.toNat * ((fundingCfg >>> 32) &&& 0xFFFF).toNat * dtCapU.toNat) * 100 := by
+            rw [Nat.mul_right_comm ((fundingCfg >>> 32) &&& 0xFFFF).toNat 100 dtCapU.toNat,
+                ← Nat.mul_assoc, ← Nat.mul_assoc]
+          have hDen : POS_SCALE.toNat * SLOTS_PER_8H.toNat =
+              (BPS_DEN.toNat * SLOTS_PER_8H.toNat) * 100 := by decide
+          rw [hNum, hDen, Nat.mul_div_mul_right _ _ (by omega)]
+        rwa [hDivEq] at hFeCap1
+      have hDir := hDirOfEq
+        (s.readU64 (mData + MktOff.kLong)) (s.readU64 (mData + MktOff.kShort))
+        (s'.readU64 (mData + MktOff.kLong)) (s'.readU64 (mData + MktOff.kShort))
+        (s.readU64 (mData + MktOff.adlLong)) (s.readU64 (mData + MktOff.adlShort))
+        fundSign fundE6 hEqL hEqS
+      dsimp only
+      rw [← hOiLS, ← hOiSS, ← hRLS, ← hRSS, ← hOpS, ← hLsS, ← hMmS, ← hFcS]
+      refine ⟨hNpS, hMp', hLs', hComb, hEqL, hEqS, hDir.1, hDir.2.1,
+        hDir.2.2.1, hDir.2.2.2.1, hDir.2.2.2.2, fun _ => ?_, fun h0 => ?_⟩
+      · rw [← hDtCapNat]
+        refine ⟨hFsS, hFe6S, hFsLe1, ?_, hComb, hFeCap1, hFeCap2⟩
+        rw [← hDiffEq, ← hMaNat]; omega
+      · exact absurd (beq_iff_eq.mpr h0) hFc0
 
 /-- **Gap-1 Corollary (`op4_updateOracle_price_sign_pure`)**:
     Clean pure-sign corollary on compiled `Program.handleUpdateOracle`:
-    On a non-empty market with built-in funding enabled (`fundingCfg ≠ 0`):
-      - External funding injection is rejected (`s.readU64 (ix.ptr + 10) = 0`),
-      - Inside the zero-base deadband (`baseIntE6 = 0 ∧ |curPrem - PREM_ZERO| ≤ deadbandE6`),
-        built-in funding is strictly `effFundE6 = 0`,
-      - Whenever `effFundE6 = 0`:
-        - **Price up (`oldPrice ≤ newPrice`) favors longs**:
-          `kL ≤ kL' ∧ kS' ≤ kS` (exact `kL' = kL + ⌊adlL * (Δp * K_SCALE) / ADL_ONE⌋`,
-          `kS' + oracleLoseDelta oiS rS Δp = kS`, and strict `kS' < kS` whenever `oldPrice < newPrice` and `rS = 0 ∨ 0 < oiS`),
-        - **Price down (`newPrice ≤ oldPrice`) favors shorts**:
-          `kS ≤ kS' ∧ kL' ≤ kL` (exact `kS' = kS + ⌊adlS * (Δp * K_SCALE) / ADL_ONE⌋`,
-          `kL' + oracleLoseDelta oiL rL Δp = kL`, and strict `kL' < kL` whenever `newPrice < oldPrice` and `rL = 0 ∨ 0 < oiL`)! -/
+    On any non-empty market, whenever `effFundE6 = 0`:
+      - **Price up (`oldPrice ≤ newPrice`) favors longs**:
+        `kL ≤ kL' ∧ kS' ≤ kS` (exact `kL' = kL + ⌊adlL * (Δp * K_SCALE) / ADL_ONE⌋`,
+        `kS' + oracleLoseDelta oiS rS Δp = kS`, and strict `kS' < kS` whenever `oldPrice < newPrice` and `rS = 0 ∨ 0 < oiS`),
+      - **Price down (`newPrice ≤ oldPrice`) favors shorts**:
+        `kS ≤ kS' ∧ kL' ≤ kL` (exact `kS' = kS + ⌊adlS * (Δp * K_SCALE) / ADL_ONE⌋`,
+        `kL' + oracleLoseDelta oiL rL Δp = kL`, and strict `kL' < kL` whenever `newPrice < oldPrice` and `rL = 0 ∨ 0 < oiL`)! -/
 theorem op4_updateOracle_price_sign_pure {input : Ptr} {s s' : SvmState}
     (hSpLo : 104 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : Program.handleUpdateOracle input s = .ok () s') :
@@ -3975,8 +3788,6 @@ theorem op4_updateOracle_price_sign_pure {input : Ptr} {s s' : SvmState}
        let rL  := s.readU64 (mData + MktOff.rawBasisLong)
        let rS  := s.readU64 (mData + MktOff.rawBasisShort)
        (0 < oiL.toNat ∨ 0 < oiS.toNat ∨ 0 < rL.toNat ∨ 0 < rS.toNat) →
-       let fundingCfg := s.readU64 (mData + MktOff.fundingCfg)
-       fundingCfg ≠ 0 →
        let oldPrice := s.readU64 (mData + MktOff.markPrice)
        let newPrice := s'.readU64 (mData + MktOff.markPrice)
        let adlL     := s.readU64 (mData + MktOff.adlLong)
@@ -3985,13 +3796,6 @@ theorem op4_updateOracle_price_sign_pure {input : Ptr} {s s' : SvmState}
        let kS       := s.readU64 (mData + MktOff.kShort)
        let kL'      := s'.readU64 (mData + MktOff.kLong)
        let kS'      := s'.readU64 (mData + MktOff.kShort)
-       let curPrem  := s.readU64 (mData + MktOff.premiumEwma)
-       let baseIntE6  := (fundingCfg &&& 0xFFFF).toNat
-       let deadbandE6 := ((fundingCfg >>> 16) &&& 0xFFFF).toNat
-       s.readU64 (ix.ptr + 10) = 0 ∧
-       (baseIntE6 = 0 →
-         natAbsDiff (if curPrem == 0 then PREM_ZERO else curPrem).toNat PREM_ZERO.toNat ≤ deadbandE6 →
-         effFundE6 = 0) ∧
        (effFundE6 = 0 →
          (oldPrice.toNat ≤ newPrice.toNat →
            kL.toNat ≤ kL'.toNat ∧ kS'.toNat ≤ kS.toNat ∧
@@ -4006,13 +3810,12 @@ theorem op4_updateOracle_price_sign_pure {input : Ptr} {s s' : SvmState}
   obtain ⟨mkt, oracleAuth, ix, progId, newPrice, _, efe, h0, _, _, hMain⟩ :=
     op4_updateOracle_exact_k_direction_and_funding hSpLo hSpHi h
   refine ⟨mkt, oracleAuth, ix, progId, efe, h0,
-    fun hmHi hmNW hixHi hixNW hNE hFcNe => ?_⟩
+    fun hmHi hmNW hixHi hixNW hNE => ?_⟩
   have hM := hMain hmHi hmNW hixHi hixNW hNE
   dsimp only at hM ⊢
-  obtain ⟨_, hMp', _, _, _, _, _, _, hUp, hDn, _, hFund, _⟩ := hM
-  have hF := hFund hFcNe
+  obtain ⟨_, hMp', _, _, _, _, _, _, hUp, hDn, _, _, _⟩ := hM
   rw [hMp']
-  refine ⟨hF.1, hF.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2, fun he0 => ⟨fun hGe => ?_, fun hLe => ?_⟩⟩
+  refine fun he0 => ⟨fun hGe => ?_, fun hLe => ?_⟩
   · obtain ⟨hKLGe, hKLEq, hKSLe, hKSEq⟩ := hUp he0 hGe
     refine ⟨hKLGe, hKSLe, hKLEq, hKSEq, fun hLt hSide => ?_⟩
     have hPos := oracleLoseDelta_pos
@@ -4125,5 +3928,140 @@ theorem op4_updateOracle_fundingCfg0_zero_funding {input : Ptr} {s s' : SvmState
     rw [hEqP, Nat.sub_self, oracleWinDelta_zero, Nat.add_zero] at hKLEq
     rw [hEqP, Nat.sub_self, oracleLoseDelta_zero, Nat.add_zero] at hKSEq
     exact ⟨UInt64.toNat_inj.mp hKLEq, UInt64.toNat_inj.mp hKSEq⟩
+
+/-! ===========================================================================
+    SECTION 5: EXTERNAL-FUNDING SAFETY PROPERTIES (`Op 4` PURE KERNEL)
+    =========================================================================== -/
+
+/-- Empty-market fast-snap (`oiL = 0 ∧ oiS = 0 ∧ rL = 0 ∧ rS = 0`):
+    every succeeding `Program.handleUpdateOracle` enforces `fundSign = 0 ∧ fundE6 = 0`. -/
+theorem op4_updateOracle_empty_zero_funding {input : Ptr} {s s' : SvmState}
+    (hSpLo : 64 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : Program.handleUpdateOracle input s = .ok () s') :
+    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+      (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+       (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+       STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+       let mData := AccountView.dataPtr mkt
+       ((s.readU64 (mData + MktOff.oiLong)).toNat = 0 ∧
+        (s.readU64 (mData + MktOff.oiShort)).toNat = 0 ∧
+        (s.readU64 (mData + MktOff.rawBasisLong)).toNat = 0 ∧
+        (s.readU64 (mData + MktOff.rawBasisShort)).toNat = 0) →
+       s.readU8 (ix.ptr + 9) = 0 ∧ s.readU64 (ix.ptr + 10) = 0) := by
+  obtain ⟨mkt, oracleAuth, ix, progId, _, fundSign, fundE6, h0, _, _, _, _, _, hIx, hMkt⟩ :=
+    handleUpdateOracle_core_spec hSpLo hSpHi h
+  refine ⟨mkt, oracleAuth, ix, progId, h0, fun hmHi hmNW hixHi hixNW hEmp => ?_⟩
+  obtain ⟨_, hFs, hFe⟩ := hIx hixHi hixNW
+  obtain ⟨_, _, _, _, _, hEmpZ, _⟩ := hMkt hmHi hmNW
+  rw [← hFs, ← hFe]
+  exact hEmpZ hEmp
+
+/-- Non-empty market with `fundingCfg = 0`:
+    every succeeding `Program.handleUpdateOracle` enforces
+    `fundSign = 0 ∧ fundE6 = 0 ∧ diff ≤ maxAllowed`. -/
+theorem op4_updateOracle_nonempty_cfg0_zero_funding {input : Ptr} {s s' : SvmState}
+    (hSpLo : 64 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : Program.handleUpdateOracle input s = .ok () s') :
+    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+      (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+       (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+       STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+       let mData := AccountView.dataPtr mkt
+       (0 < (s.readU64 (mData + MktOff.oiLong)).toNat ∨
+        0 < (s.readU64 (mData + MktOff.oiShort)).toNat ∨
+        0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
+        0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
+       s.readU64 (mData + MktOff.fundingCfg) = 0 →
+       let oldPrice   := s.readU64 (mData + MktOff.markPrice)
+       let newPrice   := s'.readU64 (mData + MktOff.markPrice)
+       let lastSlot   := s.readU64 (mData + MktOff.lastOracleSlot)
+       let maxMoveBps := s.readU64 (mData + MktOff.maxMoveBps)
+       let effMaxMove := if s.slot == lastSlot + 1 && maxMoveBps > 1 then maxMoveBps >>> 1 else maxMoveBps
+       let maxAllowed := (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat
+       let diff       := natAbsDiff newPrice.toNat oldPrice.toNat
+       s.readU8 (ix.ptr + 9) = 0 ∧ s.readU64 (ix.ptr + 10) = 0 ∧ diff ≤ maxAllowed) := by
+  obtain ⟨mkt, oracleAuth, ix, progId, newPrice, fundSign, fundE6, h0, _, _, _, _, _, hIx, hMkt⟩ :=
+    handleUpdateOracle_core_spec hSpLo hSpHi h
+  refine ⟨mkt, oracleAuth, ix, progId, h0, fun hmHi hmNW hixHi hixNW hNE hCfg0 => ?_⟩
+  obtain ⟨_, hFs, hFe⟩ := hIx hixHi hixNW
+  obtain ⟨_, _, _, hMp', _, _, hLoaded⟩ := hMkt hmHi hmNW
+  obtain ⟨hDiff, _, _, h0Out, _⟩ := hLoaded hNE
+  rw [hMp', ← hFs, ← hFe]
+  exact ⟨(h0Out hCfg0).1, (h0Out hCfg0).2, hDiff⟩
+
+/-- Non-empty market with `fundingCfg ≠ 0`:
+    every succeeding `Program.handleUpdateOracle` enforces the external-funding
+    direction check (`fundSign ≤ 1`), combined price + funding budget
+    (`diff + fundE6 ≤ maxAllowed`), and birth-frozen `maxFund8hBps` rate cap
+    (`fundE6 ≤ maxFundDelta` over `dtCap = min (curSlot - lastSlot) (SLOTS_PER_8H * 10)`). -/
+theorem op4_updateOracle_nonempty_cfg_nz_budget {input : Ptr} {s s' : SvmState}
+    (hSpLo : 64 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : Program.handleUpdateOracle input s = .ok () s') :
+    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+      (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+       (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+       STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+       let mData := AccountView.dataPtr mkt
+       (0 < (s.readU64 (mData + MktOff.oiLong)).toNat ∨
+        0 < (s.readU64 (mData + MktOff.oiShort)).toNat ∨
+        0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
+        0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
+       s.readU64 (mData + MktOff.fundingCfg) ≠ 0 →
+       let fCfg         := s.readU64 (mData + MktOff.fundingCfg)
+       let oldPrice     := s.readU64 (mData + MktOff.markPrice)
+       let newPrice     := s'.readU64 (mData + MktOff.markPrice)
+       let lastSlot     := s.readU64 (mData + MktOff.lastOracleSlot)
+       let maxMoveBps   := s.readU64 (mData + MktOff.maxMoveBps)
+       let effMaxMove   := if s.slot == lastSlot + 1 && maxMoveBps > 1 then maxMoveBps >>> 1 else maxMoveBps
+       let maxAllowed   := (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat
+       let diff         := natAbsDiff newPrice.toNat oldPrice.toNat
+       let maxFundBps   := ((fCfg >>> 32) &&& 0xFFFF).toNat
+       let dtCap        := min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10)
+       let maxFundDelta := mulDivNat oldPrice.toNat (maxFundBps * 100 * dtCap)
+                             (POS_SCALE.toNat * SLOTS_PER_8H.toNat)
+       let fundSign     := s.readU8 (ix.ptr + 9)
+       let fundE6       := s.readU64 (ix.ptr + 10)
+       fundSign.toNat ≤ 1 ∧
+       diff + fundE6.toNat ≤ maxAllowed ∧
+       fundE6.toNat ≤ maxFundDelta ∧
+       fundE6.toNat ≤ (oldPrice.toNat * maxFundBps * dtCap) / (BPS_DEN.toNat * SLOTS_PER_8H.toNat)) := by
+  obtain ⟨mkt, oracleAuth, ix, progId, newPrice, fundSign, fundE6, h0, _, _, _, _, _, hIx, hMkt⟩ :=
+    handleUpdateOracle_core_spec hSpLo hSpHi h
+  refine ⟨mkt, oracleAuth, ix, progId, h0, fun hmHi hmNW hixHi hixNW hNE hCfgNz => ?_⟩
+  obtain ⟨_, hFs, hFe⟩ := hIx hixHi hixNW
+  obtain ⟨_, _, _, hMp', _, _, hLoaded⟩ := hMkt hmHi hmNW
+  obtain ⟨_, _, _, _, hNzOut⟩ := hLoaded hNE
+  obtain ⟨hSign, hComb, hCap⟩ := hNzOut hCfgNz
+  rw [hMp', ← hFs, ← hFe]
+  refine ⟨hSign, hComb, hCap, ?_⟩
+  have hDivEq : mulDivNat (s.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat
+      (((s.readU64 (AccountView.dataPtr mkt + MktOff.fundingCfg) >>> 32) &&& 0xFFFF).toNat * 100 *
+        min (s.slot.toNat - (s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot)).toNat)
+          (SLOTS_PER_8H.toNat * 10))
+      (POS_SCALE.toNat * SLOTS_PER_8H.toNat) =
+      ((s.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat *
+        ((s.readU64 (AccountView.dataPtr mkt + MktOff.fundingCfg) >>> 32) &&& 0xFFFF).toNat *
+        min (s.slot.toNat - (s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot)).toNat)
+          (SLOTS_PER_8H.toNat * 10)) /
+      (BPS_DEN.toNat * SLOTS_PER_8H.toNat) := by
+    unfold mulDivNat
+    have hNum : (s.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat *
+        (((s.readU64 (AccountView.dataPtr mkt + MktOff.fundingCfg) >>> 32) &&& 0xFFFF).toNat * 100 *
+          min (s.slot.toNat - (s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot)).toNat)
+            (SLOTS_PER_8H.toNat * 10)) =
+        ((s.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat *
+          ((s.readU64 (AccountView.dataPtr mkt + MktOff.fundingCfg) >>> 32) &&& 0xFFFF).toNat *
+          min (s.slot.toNat - (s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot)).toNat)
+            (SLOTS_PER_8H.toNat * 10)) * 100 := by
+      rw [Nat.mul_right_comm
+            ((s.readU64 (AccountView.dataPtr mkt + MktOff.fundingCfg) >>> 32) &&& 0xFFFF).toNat 100 _,
+          ← Nat.mul_assoc, ← Nat.mul_assoc]
+    have hDen : POS_SCALE.toNat * SLOTS_PER_8H.toNat =
+        (BPS_DEN.toNat * SLOTS_PER_8H.toNat) * 100 := by decide
+    rw [hNum, hDen, Nat.mul_div_mul_right _ _ (by omega)]
+  rwa [hDivEq] at hCap
 
 end Percolator.Verify.T5

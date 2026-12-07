@@ -821,8 +821,8 @@ private theorem pubkeyCopy_ok_spec (dst src : Ptr) (s s' : SvmState)
     readU64_writeU64_self _ _ _ (by omega)
   simp only [hR0, hR1, hR2, hR3]
 
-/-- Factored spec for the 10-step `Dex` initialization tail of `handleInitDex` (`zeroWordsLoop`
-    + magic/version/bump/decimals/allowFreeze + 2 `pubkeyCopy`s + `nextMarketId`/`nextPortfolioId`). -/
+/-- Factored spec for the 8-step `Dex` initialization tail of `handleInitDex` (`zeroWordsLoop`
+    + magic/bump/decimals/allowFreeze + 2 `pubkeyCopy`s + `nextMarketId`). -/
 private theorem initDex_writeHeader_spec (dData kMint kVault : Ptr)
     (vBump dec allowFrz : UInt8) (s0 sPost : SvmState)
     (hDNW : dData.toNat + 136 < 2 ^ 64)
@@ -832,30 +832,27 @@ private theorem initDex_writeHeader_spec (dData kMint kVault : Ptr)
     (hok : (do
       Program.zeroWordsLoop dData 0 (DexOff.size >>> 3)
       storeU32 dData DexOff.magic MAGIC_DEX
-      storeU8  dData DexOff.version 2
       storeU8  dData DexOff.vaultBump vBump
       storeU8  dData DexOff.decimals dec
       storeU8  dData DexOff.allowFreeze allowFrz
       pubkeyCopy (dData + DexOff.quoteMint) kMint
       pubkeyCopy (dData + DexOff.vaultPda)  kVault
-      storeU64 dData DexOff.nextMarketId 1
-      storeU64 dData DexOff.nextPortfolioId 1) s0 = .ok () sPost) :
+      storeU64 dData DexOff.nextMarketId 1) s0 = .ok () sPost) :
     (∀ x : UInt64, ¬ inSpanNat dData 136 x → sPost.mem x = s0.mem x) ∧
     sPost.readU32 dData = MAGIC_DEX ∧
     readPubkey sPost (dData + 8) = readPubkey s0 kMint ∧
     readPubkey sPost (dData + 40) = readPubkey s0 kVault ∧
     sPost.readU64 (dData + 72) = 1 ∧
-    sPost.readU64 (dData + 80) = 1 ∧
+    sPost.readU64 (dData + 80) = 0 ∧
     (∀ off : Nat, 88 ≤ off → off + 8 ≤ 136 → sPost.readU64 (dData + UInt64.ofNat off) = 0) := by
   rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, z0, hz0, hok⟩
   rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u1, hu1, hok⟩; rw [storeU32_ok_iff] at hu1; subst u1
-  rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u2, hu2, hok⟩; rw [storeU8_ok_iff] at hu2; subst u2
   rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u3, hu3, hok⟩; rw [storeU8_ok_iff] at hu3; subst u3
   rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u4, hu4, hok⟩; rw [storeU8_ok_iff] at hu4; subst u4
   rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u5, hu5, hok⟩; rw [storeU8_ok_iff] at hu5; subst u5
   rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u6, hu6, hok⟩
-  rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u7, hu7, hok⟩
-  rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u8, hu8, hu9⟩; rw [storeU64_ok_iff] at hu8 hu9; subst u8 sPost
+  rcases (bind_ok_iff _ _ _ _ _).mp hok with ⟨_, u7, hu7, hu8⟩
+  rw [storeU64_ok_iff] at hu8; subst sPost
   have hZW136 : (DexOff.size >>> 3).toNat * 8 = 136 := by decide
   have hZW := KernelSpecs.zeroWordsLoop_writesWithin dData 0 (DexOff.size >>> 3)
     (by rw [u64_add_0, hZW136]; omega) (by decide) s0 () z0 hz0
@@ -867,23 +864,20 @@ private theorem initDex_writeHeader_spec (dData kMint kVault : Ptr)
   have hPC7 := pubkeyCopy_ok_spec (dData + DexOff.vaultPda) kVault u6 u7
     (by rw [ptr_add DexOff.vaultPda 40 (by omega)]; omega) hVNW
     (by rw [ptr_add DexOff.vaultPda 40 (by omega)]; rcases hDV with h | h; exact Or.inl (by omega); exact Or.inr (by omega)) hu7
-  have hNo80 : ∀ x : UInt64, x.toNat < dData.toNat + 72 ∨ dData.toNat + 88 ≤ x.toNat →
-      ((u7.writeU64 (dData + DexOff.nextMarketId) 1).writeU64 (dData + DexOff.nextPortfolioId) 1).mem x = u7.mem x := fun x hx => by
-    rw [mem_writeU64_outside_span _ _ _ _ (by rw [ptr_add DexOff.nextPortfolioId 80 (by omega)]; omega)
-          (by unfold inSpan; rw [ptr_add DexOff.nextPortfolioId 80 (by omega)]; have : (8 : UInt64).toNat = 8 := rfl; omega),
-        mem_writeU64_outside_span _ _ _ _ (by rw [ptr_add DexOff.nextMarketId 72 (by omega)]; omega)
+  have hNo80 : ∀ x : UInt64, x.toNat < dData.toNat + 72 ∨ dData.toNat + 80 ≤ x.toNat →
+      (u7.writeU64 (dData + DexOff.nextMarketId) 1).mem x = u7.mem x := fun x hx => by
+    rw [mem_writeU64_outside_span _ _ _ _ (by rw [ptr_add DexOff.nextMarketId 72 (by omega)]; omega)
           (by unfold inSpan; rw [ptr_add DexOff.nextMarketId 72 (by omega)]; have : (8 : UInt64).toNat = 8 := rfl; omega)]
   have hNo48 : ∀ x : UInt64, x.toNat < dData.toNat + 4 ∨ dData.toNat + 8 ≤ x.toNat →
-      ((((z0.writeU32 (dData + DexOff.magic) MAGIC_DEX).writeU8 (dData + DexOff.version) 2).writeU8
-          (dData + DexOff.vaultBump) vBump).writeU8 (dData + DexOff.decimals) dec |>.writeU8
+      ((((z0.writeU32 (dData + DexOff.magic) MAGIC_DEX).writeU8
+          (dData + DexOff.vaultBump) vBump).writeU8 (dData + DexOff.decimals) dec).writeU8
           (dData + DexOff.allowFreeze) allowFrz).mem x = (z0.writeU32 (dData + DexOff.magic) MAGIC_DEX).mem x := fun x hx => by
     rw [mem_writeU8_ne _ _ _ _ (by intro h; have := congrArg UInt64.toNat h; rw [ptr_add DexOff.allowFreeze 7 (by omega)] at this; omega),
         mem_writeU8_ne _ _ _ _ (by intro h; have := congrArg UInt64.toNat h; rw [ptr_add DexOff.decimals 6 (by omega)] at this; omega),
-        mem_writeU8_ne _ _ _ _ (by intro h; have := congrArg UInt64.toNat h; rw [ptr_add DexOff.vaultBump 5 (by omega)] at this; omega),
-        mem_writeU8_ne _ _ _ _ (by intro h; have := congrArg UInt64.toNat h; rw [ptr_add DexOff.version 4 (by omega)] at this; omega)]
+        mem_writeU8_ne _ _ _ _ (by intro h; have := congrArg UInt64.toNat h; rw [ptr_add DexOff.vaultBump 5 (by omega)] at this; omega)]
   have hPre5Out : ∀ x : UInt64, x.toNat < dData.toNat ∨ dData.toNat + 8 ≤ x.toNat →
-      ((((z0.writeU32 (dData + DexOff.magic) MAGIC_DEX).writeU8 (dData + DexOff.version) 2).writeU8
-          (dData + DexOff.vaultBump) vBump).writeU8 (dData + DexOff.decimals) dec |>.writeU8
+      ((((z0.writeU32 (dData + DexOff.magic) MAGIC_DEX).writeU8
+          (dData + DexOff.vaultBump) vBump).writeU8 (dData + DexOff.decimals) dec).writeU8
           (dData + DexOff.allowFreeze) allowFrz).mem x = z0.mem x := fun x hx => by
     rw [hNo48 x (by omega),
         mem_writeU32_outside_span _ _ _ _ (by rw [ptr_add DexOff.magic 0 (by omega)]; omega)
@@ -917,13 +911,18 @@ private theorem initDex_writeHeader_spec (dData kMint kVault : Ptr)
       rw [hPC6.2 x (by unfold inSpanNat; rw [ptr_add DexOff.quoteMint 8 (by omega)]; rcases hDV with h | h <;> omega),
           hPre5Out x (by rcases hDV with h | h <;> omega),
           hZW x (by rw [u64_add_0, hZW136]; unfold inSpanNat; rcases hDV with h | h <;> omega)]
-  · rw [readU64_writeU64_disjoint _ _ _ _ (by rw [ptr_add 72 72 (by omega)]; omega)
-          (by rw [ptr_add DexOff.nextPortfolioId 80 (by omega)]; omega)
-          (Or.inl (by rw [ptr_add 72 72 (by omega), ptr_add DexOff.nextPortfolioId 80 (by omega)]; omega))]
-    exact readU64_writeU64_same' _ _ _
   · exact readU64_writeU64_same' _ _ _
+  · have h80Add : (dData + (80 : UInt64)).toNat = dData.toNat + 80 := ptr_add 80 80 (by omega)
+    have hEq0 : (u7.writeU64 (dData + DexOff.nextMarketId) 1).readU64 (dData + 80) = SvmState.empty.readU64 (dData + 80) :=
+      readU64_eq_of_mem_agree (by omega) fun x hx => by
+        unfold inSpanNat at hx
+        rw [hNo80 x (by omega), hPC7.2 x (by unfold inSpanNat; rw [ptr_add DexOff.vaultPda 40 (by omega)]; omega),
+            hPC6.2 x (by unfold inSpanNat; rw [ptr_add DexOff.quoteMint 8 (by omega)]; omega),
+            hPre5Out x (by omega)]
+        exact hZBytes x (by rw [u64_add_0, hZW136]; unfold inSpanNat; omega)
+    rw [hEq0]; simp [SvmState.readU64, SvmState.readU32, SvmState.empty]
   · have hOffAdd : (dData + UInt64.ofNat off).toNat = dData.toNat + off := u64_add_ofNat_toNat_noWrap (by omega)
-    have hEq0 : ((u7.writeU64 (dData + DexOff.nextMarketId) 1).writeU64 (dData + DexOff.nextPortfolioId) 1).readU64
+    have hEq0 : (u7.writeU64 (dData + DexOff.nextMarketId) 1).readU64
         (dData + UInt64.ofNat off) = SvmState.empty.readU64 (dData + UInt64.ofNat off) :=
       readU64_eq_of_mem_agree (by omega) fun x hx => by
         unfold inSpanNat at hx
@@ -982,7 +981,7 @@ private theorem serializeTx_ix_readU64 (c : Chain) (metas : List TxAccMeta) (sig
     produces `cPost := executeChainTxnWithCpi cPre df.percProgId Program.dispatch metas signers ix defaultCpiHandler`
     satisfying:
     1. `ChainGlobalInv df cPost` (full 5-bucket solvency and all 4 market invariants),
-    2. Live `Dex` at `df.dexKey` (`vaultBalance = 0`, `5 buckets = 0`, `nextMarketId = 1`, `nextPortfolioId = 1`),
+    2. Live `Dex` at `df.dexKey` (`vaultBalance = 0`, `5 buckets = 0`, `nextMarketId = 1`, `nextPortfolioId = 0`),
     3. Initialized 165 B SPL Token v1 vault at `df.vaultTokKey` (`splAmount = 0`, `splDelegateOpt = 0`). -/
 theorem initDex_establishes_chainGlobalInv
     (df : DeploymentFacts) (cPre : Chain)
@@ -1002,7 +1001,7 @@ theorem initDex_establishes_chainGlobalInv
     (∃ dPost, cPost.accts df.dexKey = some dPost ∧ isLiveDexAcct df.percProgId dPost ∧
       acctDexQuoteMint dPost = df.quoteMintKey ∧ acctDexVaultPda dPost = df.vaultPdaKey ∧
       acctDexVaultBalance dPost = 0 ∧ acctDexFiveBuckets dPost = 0 ∧
-      acctDexNextMarketId dPost = 1 ∧ acctDexNextPortfolioId dPost = 1) ∧
+      acctDexNextMarketId dPost = 1 ∧ acctDexNextPortfolioId dPost = 0) ∧
     (∃ vPost, cPost.accts df.vaultTokKey = some vPost ∧ vPost.isInitSplTokenV1 ∧
       vPost.splMint = df.quoteMintKey ∧ vPost.splOwner = df.vaultPdaKey ∧
       vPost.splAmount = 0 ∧ vPost.splDelegateOpt = 0) := by
@@ -1283,8 +1282,8 @@ theorem initDex_establishes_chainGlobalInv
     change byteArrayReadU64 dPost.data 72 = 1
     unfold dPost
     rw [readChainAcctFromSlot_readU64 sPost _ p0 _ 72 (by rw [hdLenPost]; decide) (by change dData.toNat + 72 + 8 ≤ 2 ^ 64; omega)]; exact hNMW
-  have hdNP : acctDexNextPortfolioId dPost = 1 := by
-    change byteArrayReadU64 dPost.data 80 = 1
+  have hdNP : acctDexNextPortfolioId dPost = 0 := by
+    change byteArrayReadU64 dPost.data 80 = 0
     unfold dPost
     rw [readChainAcctFromSlot_readU64 sPost _ p0 _ 80 (by rw [hdLenPost]; decide) (by change dData.toNat + 80 + 8 ≤ 2 ^ 64; omega)]; exact hNPW
   have hdZeroField : ∀ off : Nat, 88 ≤ off → off + 8 ≤ 136 → byteArrayReadU64 dPost.data off = 0 := fun off hLo hHi => by
@@ -2421,46 +2420,94 @@ theorem trade_fee_and_funding_bounded
         (s.readU64 (dData + DexOff.totalInsurance)).toNat +
         (s.readU64 (dData + DexOff.totalResidual)).toNat +
         (s.readU64 (dData + DexOff.totalRewards)).toNat) ∧
-    (∀ (fundingCfg tradeFeeBps maxMoveBps : UInt64) (s s' : SvmState),
-      Program.checkFundingCfg fundingCfg tradeFeeBps maxMoveBps s = .ok () s' →
+    (∀ (fundingCfg : UInt64) (s s' : SvmState),
+      Program.checkFundingCfg fundingCfg s = .ok () s' →
       s' = s ∧
       (fundingCfg ≠ 0 →
         let maxFundBps := ((fundingCfg >>> 32) &&& 0xFFFF).toNat
-        let decaySlots := ((fundingCfg >>> 48) &&& 0xFFFF).toNat
-        let feeBudget  := tradeFeeBps.toNat * SLOTS_PER_8H.toNat
-        0 < tradeFeeBps.toNat ∧
-        maxFundBps ≤ MAX_FUND_8H_BPS.toNat ∧
-        maxFundBps * decaySlots ≤ feeBudget ∧
-        maxMoveBps.toNat * decaySlots ≤ feeBudget)) ∧
-    (∀ (fundingCfg premBiased oldPrice remBudget dt : UInt64)
-       (fSign : UInt8) (fundE6 nextPrem : UInt64) (s s' : SvmState),
-      KernelSpecs.StackRoom s 16 →
-      Program.computeBuiltInFunding fundingCfg premBiased oldPrice remBudget dt s =
-        .ok (fSign, fundE6, nextPrem) s' →
-      fundE6.toNat ≤ remBudget.toNat ∧
-      (((fundingCfg >>> 32) &&& 0xFFFF).toNat ≤ MAX_FUND_8H_BPS.toNat →
-        dt.toNat ≤ SLOTS_PER_8H.toNat →
-        fundE6.toNat ≤ mulDivNat oldPrice.toNat
-          (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dt.toNat)
-          (POS_SCALE.toNat * SLOTS_PER_8H.toNat))) := by
+        1 ≤ maxFundBps ∧ maxFundBps ≤ MAX_FUND_8H_BPS.toNat)) ∧
+    (∀ (input : Ptr) (s s' : SvmState),
+      64 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      Program.handleUpdateOracle input s = .ok () s' →
+      ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+        parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+        (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+         (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+         STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+         let mData := AccountView.dataPtr mkt
+         ((s.readU64 (mData + MktOff.oiLong)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.oiShort)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.rawBasisLong)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.rawBasisShort)).toNat = 0) →
+         s.readU8 (ix.ptr + 9) = 0 ∧ s.readU64 (ix.ptr + 10) = 0)) ∧
+    (∀ (input : Ptr) (s s' : SvmState),
+      64 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      Program.handleUpdateOracle input s = .ok () s' →
+      ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+        parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+        (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+         (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+         STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+         let mData := AccountView.dataPtr mkt
+         (0 < (s.readU64 (mData + MktOff.oiLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.oiShort)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
+         s.readU64 (mData + MktOff.fundingCfg) = 0 →
+         let oldPrice   := s.readU64 (mData + MktOff.markPrice)
+         let newPrice   := s'.readU64 (mData + MktOff.markPrice)
+         let lastSlot   := s.readU64 (mData + MktOff.lastOracleSlot)
+         let maxMoveBps := s.readU64 (mData + MktOff.maxMoveBps)
+         let effMaxMove := if s.slot == lastSlot + 1 && maxMoveBps > 1 then maxMoveBps >>> 1 else maxMoveBps
+         let maxAllowed := (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat
+         let diff       := T5.natAbsDiff newPrice.toNat oldPrice.toNat
+         s.readU8 (ix.ptr + 9) = 0 ∧ s.readU64 (ix.ptr + 10) = 0 ∧ diff ≤ maxAllowed)) ∧
+    (∀ (input : Ptr) (s s' : SvmState),
+      64 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      Program.handleUpdateOracle input s = .ok () s' →
+      ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+        parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+        (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+         (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+         STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+         let mData := AccountView.dataPtr mkt
+         (0 < (s.readU64 (mData + MktOff.oiLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.oiShort)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
+         s.readU64 (mData + MktOff.fundingCfg) ≠ 0 →
+         let fCfg         := s.readU64 (mData + MktOff.fundingCfg)
+         let oldPrice     := s.readU64 (mData + MktOff.markPrice)
+         let newPrice     := s'.readU64 (mData + MktOff.markPrice)
+         let lastSlot     := s.readU64 (mData + MktOff.lastOracleSlot)
+         let maxMoveBps   := s.readU64 (mData + MktOff.maxMoveBps)
+         let effMaxMove   := if s.slot == lastSlot + 1 && maxMoveBps > 1 then maxMoveBps >>> 1 else maxMoveBps
+         let maxAllowed   := (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat
+         let diff         := T5.natAbsDiff newPrice.toNat oldPrice.toNat
+         let maxFundBps   := ((fCfg >>> 32) &&& 0xFFFF).toNat
+         let dtCap        := min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10)
+         let maxFundDelta := mulDivNat oldPrice.toNat (maxFundBps * 100 * dtCap)
+                               (POS_SCALE.toNat * SLOTS_PER_8H.toNat)
+         let fundSign     := s.readU8 (ix.ptr + 9)
+         let fundE6       := s.readU64 (ix.ptr + 10)
+         fundSign.toNat ≤ 1 ∧
+         diff + fundE6.toNat ≤ maxAllowed ∧
+         fundE6.toNat ≤ maxFundDelta ∧
+         fundE6.toNat ≤ (oldPrice.toNat * maxFundBps * dtCap) / (BPS_DEN.toNat * SLOTS_PER_8H.toNat))) := by
   have hFrz := mktBirthFrozen_preserves_fields
     (liveMkt_birthFrozen_over_trace hDisp hAvoid hTr h0 hLive0 hN hLiveN)
   refine ⟨⟨hFrz.2.2.2.2.2.2.2.2.2.1,
            hFrz.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
-           hFrz.2.2.2.2.2.2.2.2.2.2.2.2.2.1⟩, ?_, ?_, ?_⟩
+           hFrz.2.2.2.2.2.2.2.2.2.2.2.2.2.1⟩, ?_, ?_, ?_, ?_, ?_⟩
   · intro dData mData totalFee s s' hDexOk hMktOk hDisj hOk
     have hSpec := T10.compiled_creditTradeFee_all_to_rewards_and_conservation
       dData mData totalFee s s' hDexOk hMktOk hDisj hOk
     exact ⟨hSpec.1, hSpec.2.2.1, hSpec.2.2.2.2.2.2.2⟩
-  · intro fundingCfg tradeFeeBps maxMoveBps s s' hOk
-    have hSpec := T5.checkFundingCfg_ok_spec fundingCfg tradeFeeBps maxMoveBps s s' hOk
-    refine ⟨hSpec.1, fun hnz => ?_⟩
-    have h := hSpec.2 hnz
-    exact ⟨h.1, h.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2⟩
-  · intro fundingCfg premBiased oldPrice remBudget dt fSign fundE6 nextPrem s s' hSp hOk
-    have hSpec := KernelSpecs.kernel_computeBuiltInFunding_spec
-      fundingCfg premBiased oldPrice remBudget dt fSign fundE6 nextPrem s s' hSp hOk
-    exact ⟨hSpec.2.2.1, hSpec.2.2.2⟩
+  · intro fundingCfg s s' hOk
+    exact T5.checkFundingCfg_ok_spec fundingCfg s s' hOk
+  · exact fun _ _ _ hLo hHi hOk => T5.op4_updateOracle_empty_zero_funding hLo hHi hOk
+  · exact fun _ _ _ hLo hHi hOk => T5.op4_updateOracle_nonempty_cfg0_zero_funding hLo hHi hOk
+  · exact fun _ _ _ hLo hHi hOk => T5.op4_updateOracle_nonempty_cfg_nz_budget hLo hHi hOk
 
 /-! #### 5. Price Speed Limit & Position Survival (P3 + T7 K=4 + Item 1 Trace `OracleMarkClamped`) -/
 
@@ -2658,7 +2705,7 @@ theorem liquidation_only_below_mm_with_capped_fee
         Program.loadOptU8 ix.ptr ix.len 1 s = .ok mode s ∧
         Program.getClockSlot s = .ok curSlot sClk ∧
         Program.settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
-          (AccountView.dataPtr pfl) slotIdx curSlot false (mode == 0) sClk = .ok shortfall sSettle ∧
+          (AccountView.dataPtr pfl) slotIdx curSlot (mode == 0) sClk = .ok shortfall sSettle ∧
         mode ≤ 1 ∧
         (mode = 0 → 0 < shortfall.toNat) ∧
         (mode = 1 → shortfall = 0) ∧
@@ -2832,23 +2879,17 @@ theorem winnings_paid_prorata_no_queue_jumping
     (hTr : PercolatorAgaveTrace df tcb allowedSigners allowedInboundPdas c0 cN)
     (hAct0 : ChainActivePflOk df u pKey c0)
     (hActN : ChainActivePflOk df u pKey cN) :
-    (∀ (dData mData fData posPnl ret : UInt64) (forceHaircut : Bool) (s s' : SvmState),
+    (∀ (dData mData fData posPnl ret : UInt64) (s s' : SvmState),
       KernelSpecs.DexPtrValid dData → KernelSpecs.MktPtrValid mData → KernelSpecs.PflPtrValid fData →
       spansDisjoint dData DexOff.size mData MktOff.size →
       spansDisjoint dData DexOff.size fData PflOff.size →
       spansDisjoint mData MktOff.size fData PflOff.size →
       KernelSpecs.StackRoom s 8 →
-      Program.realizeWinnerPnl dData mData fData posPnl forceHaircut s = .ok ret s' →
-      ((s.readU8 (mData + MktOff.status) ≠ STATUS_ACTIVE ∨
-        (forceHaircut = true ∧ (s.readU64 (mData + MktOff.realizedPool)).toNat <
-                               (s.readU64 (mData + MktOff.totalPosPnl)).toNat)) →
+      Program.realizeWinnerPnl dData mData fData posPnl s = .ok ret s' →
+      (s.readU8 (mData + MktOff.status) ≠ STATUS_ACTIVE →
        (0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
         0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
        ret = posPnl ∧ (s'.readU64 (fData + PflOff.capital)).toNat - (s.readU64 (fData + PflOff.capital)).toNat = 0)) ∧
-    (∀ (p realizedPool posPnlTot pay : UInt64) (s s' : SvmState),
-      8 ≤ s.stackSp.toNat →
-      Program.haircutPayoutU64 p realizedPool posPnlTot s = .ok pay s' →
-      pay.toNat * posPnlTot.toNat ≤ p.toNat * min realizedPool.toNat posPnlTot.toNat) ∧
     (∀ (p p2 R T : Nat), p < T →
       mulDivNat p2 R T ≤ mulDivNat p2 (R - mulDivNat p R T) (T - p)) ∧
     (∀ (ps : List Nat) (R T : Nat), 0 < T → listSum ps ≤ T →
@@ -2859,16 +2900,14 @@ theorem winnings_paid_prorata_no_queue_jumping
         payout = (if resDen = 0 ∨ posPnl = 0 then 0 else mulDivNat posPnl resNum resDen) ∧
         (resNum ≤ resDen → payout ≤ posPnl)) := by
   obtain ⟨entries, hChain, _⟩ := fold_boundedLedgerChain_of_active hDisp hAvoid hTr hAct0 hActN
-  refine ⟨?_, ?_, fun p p2 R T hp => proRata_later_claimer_non_decreasing p p2 R T hp,
+  refine ⟨?_, fun p p2 R T hp => proRata_later_claimer_non_decreasing p p2 R T hp,
           fun ps R T hT hSum => proRata_sum_le_pool ps R T hT hSum,
           ⟨entries, hChain, fun e he mktKey slotIdx posPnl resNum resDen payout hEv => ?_⟩⟩
-  · intro dData mData fData posPnl ret forceHaircut s s' hd hm hf hDM hDF hMF hSp hOk hDef hOpen
+  · intro dData mData fData posPnl ret s s' hd hm hf hDM hDF hMF hSp hOk hDef _
     have hSpec := KernelSpecs.kernel_realizeWinnerPnl_spec
-      dData mData fData posPnl ret forceHaircut s s' hd hm hf hDM hDF hMF hSp hOk
-    have hEsc := hSpec.2.2.2.2.2.2.2.2.1 hDef hOpen
+      dData mData fData posPnl ret s s' hd hm hf hDM hDF hMF hSp hOk
+    have hEsc := hSpec.2.2.2.2.2.2.2.2.1 hDef
     exact ⟨hEsc.1, hEsc.2.1⟩
-  · intro p rPool pTot pay s s' hSp hOk
-    exact (T10.compiled_haircutPayoutU64_rounds_down p rPool pTot pay s s' hSp hOk).2
   · have ⟨hVal, _⟩ := hChain.all_valid e he
     rw [hEv] at hVal
     have hPayEq := hVal.2.1
@@ -3315,7 +3354,7 @@ private theorem realizeFrontedPnl_pays_full_of_avail
        When an active market (`status = STATUS_ACTIVE`) has `0 < maxFrontBps ≤ BPS_DEN`,
        `0 < posPnl ≤ totPnl`, `R < totPnl`, and `I` has fronting headroom
        (`(F + (totPnl - R)) * BPS_DEN ≤ (I + F) * maxFrontBps` and `totPnl - R ≤ I`),
-       ANY successful `Program.realizeWinnerPnl dData mData fData posPnl false s = .ok ret s'`:
+       ANY successful `Program.realizeWinnerPnl dData mData fData posPnl s = .ok ret s'`:
        - Immediately credits 100% of `posPnl` into `fData.capital` (`ret = 0 ∧ fC2 = fC1 + posPnl`,
          instantly reusable as shared cross-margin `freeCap` on any other market without refreshing losers!),
        - Preserves `I + F`, `dI + F`, `dC + dI + dR`, `SvmMktMaxFrontValid mData`,
@@ -3344,7 +3383,7 @@ theorem fronted_profit_reusable_across_markets :
       0 < maxBps → maxBps ≤ BPS_DEN.toNat →
       mP - mR ≤ mI →
       (mF + (mP - mR)) * BPS_DEN.toNat ≤ (mI + mF) * maxBps →
-      Program.realizeWinnerPnl dData mData fData posPnl false s = .ok ret s' →
+      Program.realizeWinnerPnl dData mData fData posPnl s = .ok ret s' →
       ret = 0 ∧
       (s'.readU64 (fData + PflOff.capital)).toNat = (s.readU64 (fData + PflOff.capital)).toNat + posPnl.toNat ∧
       (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat = mI + mF ∧
@@ -3382,7 +3421,7 @@ theorem fronted_profit_reusable_across_markets :
     dsimp only
     intro hPosPnl hLeTot hRLtP hAct hMaxPos hMaxLe hInsCov hHeadroom hOk
     have hSpec := KernelSpecs.kernel_realizeWinnerPnl_spec
-      dData mData fData posPnl ret false s s' hd hm hf hDM hDF hMF hSp hOk
+      dData mData fData posPnl ret s s' hd hm hf hDM hDF hMF hSp hOk
     -- Prove `ret = 0 ∧ fC2 = fC1 + posPnl` by stepping through the fronting branch of `realizeWinnerPnl`
     have hPaid : ret = 0 ∧
         (s'.readU64 (fData + PflOff.capital)).toNat = (s.readU64 (fData + PflOff.capital)).toNat + posPnl.toNat := by
@@ -3393,7 +3432,7 @@ theorem fronted_profit_reusable_across_markets :
       have hOk := KernelSpecs.bind_loadU64_ok hOk
       have hOk := KernelSpecs.bind_loadU8_ok hOk
       have hStF : (s.readU8 (mData + MktOff.status) != STATUS_ACTIVE) = false := by rw [hAct]; rfl
-      simp only [hStF, Bool.false_and, Bool.false_or, Bool.false_eq_true, ↓reduceIte] at hOk
+      simp only [hStF, Bool.false_eq_true, ↓reduceIte] at hOk
       have hNotGe : decide (s.readU64 (mData + MktOff.realizedPool) ≥ s.readU64 (mData + MktOff.totalPosPnl)) = false :=
         decide_eq_false (fun h => by have := UInt64.le_iff_toNat_le.mp h; omega)
       simp only [hNotGe, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hOk
@@ -3744,9 +3783,9 @@ theorem bankruptcy_waterfall_end_to_end_promise
        `activeLegs sN = 0` in `≤ activeLegs s0` steps (`ReachWithin`).
     2. **Concrete Compiled Dispatch Single-Leg Step Progress (`Liveness.change1_winddown_step_progress`)**:
        For **ANY** open leg (`side = SIDE_LONG ∨ side = SIDE_SHORT`, `0 < rawB ≤ rSide`,
-       `oiSide ≤ rSide`, `0 < activeLegs`) in `STATUS_WINDDOWN` once `curSlot ≥ windDownSlot + exitWindow`,
-       `Op 13 ClearDeadLeg` via compiled `Program.dispatch` **UNCONDITIONALLY SUCCEEDS**, strictly
-       decreasing `activeLegs` by 1 and `rawBasisLong + rawBasisShort`, preserving `oiSide ≤ rawBasisSide`
+       `oiSide ≤ rSide`, `0 < activeLegs`) in `STATUS_WINDDOWN`,
+       `Op 13 ClearDeadLeg` via compiled `Program.dispatch` **UNCONDITIONALLY SUCCEEDS**,
+       strictly decreasing `activeLegs` by 1 and `rawBasisLong + rawBasisShort`, preserving `oiSide ≤ rawBasisSide`
        on both sides, and zeroing `oiSide' = 0 ∧ rawBasisSide' = 0` on the final leg (`rawB = rSide`)!
        (Paired with `Liveness.p8_all_outage_exit_ops_constructive` covering Op 14, Op 13, Op 16, and Op 17.) -/
 theorem change1_winddown_bounded_termination_promise :
@@ -3781,10 +3820,6 @@ theorem change1_winddown_bounded_termination_promise :
       accKey s dex = readPubkey s (AccountView.dataPtr mkt + MktOff.dex) →
       accKey s dex = readPubkey s (AccountView.dataPtr pfl + PflOff.dex) →
       s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN →
-      (s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot)).toNat +
-        (s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow)).toNat < 2 ^ 64 →
-      s.slot ≥ s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) +
-               s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow) →
       slotIdx.toNat < 8 →
       s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.active) ≠ 0 →
       s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.marketId) =
@@ -3844,11 +3879,11 @@ theorem change1_winddown_bounded_termination_promise :
      Liveness.p8_winddown_activeLegs_bounded_termination Inv activeLegs Step hProg s0 hInv0,
    fun h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22
        h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42
-       h43 h44 h45 h46 h47 h48 h49 h50 h51 =>
+       h43 h44 h45 h46 h47 h48 h49 =>
      Liveness.change1_winddown_step_progress
        h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22
        h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42
-       h43 h44 h45 h46 h47 h48 h49 h50 h51⟩
+       h43 h44 h45 h46 h47 h48 h49⟩
 
 /-! ===========================================================================
     SECTION 6: W1 (`SanitizedTx` / `execMultiIxTx`) & W4 (FROZEN `LoaderLinkedTrace`)

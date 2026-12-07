@@ -200,28 +200,80 @@ theorem mainnet_trade_fee_and_funding_bounded
         (s.readU64 (dData + DexOff.totalInsurance)).toNat +
         (s.readU64 (dData + DexOff.totalResidual)).toNat +
         (s.readU64 (dData + DexOff.totalRewards)).toNat) ∧
-    (∀ (fundingCfg tradeFeeBps maxMoveBps : UInt64) (s s' : SvmState),
-      Program.checkFundingCfg fundingCfg tradeFeeBps maxMoveBps s = .ok () s' →
+    (∀ (fundingCfg : UInt64) (s s' : SvmState),
+      Program.checkFundingCfg fundingCfg s = .ok () s' →
       s' = s ∧
       (fundingCfg ≠ 0 →
         let maxFundBps := ((fundingCfg >>> 32) &&& 0xFFFF).toNat
-        let decaySlots := ((fundingCfg >>> 48) &&& 0xFFFF).toNat
-        let feeBudget  := tradeFeeBps.toNat * SLOTS_PER_8H.toNat
-        0 < tradeFeeBps.toNat ∧
-        maxFundBps ≤ MAX_FUND_8H_BPS.toNat ∧
-        maxFundBps * decaySlots ≤ feeBudget ∧
-        maxMoveBps.toNat * decaySlots ≤ feeBudget)) ∧
-    (∀ (fundingCfg premBiased oldPrice remBudget dt : UInt64)
-       (fSign : UInt8) (fundE6 nextPrem : UInt64) (s s' : SvmState),
-      KernelSpecs.StackRoom s 16 →
-      Program.computeBuiltInFunding fundingCfg premBiased oldPrice remBudget dt s =
-        .ok (fSign, fundE6, nextPrem) s' →
-      fundE6.toNat ≤ remBudget.toNat ∧
-      (((fundingCfg >>> 32) &&& 0xFFFF).toNat ≤ MAX_FUND_8H_BPS.toNat →
-        dt.toNat ≤ SLOTS_PER_8H.toNat →
-        fundE6.toNat ≤ mulDivNat oldPrice.toNat
-          (((fundingCfg >>> 32) &&& 0xFFFF).toNat * 100 * dt.toNat)
-          (POS_SCALE.toNat * SLOTS_PER_8H.toNat))) :=
+        1 ≤ maxFundBps ∧ maxFundBps ≤ MAX_FUND_8H_BPS.toNat)) ∧
+    (∀ (input : Ptr) (s s' : SvmState),
+      64 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      Program.handleUpdateOracle input s = .ok () s' →
+      ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+        parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+        (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+         (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+         STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+         let mData := AccountView.dataPtr mkt
+         ((s.readU64 (mData + MktOff.oiLong)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.oiShort)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.rawBasisLong)).toNat = 0 ∧
+          (s.readU64 (mData + MktOff.rawBasisShort)).toNat = 0) →
+         s.readU8 (ix.ptr + 9) = 0 ∧ s.readU64 (ix.ptr + 10) = 0)) ∧
+    (∀ (input : Ptr) (s s' : SvmState),
+      64 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      Program.handleUpdateOracle input s = .ok () s' →
+      ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+        parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+        (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+         (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+         STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+         let mData := AccountView.dataPtr mkt
+         (0 < (s.readU64 (mData + MktOff.oiLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.oiShort)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
+         s.readU64 (mData + MktOff.fundingCfg) = 0 →
+         let oldPrice   := s.readU64 (mData + MktOff.markPrice)
+         let newPrice   := s'.readU64 (mData + MktOff.markPrice)
+         let lastSlot   := s.readU64 (mData + MktOff.lastOracleSlot)
+         let maxMoveBps := s.readU64 (mData + MktOff.maxMoveBps)
+         let effMaxMove := if s.slot == lastSlot + 1 && maxMoveBps > 1 then maxMoveBps >>> 1 else maxMoveBps
+         let maxAllowed := (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat
+         let diff       := T5.natAbsDiff newPrice.toNat oldPrice.toNat
+         s.readU8 (ix.ptr + 9) = 0 ∧ s.readU64 (ix.ptr + 10) = 0 ∧ diff ≤ maxAllowed)) ∧
+    (∀ (input : Ptr) (s s' : SvmState),
+      64 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      Program.handleUpdateOracle input s = .ok () s' →
+      ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+        parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
+        (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+         (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+         STACK_MEM_HI.toNat ≤ ix.ptr.toNat → ix.ptr.toNat + 18 < 2 ^ 64 →
+         let mData := AccountView.dataPtr mkt
+         (0 < (s.readU64 (mData + MktOff.oiLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.oiShort)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
+          0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat) →
+         s.readU64 (mData + MktOff.fundingCfg) ≠ 0 →
+         let fCfg         := s.readU64 (mData + MktOff.fundingCfg)
+         let oldPrice     := s.readU64 (mData + MktOff.markPrice)
+         let newPrice     := s'.readU64 (mData + MktOff.markPrice)
+         let lastSlot     := s.readU64 (mData + MktOff.lastOracleSlot)
+         let maxMoveBps   := s.readU64 (mData + MktOff.maxMoveBps)
+         let effMaxMove   := if s.slot == lastSlot + 1 && maxMoveBps > 1 then maxMoveBps >>> 1 else maxMoveBps
+         let maxAllowed   := (oldPrice.toNat * effMaxMove.toNat) / BPS_DEN.toNat
+         let diff         := T5.natAbsDiff newPrice.toNat oldPrice.toNat
+         let maxFundBps   := ((fCfg >>> 32) &&& 0xFFFF).toNat
+         let dtCap        := min (s.slot.toNat - lastSlot.toNat) (SLOTS_PER_8H.toNat * 10)
+         let maxFundDelta := mulDivNat oldPrice.toNat (maxFundBps * 100 * dtCap)
+                               (POS_SCALE.toNat * SLOTS_PER_8H.toNat)
+         let fundSign     := s.readU8 (ix.ptr + 9)
+         let fundE6       := s.readU64 (ix.ptr + 10)
+         fundSign.toNat ≤ 1 ∧
+         diff + fundE6.toNat ≤ maxAllowed ∧
+         fundE6.toNat ≤ maxFundDelta ∧
+         fundE6.toNat ≤ (oldPrice.toNat * maxFundBps * dtCap) / (BPS_DEN.toNat * SLOTS_PER_8H.toNat))) :=
   trade_fee_and_funding_bounded
     (mainnet_dispatch_summary hUnique) mainnet_inboundPdas_avoid_vault
     hTr h0 hLive0 hN hLiveN
@@ -349,7 +401,7 @@ theorem mainnet_liquidation_only_below_mm_with_capped_fee
         Program.loadOptU8 ix.ptr ix.len 1 s = .ok mode s ∧
         Program.getClockSlot s = .ok curSlot sClk ∧
         Program.settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
-          (AccountView.dataPtr pfl) slotIdx curSlot false (mode == 0) sClk = .ok shortfall sSettle ∧
+          (AccountView.dataPtr pfl) slotIdx curSlot (mode == 0) sClk = .ok shortfall sSettle ∧
         mode ≤ 1 ∧
         (mode = 0 → 0 < shortfall.toNat) ∧
         (mode = 1 → shortfall = 0) ∧
@@ -462,7 +514,7 @@ theorem mainnet_winnings_paid_prorata_no_queue_jumping
         (resNum ≤ resDen → payout ≤ posPnl)) :=
   let h := winnings_paid_prorata_no_queue_jumping
     (mainnet_dispatch_summary hUnique) mainnet_inboundPdas_avoid_vault hTr hAct0 hActN
-  ⟨h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+  ⟨h.2.1, h.2.2.1, h.2.2.2⟩
 
 /-- **MAINNET PROMISE 10 — Bounded Outage Exit**:
     Stale-oracle markets can always be exited in `≤ OI₀ + 4` permissionless compiled transactions,
@@ -875,7 +927,7 @@ theorem mainnet_fronted_profit_reusable_across_markets :
       0 < maxBps → maxBps ≤ BPS_DEN.toNat →
       mP - mR ≤ mI →
       (mF + (mP - mR)) * BPS_DEN.toNat ≤ (mI + mF) * maxBps →
-      Program.realizeWinnerPnl dData mData fData posPnl false s = .ok ret s' →
+      Program.realizeWinnerPnl dData mData fData posPnl s = .ok ret s' →
       ret = 0 ∧
       (s'.readU64 (fData + PflOff.capital)).toNat = (s.readU64 (fData + PflOff.capital)).toNat + posPnl.toNat ∧
       (s'.readU64 (mData + MktOff.insurance)).toNat + (s'.readU64 (mData + MktOff.insFronted)).toNat = mI + mF ∧
@@ -1331,10 +1383,6 @@ theorem mainnet_change1_winddown_bounded_termination_promise :
       accKey s dex = readPubkey s (AccountView.dataPtr mkt + MktOff.dex) →
       accKey s dex = readPubkey s (AccountView.dataPtr pfl + PflOff.dex) →
       s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN →
-      (s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot)).toNat +
-        (s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow)).toNat < 2 ^ 64 →
-      s.slot ≥ s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) +
-               s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow) →
       slotIdx.toNat < 8 →
       s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.active) ≠ 0 →
       s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.marketId) =
@@ -1423,7 +1471,7 @@ theorem mainnet_initDex_establishes_chainGlobalInv
     (∃ dPost, cPost.accts MAINNET_DEX = some dPost ∧ isLiveDexAcct MAINNET_PERCOLATOR_PROG dPost ∧
       acctDexQuoteMint dPost = MAINNET_USDC_MINT ∧ acctDexVaultPda dPost = MAINNET_VAULT_PDA ∧
       acctDexVaultBalance dPost = 0 ∧ acctDexFiveBuckets dPost = 0 ∧
-      acctDexNextMarketId dPost = 1 ∧ acctDexNextPortfolioId dPost = 1) ∧
+      acctDexNextMarketId dPost = 1 ∧ acctDexNextPortfolioId dPost = 0) ∧
     (∃ vPost, cPost.accts MAINNET_VAULT_PDA = some vPost ∧ vPost.isInitSplTokenV1 ∧
       vPost.splMint = MAINNET_USDC_MINT ∧ vPost.splOwner = MAINNET_VAULT_PDA ∧
       vPost.splAmount = 0 ∧ vPost.splDelegateOpt = 0) :=

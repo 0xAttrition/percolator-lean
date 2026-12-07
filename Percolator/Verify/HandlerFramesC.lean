@@ -2,7 +2,6 @@
   Percolator.Verify.HandlerFramesC
   Unified `Spec.ChainStepSummary` handler proofs for:
     - Dead opcodes (`1, 3, 15, 20, ≥ 26`): `deadOp_dispatch_never_ok`, `deadOp_dispatch_summary`
-    - Op 18 (`TombstoneMarket`): `op18_tombstoneMarket_summary`
     - Op 19 (`CloseAccount`): `op19_closeAccount_summary`
     - Op 21 (`ClaimReward`): `op21_claimReward_summary`
     - Op 22 (`SetPortfolioMatcher`): `op22_setPortfolioMatcher_summary`
@@ -252,220 +251,7 @@ def deadOp_dispatch_summary
   False.elim (deadOp_dispatch_never_ok df c metas signers ix hCpi hB hIxPos hDead hOk)
 
 /-! ===========================================================================
-    SECTION 3: OP 18 (`TombstoneMarket`) — `op18_tombstoneMarket_summary`
-    =========================================================================== -/
-
-private def op18_bundle
-    (df : DeploymentFacts) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
-    (ix : ByteArray) (hCpi : VerifyCpiHandler) {sPost : SvmState}
-    (hB : AgaveTxBounds c metas signers ix)
-    (hOk : Program.handleTombstoneMarket ACC_MEM_LO
-      (serializeTxWithCpi c metas signers ix df.percProgId hCpi) = .ok () sPost) :
-    { _s : Spec.ChainStepSummary df c (commitTx c metas signers sPost) signers //
-      (∀ m a2, c.accts m = none → (commitTx c metas signers sPost).accts m = some a2 →
-        ¬ isLiveMktAcct df.percProgId a2) ∧
-      (∀ m a1, c.accts m = some a1 → isLiveMktAcct df.percProgId a1 →
-        ∃ a2, (commitTx c metas signers sPost).accts m = some a2 ∧
-          (isLiveMktAcct df.percProgId a2 ∨ isClosedAcct df.percProgId a2)) } := by
-  have hv := serializeTxWithCpi_valid_input_of_bounds c metas signers ix df.percProgId hCpi hB
-  have hSL : (txAccSpecs c metas signers).length = metas.length := txAccSpecs_length c metas signers
-  have hLenPos : 0 < metas.length := by
-    unfold Program.handleTombstoneMarket at hOk
-    rcases (bind_ok_iff ..).mp hOk with ⟨_, _, hParse, _⟩
-    have := (hv.parseStrict1_ok hParse).2.1; omega
-  let k0 := (metas[0]'hLenPos).key
-  have hCore :
-      (∃ m0, c.accts k0 = some m0 ∧ m0.owner = df.percProgId ∧ m0.data.size = MktOff.size.toNat ∧ acctMagic m0 = MAGIC_MARKET) ∧
-      (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
-        (∀ (i : Nat) (hi : i < metas.length), ((txAccSpecs c metas signers)[i]'(by rw [hSL]; exact hi)).isDup = false →
-          (metas[i]'hi).key = k0 → ¬ inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i) (c.acctOrEmpty (metas[i]'hi).key).data.size x) →
-        sPost.mem x = (serializeTx c metas signers ix df.percProgId).mem x) ∧
-      (∀ mAcct, c.accts k0 = some mAcct →
-        ∃ mAcct', (commitTx c metas signers sPost).accts k0 = some mAcct' ∧
-          mAcct'.owner = mAcct.owner ∧ mAcct'.data.size = mAcct.data.size ∧ mAcct'.executable = mAcct.executable ∧
-          acctMktStatus mAcct' = STATUS_TOMBSTONED ∧
-          (∀ i : Nat, i ≠ MktOff.status.toNat → byteArrayRead mAcct'.data i = byteArrayRead mAcct.data i)) := by
-    unfold Program.handleTombstoneMarket at hOk
-    rcases (bind_ok_iff ..).mp hOk with ⟨⟨mkt, _, progId⟩, s1, hParse, k1⟩
-    obtain ⟨hs1, hLen1, rfl, _, rfl, hnd0⟩ := hv.parseStrict1_ok hParse; subst hs1
-    rcases (bind_ok_iff ..).mp k1 with ⟨_, s2, hW, k2⟩; rcases (prog_requireWritable_ok_iff ..).mp hW with ⟨hWrtByte, hs2⟩; subst hs2
-    rcases (bind_ok_iff ..).mp k2 with ⟨_, s3, hCM, k3⟩; have hs3 := ((prog_checkOwnedMagic_ok_iff ..).mp hCM).2.2.2; subst hs3
-    have ⟨_, k5⟩ := bind_require_ok (bind_loadU8_ok k3)
-    have k6 := bind_loadU64_ok k5; have k7 := bind_loadU64_ok k6
-    have k8 := bind_loadU64_ok k7; have k9 := bind_loadU64_ok k8
-    have k10 := bind_loadU64_ok k9; have k11 := bind_loadU64_ok k10
-    have k12 := bind_loadU64_ok k11; have k13 := bind_loadU64_ok k12
-    have k14 := bind_loadU64_ok k13; have k15 := bind_loadU64_ok k14
-    have k16 := bind_loadU64_ok k15
-    have ⟨_, k17⟩ := bind_require_ok k16
-    rw [storeU8_ok_iff] at k17
-    obtain ⟨m0, hm0, hOwn0, hSz0, hMag0, _, _, _, _⟩ :=
-      Spec.requireOwnedMagicAcct_ok (serializeTxWithCpi_mem c metas signers ix df.percProgId hCpi) hB hLenPos hnd0 (by decide) hCM
-    have hWrt0 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB hLenPos hnd0 (by rw [serializeTxWithCpi_readU8] at hWrtByte; exact hWrtByte)
-    have hI0 := serializeTx_slot_info c metas signers ix df.percProgId hB hLenPos hnd0
-    have hMktSz : (c.acctOrEmpty k0).data.size = MktOff.size.toNat := by unfold Chain.acctOrEmpty; rw [hm0]; exact hSz0
-    have hStT : sPost.mem (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + MktOff.status) = STATUS_TOMBSTONED := by
-      rw [k17, mem_writeU8_same]
-    have hMemEq : ∀ x : UInt64, x ≠ AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + MktOff.status →
-        sPost.mem x = (serializeTx c metas signers ix df.percProgId).mem x := fun x hne => by
-      rw [k17, mem_writeU8_ne _ _ x _ hne, serializeTxWithCpi_mem]
-    refine ⟨⟨m0, hm0, hOwn0, hSz0, hMag0⟩,
-      fun x _ hDisj => hMemEq x fun hEq => hDisj 0 hLenPos hnd0 rfl (by
-        rw [hEq]; exact dataField_inSlotFull hI0.2.1 (w := 1) (by rw [hMktSz]; decide) ⟨Nat.le_refl _, by have : (1 : UInt64).toNat = 1 := rfl; omega⟩),
-      fun mAcct hOld => ?_⟩
-    have hOr : c.acctOrEmpty k0 = mAcct := by unfold Chain.acctOrEmpty; rw [hOld]
-    have hNW0 := hI0.2.1; rw [hOr] at hNW0
-    have hSzM : mAcct.data.size = MktOff.size.toNat := by rw [← hOr]; exact hMktSz
-    have hPD := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (by omega)
-    have hSt4 : (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + MktOff.status).toNat = (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0).toNat + 92 := by
-      have : MktOff.size.toNat = 464 := rfl; rw [u64_add_toNat_noWrap (by rw [hPD]; have : MktOff.status.toNat = 4 := rfl; omega), hPD]; rfl
-    have h40n : (40 : UInt64).toNat = 40 := rfl; have h80n : (80 : UInt64).toNat = 80 := rfl
-    have h40 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (b := 40) (by omega)
-    have h80 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (b := 80) (by omega)
-    obtain ⟨mAcct', hCommit, hOwn', hSz', hExec', hByte', _, _, _, _⟩ :=
-      commitTx_writable_slot_read c metas signers ix df.percProgId sPost k0 mAcct hB hOld 0 hLenPos rfl hnd0 hWrt0
-        (fun x hx => hMemEq x fun hEq => by rw [hEq] at hx; unfold inSpanNat at hx; rw [h40, hSt4] at hx; omega)
-        (fun x hx => hMemEq x fun hEq => by rw [hEq] at hx; unfold inSpanNat at hx; rw [h80, hSt4] at hx; omega)
-    have hStPost : acctMktStatus mAcct' = STATUS_TOMBSTONED := by
-      unfold acctMktStatus
-      rw [hByte' MktOff.status.toNat (by rw [hSzM]; decide)]
-      exact hStT
-    refine ⟨mAcct', hCommit, hOwn', hSz', hExec', hStPost, fun i hiNe => ?_⟩
-    by_cases hi : i < mAcct.data.size
-    · rw [hByte' i hi]
-      have hAi : (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + UInt64.ofNat i).toNat = (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0).toNat + 88 + i := by
-        rw [u64_add_ofNat_toNat_noWrap (by omega), hPD]
-      rw [hMemEq _ (fun hEq => hiNe (by have := congrArg UInt64.toNat hEq; rw [hAi, hSt4] at this; have : MktOff.status.toNat = 4 := rfl; omega))]
-      have hb := hI0.2.2.2.2.2.2.2.2.2 i (by rw [hOr]; exact hi); rwa [hOr] at hb
-    · unfold byteArrayRead; have hi' : ¬ (i < mAcct'.data.size) := by rw [hSz']; exact hi
-      simp only [hi, hi', ↓reduceDIte]
-  have hLive0 := hCore.1; have hMemDirty := hCore.2.1; have hMktPost := hCore.2.2
-  have hOtherSome : ∀ k a, k ≠ k0 → c.accts k = some a → (commitTx c metas signers sPost).accts k = some a :=
-    fun k a hne hOld => commitTx_unchanged_of_not_dirtyKey_some c metas signers ix df.percProgId sPost (· = k0) hB hMemDirty hne hOld
-  have hOtherNoneSz0 : ∀ k a', k ≠ k0 → c.accts k = none → (commitTx c metas signers sPost).accts k = some a' → a'.data.size = 0 :=
-    fun k a' hne hNone hPost => (commitTx_noNoneToLive_of_not_dirtyKey c metas signers ix df.percProgId sPost (· = k0) hB hMemDirty hne hNone hPost).1
-  have hNeOfMagic : ∀ k a, c.accts k = some a → acctMagic a ≠ MAGIC_MARKET → k ≠ k0 := fun k a hk hmag hEq => by
-    subst hEq; obtain ⟨m0, hm0, _, _, hMag0⟩ := hLive0; rw [hm0] at hk; cases hk; exact hmag hMag0
-  have hNeOfOwner : ∀ k a, c.accts k = some a → a.owner ≠ df.percProgId → k ≠ k0 := fun k a hk hown hEq => by
-    subst hEq; obtain ⟨m0, hm0, hOwn0, _, _⟩ := hLive0; rw [hm0] at hk; cases hk; exact hown hOwn0
-  refine ⟨
-  { dexConservedPres := fun ⟨hVt, d, v, hd, hlive, hm, hp, h5, hv', hinit, hvm, hvo, hdel, hle⟩ =>
-      ⟨hVt, d, v, hOtherSome _ d (hNeOfMagic _ d hd (by rw [hlive.2.2]; exact Ne.symm magic_mkt_ne_dex)) hd, hlive, hm, hp, h5,
-        hOtherSome _ v (hNeOfOwner _ v hv' (not_owned_by_of_isInitSplTokenV1 df.percProgNeSpl hinit)) hv', hinit, hvm, hvo, hdel, hle⟩
-    dirtyKeys := dirtyKeysWithNew c metas (· = k0)
-    untouchedPres := fun k hk => commitTx_eq_of_not_dirtyKeysWithNew c metas signers ix df.percProgId sPost (· = k0) hB hMemDirty hk
-    dexBirthFrozen := fun a1 a2 h1 h2 hLive1 => by
-      rw [hOtherSome _ a1 (hNeOfMagic _ a1 h1 (by rw [hLive1.2.2]; exact Ne.symm magic_mkt_ne_dex)) h1] at h2; cases h2; exact ⟨hLive1, fun _ _ => rfl⟩
-    mktBirthFrozen := fun mKey a1 a2 h1 h2 _ _ i hF => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', _, _, _, _, hB4⟩ := hMktPost a1 h1; rw [h2'] at h2; cases h2
-        exact hB4 i (by unfold MktBirthFrozenOff at hF; have : MktOff.status.toNat = 4 := rfl; omega)
-      · rw [hOtherSome mKey a1 hEq h1] at h2; cases h2; rfl
-    closedAbsorbing := fun k a1 h1 hCl =>
-      ⟨a1, hOtherSome k a1 (hNeOfMagic k a1 h1 (by rw [hCl.2.2]; exact Ne.symm magic_mkt_ne_closed)) h1, hCl⟩
-    pflOwnerGated := fun pKey a1 h1 hLive _ =>
-      ⟨a1, hOtherSome pKey a1 (hNeOfMagic pKey a1 h1 (by rw [hLive.2.2]; exact Ne.symm magic_mkt_ne_pfl)) h1, hLive, rfl, rfl, rfl⟩
-    mktMaxFrontPres := fun mKey a1 a2 h1 h2 hMF hLive2 => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', hOwn', hSz', _, _, hB4⟩ := hMktPost a1 h1; rw [h2'] at h2; cases h2
-        obtain ⟨hMag, _, _, _, _, _, _, _, _, _, _, _, hMFP, _⟩ :=
-          mkt_coreBytes_eq_invs (progId := df.percProgId) (fun i hi _ => hB4 i hi)
-        exact hMFP ⟨hOwn'.symm.trans hLive2.1, hSz'.symm.trans hLive2.2.1, hMag.symm.trans hLive2.2.2⟩ hMF hLive2
-      · rw [hOtherSome mKey a1 hEq h1] at h2; cases h2; exact hMF hLive2
-    mktPotMutexPres := fun mKey a1 a2 h1 h2 hPM hLive2 => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', hOwn', hSz', _, _, hB4⟩ := hMktPost a1 h1; rw [h2'] at h2; cases h2
-        obtain ⟨hMag, _⟩ := mkt_coreBytes_eq_invs (progId := df.percProgId) (fun i hi _ => hB4 i hi)
-        exact mkt_coreBytes_eq_potMutex (fun i hi _ => hB4 i hi)
-          ⟨hOwn'.symm.trans hLive2.1, hSz'.symm.trans hLive2.2.1, hMag.symm.trans hLive2.2.2⟩ hPM hLive2
-      · rw [hOtherSome mKey a1 hEq h1] at h2; cases h2; exact hPM hLive2
-    mktFrontCounterPres := fun mKey a1 a2 h1 h2 hFC hLive2 => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', _, _, _, hStT, _⟩ := hMktPost a1 h1; rw [h2'] at h2; cases h2
-        exact chainMktFrontCounterInv_of_resolved_or_tombstoned (Or.inr hStT) hLive2
-      · rw [hOtherSome mKey a1 hEq h1] at h2; cases h2; exact hFC hLive2
-    mktInsStep := fun mKey a1 a2 h1 h2 _ => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', _, _, _, _, hB4⟩ := hMktPost a1 h1; rw [h2'] at h2; cases h2
-        obtain ⟨_, _, _, _, _, hIns, hFr, _⟩ := mkt_coreBytes_eq_invs (progId := df.percProgId) (fun i hi _ => hB4 i hi)
-        exact mktInsStepLaw_of_unchanged hIns hFr
-      · rw [hOtherSome mKey a1 hEq h1] at h2; cases h2; exact mktInsStepLaw_of_unchanged rfl rfl
-    settleRecords := []
-    settleRecordsValid := fun _ h => by cases h
-    settleCrossMktIso := fun _ h => by cases h
-    mktBufferStep := fun mKey a1 a2 h1 h2 => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', _, _, _, _, hB4⟩ := hMktPost a1 h1; rw [h2'] at h2; cases h2
-        obtain ⟨_, _, _, _, _, _, _, hBuf, hBA, _⟩ := mkt_coreBytes_eq_invs (progId := df.percProgId) (fun i hi _ => hB4 i hi)
-        exact mktBufferStepLaw_of_unchanged hBA hBuf
-      · rw [hOtherSome mKey a1 hEq h1] at h2; cases h2; exact mktBufferStepLaw_of_unchanged rfl rfl
-    oracleMarkClamped := oracleMarkClamped_of_unchanged fun mKey m1 m2 h1 h2 _ _ => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', _, _, _, _, hB4⟩ := hMktPost m1 h1; rw [h2'] at h2; cases h2
-        obtain ⟨_, _, hMp, hKL, hKS, _⟩ := mkt_coreBytes_eq_invs (progId := df.percProgId) (fun i hi _ => hB4 i hi)
-        exact ⟨hMp, hKL, hKS⟩
-      · rw [hOtherSome mKey m1 hEq h1] at h2; cases h2; exact ⟨rfl, rfl, rfl⟩
-    mktEvents := []
-    mktShortfallFromSettle := fun _ h => by cases h
-    mktAdlProRataPres := fun mKey a1 a2 h1 h2 hAdl hLive2 => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', hOwn', hSz', _, _, hB4⟩ := hMktPost a1 h1; rw [h2'] at h2; cases h2
-        obtain ⟨hMag, _, _, _, _, _, _, _, _, _, _, hAdlP, _⟩ :=
-          mkt_coreBytes_eq_invs (progId := df.percProgId) (fun i hi _ => hB4 i hi)
-        exact hAdlP ⟨hOwn'.symm.trans hLive2.1, hSz'.symm.trans hLive2.2.1, hMag.symm.trans hLive2.2.2⟩ hAdl hLive2
-      · rw [hOtherSome mKey a1 hEq h1] at h2; cases h2; exact hAdl hLive2
-    mktValueConserved := fun mKey a1 a2 h1 h2 _ _ _ _ _ => by
-      by_cases hEq : mKey = k0
-      · subst hEq; obtain ⟨a2', h2', _, _, _, _, hB4⟩ := hMktPost a1 h1; rw [h2'] at h2; cases h2
-        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hVal⟩ :=
-          mkt_coreBytes_eq_invs (progId := df.percProgId) (fun i hi _ => hB4 i hi)
-        exact ⟨MktValueEvent.zero k0, Or.inr rfl, rfl, hVal k0⟩
-      · rw [hOtherSome mKey a1 hEq h1] at h2; cases h2; exact ⟨MktValueEvent.zero mKey, Or.inr rfl, rfl, MktValueEvent.zero_valid mKey a1⟩
-    pflBoundedEvent := fun u pKey ⟨a1, h1, hLive, hDex, hOwn⟩ =>
-      ⟨.noop, ⟨a1, a1, h1, hOtherSome pKey a1 (hNeOfMagic pKey a1 h1 (by rw [hLive.2.2]; exact Ne.symm magic_mkt_ne_pfl)) h1,
-        hLive, hLive, hDex, hOwn, rfl, rfl, allLegsBytesEq_refl a1⟩⟩ },
-    ⟨(fun m a2 h1 h2 hL2 => by
-      by_cases hEq : m = k0
-      · subst hEq; obtain ⟨m0, hm0, _⟩ := hLive0; rw [h1] at hm0; cases hm0
-      · have := hL2.2.1; rw [hOtherNoneSz0 m a2 hEq h1 h2] at this; cases this),
-     fun m a1 h1 hL1 => by
-      by_cases hEq : m = k0
-      · subst hEq; obtain ⟨a2, h2, hOwn2, hSz2, _, _, hB4⟩ := hMktPost a1 h1
-        obtain ⟨hMag, _⟩ := mkt_coreBytes_eq_invs (progId := df.percProgId) (fun i hi _ => hB4 i hi)
-        exact ⟨a2, h2, Or.inl ⟨hOwn2.trans hL1.1, hSz2.trans hL1.2.1, hMag.trans hL1.2.2⟩⟩
-      · exact ⟨a1, hOtherSome m a1 hEq h1, Or.inl hL1⟩⟩⟩
-
-/-- **Op 18 (`handleTombstoneMarket`) Chain Step Summary**:
-    Transitions a fully-zeroed `STATUS_RESOLVED` market (including `buffer == 0`) to
-    `STATUS_TOMBSTONED` by writing ONLY the single byte `MktOff.status` (`+4`). Preserves all
-    5-bucket balances, `MktBirthFrozenOff`, insurance NAV, S1(a), ADL pro-rata, fronting counters,
-    buffer step law, and every other account bit-identically. -/
-def op18_tombstoneMarket_summary
-    (df : DeploymentFacts) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
-    (ix : ByteArray) (hCpi : VerifyCpiHandler) {sPost : SvmState}
-    (hB : AgaveTxBounds c metas signers ix)
-    (hOk : Program.handleTombstoneMarket ACC_MEM_LO
-      (serializeTxWithCpi c metas signers ix df.percProgId hCpi) = .ok () sPost) :
-    Spec.ChainStepSummary df c (commitTx c metas signers sPost) signers :=
-  (op18_bundle df c metas signers ix hCpi hB hOk).val
-
-/-- **Op 18 (`handleTombstoneMarket`) Market Lifecycle Companion**:
-    No `none → live Market`, and every live market stays live (only `status` byte `+4` changes). -/
-theorem op18_mktLifecycle
-    (df : DeploymentFacts) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
-    (ix : ByteArray) (hCpi : VerifyCpiHandler) {sPost : SvmState}
-    (hB : AgaveTxBounds c metas signers ix)
-    (hOk : Program.handleTombstoneMarket ACC_MEM_LO
-      (serializeTxWithCpi c metas signers ix df.percProgId hCpi) = .ok () sPost) :
-    (∀ m a2, c.accts m = none → (commitTx c metas signers sPost).accts m = some a2 →
-      ¬ isLiveMktAcct df.percProgId a2) ∧
-    (∀ m a1, c.accts m = some a1 → isLiveMktAcct df.percProgId a1 →
-      ∃ a2, (commitTx c metas signers sPost).accts m = some a2 ∧
-        (isLiveMktAcct df.percProgId a2 ∨ isClosedAcct df.percProgId a2)) :=
-  (op18_bundle df c metas signers ix hCpi hB hOk).property
-
-/-! ===========================================================================
-    SECTION 4: OP 19 (`CloseAccount`) — `op19_closeAccount_summary`
+    SECTION 3: OP 19 (`CloseAccount`) — `op19_closeAccount_summary`
     =========================================================================== -/
 
 private def op19_bundle
@@ -493,8 +279,9 @@ private def op19_bundle
       (k1 ∈ signers) ∧
       (∃ a0, c.accts k0 = some a0 ∧ a0.owner = df.percProgId ∧ 4 ≤ a0.data.size ∧
         ((isLivePflAcct df.percProgId a0 ∧ acctPflOwner a0 = k1 ∧
-          acctPflCapital a0 = 0 ∧ acctPflTotalLockedMm a0 = 0 ∧ acctPflLegCount a0 = 0) ∨
-         (isLiveMktAcct df.percProgId a0 ∧ acctMktStatus a0 = STATUS_TOMBSTONED))) ∧
+          acctPflCapital a0 = 0 ∧ acctPflTotalLockedMm a0 = 0 ∧
+          (∀ j : Nat, j < MAX_LEGS.toNat → acctLegActive a0 j = 0 ∧ acctLegSide a0 j = SIDE_FLAT)) ∨
+         (isLiveMktAcct df.percProgId a0 ∧ acctMktStatus a0 = STATUS_RESOLVED))) ∧
       (∃ a0', (commitTx c metas signers sPost).accts k0 = some a0' ∧ isClosedAcct df.percProgId a0') ∧
       (∀ k a, k ≠ k0 → c.accts k = some a →
         ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧
@@ -533,10 +320,10 @@ private def op19_bundle
             readPubkey sPre (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + PflOff.owner) ∧
           sPre.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + PflOff.capital) = 0 ∧
           sPre.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + PflOff.totalLockedMm) = 0 ∧
-          sPre.readU8 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + PflOff.legCount) = 0) ∨
+          Program.checkAllLegsFlatLoop (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)) 0 sPre = .ok () sPre) ∨
          (sPre.readU32 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + 0) = MAGIC_MARKET ∧
           sPre.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0 + ABI.accDataLenOffset) = MktOff.size ∧
-          sPre.readU8 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + MktOff.status) = STATUS_TOMBSTONED)) ∧
+          sPre.readU8 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + MktOff.status) = STATUS_RESOLVED)) ∧
         (do Program.zeroWordsLoop (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)) 0 closeWords
             storeU32 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)) 0 MAGIC_CLOSED
             let accLam ← AccountView.lamports (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)
@@ -548,12 +335,15 @@ private def op19_bundle
         simp only [hPt, ↓reduceIte] at k11
         have ⟨hSzP, k12⟩ := bind_require_ok k11; have hSzEq := beq_iff_eq.mp hSzP
         rcases (bind_ok_iff ..).mp k12 with ⟨_, _, hO, k13⟩; rcases (prog_requireKeyEq_ok_iff ..).mp hO with ⟨hOE, rfl⟩
-        have k14 := bind_loadU64_ok k13; have k15 := bind_loadU64_ok k14; have k16 := bind_loadU8_ok k15
-        have k17 := bind_loadU64_ok k16; have k18 := bind_loadU64_ok k17
-        have ⟨hZs, k19⟩ := bind_require_ok k18
+        have k14 := bind_loadU64_ok k13; have k15 := bind_loadU64_ok k14
+        have k16 := bind_loadU64_ok k15; have k17 := bind_loadU64_ok k16
+        have ⟨hZs, k18⟩ := bind_require_ok k17
+        rcases (bind_ok_iff ..).mp k18 with ⟨_, sFlat, hFlat, k19⟩
+        have hsFlat := checkAllLegsFlatLoop_pure _ 0 _ _ _ hFlat
+        subst sFlat
         rcases (bind_ok_iff ..).mp k19 with ⟨_, _, hCw, kTail⟩; rw [pure_ok_iff] at hCw; rcases hCw with ⟨rfl, rfl⟩
         simp only [Bool.and_eq_true, beq_iff_eq] at hZs
-        exact ⟨PflOff.size >>> 3, by rw [hSzEq]; decide, Or.inl ⟨hP, hSzEq, hOE, hZs.1.1.1.1, hZs.1.1.1.2, hZs.1.1.2⟩, kTail⟩
+        exact ⟨PflOff.size >>> 3, by rw [hSzEq]; decide, Or.inl ⟨hP, hSzEq, hOE, hZs.1.1.1, hZs.1.1.2, hFlat⟩, kTail⟩
       · have hPf : ((serializeTxWithCpi c metas signers ix df.percProgId hCpi).readU32 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + 0) == MAGIC_PORTFOLIO) = false := beq_eq_false_iff_ne.mpr hP
         simp only [hPf, Bool.false_eq_true, ↓reduceIte] at k11
         by_cases hM : sPre.readU32 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + 0) = MAGIC_MARKET
@@ -561,7 +351,14 @@ private def op19_bundle
           simp only [hMt, ↓reduceIte] at k11
           have ⟨hSzM, k12⟩ := bind_require_ok k11; have hSzEq := beq_iff_eq.mp hSzM
           have ⟨hSt, k14⟩ := bind_require_ok (bind_loadU8_ok k12)
-          rcases (bind_ok_iff ..).mp k14 with ⟨_, _, hCw, kTail⟩; rw [pure_ok_iff] at hCw; rcases hCw with ⟨rfl, rfl⟩
+          have k15 := bind_loadU64_ok k14; have k16 := bind_loadU64_ok k15
+          have k17 := bind_loadU64_ok k16; have k18 := bind_loadU64_ok k17
+          have k19 := bind_loadU64_ok k18; have k20 := bind_loadU64_ok k19
+          have k21 := bind_loadU64_ok k20; have k22 := bind_loadU64_ok k21
+          have k23 := bind_loadU64_ok k22; have k24 := bind_loadU64_ok k23
+          have k25 := bind_loadU64_ok k24
+          have ⟨_, k26⟩ := bind_require_ok k25
+          rcases (bind_ok_iff ..).mp k26 with ⟨_, _, hCw, kTail⟩; rw [pure_ok_iff] at hCw; rcases hCw with ⟨rfl, rfl⟩
           exact ⟨MktOff.size >>> 3, by rw [hSzEq]; decide, Or.inr ⟨hM, hSzEq, beq_iff_eq.mp hSt⟩, kTail⟩
         · have hMf : ((serializeTxWithCpi c metas signers ix df.percProgId hCpi).readU32 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + 0) == MAGIC_MARKET) = false := beq_eq_false_iff_ne.mpr hM
           simp only [hMf, Bool.false_eq_true, ↓reduceIte] at k11; cases k11
@@ -585,23 +382,70 @@ private def op19_bundle
     have hAuthSig : k1 ∈ signers := hI1.2.2.2.2.2.2.2.1.mp (by rw [serializeTxWithCpi_readU8] at hSigB; exact hSigB)
     have hWrt0 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0 (by rw [serializeTxWithCpi_readU8] at hWAB; exact hWAB)
     have hAccPre : ∃ a0, c.accts k0 = some a0 ∧ a0.owner = df.percProgId ∧ 4 ≤ a0.data.size ∧
-        ((isLivePflAcct df.percProgId a0 ∧ acctPflOwner a0 = k1 ∧ acctPflCapital a0 = 0 ∧ acctPflTotalLockedMm a0 = 0 ∧ acctPflLegCount a0 = 0) ∨
-         (isLiveMktAcct df.percProgId a0 ∧ acctMktStatus a0 = STATUS_TOMBSTONED)) := by
-      rcases hKind with ⟨hM, hL, hOwnP, hCap0, hLck0, hLeg0⟩ | ⟨hM, hL, hStT⟩
+        ((isLivePflAcct df.percProgId a0 ∧ acctPflOwner a0 = k1 ∧ acctPflCapital a0 = 0 ∧ acctPflTotalLockedMm a0 = 0 ∧
+          (∀ j : Nat, j < MAX_LEGS.toNat → acctLegActive a0 j = 0 ∧ acctLegSide a0 j = SIDE_FLAT)) ∨
+         (isLiveMktAcct df.percProgId a0 ∧ acctMktStatus a0 = STATUS_RESOLVED)) := by
+      rcases hKind with ⟨hM, hL, hOwnP, hCap0, hLck0, hFlat⟩ | ⟨hM, hL, hStR⟩
       · obtain ⟨a0, hSome, hOwnE, hSzE, hMagE⟩ := liveKind_of_slot_check hB (j := 0) (by omega) hnd0 (by decide) hOwn0 hL hM
         have hOr : c.acctOrEmpty k0 = a0 := by unfold Chain.acctOrEmpty; rw [hSome]
         rw [serializeTxWithCpi_readPubkey, serializeTxWithCpi_readPubkey] at hOwnP
-        rw [serializeTxWithCpi_readU64] at hCap0 hLck0; rw [serializeTxWithCpi_readU8] at hLeg0
+        rw [serializeTxWithCpi_readU64] at hCap0 hLck0
+        have hFlatSlots := (kernel_checkAllLegsFlatLoop_spec _ 0 sPre sPre hFlat).2
+        have hFlatChain : ∀ j : Nat, j < MAX_LEGS.toNat → acctLegActive a0 j = 0 ∧ acctLegSide a0 j = SIDE_FLAT := fun j hj => by
+          have hM8 : MAX_LEGS.toNat = 8 := rfl
+          have hj8 : j < 8 := by omega
+          have hJ := hFlatSlots (UInt64.ofNat j) (Nat.zero_le _) (by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; exact hj8)
+          dsimp only at hJ
+          have hPflV : PflPtrValid (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)) := by
+            have hD := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (by omega)
+            have hSzP : PflOff.size.toNat = 976 := rfl
+            have hLo0 := hI0.1
+            have hStkAcc : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+            exact ⟨by omega, by rw [hD]; have := hI0.2.1; rw [hOr, hSzE] at this; omega⟩
+          have hLpToNat := legPtrAt_toNat hPflV (slotIdx := UInt64.ofNat j) (by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; exact hj8)
+          have hHdr : PflOff.headerSize.toNat = 144 := rfl
+          have hStr : PflOff.legStride.toNat = 104 := rfl
+          have hSzP : PflOff.size.toNat = 976 := rfl
+          have hLegOff : legOffNat j = 144 + j * 104 := rfl
+          have hLegOffLt : legOffNat j < 976 := by rw [hLegOff]; omega
+          have hLpEq : Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)) (UInt64.ofNat j) =
+              AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + UInt64.ofNat (legOffNat j) := UInt64.toNat_inj.mp (by
+            rw [hLpToNat, u64_add_ofNat_toNat_noWrap (by have := hPflV.2; omega),
+                UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), hLegOff]; omega)
+          have hAct : LegOff.active.toNat = 0 := rfl
+          have hSide : LegOff.side.toNat = 1 := rfl
+          have hOffAct : legOffNat j + LegOff.active.toNat < a0.data.size := by rw [hSzE, hSzP, hAct]; omega
+          have hOffSide : legOffNat j + LegOff.side.toNat < a0.data.size := by rw [hSzE, hSzP, hSide]; omega
+          have hRA := serializeTx_slot_readU8 c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0
+            (off := legOffNat j + LegOff.active.toNat) (by rw [hOr]; exact hOffAct)
+          have hRS := serializeTx_slot_readU8 c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0
+            (off := legOffNat j + LegOff.side.toNat) (by rw [hOr]; exact hOffSide)
+          rw [hOr] at hRA hRS
+          have hMod0 : legOffNat j < 2 ^ 64 := by omega
+          have hModA : legOffNat j + LegOff.active.toNat < 2 ^ 64 := by omega
+          have hModS : legOffNat j + LegOff.side.toNat < 2 ^ 64 := by omega
+          have hPtrA : Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)) (UInt64.ofNat j) + LegOff.active =
+              AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + UInt64.ofNat (legOffNat j + LegOff.active.toNat) := by
+            rw [hLpEq, u64_add_assoc]; congr 1; apply UInt64.toNat_inj.mp
+            rw [UInt64.toNat_add, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
+                Nat.mod_eq_of_lt hMod0, Nat.mod_eq_of_lt hModA]
+          have hPtrS : Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)) (UInt64.ofNat j) + LegOff.side =
+              AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + UInt64.ofNat (legOffNat j + LegOff.side.toNat) := by
+            rw [hLpEq, u64_add_assoc]; congr 1; apply UInt64.toNat_inj.mp
+            rw [UInt64.toNat_add, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
+                Nat.mod_eq_of_lt hMod0, Nat.mod_eq_of_lt hModS]
+          rw [hPtrA, serializeTxWithCpi_readU8] at hJ; rw [hPtrS, serializeTxWithCpi_readU8] at hJ
+          exact ⟨hRA.symm.trans hJ.1, hRS.symm.trans hJ.2⟩
         exact ⟨a0, hSome, hOwnE, by rw [hSzE]; decide, Or.inl ⟨⟨hOwnE, hSzE, hMagE⟩,
           (by have hR := serializeTx_slot_readPubkey c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0 (off := PflOff.owner.toNat) (by rw [hOr, hSzE]; decide); rw [hOr] at hR; exact hR.symm.trans (hOwnP.symm.trans hI1.2.2.2.1)),
           (by have hR := serializeTx_slot_readU64 c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0 (off := PflOff.capital.toNat) (by rw [hOr, hSzE]; decide); rw [hOr] at hR; exact hR.symm.trans hCap0),
           (by have hR := serializeTx_slot_readU64 c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0 (off := PflOff.totalLockedMm.toNat) (by rw [hOr, hSzE]; decide); rw [hOr] at hR; exact hR.symm.trans hLck0),
-          (by have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0 (off := PflOff.legCount.toNat) (by rw [hOr, hSzE]; decide); rw [hOr] at hR; exact hR.symm.trans hLeg0)⟩⟩
+          hFlatChain⟩⟩
       · obtain ⟨a0, hSome, hOwnE, hSzE, hMagE⟩ := liveKind_of_slot_check hB (j := 0) (by omega) hnd0 (by decide) hOwn0 hL hM
         have hOr : c.acctOrEmpty k0 = a0 := by unfold Chain.acctOrEmpty; rw [hSome]
-        rw [serializeTxWithCpi_readU8] at hStT
+        rw [serializeTxWithCpi_readU8] at hStR
         exact ⟨a0, hSome, hOwnE, by rw [hSzE]; decide, Or.inr ⟨⟨hOwnE, hSzE, hMagE⟩,
-          by have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0 (off := MktOff.status.toNat) (by rw [hOr, hSzE]; decide); rw [hOr] at hR; exact hR.symm.trans hStT⟩⟩
+          by have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0 (off := MktOff.status.toNat) (by rw [hOr, hSzE]; decide); rw [hOr] at hR; exact hR.symm.trans hStR⟩⟩
     have hDlenGe4 : 4 ≤ (sPre.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0 + ABI.accDataLenOffset)).toNat := by
       rcases hKind with ⟨_, h, _⟩ | ⟨_, h, _⟩ <;> (rw [h]; decide)
     have hLamNW : ∀ (p : Ptr), p.toNat + 88 < 2 ^ 64 → (p + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64 := fun p hp => by
@@ -797,7 +641,7 @@ private def op19_bundle
 
 /-- **Op 19 (`handleCloseAccount`) Chain Step Summary**:
     Unified rent-reclaim for flat empty `Portfolio` (signed by owner, emits `.closedFlat`)
-    or `STATUS_TOMBSTONED` `Market`. Stamps permanent `MAGIC_CLOSED` ("DEAD") and preserves
+    or zeroed `STATUS_RESOLVED` `Market`. Stamps permanent `MAGIC_CLOSED` ("DEAD") and preserves
     `ChainDexConserved`, birth-frozen bytes of all live accounts, and owner-gating! -/
 def op19_closeAccount_summary
     (df : DeploymentFacts) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
@@ -1865,10 +1709,10 @@ private theorem cpiPolicyAgave_tokenTransferCheckedSigned_ok
       · cases hS3
 
 /-- State-level tail of Op 21 (`handleClaimReward`): 3 `subU64At` updates + PDA-signed SPL
-    `TransferChecked` CPI + `log64`, cleanly separated from `commitTx` lifting. -/
+    `TransferChecked` CPI, cleanly separated from `commitTx` lifting. -/
 private theorem op21_state_tail
     {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {dex mkt mint vaultPda destTok tokProg : AccountView} {claimAmt logTag logArg : UInt64} {sPre sPost : SvmState}
+    {dex mkt mint vaultPda destTok tokProg : AccountView} {claimAmt : UInt64} {sPre sPost : SvmState}
     (hCpiEq : sPre.cpiHandler = hCpi) (hSpEq : sPre.stackSp = STACK_MEM_HI)
     (hTok : accKey sPre tokProg = splTokenProgId)
     (hNeVD : accKey sPre vaultPda ≠ accKey sPre destTok)
@@ -1892,9 +1736,7 @@ private theorem op21_state_tail
       Program.subU64At (AccountView.dataPtr dex) DexOff.vaultBalance claimAmt
       let decimals ← loadU8 (AccountView.dataPtr dex) DexOff.decimals
       let vaultBump ← loadU8 (AccountView.dataPtr dex) DexOff.vaultBump
-      CPI.tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda claimAmt decimals TAG_DEX_VAULT (AccountView.keyPtr dex) vaultBump
-      let mktId ← loadU64 (AccountView.dataPtr mkt) MktOff.marketId
-      log64 logTag mktId claimAmt logArg 0) sPre = .ok () sPost) :
+      CPI.tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda claimAmt decimals TAG_DEX_VAULT (AccountView.keyPtr dex) vaultBump) sPre = .ok () sPost) :
     accOwner sPre vaultPda = splTokenProgId ∧ accOwner sPre destTok = splTokenProgId ∧
     claimAmt.toNat ≤ (sPre.readU64 (AccountView.dataPtr dex + DexOff.totalRewards)).toNat ∧
     claimAmt.toNat ≤ (sPre.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance)).toNat ∧
@@ -1927,11 +1769,9 @@ private theorem op21_state_tail
   rcases (bind_ok_iff ..).mp hOk with ⟨_, sSub1, hSub1, k19⟩
   rcases (bind_ok_iff ..).mp k19 with ⟨_, sSub2, hSub2, k20⟩
   rcases (bind_ok_iff ..).mp k20 with ⟨_, sSub3, hSub3, k21⟩
-  have k22 := bind_loadU8_ok k21; have k23 := bind_loadU8_ok k22
-  rcases (bind_ok_iff ..).mp k23 with ⟨_, sCpi, hCpiCall, k24⟩
-  have k25 := bind_loadU64_ok k24; unfold log64 sysLog64 at k25; injection k25 with _ hsCpi
-  have hPostMem : sPost.mem = sCpi.mem := by rw [← hsCpi]
-  have hPostR64 : ∀ p, sPost.readU64 p = sCpi.readU64 p := fun p => by simp [SvmState.readU64, SvmState.readU32, hPostMem]
+  have k22 := bind_loadU8_ok k21; have hCpiCall := bind_loadU8_ok k22
+  have hPostMem : sPost.mem = sPost.mem := rfl
+  have hPostR64 : ∀ p, sPost.readU64 p = sPost.readU64 p := fun _ => rfl
   have hPD0 := dataPtr_toNat_of_lt (a := dex) (by omega); have hPD1 := dataPtr_toNat_of_lt (a := mkt) (by omega)
   have hPD4 := dataPtr_toNat_of_lt (a := vaultPda) (by omega); have hPD5 := dataPtr_toNat_of_lt (a := destTok) (by omega)
   have ⟨hM1, hSp1, _⟩ := subU64At_step hm (by decide) hSub1
@@ -1971,7 +1811,7 @@ private theorem op21_state_tail
   have hVpKeyEq := hKeyEq vaultPda 165 hLo4.2 hSub3_4
   have hCpiSpec := cpiPolicyAgave_tokenTransferCheckedSigned_ok hPol tokProg vaultPda mint destTok vaultPda claimAmt
     (sSub3.readU8 (AccountView.dataPtr dex + DexOff.decimals)) TAG_DEX_VAULT (AccountView.keyPtr dex)
-    (sSub3.readU8 (AccountView.dataPtr dex + DexOff.vaultBump)) sSub3 sCpi hSub3Meta.1
+    (sSub3.readU8 (AccountView.dataPtr dex + DexOff.vaultBump)) sSub3 sPost hSub3Meta.1
     (by rw [hSub3Meta.2.2]; decide) (by rw [hSub3Meta.2.2]; exact Nat.le_refl _)
     ((hKeyEq tokProg 0 hLo6.2 (hSub3Disj tokProg 0 hDisjD6 hDisjM6)).trans hTok)
     (by rw [hVpKeyEq, hKeyEq destTok 165 hLo5.2 hSub3_5]; exact hNeVD)
@@ -2043,8 +1883,184 @@ private theorem op21_state_tail
           (fun hin => by have := (hInSub3 x).2.2 hin; unfold inSpan at hx; have : (32 : UInt64).toNat = 32 := rfl; omega)
       rw [hSub3Meta.2.1, hBmpEq, hDexKeyEq, hVpKeyEq] at hPda; exact hPda⟩
 
+/-- Abstract SVM-state prefix parser for Op 21 (`handleClaimReward`), factored out of `op21_parse_exec`
+    so `serializeTxWithCpi` is never unfolded during `Program.handleClaimReward` reduction. -/
+private theorem op21_parse_prefix
+    (s : SvmState) {sPost : SvmState} {specs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s ACC_MEM_LO specs ixLen)
+    (hOk : Program.handleClaimReward ACC_MEM_LO s = .ok () sPost) :
+    ∃ (claimAmt : UInt64) (h7 : 7 ≤ specs.length)
+      (hnd0 : (specs[0]'(by omega)).isDup = false)
+      (hnd1 : (specs[1]'(by omega)).isDup = false)
+      (hnd4 : (specs[4]'(by omega)).isDup = false)
+      (hnd5 : (specs[5]'(by omega)).isDup = false)
+      (hnd6 : (specs[6]'(by omega)).isDup = false),
+      let dex := accPtr ACC_MEM_LO specs 0
+      let mkt := accPtr ACC_MEM_LO specs 1
+      let mint := accPtr ACC_MEM_LO specs 3
+      let vaultPda := accPtr ACC_MEM_LO specs 4
+      let destTok := accPtr ACC_MEM_LO specs 5
+      let tokProg := accPtr ACC_MEM_LO specs 6
+      let progId := afterAccsPtr ACC_MEM_LO specs + 8 + ixLen
+      s.readU8 (dex + ABI.accIsWritableOffset) ≠ 0 ∧
+      s.readU8 (mkt + ABI.accIsWritableOffset) ≠ 0 ∧
+      s.readU8 (vaultPda + ABI.accIsWritableOffset) ≠ 0 ∧
+      s.readU8 (destTok + ABI.accIsWritableOffset) ≠ 0 ∧
+      Program.checkOwnedMagic dex progId DexOff.size MAGIC_DEX s = .ok () s ∧
+      Program.checkOwnedMagic mkt progId MktOff.size MAGIC_MARKET s = .ok () s ∧
+      Program.requireKeyEq (AccountView.keyPtr dex) (AccountView.dataPtr mkt + MktOff.dex) PErr.dexMismatch s = .ok () s ∧
+      accKey s tokProg = splTokenProgId ∧
+      accKey s vaultPda ≠ accKey s destTok ∧
+      accKey s vaultPda = readPubkey s (AccountView.dataPtr dex + DexOff.vaultPda) ∧
+      (do
+        Program.subU64At (AccountView.dataPtr mkt) MktOff.rewardAccrued claimAmt
+        Program.subU64At (AccountView.dataPtr dex) DexOff.totalRewards claimAmt
+        Program.subU64At (AccountView.dataPtr dex) DexOff.vaultBalance claimAmt
+        let decimals ← loadU8 (AccountView.dataPtr dex) DexOff.decimals
+        let vaultBump ← loadU8 (AccountView.dataPtr dex) DexOff.vaultBump
+        CPI.tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda claimAmt decimals TAG_DEX_VAULT (AccountView.keyPtr dex) vaultBump) s = .ok () sPost := by
+  unfold Program.handleClaimReward at hOk
+  rcases (bind_ok_iff ..).mp hOk with ⟨⟨dex, mkt, rewAuth, mint, vaultPda, destTok, tokProg, ixSlice, progId⟩, s1, hParse, k1⟩
+  obtain ⟨hs1, h7, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hnd0, hnd1, hnd2, hnd3, hnd4, hnd5, hnd6⟩ := hv.parseStrict7_ok hParse
+  subst s1
+  have ⟨_, k2⟩ := bind_require_ok k1
+  rcases bind_pureM_ok (pureM_prog_requireSigner _) k2 with ⟨_, _, k3⟩
+  rcases bind_pureM_ok (pureM_prog_requireWritable _) k3 with ⟨_, hWD, k4⟩
+  rcases bind_pureM_ok (pureM_prog_requireWritable _) k4 with ⟨_, hWM, k5⟩
+  rcases bind_pureM_ok (pureM_prog_requireWritable _) k5 with ⟨_, hWV, k6⟩
+  rcases bind_pureM_ok (pureM_prog_requireWritable _) k6 with ⟨_, hWT, k7⟩
+  rcases bind_pureM_ok (pureM_prog_checkOwnedMagic _ _ _ _) k7 with ⟨_, hCD, k8⟩
+  rcases bind_pureM_ok (pureM_prog_checkOwnedMagic _ _ _ _) k8 with ⟨_, hCM, k9⟩
+  rcases bind_pureM_ok (pureM_prog_requireKeyEq _ _ _) k9 with ⟨_, hDM, k10⟩
+  rcases bind_pureM_ok (pureM_prog_checkDexVaultAndMint _ _ _ _) k10 with ⟨_, hVM, k11⟩
+  rcases bind_pureM_ok (pureM_prog_requireKeyNe _ _ _) k11 with ⟨_, hNe, k12⟩
+  rcases bind_pureM_ok (pureM_prog_pubkeyIsZero _) k12 with ⟨_, _, k13⟩
+  have ⟨_, k14⟩ := bind_require_ok k13
+  rcases bind_pureM_ok (pureM_prog_requireKeyEq _ _ _) k14 with ⟨_, _, k15⟩
+  rw [bind_ok_iff] at k15; rcases k15 with ⟨reqAmt, s15, hL1, k16⟩
+  have hs15 : s15 = s := by unfold loadU64 at hL1; cases hL1; rfl
+  subst s15
+  rw [bind_ok_iff] at k16; rcases k16 with ⟨avail, s16, hL2, k17⟩
+  have hs16 : s16 = s := by unfold loadU64 at hL2; cases hL2; rfl
+  subst s16
+  have ⟨_, k18⟩ := bind_require_ok k17
+  exact ⟨_, h7, hnd0, hnd1, hnd4, hnd5, hnd6,
+    ((prog_requireWritable_ok_iff ..).mp hWD).1,
+    ((prog_requireWritable_ok_iff ..).mp hWM).1,
+    ((prog_requireWritable_ok_iff ..).mp hWV).1,
+    ((prog_requireWritable_ok_iff ..).mp hWT).1,
+    hCD, hCM, hDM,
+    ((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.1,
+    by rw [((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.2.2.1]; exact Ne.symm ((prog_requireKeyNe_ok_iff ..).mp hNe).1,
+    ((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.2.2.1, k18⟩
+
+/-- Prefix + tail execution helper for Op 21 (`handleClaimReward`), factored out of `op21_post_facts`
+    to keep both kernel proofs well within default heartbeat limits. -/
+private theorem op21_parse_exec
+    (df : DeploymentFacts) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (hCpi : VerifyCpiHandler) (hPol : CpiPolicyAgave df.percProgId hCpi)
+    {sPost : SvmState}
+    (hB : AgaveTxBounds c metas signers ix)
+    (hOk : Program.handleClaimReward ACC_MEM_LO
+      (serializeTxWithCpi c metas signers ix df.percProgId hCpi) = .ok () sPost) :
+    ∃ (claimAmt : UInt64) (hM7 : 7 ≤ metas.length)
+      (hnd0 : ((txAccSpecs c metas signers)[0]'(by rw [txAccSpecs_length]; omega)).isDup = false)
+      (hnd1 : ((txAccSpecs c metas signers)[1]'(by rw [txAccSpecs_length]; omega)).isDup = false)
+      (hnd4 : ((txAccSpecs c metas signers)[4]'(by rw [txAccSpecs_length]; omega)).isDup = false)
+      (hnd5 : ((txAccSpecs c metas signers)[5]'(by rw [txAccSpecs_length]; omega)).isDup = false)
+      (hnd6 : ((txAccSpecs c metas signers)[6]'(by rw [txAccSpecs_length]; omega)).isDup = false),
+      let sPre := serializeTxWithCpi c metas signers ix df.percProgId hCpi
+      let dex := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0
+      let mkt := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1
+      let vaultPda := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 4
+      let destTok := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 5
+      (∃ d0, c.accts (metas[0]'(by omega)).key = some d0 ∧ isLiveDexAcct df.percProgId d0) ∧
+      (∃ m0, c.accts (metas[1]'(by omega)).key = some m0 ∧ isLiveMktAcct df.percProgId m0) ∧
+      metaIsWritable metas (metas[0]'(by omega)).key = true ∧
+      metaIsWritable metas (metas[1]'(by omega)).key = true ∧
+      metaIsWritable metas (metas[4]'(by omega)).key = true ∧
+      metaIsWritable metas (metas[5]'(by omega)).key = true ∧
+      accKey sPre vaultPda = readPubkey sPre (AccountView.dataPtr dex + DexOff.vaultPda) ∧
+      accOwner sPre vaultPda = splTokenProgId ∧ accOwner sPre destTok = splTokenProgId ∧
+      claimAmt.toNat ≤ (sPre.readU64 (AccountView.dataPtr dex + DexOff.totalRewards)).toNat ∧
+      claimAmt.toNat ≤ (sPre.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance)).toNat ∧
+      sPost.readU64 (AccountView.dataPtr dex + DexOff.totalRewards) = sPre.readU64 (AccountView.dataPtr dex + DexOff.totalRewards) - claimAmt ∧
+      sPost.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance) = sPre.readU64 (AccountView.dataPtr dex + DexOff.vaultBalance) - claimAmt ∧
+      claimAmt.toNat ≤ (sPre.readU64 (AccountView.dataPtr vaultPda + SPL_TOKEN_AMOUNT_OFF)).toNat ∧
+      (sPre.readU64 (AccountView.dataPtr destTok + SPL_TOKEN_AMOUNT_OFF)).toNat + claimAmt.toNat < 2 ^ 64 ∧
+      sPost.readU64 (AccountView.dataPtr vaultPda + SPL_TOKEN_AMOUNT_OFF) = sPre.readU64 (AccountView.dataPtr vaultPda + SPL_TOKEN_AMOUNT_OFF) - claimAmt ∧
+      sPost.readU64 (AccountView.dataPtr destTok + SPL_TOKEN_AMOUNT_OFF) = sPre.readU64 (AccountView.dataPtr destTok + SPL_TOKEN_AMOUNT_OFF) + claimAmt ∧
+      (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
+        ¬ inSpan (AccountView.dataPtr mkt + MktOff.rewardAccrued) 8 x →
+        ¬ inSpan (AccountView.dataPtr dex + DexOff.totalRewards) 8 x →
+        ¬ inSpan (AccountView.dataPtr dex + DexOff.vaultBalance) 8 x →
+        ¬ inSpan (AccountView.dataPtr vaultPda + 64) 65 x →
+        ¬ inSpan (AccountView.dataPtr destTok + 64) 8 x →
+        ¬ inSpan (vaultPda + ABI.accLamportsOffset) 8 x →
+        ¬ inSpan (destTok + ABI.accLamportsOffset) 8 x → sPost.mem x = sPre.mem x) ∧
+      (sPre.readU32 (AccountView.dataPtr vaultPda + 72) = 0 →
+        ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
+          ¬ inSpan (AccountView.dataPtr mkt + MktOff.rewardAccrued) 8 x →
+          ¬ inSpan (AccountView.dataPtr dex + DexOff.totalRewards) 8 x →
+          ¬ inSpan (AccountView.dataPtr dex + DexOff.vaultBalance) 8 x →
+          ¬ inSpan (AccountView.dataPtr vaultPda + 64) 8 x →
+          ¬ inSpan (AccountView.dataPtr destTok + 64) 8 x →
+          ¬ inSpan (vaultPda + ABI.accLamportsOffset) 8 x →
+          ¬ inSpan (destTok + ABI.accLamportsOffset) 8 x → sPost.mem x = sPre.mem x) ∧
+      (sPre.mem (vaultPda + ABI.accIsSignerOffset) = 0 → sPre.callerProgramId.length = 32 →
+        pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (accKey sPre dex) (sPre.readU8 (AccountView.dataPtr dex + DexOff.vaultBump)))
+          sPre.callerProgramId = pubkeyToBytes (accKey sPre vaultPda)) := by
+  have hv := serializeTxWithCpi_valid_input_of_bounds c metas signers ix df.percProgId hCpi hB
+  have hSL : (txAccSpecs c metas signers).length = metas.length := txAccSpecs_length c metas signers
+  obtain ⟨claimAmt, h7, hnd0, hnd1, hnd4, hnd5, hnd6, hWDB, hWMB, hWVB, hWTB, hCD, hCM, hDM,
+    hTok, hNeVD, hVpR, k18⟩ := op21_parse_prefix _ hv hOk
+  have hM7 : 7 ≤ metas.length := by omega
+  have hnd0' : ((txAccSpecs c metas signers)[0]'(by rw [hSL]; omega)).isDup = false := hnd0
+  have hnd1' : ((txAccSpecs c metas signers)[1]'(by rw [hSL]; omega)).isDup = false := hnd1
+  have hnd4' : ((txAccSpecs c metas signers)[4]'(by rw [hSL]; omega)).isDup = false := hnd4
+  have hnd5' : ((txAccSpecs c metas signers)[5]'(by rw [hSL]; omega)).isDup = false := hnd5
+  have hnd6' : ((txAccSpecs c metas signers)[6]'(by rw [hSL]; omega)).isDup = false := hnd6
+  obtain ⟨d0, hd0, hD0, hd', _, _, _⟩ := Spec.requireDexAcct_ok (serializeTxWithCpi_mem c metas signers ix df.percProgId hCpi) hB (by omega) hnd0' hCD
+  obtain ⟨m0, hm0, hM0, _, hm', _, _, _⟩ := Spec.requireMktAcct_ok (serializeTxWithCpi_mem c metas signers ix df.percProgId hCpi) hB (by omega) (by omega) hnd0' hnd1' hCM hDM
+  have hWrt0 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0' (by rw [serializeTxWithCpi_readU8] at hWDB; exact hWDB)
+  have hWrt1 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 1) (by omega) hnd1' (by rw [serializeTxWithCpi_readU8] at hWMB; exact hWMB)
+  have hWrt4 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 4) (by omega) hnd4' (by rw [serializeTxWithCpi_readU8] at hWVB; exact hWVB)
+  have hWrt5 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 5) (by omega) hnd5' (by rw [serializeTxWithCpi_readU8] at hWTB; exact hWTB)
+  have hI0 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0'
+  have hI1 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 1) (by omega) hnd1'
+  have hI4 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 4) (by omega) hnd4'
+  have hI5 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 5) (by omega) hnd5'
+  have hI6 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 6) (by omega) hnd6'
+  have hMaxInc : ABI.maxPermittedDataIncrease.toNat = 10240 := by decide
+  have hSlotDisj : ∀ (a b : Nat) (ha : a < metas.length) (hb : b < metas.length) (hne : a ≠ b)
+      (hnda : ((txAccSpecs c metas signers)[a]'(by rw [hSL]; exact ha)).isDup = false)
+      (hndb : ((txAccSpecs c metas signers)[b]'(by rw [hSL]; exact hb)).isDup = false)
+      (sa sb : Nat), sa ≤ (c.acctOrEmpty (metas[a]'ha).key).data.size + 10240 → sb ≤ (c.acctOrEmpty (metas[b]'hb).key).data.size + 10240 →
+      (accPtr ACC_MEM_LO (txAccSpecs c metas signers) a).toNat + 88 + sa ≤ (accPtr ACC_MEM_LO (txAccSpecs c metas signers) b).toNat ∨
+      (accPtr ACC_MEM_LO (txAccSpecs c metas signers) b).toNat + 88 + sb ≤ (accPtr ACC_MEM_LO (txAccSpecs c metas signers) a).toNat := fun a b ha hb hne hnda hndb sa sb hsa hsb => by
+    rcases serializeTx_nonDup_disj_slots c metas signers ix df.percProgId hB ha hb hne hnda hndb with hL | hR'
+    · exact Or.inl (by omega)
+    · exact Or.inr (by omega)
+  have hSz0 : (c.acctOrEmpty (metas[0]'(by omega)).key).data.size = 136 := by unfold Chain.acctOrEmpty; rw [hd0]; exact hD0.2.1
+  have hSz1 : (c.acctOrEmpty (metas[1]'(by omega)).key).data.size = 464 := by unfold Chain.acctOrEmpty; rw [hm0]; exact hM0.2.1
+  obtain ⟨hOV, hODt, hLeTR, hLeVB, hPostTR, hPostVB, hAmtLeV, hNoOvDt, hPostV, hPostDt, hF, hDel0F, hPdaF⟩ :=
+    op21_state_tail hPol (sPre := serializeTxWithCpi c metas signers ix df.percProgId hCpi) rfl rfl hTok hNeVD hd' hm'
+      ⟨hI0.1, by have := hI0.2.1; omega⟩ ⟨hI1.1, by have := hI1.2.1; omega⟩ ⟨hI4.1, by have := hI4.2.1; omega⟩
+      ⟨hI5.1, by have := hI5.2.1; omega⟩ ⟨hI6.1, by have := hI6.2.1; omega⟩
+      (hSlotDisj 0 1 (by omega) (by omega) (by decide) hnd0' hnd1' 136 464 (by omega) (by omega))
+      (hSlotDisj 0 4 (by omega) (by omega) (by decide) hnd0' hnd4' 136 165 (by omega) (by omega))
+      (hSlotDisj 0 5 (by omega) (by omega) (by decide) hnd0' hnd5' 136 165 (by omega) (by omega))
+      (hSlotDisj 0 6 (by omega) (by omega) (by decide) hnd0' hnd6' 136 0 (by omega) (by omega))
+      (hSlotDisj 1 4 (by omega) (by omega) (by decide) hnd1' hnd4' 464 165 (by omega) (by omega))
+      (hSlotDisj 1 5 (by omega) (by omega) (by decide) hnd1' hnd5' 464 165 (by omega) (by omega))
+      (hSlotDisj 1 6 (by omega) (by omega) (by decide) hnd1' hnd6' 464 0 (by omega) (by omega))
+      (hSlotDisj 4 5 (by omega) (by omega) (by decide) hnd4' hnd5' 165 165 (by omega) (by omega)) k18
+  exact ⟨claimAmt, hM7, hnd0', hnd1', hnd4', hnd5', hnd6',
+    ⟨d0, hd0, hD0⟩, ⟨m0, hm0, hM0⟩, hWrt0, hWrt1, hWrt4, hWrt5,
+    hVpR, hOV, hODt, hLeTR, hLeVB, hPostTR, hPostVB, hAmtLeV, hNoOvDt, hPostV, hPostDt, hF, hDel0F, hPdaF⟩
+
 /-- Chain-level post-state facts for Op 21 (`handleClaimReward`), directly on `AgaveTxBounds`
-    using `Spec.requireDexAcct_ok`, `Spec.requireMktAcct_ok`, `op21_state_tail`, and `HandlerFootprint`. -/
+    using `op21_parse_exec` and `HandlerFootprint`. -/
 private theorem op21_post_facts
     (df : DeploymentFacts) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (hCpi : VerifyCpiHandler) (hPol : CpiPolicyAgave df.percProgId hCpi)
@@ -2092,71 +2108,24 @@ private theorem op21_post_facts
           vAcct'.splAmount.toNat = vAcct.splAmount.toNat + amt) ∧
       (k4 = df.vaultPdaKey → k0 = df.dexKey) := by
   let sPre := serializeTxWithCpi c metas signers ix df.percProgId hCpi
-  have hv := serializeTxWithCpi_valid_input_of_bounds c metas signers ix df.percProgId hCpi hB
   have hSL : (txAccSpecs c metas signers).length = metas.length := txAccSpecs_length c metas signers
-  unfold Program.handleClaimReward at hOk
-  rcases (bind_ok_iff ..).mp hOk with ⟨⟨dex, mkt, rewAuth, mint, vaultPda, destTok, tokProg, ixSlice, progId⟩, s1, hParse, k1⟩
-  obtain ⟨hs1, h7, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hnd0, hnd1, hnd2, hnd3, hnd4, hnd5, hnd6⟩ := hv.parseStrict7_ok hParse
-  subst hs1; have hM7 : 7 ≤ metas.length := by omega
-  have ⟨_, k2⟩ := bind_require_ok k1
-  rcases (bind_ok_iff ..).mp k2 with ⟨_, _, hSig, k3⟩; rcases (prog_requireSigner_ok_iff ..).mp hSig with ⟨_, rfl⟩
-  rcases (bind_ok_iff ..).mp k3 with ⟨_, _, hWD, k4⟩; rcases (prog_requireWritable_ok_iff ..).mp hWD with ⟨hWDB, rfl⟩
-  rcases (bind_ok_iff ..).mp k4 with ⟨_, _, hWM, k5⟩; rcases (prog_requireWritable_ok_iff ..).mp hWM with ⟨hWMB, rfl⟩
-  rcases (bind_ok_iff ..).mp k5 with ⟨_, _, hWV, k6⟩; rcases (prog_requireWritable_ok_iff ..).mp hWV with ⟨hWVB, rfl⟩
-  rcases (bind_ok_iff ..).mp k6 with ⟨_, _, hWT, k7⟩; rcases (prog_requireWritable_ok_iff ..).mp hWT with ⟨hWTB, rfl⟩
-  rcases (bind_ok_iff ..).mp k7 with ⟨_, _, hCD, k8⟩; have hs7 := ((prog_checkOwnedMagic_ok_iff ..).mp hCD).2.2.2; subst hs7
-  rcases (bind_ok_iff ..).mp k8 with ⟨_, _, hCM, k9⟩; have hs8 := ((prog_checkOwnedMagic_ok_iff ..).mp hCM).2.2.2; subst hs8
-  rcases (bind_ok_iff ..).mp k9 with ⟨_, _, hDM, k10⟩; have hs9 := ((prog_requireKeyEq_ok_iff ..).mp hDM).2; subst hs9
-  rcases (bind_ok_iff ..).mp k10 with ⟨_, _, hVM, k11⟩; rcases (prog_checkDexVaultAndMint_ok_iff ..).mp hVM with ⟨_, _, _, hTok, _, hVpR, rfl⟩
-  rcases (bind_ok_iff ..).mp k11 with ⟨_, _, hNe, k12⟩; rcases (prog_requireKeyNe_ok_iff ..).mp hNe with ⟨hDestNeVp, rfl⟩
-  rcases (bind_ok_iff ..).mp k12 with ⟨_, _, hPZ, k13⟩; rcases (prog_pubkeyIsZero_ok_iff ..).mp hPZ with ⟨_, rfl⟩
-  have ⟨_, k14⟩ := bind_require_ok k13
-  rcases (bind_ok_iff ..).mp k14 with ⟨_, _, hRA, k15⟩; rcases (prog_requireKeyEq_ok_iff ..).mp hRA with ⟨_, rfl⟩
-  have ⟨_, k18⟩ := bind_require_ok (bind_loadU64_ok (bind_loadU64_ok k15))
-  let claimAmt := if (sPre.readU64 (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + 1) == 0) = true
-                  then sPre.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1) + MktOff.rewardAccrued)
-                  else sPre.readU64 (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + 1)
-  obtain ⟨d0, hd0, hLiveD0, hd', _, _, _⟩ := Spec.requireDexAcct_ok (serializeTxWithCpi_mem c metas signers ix df.percProgId hCpi) hB (by omega) hnd0 hCD
-  obtain ⟨m0, hm0, hLiveM0, _, hm', _, _, _⟩ := Spec.requireMktAcct_ok (serializeTxWithCpi_mem c metas signers ix df.percProgId hCpi) hB (by omega) (by omega) hnd0 hnd1 hCM hDM
+  obtain ⟨claimAmt, hM7, hnd0, hnd1, hnd4, hnd5, hnd6, ⟨d0, hd0, hLiveD0⟩, ⟨m0, hm0, hLiveM0⟩,
+    hWrt0, hWrt1, hWrt4, hWrt5, hVpR, hOV, hODt, hLeTR, hLeVB, hPostTR, hPostVB,
+    hAmtLeV, hNoOvDt, hPostV, hPostDt, hF, hDel0F, hPdaF⟩ :=
+    op21_parse_exec df c metas signers ix hCpi hPol hB hOk
   have hLiveD : ∃ a, c.accts (metas[0]'(by omega)).key = some a ∧ a.owner = df.percProgId ∧ a.data.size = DexOff.size.toNat ∧ acctMagic a = MAGIC_DEX := ⟨d0, hd0, hLiveD0.1, hLiveD0.2.1, hLiveD0.2.2⟩
   have hLiveM : ∃ a, c.accts (metas[1]'(by omega)).key = some a ∧ a.owner = df.percProgId ∧ a.data.size = MktOff.size.toNat ∧ acctMagic a = MAGIC_MARKET := ⟨m0, hm0, hLiveM0.1, hLiveM0.2.1, hLiveM0.2.2⟩
-  have hWrt0 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0 (by rw [serializeTxWithCpi_readU8] at hWDB; exact hWDB)
-  have hWrt1 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 1) (by omega) hnd1 (by rw [serializeTxWithCpi_readU8] at hWMB; exact hWMB)
-  have hWrt4 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 4) (by omega) hnd4 (by rw [serializeTxWithCpi_readU8] at hWVB; exact hWVB)
-  have hWrt5 := metaIsWritable_of_slot_writable c metas signers ix df.percProgId hB (j := 5) (by omega) hnd5 (by rw [serializeTxWithCpi_readU8] at hWTB; exact hWTB)
   have hI0 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 0) (by omega) hnd0
   have hI1 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 1) (by omega) hnd1
   have hI4 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 4) (by omega) hnd4
   have hI5 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 5) (by omega) hnd5
-  have hI6 := serializeTx_slot_info c metas signers ix df.percProgId hB (j := 6) (by omega) hnd6
   have hSz0 : (c.acctOrEmpty (metas[0]'(by omega)).key).data.size = 136 := by unfold Chain.acctOrEmpty; rw [hd0]; exact hLiveD0.2.1
   have hSz1 : (c.acctOrEmpty (metas[1]'(by omega)).key).data.size = 464 := by unfold Chain.acctOrEmpty; rw [hm0]; exact hLiveM0.2.1
   have hMaxInc : ABI.maxPermittedDataIncrease.toNat = 10240 := by decide
-  have hSlotDisj : ∀ (a b : Nat) (ha : a < metas.length) (hb : b < metas.length) (hne : a ≠ b)
-      (hnda : ((txAccSpecs c metas signers)[a]'(by rw [hSL]; exact ha)).isDup = false)
-      (hndb : ((txAccSpecs c metas signers)[b]'(by rw [hSL]; exact hb)).isDup = false)
-      (sa sb : Nat), sa ≤ (c.acctOrEmpty (metas[a]'ha).key).data.size + 10240 → sb ≤ (c.acctOrEmpty (metas[b]'hb).key).data.size + 10240 →
-      (accPtr ACC_MEM_LO (txAccSpecs c metas signers) a).toNat + 88 + sa ≤ (accPtr ACC_MEM_LO (txAccSpecs c metas signers) b).toNat ∨
-      (accPtr ACC_MEM_LO (txAccSpecs c metas signers) b).toNat + 88 + sb ≤ (accPtr ACC_MEM_LO (txAccSpecs c metas signers) a).toNat := fun a b ha hb hne hnda hndb sa sb hsa hsb => by
-    rcases serializeTx_nonDup_disj_slots c metas signers ix df.percProgId hB ha hb hne hnda hndb with hL | hR'
-    · exact Or.inl (by omega)
-    · exact Or.inr (by omega)
   have hPD0 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (by have := hI0.2.1; omega)
   have hPD1 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1) (by have := hI1.2.1; omega)
   have hPD4 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 4) (by have := hI4.2.1; omega)
   have hPD5 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 5) (by have := hI5.2.1; omega)
-  obtain ⟨hOV, hODt, hLeTR, hLeVB, hPostTR, hPostVB, hAmtLeV, hNoOvDt, hPostV, hPostDt, hF, hDel0F, hPdaF⟩ :=
-    op21_state_tail hPol (sPre := sPre) rfl rfl hTok (by rw [hVpR]; exact Ne.symm hDestNeVp) hd' hm'
-      ⟨hI0.1, by have := hI0.2.1; omega⟩ ⟨hI1.1, by have := hI1.2.1; omega⟩ ⟨hI4.1, by have := hI4.2.1; omega⟩
-      ⟨hI5.1, by have := hI5.2.1; omega⟩ ⟨hI6.1, by have := hI6.2.1; omega⟩
-      (hSlotDisj 0 1 (by omega) (by omega) (by decide) hnd0 hnd1 136 464 (by omega) (by omega))
-      (hSlotDisj 0 4 (by omega) (by omega) (by decide) hnd0 hnd4 136 165 (by omega) (by omega))
-      (hSlotDisj 0 5 (by omega) (by omega) (by decide) hnd0 hnd5 136 165 (by omega) (by omega))
-      (hSlotDisj 0 6 (by omega) (by omega) (by decide) hnd0 hnd6 136 0 (by omega) (by omega))
-      (hSlotDisj 1 4 (by omega) (by omega) (by decide) hnd1 hnd4 464 165 (by omega) (by omega))
-      (hSlotDisj 1 5 (by omega) (by omega) (by decide) hnd1 hnd5 464 165 (by omega) (by omega))
-      (hSlotDisj 1 6 (by omega) (by omega) (by decide) hnd1 hnd6 464 0 (by omega) (by omega))
-      (hSlotDisj 4 5 (by omega) (by omega) (by decide) hnd4 hnd5 165 165 (by omega) (by omega)) k18
   -- Distinct keys among slots 0, 1, 4, 5
   have hOwnV_chain : (c.acctOrEmpty (metas[4]'(by omega)).key).owner = splTokenProgId := by
     rw [serializeTxWithCpi_accOwner] at hOV; unfold accOwner at hOV; rw [hI4.2.2.2.2.1] at hOV; exact hOV
@@ -2941,7 +2910,7 @@ private theorem tradeCorePost_pre_accMem {dData mData fLData fSData : Ptr} {n : 
   rcases hPost.cap with ⟨h1, h2, h3, h4, h5, sL, sS, fL, fS, spL, spS, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10⟩
   have hCapMR : svmMktOpenSpreadCapBps mData sa = svmMktOpenSpreadCapBps mData s := by
     unfold svmMktOpenSpreadCapBps
-    rw [hMR64 MktOff.maxMoveBps (by decide), hMR64 MktOff.imBps (by decide), hMR64 MktOff.mmBps (by decide)]
+    rw [hMR64 MktOff.imBps (by decide), hMR64 MktOff.mmBps (by decide)]
   rw [hMR64 MktOff.markPrice (by decide), hCapMR] at h3
   rw [hMR64 MktOff.markPrice (by decide), hMR64 MktOff.tradeFeeBps (by decide)] at c1 c2
   rw [hMR64 MktOff.rewardAccrued (by decide)] at c3
@@ -3171,7 +3140,6 @@ private theorem prepMatcherOffersLoop_spec
       obtain ⟨s7, hok, sp7, cp7, id7, _, m7⟩ := storeU64_bind_step (by rw [hROffAdd 24 (by decide)]; have : (24 : UInt64).toNat = 24 := rfl; omega) hok
       have hok := bind_loadU64_ok hok
       obtain ⟨s8, hok, sp8, cp8, id8, _, m8⟩ := storeU64_bind_step (by rw [hROffAdd 32 (by decide)]; have : (32 : UInt64).toNat = 32 := rfl; omega) hok
-      have hok := bind_loadU64_ok hok
       have hok := bind_loadU64_ok hok
       have hok := bind_loadU64_ok hok
       obtain ⟨s9, hok, sp9, cp9, id9, _, m9⟩ := storeU64_bind_step (by rw [hROffAdd 40 (by decide)]; have : (40 : UInt64).toNat = 40 := rfl; omega) hok
@@ -3562,8 +3530,7 @@ private def MktTradeMutableFootprint (mData : Ptr) : UInt64 → Prop :=
     inSpan (mData + MktOff.activeLegs) 8 x ∨
     inSpan (mData + MktOff.rewardAccrued) 8 x ∨
     inSpan (mData + MktOff.cumFronted) 8 x ∨
-    inSpan (mData + MktOff.cumRepaid) 8 x ∨
-    inSpan (mData + MktOff.premiumEwma) 8 x
+    inSpan (mData + MktOff.cumRepaid) 8 x
 
 /-- Exact mutable-field footprint of `dex` across `tradeCore`/`tradeNettedCore`. -/
 private def DexTradeMutableFootprint (dData : Ptr) : UInt64 → Prop :=
@@ -3583,7 +3550,7 @@ private def SettleLoopFootprint (dData takerData lpData : Ptr) (mktAt : Nat → 
 
 private theorem mktTradeMutable_subset {mData x : Ptr} (hm : MktPtrValid mData)
     (h : MktTradeMutableFootprint mData x) : inSpan mData MktOff.size x := by
-  rcases h with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
+  rcases h with h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
     exact hm.inSpan_sub (by decide) h
 
 private theorem dexTradeMutable_subset {dData x : Ptr} (hd : DexPtrValid dData)
@@ -3594,7 +3561,7 @@ private theorem tradeCoreFootprint_to_settleLoop {dData takerData lpData : Ptr} 
     {i j k : Nat} {x : UInt64} (hij : i ≤ j) (hjk : j < k)
     (h : TradeCoreFootprint dData (AccountView.dataPtr (mktAt j)) takerData lpData x) :
     SettleLoopFootprint dData takerData lpData mktAt i k x := by
-  rcases h with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
+  rcases h with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
   · exact Or.inl (Or.inl h)
   · exact Or.inr (Or.inr (Or.inr ⟨j, hij, hjk, Or.inl h⟩))
   · exact Or.inr (Or.inr (Or.inr ⟨j, hij, hjk, Or.inr (Or.inl h)⟩))
@@ -3612,8 +3579,7 @@ private theorem tradeCoreFootprint_to_settleLoop {dData takerData lpData : Ptr} 
   · exact Or.inr (Or.inr (Or.inr ⟨j, hij, hjk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))⟩))
   · exact Or.inr (Or.inr (Or.inr ⟨j, hij, hjk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))⟩))
   · exact Or.inr (Or.inr (Or.inr ⟨j, hij, hjk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))))⟩))
-  · exact Or.inr (Or.inr (Or.inr ⟨j, hij, hjk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))))⟩))
-  · exact Or.inr (Or.inr (Or.inr ⟨j, hij, hjk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))))))))))⟩))
+  · exact Or.inr (Or.inr (Or.inr ⟨j, hij, hjk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))))))))⟩))
   · exact Or.inr (Or.inl h)
   · exact Or.inr (Or.inr (Or.inl h))
 
@@ -4014,14 +3980,13 @@ private theorem settleMatcherOffersLoop_spec
         hStepI.memOut x fun hor => by
           rcases hor with hSt | hFt
           · omega
-          · rcases hFt with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
+          · rcases hFt with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
             · exact hnd (hd.inSpan_sub (by decide) h)
             · exact hnm (hMI.inSpan_sub (by decide) h)
             · exact hnm (hMI.inSpan_sub (by decide) h)
             · exact hnd (hd.inSpan_sub (by decide) h)
             · exact hnd (hd.inSpan_sub (by decide) h)
             · exact hnd (hd.inSpan_sub (by decide) h)
-            · exact hnm (hMI.inSpan_sub (by decide) h)
             · exact hnm (hMI.inSpan_sub (by decide) h)
             · exact hnm (hMI.inSpan_sub (by decide) h)
             · exact hnm (hMI.inSpan_sub (by decide) h)
@@ -4179,8 +4144,7 @@ private theorem settleMatcherOffersLoop_spec
             have hCapL : svmMktOpenSpreadCapBps (AccountView.dataPtr (mktAt l.mktIdx)) s1 =
                 svmMktOpenSpreadCapBps (AccountView.dataPtr (mktAt l.mktIdx)) s := by
               unfold svmMktOpenSpreadCapBps
-              rw [hMktGtRd64 l.mktIdx hLoL hHiL MktOff.maxMoveBps (by decide),
-                  hMktGtRd64 l.mktIdx hLoL hHiL MktOff.imBps (by decide),
+              rw [hMktGtRd64 l.mktIdx hLoL hHiL MktOff.imBps (by decide),
                   hMktGtRd64 l.mktIdx hLoL hHiL MktOff.mmBps (by decide)]
             rw [hCapL] at hMmL
             rw [hMktGtRd64 l.mktIdx hLoL hHiL MktOff.tradeFeeBps (by decide)] at hFeeL
@@ -5231,8 +5195,7 @@ private theorem op23_exec_spec
           have hCapEq : svmMktOpenSpreadCapBps (AccountView.dataPtr (accPtr ACC_MEM_LO specs (6 + l.mktIdx))) sf13 =
               svmMktOpenSpreadCapBps (AccountView.dataPtr (accPtr ACC_MEM_LO specs (6 + l.mktIdx))) s := by
             unfold svmMktOpenSpreadCapBps
-            rw [hMktRd64 l.mktIdx hHi MktOff.maxMoveBps (by decide),
-                hMktRd64 l.mktIdx hHi MktOff.imBps (by decide),
+            rw [hMktRd64 l.mktIdx hHi MktOff.imBps (by decide),
                 hMktRd64 l.mktIdx hHi MktOff.mmBps (by decide)]
           rw [hCapEq] at hMm
           rw [hMktRd64 l.mktIdx hHi MktOff.tradeFeeBps (by decide)] at hFee
@@ -5301,8 +5264,7 @@ private theorem pfl_frozen_not_mutable {fData : Ptr} (hf : PflPtrValid fData) {i
   have hNot : ∀ (o w : UInt64), o.toNat + w.toNat ≤ 976 → (i < o.toNat ∨ o.toNat + w.toNat ≤ i) →
       ¬ inSpan (fData + o) w (fData + UInt64.ofNat i) := fun o w ho hd h => by
     unfold inSpan at h; rw [hFi, u64_add_toNat_noWrap (by have := hf.2; have : PflOff.size.toNat = 976 := rfl; omega)] at h; omega
-  rintro (h | h | h | h | h | h)
-  · exact hNot PflOff.legCount 1 (by decide) (by have : PflOff.legCount.toNat = 4 := rfl; have : (1 : UInt64).toNat = 1 := rfl; omega) h
+  rintro (h | h | h | h | h)
   · exact hNot PflOff.totalLockedMm 8 (by decide) (by have : PflOff.totalLockedMm.toNat = 16 := rfl; have : (8 : UInt64).toNat = 8 := rfl; omega) h
   · exact hNot PflOff.capital 8 (by decide) (by have : PflOff.capital.toNat = 88 := rfl; have : (8 : UInt64).toNat = 8 := rfl; omega) h
   · exact hNot PflOff.totalMm 8 (by decide) (by have : PflOff.totalMm.toNat = 96 := rfl; have : (8 : UInt64).toNat = 8 := rfl; omega) h
@@ -5320,8 +5282,8 @@ private theorem mkt_frozen_not_mutable {mData : Ptr} (hm : MktPtrValid mData) {i
       ¬ inSpan (mData + o) w (mData + UInt64.ofNat i) := fun o w ho hd h => by
     unfold inSpan at h; rw [hMi, u64_add_toNat_noWrap (by have := hm.2; have : MktOff.size.toNat = 464 := rfl; omega)] at h; omega
   unfold MktBirthFrozenOff at hi
-  rintro (h | h | h | h | h | h | h | h | h | h | h | h | h | h | h) <;>
-    exact hNot _ _ (by decide) (by simp only [MktOff.insurance, MktOff.insFronted, MktOff.realizedPool, MktOff.totalPosPnl, MktOff.oiLong, MktOff.oiShort, MktOff.rawBasisLong, MktOff.rawBasisShort, MktOff.adlLong, MktOff.adlShort, MktOff.activeLegs, MktOff.rewardAccrued, MktOff.cumFronted, MktOff.cumRepaid, MktOff.premiumEwma, UInt64.reduceToNat]; omega) h
+  rintro (h | h | h | h | h | h | h | h | h | h | h | h | h | h) <;>
+    exact hNot _ _ (by decide) (by simp only [MktOff.insurance, MktOff.insFronted, MktOff.realizedPool, MktOff.totalPosPnl, MktOff.oiLong, MktOff.oiShort, MktOff.rawBasisLong, MktOff.rawBasisShort, MktOff.adlLong, MktOff.adlShort, MktOff.activeLegs, MktOff.rewardAccrued, MktOff.cumFronted, MktOff.cumRepaid, UInt64.reduceToNat]; omega) h
 
 /-- Chain-level post-state facts for Op 23 (`TradeWithMatcher`) under ANY `CpiPolicyAgave`. -/
 private structure Op23ChainPost (df : DeploymentFacts) (c : Chain) (metas : List TxAccMeta)
@@ -5960,14 +5922,12 @@ private theorem op23_post_facts
     have hMpE : sPre.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO specs (6 + j.val)) + MktOff.markPrice) = acctMktMarkPrice m1 :=
       hSlotRd64 (6 + j.val) (by omega) hNdJ m1 hm1 80 (by omega)
     have hMmE : svmMktOpenSpreadCapBps (AccountView.dataPtr (accPtr ACC_MEM_LO specs (6 + j.val))) sPre = acctMktOpenSpreadCapBps m1 := by
-      have h1 : sPre.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO specs (6 + j.val)) + MktOff.maxMoveBps) = acctMktMaxMoveBps m1 :=
-        hSlotRd64 (6 + j.val) (by omega) hNdJ m1 hm1 160 (by omega)
       have h2 : sPre.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO specs (6 + j.val)) + MktOff.imBps) = acctMktImBps m1 :=
         hSlotRd64 (6 + j.val) (by omega) hNdJ m1 hm1 128 (by omega)
       have h3 : sPre.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO specs (6 + j.val)) + MktOff.mmBps) = acctMktMmBps m1 :=
         hSlotRd64 (6 + j.val) (by omega) hNdJ m1 hm1 136 (by omega)
-      unfold svmMktOpenSpreadCapBps acctMktOpenSpreadCapBps
-      rw [h1, h2, h3]
+      unfold svmMktOpenSpreadCapBps acctMktOpenSpreadCapBps openExecSpreadCapBps
+      rw [h2, h3]
     have hTfE : sPre.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO specs (6 + j.val)) + MktOff.tradeFeeBps) = acctMktTradeFeeBps m1 :=
       hSlotRd64 (6 + j.val) (by omega) hNdJ m1 hm1 152 (by omega)
     refine ⟨hMd, hBv, m1, ?_, ⟨hOm, hSzMj, hMagm⟩, hDexM, ?_, ?_, ?_, ?_, Nat.zero_le _, ?_⟩

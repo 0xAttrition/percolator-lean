@@ -237,12 +237,6 @@ theorem dispatch_chainStepSummary
         subst hDef; rw [serializeTxWithCpi_default] at hBranch
         exact packStepSummaryB (HandlerFramesB.op17_claimResolved_summary df tcb c metas signers ix sPost hNoVault hB hBranch)
       simp only [h17, Bool.false_eq_true, ↓reduceIte] at hBranch
-      by_cases h18 : byteArrayRead ix 0 == IxOp.tombstoneMarket
-      · simp only [h18, ↓reduceIte] at hBranch
-        exact packStepSummaryC
-          (HandlerFramesC.op18_tombstoneMarket_summary df c metas signers ix hCpi hB hBranch)
-          (HandlerFramesC.op18_mktLifecycle df c metas signers ix hCpi hB hBranch)
-      simp only [h18, Bool.false_eq_true, ↓reduceIte] at hBranch
       by_cases h19 : byteArrayRead ix 0 == IxOp.closeAccount
       · simp only [h19, ↓reduceIte] at hBranch
         exact packStepSummaryC

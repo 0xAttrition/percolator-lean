@@ -13,8 +13,11 @@
   0 `sorry`, 0 `axiom`, 0 warnings, 0 heartbeat/recDepth bumps, 0 `bv_decide`, 0 `native_decide`.
 -/
 import LeanSVM.Verify.CalleeLink
+import LeanSVM.Verify.ProgramTrace
 import Percolator.Program
 import Percolator.Verify.T11InsuranceModule
+import Percolator.Verify.ChainPnlSolvent
+import Percolator.Verify.KeeperTraceAlgebra
 
 namespace Percolator.Verify.ProofD
 
@@ -59,6 +62,19 @@ theorem coreLinkedCpiHandler_satisfies_cpiPolicyAgave
   calleeLinkedProgramCpiHandler_satisfies_cpiPolicyAgave
     callerProgId percProgId Percolator.Program.dispatch defaultCpiHandler
     hNeSpl hNeSys (defaultCpiHandler_satisfies_cpiPolicyAgave callerProgId)
+
+/-- Every successful `coreLinkedCpiHandler` call on `percProgId` enforces Agave
+    account-order, key, signer, and writable flag matching (`cpiMetasMatchInfos mem inv = true`
+    and `(cpiCalleeAccSpecs mem inv).map (·.key) = metas.map pubkey`). -/
+theorem coreLinkedCpiHandler_callee_ok_metasMatch
+    {percProgId : Pubkey} {mem proposedMem : UInt64 → UInt8} {inv : CpiInvocation}
+    (hProg : isProgInv percProgId mem inv)
+    (hOk : coreLinkedCpiHandler percProgId mem inv = (0, proposedMem)) :
+    cpiMetasMatchInfos mem inv = true ∧
+    (cpiCalleeAccSpecs mem inv).map (·.key) =
+      (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).map (fun m => memReadPubkey mem m.pubkeyPtr) :=
+  calleeLinkedProgramCpiHandler_callee_ok_metasMatch
+    percProgId Percolator.Program.dispatch defaultCpiHandler mem proposedMem inv hProg hOk
 
 /-- Exact `Nat`-coordinate interval disjointness `[p1, p1 + l1) ∩ [p2, p2 + l2) = ∅`. -/
 def spanNatDisj (p1 : UInt64) (l1 : Nat) (p2 : UInt64) (l2 : Nat) : Prop :=
@@ -799,8 +815,8 @@ private theorem handleWithdrawInsurance_peel
   obtain ⟨_, _, hH9⟩ := peel_pure (hPWrt _) hH9
   rcases (bind_ok_iff ..).mp hH9 with ⟨_, sD0, hChkD, hH9a⟩; obtain ⟨_, hDexDL, _, hsD0⟩ := checkOwnedMagic_elim hChkD; rw [hsD0] at hH9a
   rcases (bind_ok_iff ..).mp hH9a with ⟨_, sM0, hChkM, hH9b⟩; obtain ⟨hMktOwn, hMktDL, _, hsM0⟩ := checkOwnedMagic_elim hChkM; rw [hsM0] at hH9b
-  obtain ⟨_, _, hH9c⟩ := peel_pure (hPKEq _ _ _) hH9b; have ⟨_, hH9d⟩ := peel_req (peel_loadU8 hH9c)
-  obtain ⟨_, _, hH9e⟩ := peel_pure (hPZ _) hH9d; have ⟨_, hH9f⟩ := peel_req hH9e
+  obtain ⟨_, _, hH9c⟩ := peel_pure (hPKEq _ _ _) hH9b
+  obtain ⟨_, _, hH9e⟩ := peel_pure (hPZ _) hH9c; have ⟨_, hH9f⟩ := peel_req hH9e
   obtain ⟨_, _, hH9g⟩ := peel_pure (hPKEq _ _ _) hH9f; obtain ⟨_, _, hH9h⟩ := peel_pure (hPDexV _ _ _ _) hH9g
   obtain ⟨_, _, hH9i⟩ := peel_pure (hPKNe _ _ _) hH9h
   have ⟨_, hH9j⟩ := peel_req (peel_loadU64 hH9i); have ⟨_, hH9k⟩ := peel_req (peel_loadU64 hH9j)
@@ -2349,5 +2365,499 @@ theorem proofD_calleeLinked_core_and_insurance_unconditional_cash_floor
       (fun _ _ hExt hPre => by unfold ExtNoopStep at hExt; subst hExt; exact hPre)
       hTr (InsPoolTrace.refl _)
   exact insurance_lp_unconditional_cash_floor hBps hS0 (by rw [Nat.mul_sub, Nat.add_mul]; omega) hInsTr
+
+/-! ===========================================================================
+    SECTION 5: REAL-CHAIN BRIDGE (`ChainStepSummary` → `CalleeLinkedJointStep` /
+    `CombinedInsStep`) & MULTI-LP `maxFrontBps = 5000` ZERO-LOSS-PER-SHARE
+    =========================================================================== -/
+
+section RealChainBridge
+
+open Percolator.Verify.Spec Percolator.Verify.ChainPnlSolvent Percolator.Verify.KeeperTraceAlgebra
+
+/-- Alias for the 3-way callee-linked joint step (`CoreMktStep`, `LinkedModStep`, `ExtNoopStep`). -/
+abbrev CalleeLinkedJointStep (percProgId poolKey : Pubkey) (maxFrontBps : Nat) :=
+  TwoProgStep (CoreMktStep percProgId poolKey maxFrontBps) (LinkedModStep percProgId poolKey) ExtNoopStep
+
+/-- Alias for `LinkedInsTrace`. -/
+abbrev CalleeLinkedJointTrace (percProgId poolKey : Pubkey) (maxFrontBps : Nat) :=
+  LinkedInsTrace percProgId poolKey maxFrontBps
+
+/-- Direct bridge from any real `Spec.ChainStepSummary df c1 c2 signers` (produced by compiled
+    `Percolator.Program.dispatch`) to `T11.CombinedInsStep.coreMktStep`. -/
+theorem combinedInsStep_of_chainStepSummary
+    {df : DeploymentFacts} {c1 c2 : Chain} {signers : List Pubkey}
+    {mktKey poolKey : Pubkey} {m1 m2 : ChainAcct} {maxFrontBps S : Nat}
+    (w : Spec.ChainStepSummary df c1 c2 signers)
+    (hM1 : c1.accts mktKey = some m1) (hM2 : c2.accts mktKey = some m2)
+    (hL1 : isLiveMktAcct df.percProgId m1) (hL2 : isLiveMktAcct df.percProgId m2)
+    (hMaxF : ChainMktMaxFrontValid df.percProgId m1)
+    (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
+    (hPoolNZ : poolKey ≠ Pubkey.zero)
+    (hNoSig : poolKey ∉ signers)
+    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps)
+    (hResMono : acctMktStatus m1 = STATUS_RESOLVED → acctMktStatus m2 = STATUS_RESOLVED)
+    (hNoSpontF : acctMktStatus m2 ≠ STATUS_RESOLVED →
+      (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
+      (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat)
+    (hResZeroF : acctMktStatus m2 = STATUS_RESOLVED → (acctMktInsFronted m2).toNat = 0) :
+    CombinedInsStep df.percProgId poolKey maxFrontBps
+      ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S, decide (acctMktStatus m1 = STATUS_RESOLVED))
+      ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, decide (acctMktStatus m2 = STATUS_RESOLVED)) :=
+  CombinedInsStep.coreMktStep
+    (w.mktInsStep mktKey m1 m2 hM1 hM2 hMaxF)
+    hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps hResMono hNoSpontF hResZeroF
+
+/-- Direct bridge from any real `Spec.ChainStepSummary df c1 c2 signers` (produced by compiled
+    `Percolator.Program.dispatch`) to `CalleeLinkedJointStep` (`TwoProgStep.core`). -/
+theorem calleeLinkedJointStep_of_chainStepSummary
+    {df : DeploymentFacts} {c1 c2 : Chain} {signers : List Pubkey}
+    {mktKey poolKey : Pubkey} {m1 m2 : ChainAcct} {maxFrontBps S : Nat}
+    (w : Spec.ChainStepSummary df c1 c2 signers)
+    (hM1 : c1.accts mktKey = some m1) (hM2 : c2.accts mktKey = some m2)
+    (hL1 : isLiveMktAcct df.percProgId m1) (hL2 : isLiveMktAcct df.percProgId m2)
+    (hMaxF : ChainMktMaxFrontValid df.percProgId m1)
+    (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
+    (hPoolNZ : poolKey ≠ Pubkey.zero)
+    (hNoSig : poolKey ∉ signers)
+    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps)
+    (hResMono : acctMktStatus m1 = STATUS_RESOLVED → acctMktStatus m2 = STATUS_RESOLVED)
+    (hNoSpontF : acctMktStatus m2 ≠ STATUS_RESOLVED →
+      (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
+      (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat)
+    (hResZeroF : acctMktStatus m2 = STATUS_RESOLVED → (acctMktInsFronted m2).toNat = 0) :
+    CalleeLinkedJointStep df.percProgId poolKey maxFrontBps
+      ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S, decide (acctMktStatus m1 = STATUS_RESOLVED))
+      ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, decide (acctMktStatus m2 = STATUS_RESOLVED)) :=
+  TwoProgStep.core
+    (CoreMktStep.step
+      (w.mktInsStep mktKey m1 m2 hM1 hM2 hMaxF)
+      hL1 hL2 hAuthEq hPoolNZ hNoSig hMaxBps hResMono hNoSpontF hResZeroF)
+
+/-- **Real-Chain Callee-Linked Joint Step (`RealChainCalleeLinkedStep`)**:
+    Interleaves:
+    (a) compiled `InsuranceModule.handleDeposit` (`coreLinkedCpiHandler df.percProgId` → compiled `Program.dispatch` Op 8),
+    (b) compiled `InsuranceModule.handleWithdraw` (`coreLinkedCpiHandler df.percProgId` → compiled `Program.dispatch` Op 9),
+    (c) real Core `w : Spec.ChainStepSummary df c1 c2 signers` transitions on actual chain accounts
+        `c1.accts mktKey = some m1`, `c2.accts mktKey = some m2`, and
+    (d) external transactions preserving `(I, F, S, res)`. -/
+inductive RealChainCalleeLinkedStep (df : DeploymentFacts) (mktKey poolKey : Pubkey) (maxFrontBps : Nat) :
+    (Nat × Nat × Nat × Bool) → (Nat × Nat × Nat × Bool) → Prop
+  | modDeposit {input : Ptr} {s s' : SvmState}
+      {n : UInt64} {pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg : AccountView}
+      {ix : LeanSVM.ByteSlice} {progId : Ptr}
+      (hSpLo : 664 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+      (hExec : InsuranceModule.handleDeposit input s = .ok () s')
+      (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
+      (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
+      (hC3 : AccountView.nextCursor owner s = .ok dex s) (hC4 : AccountView.nextCursor dex s = .ok mkt s)
+      (hC5 : AccountView.nextCursor mkt s = .ok srcTok s) (hC6 : AccountView.nextCursor srcTok s = .ok mint s)
+      (hC7 : AccountView.nextCursor mint s = .ok vaultPda s) (hC8 : AccountView.nextCursor vaultPda s = .ok tokProg s)
+      (hC9 : AccountView.nextCursor tokProg s = .ok percProg s)
+      (hPoolKey : accKey s pool = poolKey) (hPercKey : accKey s percProg = df.percProgId)
+      (hInit : 0 < (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat)
+      (hCpi : s.cpiHandler = coreLinkedCpiHandler df.percProgId)
+      (hLayout : InsDepositCalleeLayoutOk s pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg) :
+      RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps
+        ((s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat,
+         (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat,
+         (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat,
+         decide (s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_RESOLVED))
+        ((s'.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat,
+         (s'.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat,
+         (s'.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat,
+         decide (s'.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_RESOLVED))
+  | modWithdraw {input : Ptr} {s s' : SvmState}
+      {n : UInt64} {pool receipt owner dex mkt destTok mint vaultPda tokProg percProg : AccountView}
+      {ix : LeanSVM.ByteSlice} {progId : Ptr}
+      (hSpLo : 744 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+      (hExec : InsuranceModule.handleWithdraw input s = .ok () s')
+      (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
+      (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
+      (hC3 : AccountView.nextCursor owner s = .ok dex s) (hC4 : AccountView.nextCursor dex s = .ok mkt s)
+      (hC5 : AccountView.nextCursor mkt s = .ok destTok s) (hC6 : AccountView.nextCursor destTok s = .ok mint s)
+      (hC7 : AccountView.nextCursor mint s = .ok vaultPda s) (hC8 : AccountView.nextCursor vaultPda s = .ok tokProg s)
+      (hC9 : AccountView.nextCursor tokProg s = .ok percProg s)
+      (hPoolKey : accKey s pool = poolKey) (hPercKey : accKey s percProg = df.percProgId)
+      (hMktOwn : accOwner s mkt = df.percProgId)
+      (hMktLen : MktOff.size.toNat ≤ (s.readU64 (mkt + ABI.accDataLenOffset)).toNat)
+      (hMktMag : s.readU32 (AccountView.dataPtr mkt + MktOff.magic) = MAGIC_MARKET)
+      (hBurnLt : (s.readU64 (ix.ptr + 1)).toNat < (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat)
+      (hCpi : s.cpiHandler = coreLinkedCpiHandler df.percProgId)
+      (hLayout : InsWithdrawCalleeLayoutOk s pool receipt owner dex mkt destTok mint vaultPda tokProg percProg) :
+      RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps
+        ((s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat,
+         (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat,
+         (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat,
+         decide (s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_RESOLVED))
+        ((s'.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat,
+         (s'.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat,
+         (s'.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat,
+         decide (s'.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_RESOLVED))
+  | coreChainStep {c1 c2 : Chain} {signers : List Pubkey} {m1 m2 : ChainAcct} {S : Nat}
+      (w : Spec.ChainStepSummary df c1 c2 signers)
+      (hM1 : c1.accts mktKey = some m1) (hM2 : c2.accts mktKey = some m2)
+      (hL1 : isLiveMktAcct df.percProgId m1) (hL2 : isLiveMktAcct df.percProgId m2)
+      (hMaxF : ChainMktMaxFrontValid df.percProgId m1)
+      (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
+      (hPoolNZ : poolKey ≠ Pubkey.zero)
+      (hNoSig : poolKey ∉ signers)
+      (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps)
+      (hResMono : acctMktStatus m1 = STATUS_RESOLVED → acctMktStatus m2 = STATUS_RESOLVED)
+      (hNoSpontF : acctMktStatus m2 ≠ STATUS_RESOLVED →
+        (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
+        (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat)
+      (hResZeroF : acctMktStatus m2 = STATUS_RESOLVED → (acctMktInsFronted m2).toNat = 0) :
+      RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps
+        ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S, decide (acctMktStatus m1 = STATUS_RESOLVED))
+        ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, decide (acctMktStatus m2 = STATUS_RESOLVED))
+  | extNoop {st : Nat × Nat × Nat × Bool} :
+      RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps st st
+
+/-- Multi-step interleaved real-chain Core (`Spec.ChainStepSummary`) + callee-linked
+    `InsuranceModule` (`handleDeposit` / `handleWithdraw`) + external no-op trace. -/
+abbrev RealChainCalleeLinkedTrace (df : DeploymentFacts) (mktKey poolKey : Pubkey) (maxFrontBps : Nat) :=
+  Star (RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps)
+
+/-- Every `RealChainCalleeLinkedStep` refines `CalleeLinkedJointStep`. -/
+theorem realChainCalleeLinkedStep_to_calleeLinkedJointStep
+    {df : DeploymentFacts} {mktKey poolKey : Pubkey} {maxFrontBps : Nat}
+    {st1 st2 : Nat × Nat × Nat × Bool}
+    (hStep : RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps st1 st2) :
+    CalleeLinkedJointStep df.percProgId poolKey maxFrontBps st1 st2 := by
+  cases hStep with
+  | modDeposit hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9 hPoolKey hPercKey hInit hCpi hLay =>
+    exact TwoProgStep.mod (LinkedModStep.deposit hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9
+      hPoolKey hPercKey hInit hCpi hLay)
+  | modWithdraw hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9 hPoolKey hPercKey hMOwn hMLen hMMag hBurnLt hCpi hLay =>
+    exact TwoProgStep.mod (LinkedModStep.withdraw hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9
+      hPoolKey hPercKey hMOwn hMLen hMMag hBurnLt hCpi hLay)
+  | coreChainStep w hM1 hM2 hL1 hL2 hMaxF hAuthEq hPoolNZ hNoSig hMaxBps hResMono hNoSpontF hResZeroF =>
+    exact calleeLinkedJointStep_of_chainStepSummary w hM1 hM2 hL1 hL2 hMaxF hAuthEq hPoolNZ hNoSig hMaxBps
+      hResMono hNoSpontF hResZeroF
+  | extNoop =>
+    exact TwoProgStep.ext rfl
+
+/-- Every `RealChainCalleeLinkedTrace` refines `CalleeLinkedJointTrace` (`LinkedInsTrace`). -/
+theorem realChainCalleeLinkedTrace_to_linkedInsTrace
+    {df : DeploymentFacts} {mktKey poolKey : Pubkey} {maxFrontBps : Nat}
+    {st0 stN : Nat × Nat × Nat × Bool}
+    (hTr : RealChainCalleeLinkedTrace df mktKey poolKey maxFrontBps st0 stN) :
+    CalleeLinkedJointTrace df.percProgId poolKey maxFrontBps st0 stN := by
+  induction hTr with
+  | refl => exact Star.refl _
+  | snoc _ hStep ih => exact Star.snoc ih (realChainCalleeLinkedStep_to_calleeLinkedJointStep hStep)
+
+private theorem linkedModDeposit_non_dilution
+    {percProgId : Pubkey} {input : Ptr} {s s' : SvmState}
+    {n : UInt64} {pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg : AccountView}
+    {ix : LeanSVM.ByteSlice} {progId : Ptr}
+    (hSpLo : 664 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hExec : InsuranceModule.handleDeposit input s = .ok () s')
+    (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
+    (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
+    (hC3 : AccountView.nextCursor owner s = .ok dex s) (hC4 : AccountView.nextCursor dex s = .ok mkt s)
+    (hC5 : AccountView.nextCursor mkt s = .ok srcTok s) (hC6 : AccountView.nextCursor srcTok s = .ok mint s)
+    (hC7 : AccountView.nextCursor mint s = .ok vaultPda s) (hC8 : AccountView.nextCursor vaultPda s = .ok tokProg s)
+    (hC9 : AccountView.nextCursor tokProg s = .ok percProg s)
+    (hPercKey : accKey s percProg = percProgId)
+    (hInit : 0 < (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat)
+    (hCpi : s.cpiHandler = coreLinkedCpiHandler percProgId)
+    (hLay : InsDepositCalleeLayoutOk s pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg) :
+    (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat *
+      (s'.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat ≤
+      (s'.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat *
+        (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat ∧
+    ((s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
+      (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat) *
+      (s'.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat ≤
+      ((s'.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
+        (s'.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat) *
+        (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat := by
+  obtain ⟨n', pool', receipt', owner', dex', mkt', srcTok', mint', vaultPda', tokProg', percProg', ix', progId',
+    hP0', _, _, hC1', hC2', hC3', hC4', hC5', hC6', hC7', hC8', hC9', _, _, _, _, _, _, _, hPost⟩ :=
+    proofD_calleeLinked_insDeposit_exact hSpLo hSpHi hExec
+  rw [hP0] at hP0'; cases hP0'
+  rw [hC1] at hC1'; injection hC1' with hr; subst hr; rw [hC2] at hC2'; injection hC2' with ho; subst ho
+  rw [hC3] at hC3'; injection hC3' with hd; subst hd; rw [hC4] at hC4'; injection hC4' with hm; subst hm
+  rw [hC5] at hC5'; injection hC5' with hs; subst hs; rw [hC6] at hC6'; injection hC6' with hmi; subst hmi
+  rw [hC7] at hC7'; injection hC7' with hv; subst hv; rw [hC8] at hC8'; injection hC8' with ht; subst ht
+  rw [hC9] at hC9'; injection hC9' with hpp; subst hpp
+  obtain ⟨_, _, _, _, _, _, _, _, hCases⟩ := hPost (by rw [hPercKey]; exact hCpi) hLay
+  rcases hCases with ⟨hS0', _⟩ | ⟨_, _, _, _, _, _, hComb, hCash⟩
+  · omega
+  · exact ⟨hCash, hComb⟩
+
+private theorem linkedModWithdraw_non_dilution
+    {percProgId : Pubkey} {input : Ptr} {s s' : SvmState}
+    {n : UInt64} {pool receipt owner dex mkt destTok mint vaultPda tokProg percProg : AccountView}
+    {ix : LeanSVM.ByteSlice} {progId : Ptr}
+    (hSpLo : 744 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hExec : InsuranceModule.handleWithdraw input s = .ok () s')
+    (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
+    (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
+    (hC3 : AccountView.nextCursor owner s = .ok dex s) (hC4 : AccountView.nextCursor dex s = .ok mkt s)
+    (hC5 : AccountView.nextCursor mkt s = .ok destTok s) (hC6 : AccountView.nextCursor destTok s = .ok mint s)
+    (hC7 : AccountView.nextCursor mint s = .ok vaultPda s) (hC8 : AccountView.nextCursor vaultPda s = .ok tokProg s)
+    (hC9 : AccountView.nextCursor tokProg s = .ok percProg s)
+    (hPercKey : accKey s percProg = percProgId)
+    (hMOwn : accOwner s mkt = percProgId)
+    (hMLen : MktOff.size.toNat ≤ (s.readU64 (mkt + ABI.accDataLenOffset)).toNat)
+    (hMMag : s.readU32 (AccountView.dataPtr mkt + MktOff.magic) = MAGIC_MARKET)
+    (hBurnLt : (s.readU64 (ix.ptr + 1)).toNat < (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat)
+    (hCpi : s.cpiHandler = coreLinkedCpiHandler percProgId)
+    (hLay : InsWithdrawCalleeLayoutOk s pool receipt owner dex mkt destTok mint vaultPda tokProg percProg) :
+    (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat *
+      (s'.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat ≤
+      (s'.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat *
+        (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat ∧
+    ((s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
+      (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat) *
+      (s'.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat ≤
+      ((s'.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
+        (s'.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat) *
+        (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat := by
+  obtain ⟨n', pool', receipt', owner', dex', mkt', destTok', mint', vaultPda', tokProg', percProg', ix', progId',
+    hP0', _, _, hC1', hC2', hC3', hC4', hC5', hC6', hC7', hC8', hC9', _, _, _, _, _, _, _, _, _, hPost⟩ :=
+    proofD_calleeLinked_insWithdraw_exact hSpLo hSpHi hExec
+  rw [hP0] at hP0'; cases hP0'
+  rw [hC1] at hC1'; injection hC1' with hr; subst hr; rw [hC2] at hC2'; injection hC2' with ho; subst ho
+  rw [hC3] at hC3'; injection hC3' with hd; subst hd; rw [hC4] at hC4'; injection hC4' with hm; subst hm
+  rw [hC5] at hC5'; injection hC5' with hs; subst hs; rw [hC6] at hC6'; injection hC6' with hmi; subst hmi
+  rw [hC7] at hC7'; injection hC7' with hv; subst hv; rw [hC8] at hC8'; injection hC8' with ht; subst ht
+  rw [hC9] at hC9'; injection hC9' with hpp; subst hpp
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, hStep⟩ :=
+    hPost (by rw [hPercKey]; exact hMOwn) hMLen hMMag (by rw [hPercKey]; exact hCpi) hLay
+  have ⟨_, hCash, hComb⟩ := hStep hBurnLt
+  exact ⟨hCash, hComb⟩
+
+/-- **Proof D Real-Chain Unconditional Cash Floor (`proofD_realChain_calleeLinked_unconditional_cash_floor`)**:
+    Over ANY interleaved `RealChainCalleeLinkedTrace` of compiled `InsuranceModule.handleDeposit`,
+    compiled `InsuranceModule.handleWithdraw`, real Core `Spec.ChainStepSummary` steps, and external
+    no-ops:
+    1. `0 < SN`
+    2. `resN = false → (I0 + F0) * SN ≤ (IN + FN) * S0`
+    3. Unconditional cash floor `(I0 + F0) * (10_000 - maxFrontBps) * SN ≤ IN * 10_000 * S0`
+       (and at `maxFrontBps = 5000`: `(I0 + F0) * SN ≤ 2 * IN * S0`)
+    4. Per-LP cash floor `∀ sh, (sh * (I0 + F0) * (10_000 - maxFrontBps)) / (10_000 * S0) ≤ (sh * IN) / SN`
+    5. Zero-loss at `maxFrontBps = 0`: `I0 * SN ≤ IN * S0 ∧ ∀ sh, (sh * I0) / S0 ≤ (sh * IN) / SN`
+    6. Zero LP-to-LP dilution on EVERY step changing `S` (`S2 ≠ S1`):
+       `I1 * S2 ≤ I2 * S1 ∧ (I1 + F1) * S2 ≤ (I2 + F2) * S1`. -/
+theorem proofD_realChain_calleeLinked_unconditional_cash_floor
+    {df : DeploymentFacts} {mktKey poolKey : Pubkey} {maxFrontBps I0 F0 S0 IN FN SN : Nat} {resN : Bool}
+    (hBps : maxFrontBps ≤ 10_000) (hS0 : 0 < S0)
+    (hCap0 : F0 * 10_000 ≤ (I0 + F0) * maxFrontBps)
+    (hTr : RealChainCalleeLinkedTrace df mktKey poolKey maxFrontBps (I0, F0, S0, false) (IN, FN, SN, resN)) :
+    0 < SN ∧
+    (resN = false → (I0 + F0) * SN ≤ (IN + FN) * S0) ∧
+    (I0 + F0) * (10_000 - maxFrontBps) * SN ≤ IN * 10_000 * S0 ∧
+    (maxFrontBps = 5000 → (I0 + F0) * SN ≤ 2 * IN * S0) ∧
+    (∀ sh : Nat, (sh * (I0 + F0) * (10_000 - maxFrontBps)) / (10_000 * S0) ≤ (sh * IN) / SN) ∧
+    (maxFrontBps = 0 → I0 * SN ≤ IN * S0 ∧ ∀ sh : Nat, (sh * I0) / S0 ≤ (sh * IN) / SN) ∧
+    (∀ (I1 F1 S1 I2 F2 S2 : Nat) (res1 res2 : Bool),
+      RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps (I1, F1, S1, res1) (I2, F2, S2, res2) →
+      S2 ≠ S1 →
+      I1 * S2 ≤ I2 * S1 ∧ (I1 + F1) * S2 ≤ (I2 + F2) * S1) := by
+  have hMain := proofD_calleeLinked_core_and_insurance_unconditional_cash_floor
+    hBps hS0 hCap0 (realChainCalleeLinkedTrace_to_linkedInsTrace hTr)
+  have h5000 : maxFrontBps = 5000 → (I0 + F0) * SN ≤ 2 * IN * S0 := by
+    intro h5
+    have hFl := hMain.2.2.1
+    rw [h5] at hFl
+    have hMul : ((I0 + F0) * SN) * 5000 ≤ (2 * IN * S0) * 5000 := by
+      calc ((I0 + F0) * SN) * 5000
+          = (I0 + F0) * (10_000 - 5000) * SN := by
+              rw [show (10_000 : Nat) - 5000 = 5000 by rfl]; ac_rfl
+        _ ≤ IN * 10_000 * S0 := hFl
+        _ = (2 * IN * S0) * 5000 := by
+            rw [show (10_000 : Nat) = 2 * 5000 by rfl]; ac_rfl
+    exact Nat.le_of_mul_le_mul_right hMul (by decide)
+  refine ⟨hMain.1, hMain.2.1, hMain.2.2.1, h5000, hMain.2.2.2.1, hMain.2.2.2.2, ?_⟩
+  intro I1 F1 S1 I2 F2 S2 res1 res2 hStep hSNe
+  cases hStep with
+  | modDeposit hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9 _ hPercKey hInit hCpi hLay =>
+    exact linkedModDeposit_non_dilution hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9
+      hPercKey hInit hCpi hLay
+  | modWithdraw hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9 _ hPercKey hMOwn hMLen hMMag hBurnLt hCpi hLay =>
+    exact linkedModWithdraw_non_dilution hSpLo hSpHi hExec hP0 hC1 hC2 hC3 hC4 hC5 hC6 hC7 hC8 hC9
+      hPercKey hMOwn hMLen hMMag hBurnLt hCpi hLay
+  | coreChainStep => exact absurd rfl hSNe
+  | extNoop => exact absurd rfl hSNe
+
+/-- **Proof D Multi-LP `maxFrontBps = 5000` Zero-Loss-Per-Share Theorem Under
+    `ChainMktPnlSolventInv` + `ChainMktPotMutex` + Flat Active Market**:
+    Combines `RealChainCalleeLinkedTrace` (`STATUS_ACTIVE`, `F₀ = 0`) with
+    `ChainMktPnlSolventInv df cN mktKey pflKeys`, `ChainMktPotMutex df.percProgId mN`,
+    and flat market (`rawBasisLong = 0 ∧ rawBasisShort = 0`) to prove:
+    1. `0 < SN`
+    2. `acctMktInsFronted mN = 0` (100% of fronts repaid!)
+    3. `(acctMktTotalPosPnl mN).toNat ≤ (acctMktRealizedPool mN).toNat` (Gap 4: never cut while live!)
+    4. `I0 * SN ≤ (acctMktInsurance mN).toNat * S0`
+    5. `∀ sh : Nat, (sh * I0) / S0 ≤ (sh * (acctMktInsurance mN).toNat) / SN`
+       (**ZERO LOSS PER LP SHARE EVEN AT `maxFrontBps = 5000`!**). -/
+theorem proofD_realChain_calleeLinked_ins5000_zero_loss_per_share_when_flat
+    {df : DeploymentFacts} {mktKey poolKey : Pubkey} {cN : Chain} {pflKeys : List Pubkey} {mN : ChainAcct}
+    {maxFrontBps I0 S0 SN : Nat}
+    (hBps : maxFrontBps ≤ 10_000) (hS0 : 0 < S0)
+    (hMN : cN.accts mktKey = some mN)
+    (hLN : isLiveMktAcct df.percProgId mN)
+    (hDexN : acctMktDex mN = df.dexKey)
+    (hActN : acctMktStatus mN = STATUS_ACTIVE)
+    (hPnlSolvN : ChainMktPnlSolventInv df cN mktKey pflKeys)
+    (hFlatL : acctMktRawBasisLong mN = 0)
+    (hFlatS : acctMktRawBasisShort mN = 0)
+    (hMutexN : ChainMktPotMutex df.percProgId mN)
+    (hTr : RealChainCalleeLinkedTrace df mktKey poolKey maxFrontBps
+      (I0, 0, S0, false) ((acctMktInsurance mN).toNat, (acctMktInsFronted mN).toNat, SN, false)) :
+    0 < SN ∧
+    acctMktInsFronted mN = 0 ∧
+    (acctMktTotalPosPnl mN).toNat ≤ (acctMktRealizedPool mN).toNat ∧
+    I0 * SN ≤ (acctMktInsurance mN).toNat * S0 ∧
+    ∀ sh : Nat, (sh * I0) / S0 ≤ (sh * (acctMktInsurance mN).toNat) / SN := by
+  obtain ⟨_, hPot⟩ :=
+    active_flat_market_pool_ge_totPnl_plus_fronted hPnlSolvN hMN hLN hDexN hActN hFlatL hFlatS
+  have hMutNat : (acctMktRealizedPool mN).toNat = 0 ∨ (acctMktInsFronted mN).toNat = 0 := by
+    rcases hMutexN hLN with hP | hF
+    · exact Or.inl (by rw [hP]; rfl)
+    · exact Or.inr (by rw [hF]; rfl)
+  have hFrontNat0 : (acctMktInsFronted mN).toNat = 0 := by
+    rcases hMutNat with hP0 | hF0'
+    · omega
+    · exact hF0'
+  have hFront0 : acctMktInsFronted mN = 0 := UInt64.toNat_inj.mp hFrontNat0
+  obtain ⟨hSN, hNonRes, _⟩ :=
+    proofD_realChain_calleeLinked_unconditional_cash_floor hBps hS0 (by simp) hTr
+  have hKey : I0 * SN ≤ (acctMktInsurance mN).toNat * S0 := by
+    have h1 := hNonRes rfl
+    rw [hFrontNat0] at h1
+    simpa using h1
+  refine ⟨hSN, hFront0, hPot, hKey, ?_⟩
+  intro sh
+  have hMid : sh * I0 * SN ≤ sh * (acctMktInsurance mN).toNat * S0 := by
+    calc sh * I0 * SN = sh * (I0 * SN) := by rw [Nat.mul_assoc]
+      _ ≤ sh * ((acctMktInsurance mN).toNat * S0) := Nat.mul_le_mul_left sh hKey
+      _ = sh * (acctMktInsurance mN).toNat * S0 := by rw [Nat.mul_assoc]
+  calc sh * I0 / S0
+      = sh * I0 * SN / (S0 * SN) := (Nat.mul_div_mul_right (sh * I0) S0 hSN).symm
+    _ ≤ sh * (acctMktInsurance mN).toNat * S0 / (S0 * SN) := Nat.div_le_div_right hMid
+    _ = sh * (acctMktInsurance mN).toNat / SN := by
+        rw [Nat.mul_comm (sh * (acctMktInsurance mN).toNat) S0]
+        exact Nat.mul_div_mul_left (sh * (acctMktInsurance mN).toNat) SN hS0
+
+/-- Bridge a `KeeperTraceAlgebra.KeeperGuardedStep` directly into `RealChainCalleeLinkedStep`
+    (preserving `STATUS_ACTIVE` throughout, so `hResMono` and `hResZeroF` discharge automatically). -/
+theorem keeperGuardedStep_to_realChainCalleeLinkedStep
+    {df : DeploymentFacts} {mktKey poolKey : Pubkey} {c1 c2 : Chain} {signers : List Pubkey}
+    {m1 m2 : ChainAcct} {maxFrontBps S : Nat}
+    (hK : KeeperGuardedStep df mktKey c1 c2 signers)
+    (hM1 : c1.accts mktKey = some m1) (hM2 : c2.accts mktKey = some m2)
+    (hL1 : isLiveMktAcct df.percProgId m1)
+    (hDex1 : acctMktDex m1 = df.dexKey)
+    (hAdl1 : ChainMktAdlProRataInv df.percProgId m1)
+    (hMaxF1 : ChainMktMaxFrontValid df.percProgId m1)
+    (hSt1 : chainMktStatus c1 mktKey = STATUS_ACTIVE)
+    (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
+    (hPoolNZ : poolKey ≠ Pubkey.zero)
+    (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps)
+    (hNoSpontF : acctMktStatus m2 ≠ STATUS_RESOLVED →
+      (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
+      (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat) :
+    RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps
+      ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S, false)
+      ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, false) := by
+  obtain ⟨w, hActiveLaw, hKeeper, hNoBuf, hNoIns, hNoStale⟩ := hK
+  obtain ⟨⟨m2', hM2', hL2'⟩, _, _, _, _, _, hSt2, _⟩ :=
+    step_honestKeeper_preserves_buffer_adl_active w hKeeper hNoBuf hActiveLaw
+      hM1 hL1 hDex1 hAdl1 hMaxF1 hSt1 hNoStale
+  rw [hM2] at hM2'; cases hM2'
+  have hM1St : acctMktStatus m1 = STATUS_ACTIVE := by
+    unfold chainMktStatus Chain.acctOrEmpty at hSt1; rw [hM1] at hSt1; exact hSt1
+  have hM2St : acctMktStatus m2 = STATUS_ACTIVE := by
+    unfold chainMktStatus Chain.acctOrEmpty at hSt2; rw [hM2] at hSt2; exact hSt2
+  have hNoSig : poolKey ∉ signers := by
+    unfold StepNoAuthInsWithdraw chainMktInsuranceAuth Chain.acctOrEmpty at hNoIns
+    rw [hM1, hAuthEq] at hNoIns; exact hNoIns
+  have hDec1 : decide (acctMktStatus m1 = STATUS_RESOLVED) = false := by rw [hM1St]; decide
+  have hDec2 : decide (acctMktStatus m2 = STATUS_RESOLVED) = false := by rw [hM2St]; decide
+  have hCore := RealChainCalleeLinkedStep.coreChainStep (S := S) w hM1 hM2 hL1 hL2' hMaxF1 hAuthEq hPoolNZ hNoSig
+    hMaxBps (fun h1 => by rw [hM1St] at h1; cases h1) hNoSpontF (fun h2 => by rw [hM2St] at h2; cases h2)
+  rwa [hDec1, hDec2] at hCore
+
+/-- Lift an entire real honest-keeper `RelTrace (KeeperGuardedStep df mktKey) c0 cN` into
+    `RealChainCalleeLinkedTrace df mktKey (chainMktInsuranceAuth c0 mktKey) (chainMktMaxFrontBps c0 mktKey).toNat`
+    (keeping `STATUS_ACTIVE` and pool shares `S` fixed across Core steps). -/
+theorem keeper_relTrace_to_realChainCalleeLinkedTrace
+    {df : DeploymentFacts} {mktKey : Pubkey} {c0 cN : Chain} {S : Nat}
+    (hTr : RelTrace (KeeperGuardedStep df mktKey) c0 cN)
+    (hRules0 : ChainMktCreationRules df c0 mktKey)
+    (hSt0 : chainMktStatus c0 mktKey = STATUS_ACTIVE)
+    (hDex0 : chainMktDex c0 mktKey = df.dexKey)
+    (hAdl0 : ∀ m0 : ChainAcct, c0.accts mktKey = some m0 → ChainMktAdlProRataInv df.percProgId m0)
+    (hMaxFr0 : ∀ m0 : ChainAcct, c0.accts mktKey = some m0 → ChainMktMaxFrontValid df.percProgId m0)
+    (hAuthNZ0 : chainMktInsuranceAuth c0 mktKey ≠ Pubkey.zero)
+    (hNoSpontF : ∀ c1 c2 signers m1 m2,
+      Spec.ChainStepSummary df c1 c2 signers →
+      c1.accts mktKey = some m1 → c2.accts mktKey = some m2 →
+      acctMktStatus m2 ≠ STATUS_RESOLVED →
+      (acctMktInsurance m1).toNat ≤ (acctMktInsurance m2).toNat →
+      (acctMktInsFronted m2).toNat ≤ (acctMktInsFronted m1).toNat) :
+    RealChainCalleeLinkedTrace df mktKey (chainMktInsuranceAuth c0 mktKey) (chainMktMaxFrontBps c0 mktKey).toNat
+      ((chainMktInsurance c0 mktKey).toNat, (chainMktInsFronted c0 mktKey).toNat, S, false)
+      ((chainMktInsurance cN mktKey).toNat, (chainMktInsFronted cN mktKey).toNat, S, false) := by
+  let poolKey := chainMktInsuranceAuth c0 mktKey
+  let maxFrontBps := (chainMktMaxFrontBps c0 mktKey).toNat
+  have hInv : ChainMktCreationRules df cN mktKey ∧
+      chainMktStatus cN mktKey = STATUS_ACTIVE ∧
+      (∀ m : ChainAcct, cN.accts mktKey = some m →
+        acctMktDex m = df.dexKey ∧
+        ChainMktAdlProRataInv df.percProgId m ∧
+        ChainMktMaxFrontValid df.percProgId m ∧
+        acctMktMaxFrontBps m = chainMktMaxFrontBps c0 mktKey ∧
+        acctMktInsuranceAuth m = poolKey) ∧
+      RealChainCalleeLinkedTrace df mktKey poolKey maxFrontBps
+        ((chainMktInsurance c0 mktKey).toNat, (chainMktInsFronted c0 mktKey).toNat, S, false)
+        ((chainMktInsurance cN mktKey).toNat, (chainMktInsFronted cN mktKey).toNat, S, false) := by
+    induction hTr with
+    | nil =>
+      refine ⟨hRules0, hSt0, fun m hm => ?_, Star.refl _⟩
+      have hOr : c0.acctOrEmpty mktKey = m := by unfold Chain.acctOrEmpty; rw [hm]
+      exact ⟨by unfold chainMktDex at hDex0; rw [hOr] at hDex0; exact hDex0,
+        hAdl0 m hm, hMaxFr0 m hm,
+        by unfold chainMktMaxFrontBps; rw [hOr],
+        by unfold poolKey chainMktInsuranceAuth; rw [hOr]⟩
+    | @snoc c1 c2 signers _ hStep ih =>
+      rcases ih with ⟨hRules1, hSt1, hMkt1, hTr1⟩
+      rcases hRules1 with ⟨m1, h1, hLive1, h5, hGap, hCap⟩
+      have hRules1' : ChainMktCreationRules df c1 mktKey := ⟨m1, h1, hLive1, h5, hGap, hCap⟩
+      rcases hMkt1 m1 h1 with ⟨hDex1, hAdl1, hMaxFr1, hMaxFrBps1, hInsAuth1⟩
+      rcases hStep with ⟨w, hActiveLaw, hKeeper, hNoBuf, hNoIns, hNoStale⟩
+      obtain ⟨⟨m2, h2, hLive2⟩, _, _, _, _, _, hSt2, _⟩ :=
+        step_honestKeeper_preserves_buffer_adl_active w hKeeper hNoBuf hActiveLaw
+          h1 hLive1 hDex1 hAdl1 hMaxFr1 hSt1 hNoStale
+      have hRules2 := creationRules_preserved_by_step w hRules1' h2 hLive2
+      rcases mktBirthFrozen_preserves_fields (w.mktBirthFrozen mktKey m1 m2 h1 h2 hLive1 hLive2) with
+        ⟨_, _, hFrzDex, _, _, _, _, _, _, _, _, _, _, _, _, hFrzMaxFr, hFrzInsAuth, _⟩
+      have hStepRC := keeperGuardedStep_to_realChainCalleeLinkedStep (S := S)
+        ⟨w, hActiveLaw, hKeeper, hNoBuf, hNoIns, hNoStale⟩
+        h1 h2 hLive1 hDex1 hAdl1 hMaxFr1 hSt1 hInsAuth1 hAuthNZ0
+        (by rw [hMaxFrBps1]) (hNoSpontF c1 c2 signers m1 m2 w h1 h2)
+      have hOr1 : c1.acctOrEmpty mktKey = m1 := by unfold Chain.acctOrEmpty; rw [h1]
+      have hOr2 : c2.acctOrEmpty mktKey = m2 := by unfold Chain.acctOrEmpty; rw [h2]
+      have hStepRC' : RealChainCalleeLinkedStep df mktKey poolKey maxFrontBps
+          ((chainMktInsurance c1 mktKey).toNat, (chainMktInsFronted c1 mktKey).toNat, S, false)
+          ((chainMktInsurance c2 mktKey).toNat, (chainMktInsFronted c2 mktKey).toNat, S, false) := by
+        unfold chainMktInsurance chainMktInsFronted
+        rw [hOr1, hOr2]
+        exact hStepRC
+      refine ⟨hRules2, hSt2, fun m2' h2' => ?_, Star.snoc hTr1 hStepRC'⟩
+      rw [h2] at h2'; cases h2'
+      exact ⟨hFrzDex.trans hDex1,
+        w.mktAdlProRataPres mktKey m1 m2 h1 h2 hAdl1,
+        w.mktMaxFrontPres mktKey m1 m2 h1 h2 hMaxFr1,
+        hFrzMaxFr.trans hMaxFrBps1,
+        hFrzInsAuth.trans hInsAuth1⟩
+  exact hInv.2.2.2
+
+end RealChainBridge
 
 end Percolator.Verify.ProofD

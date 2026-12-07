@@ -1774,7 +1774,6 @@ theorem op7_withdraw_succeeds_active
       hDisjVD (by rw [hW3VaultBal]; exact hSplBal) (by rw [hW3DestBal]; exact hSplNoOv)
       (by rw [hW3DexKey, hW3VaultKey, hW3Cid]; exact hPda)
       (by rw [hW3VaultKey]; exact hPdaOffCurve)
-  let sFinal : SvmState := { sCpi with logs := sCpi.logs ++ [s!"{EvtTag.withdraw} {sCpi.readU64 (AccountView.dataPtr pfl + PflOff.portfolioId)} {amount} {remFree} {(0 : UInt64)}"] }
   have hNotSpl : ∀ (a : AccountView) (sz : UInt64), spansDisjoint a sz vaultPda (88 + 165) → spansDisjoint a sz destTok (88 + 165) →
       ∀ x, inSpan a sz x → ¬ inSpan (AccountView.dataPtr vaultPda + 64) 8 x ∧ ¬ inSpan (AccountView.dataPtr destTok + 64) 8 x := fun a sz hv hd x hx => by
     have h64V : (AccountView.dataPtr vaultPda + 64).toNat = vaultPda.toNat + 152 := by have : (64 : UInt64).toNat = 64 := rfl; rw [u64_add_toNat_noWrap (by omega), hVDataN, this]
@@ -1788,7 +1787,7 @@ theorem op7_withdraw_succeeds_active
   have hBumpEq : sW3.mem (AccountView.dataPtr dex + DexOff.vaultBump) = s.mem (AccountView.dataPtr dex + DexOff.vaultBump) := by
     have ha : (AccountView.dataPtr dex + DexOff.vaultBump).toNat = dex.toNat + 93 := by have : DexOff.vaultBump.toNat = 5 := rfl; rw [u64_add_toNat_noWrap (by omega), hDDataN, this]
     exact hW3Out _ (by omega) (hDexNotPflCap _ ⟨by omega, by omega⟩) (fun hin => by have := hin.1; omega) (fun hin => by have := hin.1; omega)
-  refine ⟨sFinal, ?_,
+  refine ⟨sCpi, ?_,
     (readU64_eq_of_memEqRange (by omega) fun x hx => by have ⟨hv, hd⟩ := hNotSpl pfl (88 + PflOff.size) hDisjPV hDisjPD x ⟨by have := hx.1; omega, by have := hx.2; omega⟩; exact hCpiFrame x (by have := hx.1; omega) hv hd).trans
       ((readU64_eq_of_memEqRange (by omega) fun x hx => by
         dsimp only [sW3, sW2]; have hND : ∀ q : Ptr, dex.toNat ≤ q.toNat → q.toNat + 8 ≤ dex.toNat + 224 → ¬ inSpan q 8 x := fun _ hq1 hq2 hin => by have := hx.1; have := hx.2; have := hin.1; have := hin.2; rcases hDisjDP with h | h <;> omega
@@ -1823,8 +1822,7 @@ theorem op7_withdraw_succeeds_active
           Program.subU64At (AccountView.dataPtr dex) DexOff.vaultBalance amount
           let dec ← loadU8 (AccountView.dataPtr dex) DexOff.decimals
           let bump ← loadU8 (AccountView.dataPtr dex) DexOff.vaultBump
-          CPI.tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda amount dec TAG_DEX_VAULT (AccountView.keyPtr dex) bump
-          log64 EvtTag.withdraw (← loadU64 (AccountView.dataPtr pfl) PflOff.portfolioId) amount remFree 0) sClk = .ok () sFinal := by
+          CPI.tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda amount dec TAG_DEX_VAULT (AccountView.keyPtr dex) bump) sClk = .ok () sCpi := by
     intro tPtr ht; subst ht
     refine step_ok ((stackAlloc_ok_iff 40 freshCtx sClk sFc0).mpr ⟨rfl, rfl⟩) ?_
     refine step_st64 (step_st64 (step_st64 (step_st64 (step_st64 (step_ok hFreshOk (step_ld64 ?_))))))
@@ -1835,8 +1833,8 @@ theorem op7_withdraw_succeeds_active
     rw [hRdF _ _ (by omega) (by have : PflOff.totalIm.toNat = 104 := rfl; omega)]
     refine step_req (by change decide (remFree + lockedMm ≥ totIm) = true; simp [hTotGeIm]) ?_
     refine step_st64 (step_ok hSubTC (step_ok hSubVB (step_ld8 (step_ld8 ?_))))
-    change (CPI.tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda amount (sW3.mem _) TAG_DEX_VAULT (AccountView.keyPtr dex) (sW3.mem _) >>= _) sW3 = _
-    rw [hDecEq, hBumpEq]; exact step_ok hCpiRun (step_ld64 rfl)
+    change (CPI.tokenTransferCheckedSigned tokProg vaultPda mint destTok vaultPda amount (sW3.mem _) TAG_DEX_VAULT (AccountView.keyPtr dex) (sW3.mem _)) sW3 = _
+    rw [hDecEq, hBumpEq]; exact hCpiRun
   by_cases ht : trailAccs.length > 0
   · have hGt : UInt64.ofNat trailAccs.length > 0 := UInt64.lt_iff_toNat_lt.mpr (by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; exact ht)
     simp only [hGt, ↓reduceIte]
@@ -2530,7 +2528,6 @@ private theorem dispatch_eq_of_op {input : Ptr} {s : SvmState}
          else if op == IxOp.startWindDown       then Program.handleStartWindDown input
          else if op == IxOp.resolveMarket       then Program.handleResolveMarket input
          else if op == IxOp.claimResolved       then Program.handleClaimResolved input
-         else if op == IxOp.tombstoneMarket     then Program.handleTombstoneMarket input
          else if op == IxOp.closeAccount        then Program.handleCloseAccount input
          else if op == IxOp.claimReward         then Program.handleClaimReward input
          else if op == IxOp.setPortfolioMatcher then Program.handleSetPortfolioMatcher input
@@ -2556,13 +2553,11 @@ private theorem dispatch_eq_of_op {input : Ptr} {s : SvmState}
 /-- **Stage 1 (`op14_startWindDown_succeeds` — Constructive on Compiled `Program.handleStartWindDown`)**:
     Whenever an active market's oracle is stale (`s.slot - mkt.lastOracleSlot > mkt.maxStaleness`),
     executing compiled `Program.handleStartWindDown input s` on `464 B` `MktOff`
-    **UNCONDITIONALLY SUCCEEDS** (100% permissionless — any caller may sign!), transitioning:
-      - `mkt.status := STATUS_WINDDOWN` (offset 4),
-      - `mkt.windDownSlot := s.slot` (offset 96)! -/
+    **UNCONDITIONALLY SUCCEEDS** (100% permissionless — zero signer needed!), transitioning:
+      - `mkt.status := STATUS_WINDDOWN` (offset 4)! -/
 theorem op14_startWindDown_succeeds {input : Ptr} {s : SvmState}
-    {mkt caller : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr}
-    (hParse  : parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, caller, ix, progId) s)
-    (hSig    : s.readU8 (caller + ABI.accIsSignerOffset) ≠ 0)
+    {mkt : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr}
+    (hParse  : parseStrict1 input PErr.aliasedAccounts s = .ok (mkt, ix, progId) s)
     (hWrt    : s.readU8 (mkt + ABI.accIsWritableOffset) ≠ 0)
     (hOwn    : accOwner s mkt = readPubkey s progId)
     (hLen    : s.readU64 (mkt + ABI.accDataLenOffset) = MktOff.size)
@@ -2577,8 +2572,7 @@ theorem op14_startWindDown_succeeds {input : Ptr} {s : SvmState}
     (hStale  : s.slot - s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) >
                s.readU64 (AccountView.dataPtr mkt + MktOff.maxStaleness)) :
     ∃ s', Program.handleStartWindDown input s = .ok () s' ∧
-          s'.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN ∧
-          s'.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) = s.slot := by
+          s'.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN := by
   rcases getClockSlot_succeeds s hSpLo hSpNe with ⟨sClk, hClkLean, _, _⟩
   have hClk : Program.getClockSlot s = .ok s.slot sClk := (prog_getClockSlot_ok_iff_leanSVM s.slot s sClk).mpr hClkLean
   have hClkOut : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sClk.mem x = s.mem x :=
@@ -2590,23 +2584,14 @@ theorem op14_startWindDown_succeeds {input : Ptr} {s : SvmState}
   have hLastEq := hMktClk64 MktOff.lastOracleSlot (by decide)
   have hMaxEq  := hMktClk64 MktOff.maxStaleness (by decide)
   let s1 := sClk.writeU8 (AccountView.dataPtr mkt + MktOff.status) STATUS_WINDDOWN
-  let s2 := s1.writeU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) s.slot
-  refine ⟨s2, ?_, ?_, SvmState.readU64_writeU64_same s1 _ _⟩
+  refine ⟨s1, ?_, ?_⟩
   · unfold Program.handleStartWindDown
-    refine step_ok hParse (step_ok ((prog_requireSigner_ok_iff caller s s).mpr ⟨hSig, rfl⟩)
-      (step_ok ((prog_requireWritable_ok_iff mkt s s).mpr ⟨hWrt, rfl⟩)
+    refine step_ok hParse (step_ok ((prog_requireWritable_ok_iff mkt s s).mpr ⟨hWrt, rfl⟩)
       (step_ok ((prog_checkOwnedMagic_ok_iff mkt progId MktOff.size MAGIC_MARKET s s).mpr ⟨hOwn, hLen, hMag, rfl⟩)
       (step_ld8 (step_req (beq_iff_eq.mpr hActive) (step_ok hClk (step_ld64 (step_ld64 (step_req ?_
-        (step_st8 ((storeU64_ok_iff ..).mpr rfl)))))))))))
+        ((storeU8_ok_iff ..).mpr rfl)))))))))
     rw [hLastEq, hMaxEq]; simp [hGeLast, hStale]
-  · have hMktSz : MktOff.size.toNat = 464 := rfl
-    have hStOff : MktOff.status.toNat = 4 := rfl; have hWdOff : MktOff.windDownSlot.toNat = 96 := rfl
-    have h1 := u64_add_toNat_noWrap (a := AccountView.dataPtr mkt) (b := MktOff.status) (by omega)
-    have h2 := u64_add_toNat_noWrap (a := AccountView.dataPtr mkt) (b := MktOff.windDownSlot) (by omega)
-    have hDisj : ¬ inSpan (AccountView.dataPtr mkt + MktOff.windDownSlot) 8 (AccountView.dataPtr mkt + MktOff.status) := by
-      unfold inSpan; omega
-    change (s1.writeU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) s.slot).mem (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN
-    rw [mem_writeU64_outside_span s1 _ _ _ (by omega) hDisj]; simp [s1, SvmState.writeU8]
+  · simp [s1, SvmState.writeU8, SvmState.readU8]
 
 private theorem legPtrAt_u64_eq (fData slotIdx : UInt64)
     (hFNW : fData.toNat + PflOff.size.toNat < 2 ^ 64) (hSlot : slotIdx.toNat < 8) :
@@ -3127,35 +3112,43 @@ theorem op16_resolveMarket_succeeds {input : Ptr} {s : SvmState}
   let resNum := if rPool < totPnl then rPool else totPnl
   let s1 := s.writeU64 (mData + MktOff.resolvedNum) resNum
   let s2 := s1.writeU64 (mData + MktOff.resolvedDen) totPnl
-  let s3 := s2.writeU8 (mData + MktOff.status) STATUS_RESOLVED
+  let s3a := s2.writeU8 (mData + MktOff.status) STATUS_RESOLVED
+  let s3 := s3a.writeU64 (mData + MktOff.insFronted) 0
   have : DexOff.size.toNat = 136 := rfl; have : MktOff.size.toNat = 464 := rfl; have : (8 : UInt64).toNat = 8 := rfl
   have cSt : MktOff.status.toNat = 4 := rfl; have cRN : MktOff.resolvedNum.toNat = 272 := rfl; have cRD : MktOff.resolvedDen.toNat = 280 := rfl
+  have cIF : MktOff.insFronted.toNat = 360 := rfl
   have aSt := u64_add_toNat_noWrap (a := mData) (b := MktOff.status) (by omega)
   have aRN := u64_add_toNat_noWrap (a := mData) (b := MktOff.resolvedNum) (by omega)
   have aRD := u64_add_toNat_noWrap (a := mData) (b := MktOff.resolvedDen) (by omega)
-  have hS3Out : ∀ x : UInt64, ¬ inResFields mData x → s3.mem x = s.mem x := fun x hx => by
+  have aIF := u64_add_toNat_noWrap (a := mData) (b := MktOff.insFronted) (by omega)
+  have hS3Out : ∀ x : UInt64, ¬ inResFields mData x → ¬ inSpan (mData + MktOff.insFronted) 8 x → s3.mem x = s.mem x := fun x hx hif => by
     have hNeSt : x ≠ mData + MktOff.status := fun h => hx (Or.inl h)
-    have h3 : s3.mem x = s2.mem x := by dsimp only [s3, SvmState.writeU8]; simp [hNeSt]
+    have h3b : s3.mem x = s3a.mem x := mem_writeU64_outside_span s3a _ x 0 (by omega) hif
+    have h3 : s3a.mem x = s2.mem x := by dsimp only [s3a, SvmState.writeU8]; simp [hNeSt]
     have h2 : s2.mem x = s1.mem x := mem_writeU64_outside_span s1 _ x totPnl (by omega) (fun h => hx (Or.inr (Or.inr h)))
     have h1 : s1.mem x = s.mem x := mem_writeU64_outside_span s _ x resNum (by omega) (fun h => hx (Or.inr (Or.inl h)))
-    exact h3.trans (h2.trans h1)
-  have hS3Mkt64 : ∀ (o : UInt64), o.toNat + 8 ≤ 464 → (5 ≤ o.toNat ∧ (o.toNat + 8 ≤ 272 ∨ 288 ≤ o.toNat)) →
+    exact h3b.trans (h3.trans (h2.trans h1))
+  have hS3Mkt64 : ∀ (o : UInt64), o.toNat + 8 ≤ 464 → (5 ≤ o.toNat ∧ (o.toNat + 8 ≤ 272 ∨ 288 ≤ o.toNat) ∧ (o.toNat + 8 ≤ 360 ∨ 368 ≤ o.toNat)) →
       s3.readU64 (mData + o) = s.readU64 (mData + o) := fun o ho hsep => by
     have ao := u64_add_toNat_noWrap (a := mData) (b := o) (by omega)
-    exact readU64_eq_of_memEqRange (by omega) fun x hx => hS3Out x fun hr => by
+    exact readU64_eq_of_memEqRange (by omega) fun x hx => hS3Out x (fun hr => by
       have := hx.1; have := hx.2
       rcases hr with rfl | h1 | h2
       · omega
-      · have := h1.1; have := h1.2; rcases hsep.2 with h | h <;> omega
-      · have := h2.1; have := h2.2; rcases hsep.2 with h | h <;> omega
+      · have := h1.1; have := h1.2; rcases hsep.2.1 with h | h <;> omega
+      · have := h2.1; have := h2.2; rcases hsep.2.1 with h | h <;> omega) (fun hif => by
+      have := hx.1; have := hx.2; have := hif.1; have := hif.2
+      rcases hsep.2.2 with h | h <;> omega)
   have hS3Dex64 : ∀ (o : UInt64), o.toNat + 8 ≤ 136 → s3.readU64 (dData + o) = s.readU64 (dData + o) := fun o ho => by
     have ao := u64_add_toNat_noWrap (a := dData) (b := o) (by omega)
-    exact readU64_eq_of_memEqRange (by omega) fun x hx => hS3Out x fun hr => by
+    exact readU64_eq_of_memEqRange (by omega) fun x hx => hS3Out x (fun hr => by
       have := hx.1; have := hx.2
       rcases hr with rfl | h1 | h2
       · rcases hDisjDM' with h | h <;> omega
       · have := h1.1; have := h1.2; rcases hDisjDM' with h | h <;> omega
-      · have := h2.1; have := h2.2; rcases hDisjDM' with h | h <;> omega
+      · have := h2.1; have := h2.2; rcases hDisjDM' with h | h <;> omega) (fun hif => by
+      have := hx.1; have := hx.2; have := hif.1; have := hif.2
+      rcases hDisjDM' with h | h <;> omega)
   obtain ⟨s4, hSweepOk, hSweepRes⟩ := sweepResolvedDust_succeeds hDDataNW hMDataNW hDisjDM'
     (by rw [hS3Mkt64 MktOff.realizedPool (by decide) (by decide), hS3Dex64 DexOff.totalResidual (by decide)]; exact hResGe)
     (by rw [hS3Mkt64 MktOff.insurance (by decide) (by decide), hS3Dex64 DexOff.totalInsurance (by decide)]; exact hInsGe)
@@ -3168,8 +3161,7 @@ theorem op16_resolveMarket_succeeds {input : Ptr} {s : SvmState}
             hS3Mkt64 MktOff.insurance (by decide) (by decide), hS3Mkt64 MktOff.buffer (by decide) (by decide)]; exact hRewOv)
     (by rw [hS3Dex64 DexOff.totalRewards (by decide), hS3Mkt64 MktOff.realizedPool (by decide) (by decide),
             hS3Mkt64 MktOff.insurance (by decide) (by decide), hS3Mkt64 MktOff.buffer (by decide) (by decide)]; exact hTRewOv)
-  let sFin : SvmState := { s4 with logs := s4.logs ++ [s!"{EvtTag.resolve} {s4.readU64 (mData + MktOff.marketId)} {resNum} {totPnl} {(0 : UInt64)}"] }
-  refine ⟨sFin, ?_, ?_, ?_, ?_⟩
+  refine ⟨s4, ?_, ?_, ?_, ?_⟩
   · unfold Program.handleResolveMarket
     exact step_ok hParse (step_ok ((prog_requireWritable_ok_iff dex s s).mpr ⟨hDexWr, rfl⟩)
       (step_ok ((prog_requireWritable_ok_iff mkt s s).mpr ⟨hMktWr, rfl⟩)
@@ -3179,23 +3171,27 @@ theorem op16_resolveMarket_succeeds {input : Ptr} {s : SvmState}
       (step_ld8 (step_req (beq_iff_eq.mpr hWD)
         (step_ld64 (step_ld64 (step_ld64 (step_ld64 (step_ld64
           (step_req (by rw [hOiL0, hOiS0, hRawL0, hRawS0, hAct0]; rfl)
-          (step_ld64 (step_ld64 (step_st64 (step_st64 (step_st8 (step_ok hSweepOk (step_ld64 rfl))))))))))))))))))))
+          (step_ld64 (step_ld64 (step_st64 (step_st64 (step_st8 (step_st64 hSweepOk)))))))))))))))))))
   · change s4.mem (mData + MktOff.status) = STATUS_RESOLVED
-    rw [hSweepRes _ (Or.inl rfl)]; simp [s3, SvmState.writeU8]
+    rw [hSweepRes _ (Or.inl rfl)]
+    rw [mem_writeU64_outside_span s3a _ (mData + MktOff.status) 0 (by omega) (fun hin => by have := hin.1; have := hin.2; omega)]
+    simp [s3a, SvmState.writeU8]
   · change s4.readU64 (mData + MktOff.resolvedNum) = resNum
     have h41 : s4.readU64 (mData + MktOff.resolvedNum) = s1.readU64 (mData + MktOff.resolvedNum) :=
       readU64_eq_of_memEqRange (by omega) fun x hx => by
         rw [hSweepRes x (Or.inr (Or.inl hx))]
+        have h3b : s3.mem x = s3a.mem x := mem_writeU64_outside_span s3a _ x 0 (by omega) (fun hin => by have := hx.1; have := hx.2; have := hin.1; have := hin.2; omega)
         have : x ≠ mData + MktOff.status := fun h => by subst h; have := hx.1; omega
-        have h32 : s3.mem x = s2.mem x := by dsimp only [s3, SvmState.writeU8]; simp [this]
-        rw [h32]; exact mem_writeU64_outside_span s1 _ x totPnl (by omega) fun hin => by have := hx.1; have := hx.2; have := hin.1; have := hin.2; omega
+        have h32 : s3a.mem x = s2.mem x := by dsimp only [s3a, SvmState.writeU8]; simp [this]
+        rw [h3b, h32]; exact mem_writeU64_outside_span s1 _ x totPnl (by omega) fun hin => by have := hx.1; have := hx.2; have := hin.1; have := hin.2; omega
     rw [h41, SvmState.readU64_writeU64_same]
   · change s4.readU64 (mData + MktOff.resolvedDen) = totPnl
     have h42 : s4.readU64 (mData + MktOff.resolvedDen) = s2.readU64 (mData + MktOff.resolvedDen) :=
       readU64_eq_of_memEqRange (by omega) fun x hx => by
         rw [hSweepRes x (Or.inr (Or.inr hx))]
+        have h3b : s3.mem x = s3a.mem x := mem_writeU64_outside_span s3a _ x 0 (by omega) (fun hin => by have := hx.1; have := hx.2; have := hin.1; have := hin.2; omega)
         have : x ≠ mData + MktOff.status := fun h => by subst h; have := hx.1; omega
-        dsimp only [s3, SvmState.writeU8]; simp [this]
+        rw [h3b]; dsimp only [s3a, SvmState.writeU8]; simp [this]
     rw [h42, SvmState.readU64_writeU64_same]
 
 /-! ### Stage 4: Constructive `Op 17 (ClaimResolved)` + Leg/Zero Helpers -/
@@ -3340,15 +3336,9 @@ private theorem freeLegIfEmpty_total {fData slotIdx : UInt64} {s : SvmState}
                      s.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) == 0) = true
     · obtain ⟨s1, hZ, hSp1, _, hOut1⟩ := zeroWordsLoop_succeeds 13 (Program.legPtrAt fData slotIdx) 0 (PflOff.legStride >>> 3) s
         (by decide) (by have : (0 : UInt64).toNat = 0 := rfl; omega)
-      let cnt := s1.readU8 (fData + PflOff.legCount)
-      let newCnt := if cnt > 0 then cnt - 1 else 0
-      let s2 := s1.writeU8 (fData + PflOff.legCount) newCnt
-      refine ⟨s2, step_ld8 (by simp only [hAct, ↓reduceIte]; exact step_ld8 (step_ld64 (step_ld64 (step_ld64 (by
-        simp only [hEmp, ↓reduceIte]; exact step_ok hZ (step_ld8 ((storeU8_ok_iff ..).mpr rfl))))))), hSp1, ?_⟩
+      refine ⟨s1, step_ld8 (by simp only [hAct, ↓reduceIte]; exact step_ld8 (step_ld64 (step_ld64 (step_ld64 (by
+        simp only [hEmp, ↓reduceIte]; exact hZ))))), hSp1, ?_⟩
       intro x hx
-      have hCntOff : PflOff.legCount.toNat = 4 := rfl
-      have hCntAdd := u64_add_toNat_noWrap (a := fData) (b := PflOff.legCount) (by omega)
-      have hNeCnt : x ≠ fData + PflOff.legCount := fun heq => hx ⟨by rw [heq, hCntAdd]; omega, by rw [heq, hCntAdd]; omega⟩
       have hOutLeg : x.toNat < (Program.legPtrAt fData slotIdx).toNat + (0 : UInt64).toNat ∨
                      (Program.legPtrAt fData slotIdx).toNat + (0 : UInt64).toNat + 13 * 8 ≤ x.toNat := by
         have h0 : (0 : UInt64).toNat = 0 := rfl
@@ -3357,7 +3347,7 @@ private theorem freeLegIfEmpty_total {fData slotIdx : UInt64} {s : SvmState}
         · right; have hGe : fData.toNat + PflOff.size.toNat ≤ x.toNat :=
             Nat.le_of_not_lt fun h2 => hx ⟨Nat.le_of_not_lt hL, h2⟩
           omega
-      exact (mem_writeU8_ne s1 _ x newCnt hNeCnt).trans (hOut1 x hOutLeg)
+      exact hOut1 x hOutLeg
     · have hEmpF : (s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) == SIDE_FLAT &&
                     s.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) == 0 &&
                     s.readU64 (Program.legPtrAt fData slotIdx + LegOff.posPnl) == 0 &&
@@ -3377,27 +3367,20 @@ private theorem freeLegIfEmpty_clears {fData slotIdx : UInt64} {s : SvmState}
     (hPnl0 : s.readU64 (Program.legPtrAt fData slotIdx + LegOff.posPnl) = 0)
     (hLock0 : s.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) = 0) :
     let lp := Program.legPtrAt fData slotIdx
-    let cnt0 := s.readU8 (fData + PflOff.legCount)
     ∃ s', Program.freeLegIfEmpty fData slotIdx s = .ok () s' ∧
       s'.stackSp = s.stackSp ∧
       s'.readU8 (lp + LegOff.active) = 0 ∧
       s'.readU64 (lp + LegOff.posPnl) = 0 ∧
-      s'.readU8 (fData + PflOff.legCount) = (if cnt0 > 0 then cnt0 - 1 else 0) ∧
       s'.readU64 (fData + PflOff.capital) = s.readU64 (fData + PflOff.capital) ∧
       (∀ x : UInt64, ¬ inSpan fData PflOff.size x → s'.mem x = s.mem x) := by
-  intro lp cnt0
+  intro lp
   have hPflSz : PflOff.size.toNat = 976 := rfl
   have hLpN : lp.toNat = fData.toNat + 144 + slotIdx.toNat * 104 := legPtrAt_u64_eq fData slotIdx hFNW hSlot
   have h0 : (0 : UInt64).toNat = 0 := rfl
   obtain ⟨s1, hZ, hSp1, hZero1, hOut1⟩ := zeroWordsLoop_succeeds 13 lp 0 (PflOff.legStride >>> 3) s (by decide) (by omega)
-  have hCntOff : PflOff.legCount.toNat = 4 := rfl
   have hCapOff : PflOff.capital.toNat = 88 := rfl
-  have hCntAdd := u64_add_toNat_noWrap (a := fData) (b := PflOff.legCount) (by omega)
   have hCapAdd := u64_add_toNat_noWrap (a := fData) (b := PflOff.capital) (by omega)
-  have hCntEq : s1.readU8 (fData + PflOff.legCount) = cnt0 := hOut1 (fData + PflOff.legCount) (Or.inl (by omega))
-  let newCnt := if cnt0 > 0 then cnt0 - 1 else 0
-  let s2 := s1.writeU8 (fData + PflOff.legCount) newCnt
-  refine ⟨s2, ?_, hSp1, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨s1, ?_, hSp1, ?_, ?_, ?_, ?_⟩
   · unfold Program.freeLegIfEmpty
     refine step_ld8 ?_
     simp only [bne_iff_ne.mpr hAct, ↓reduceIte]
@@ -3408,31 +3391,26 @@ private theorem freeLegIfEmpty_clears {fData slotIdx : UInt64} {s : SvmState}
                   s.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) == 0) = true := by
       rw [hSide, hRaw0, hPnl0, hLock0]; rfl
     simp only [hCond, ↓reduceIte]
-    exact step_ok hZ (step_ld8 (by rw [hCntEq]; exact (storeU8_ok_iff ..).mpr rfl))
+    exact hZ
   · have hActAdd : (lp + LegOff.active).toNat = lp.toNat := by have : LegOff.active.toNat = 0 := rfl; rw [u64_add_toNat_noWrap (by omega), this]; omega
-    have hNe : lp + LegOff.active ≠ fData + PflOff.legCount := fun h => by have := congrArg UInt64.toNat h; omega
-    exact (mem_writeU8_ne s1 _ _ newCnt hNe).trans (hZero1 _ (by omega) (by omega))
+    exact hZero1 _ (by omega) (by omega)
   · have hPnlOff : LegOff.posPnl.toNat = 64 := rfl
     have hPnlAdd := u64_add_toNat_noWrap (a := lp) (b := LegOff.posPnl) (by omega)
-    have hAll0 : ∀ x : UInt64, inSpan (lp + LegOff.posPnl) 8 x → s2.mem x = 0 := fun x hx => by
+    have hAll0 : ∀ x : UInt64, inSpan (lp + LegOff.posPnl) 8 x → s1.mem x = 0 := fun x hx => by
       have := hx.1; have := hx.2; have : (8 : UInt64).toNat = 8 := rfl
-      have hNe : x ≠ fData + PflOff.legCount := fun h => by have := congrArg UInt64.toNat h; omega
-      exact (mem_writeU8_ne s1 _ x newCnt hNe).trans (hZero1 x (by omega) (by omega))
-    have hZSt : ∀ x : UInt64, inSpan (lp + LegOff.posPnl) 8 x → s2.mem x = ({ s2 with mem := fun _ => 0 } : SvmState).mem x := hAll0
+      exact hZero1 x (by omega) (by omega)
+    have hZSt : ∀ x : UInt64, inSpan (lp + LegOff.posPnl) 8 x → s1.mem x = ({ s1 with mem := fun _ => 0 } : SvmState).mem x := hAll0
     rw [readU64_eq_of_memEqRange (by omega) hZSt]
     unfold SvmState.readU64 SvmState.readU32; simp
-  · exact mem_writeU8_same s1 (fData + PflOff.legCount) newCnt
   · refine readU64_eq_of_memEqRange (by omega) fun x hx => ?_
     have := hx.1; have := hx.2; have : (8 : UInt64).toNat = 8 := rfl
-    have hNe : x ≠ fData + PflOff.legCount := fun h => by have := congrArg UInt64.toNat h; omega
-    exact (mem_writeU8_ne s1 _ x newCnt hNe).trans (hOut1 x (Or.inl (by omega)))
+    exact hOut1 x (Or.inl (by omega))
   · intro x hx
-    have hNe : x ≠ fData + PflOff.legCount := fun h => hx ⟨by rw [h, hCntAdd]; omega, by rw [h, hCntAdd]; omega⟩
     have hOutLeg : x.toNat < lp.toNat + (0 : UInt64).toNat ∨ lp.toNat + (0 : UInt64).toNat + 13 * 8 ≤ x.toNat := by
       by_cases hL : x.toNat < fData.toNat
       · left; omega
       · right; have hGe : fData.toNat + PflOff.size.toNat ≤ x.toNat := Nat.le_of_not_lt fun h2 => hx ⟨Nat.le_of_not_lt hL, h2⟩; omega
-    exact (mem_writeU8_ne s1 _ x newCnt hNe).trans (hOut1 x hOutLeg)
+    exact hOut1 x hOutLeg
 
 private theorem sweepResolvedDust_writesWithin {dData mData : Ptr}
     (hDNW : dData.toNat + DexOff.size.toNat < 2 ^ 64)
@@ -3543,7 +3521,7 @@ private theorem sweepResolvedDust_writesWithin {dData mData : Ptr}
     Whenever a market is resolved (`status = STATUS_RESOLVED`) and portfolio `pfl` holds an active flat leg
     (`active ≠ 0`, `side = SIDE_FLAT`, `rawBasis = 0`, `lockedMm = 0`) at `slotIdx < 8` matching `mkt`,
     executing compiled `Program.handleClaimResolved input s` (and `Program.dispatch input s` on `IxOp.claimResolved`)
-    **UNCONDITIONALLY SUCCEEDS**, clearing the leg (`active' = 0`, `posPnl' = 0`), decrementing `pfl.legCount`,
+    **UNCONDITIONALLY SUCCEEDS**, clearing the leg (`active' = 0`, `posPnl' = 0`),
     and crediting the **EXACT** pro-rata payout
       `payout = if resDen == 0 || posPnl == 0 then 0 else mulDivNat posPnl resNum resDen`
     to `pfl.capital`! -/
@@ -3640,19 +3618,17 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
     let resNum := s.readU64 (mData + MktOff.resolvedNum)
     let resDen := s.readU64 (mData + MktOff.resolvedDen)
     let cap0   := s.readU64 (fData + PflOff.capital)
-    let cnt0   := s.readU8 (fData + PflOff.legCount)
     let payoutNat := if resDen == 0 || posPnl == 0 then 0 else mulDivNat posPnl.toNat resNum.toNat resDen.toNat
     ∃ s', Program.handleClaimResolved input s = .ok () s' ∧
       (∀ n acc0, parseIxOnly input s = .ok (n, acc0, ix, progId) s →
         ix.len ≥ 1 → s.readU8 ix.ptr = IxOp.claimResolved → Program.dispatch input s = .ok () s') ∧
       s'.readU8 (lp + LegOff.active) = 0 ∧
       s'.readU64 (lp + LegOff.posPnl) = 0 ∧
-      s'.readU8 (fData + PflOff.legCount) = (if cnt0 > 0 then cnt0 - 1 else 0) ∧
       (s'.readU64 (fData + PflOff.capital)).toNat = cap0.toNat + payoutNat ∧
       s'.readU64 (fData + PflOff.capital) = cap0 + UInt64.ofNat payoutNat ∧
       (0 < posPnl.toNat ∧ 0 < resDen.toNat →
         (s'.readU64 (fData + PflOff.capital)).toNat = cap0.toNat + mulDivNat posPnl.toNat resNum.toNat resDen.toNat) := by
-  intro mData fData lp posPnl resNum resDen cap0 cnt0 payoutNat
+  intro mData fData lp posPnl resNum resDen cap0 payoutNat
   let dData := AccountView.dataPtr dex
   have hDHi : STACK_MEM_HI.toNat ≤ dData.toNat := hDexHi
   have hMHi : STACK_MEM_HI.toNat ≤ mData.toNat := hMktHi
@@ -3690,7 +3666,6 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
   have cRP : MktOff.realizedPool.toNat = 176 := rfl
   have cTP : MktOff.totalPosPnl.toNat = 192 := rfl
   have cPC : PflOff.capital.toNat = 88 := rfl
-  have cLC : PflOff.legCount.toNat = 4 := rfl
   have cLA : LegOff.active.toNat = 0 := rfl
   have cLS : LegOff.side.toNat = 1 := rfl
   have cLR : LegOff.rawBasis.toNat = 48 := rfl
@@ -3764,8 +3739,7 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
       s2.readU8 (lp + LegOff.active) = s.readU8 (lp + LegOff.active) ∧
       s2.readU8 (lp + LegOff.side) = SIDE_FLAT ∧
       s2.readU64 (lp + LegOff.rawBasis) = 0 ∧
-      s2.readU64 (lp + LegOff.lockedMm) = 0 ∧
-      s2.readU8 (fData + PflOff.legCount) = cnt0 := by
+      s2.readU64 (lp + LegOff.lockedMm) = 0 := by
     by_cases hPos : pay > 0
     · let u1 := s1.writeU64 (mData + MktOff.realizedPool) (s1.readU64 (mData + MktOff.realizedPool) - pay)
       let u2 := u1.writeU64 (dData + DexOff.totalResidual) (u1.readU64 (dData + DexOff.totalResidual) - pay)
@@ -3832,7 +3806,7 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
         hKeepMkt MktOff.buffer (by decide) (by decide), hKeepDex DexOff.totalBuffer (by decide) (by decide),
         hKeepMkt MktOff.rewardAccrued (by decide) (by decide), hKeepDex DexOff.totalRewards (by decide) (by decide),
         hKeepLp8 LegOff.active (by decide), (hKeepLp8 LegOff.side (by decide)).trans hLegFlat,
-        (hKeepLp64 LegOff.rawBasis (by decide)).trans hLegRaw0, (hKeepLp64 LegOff.lockedMm (by decide)).trans hLegLk0, ?_⟩
+        (hKeepLp64 LegOff.rawBasis (by decide)).trans hLegRaw0, (hKeepLp64 LegOff.lockedMm (by decide)).trans hLegLk0⟩
       · intro β k r sEnd hk; simp only [hPos, ↓reduceIte]
         exact step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by rw [h1RP, hPayEqNat]; exact hPayLeR', rfl⟩)
           (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by rw [hu1TR, hPayEqNat]; omega, rfl⟩)
@@ -3853,15 +3827,6 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
           ((hWrOut64 u2 fData PflOff.capital _ dData DexOff.totalResidual (by have : PflOff.capital.toNat + 8 ≤ 976 := (by decide); omega)
             (by have : DexOff.totalResidual.toNat + 8 ≤ 136 := (by decide); omega) (Or.symm (hDF _ _ (by decide) (by decide)))).trans
           ((SvmState.readU64_writeU64_same u1 _ _).trans (by rw [hu1TR])))
-      · exact (hWrOut8 u3 dData DexOff.totalCapital _ fData PflOff.legCount (by have : DexOff.totalCapital.toNat + 8 ≤ 136 := (by decide); omega)
-          (by have : PflOff.legCount.toNat < 976 := (by decide); omega) (by rcases hDisjDF' with h | h <;> omega)).trans
-          ((hWrOut8 u2 fData PflOff.capital _ fData PflOff.legCount (by have : PflOff.capital.toNat + 8 ≤ 976 := (by decide); omega)
-            (by have : PflOff.legCount.toNat < 976 := (by decide); omega) (by have : PflOff.capital.toNat = 88 := rfl; have : PflOff.legCount.toNat = 4 := rfl; omega)).trans
-          ((hWrOut8 u1 dData DexOff.totalResidual _ fData PflOff.legCount (by have : DexOff.totalResidual.toNat + 8 ≤ 136 := (by decide); omega)
-            (by have : PflOff.legCount.toNat < 976 := (by decide); omega) (by rcases hDisjDF' with h | h <;> omega)).trans
-          ((hWrOut8 s1 mData MktOff.realizedPool _ fData PflOff.legCount (by have : MktOff.realizedPool.toNat + 8 ≤ 464 := (by decide); omega)
-            (by have : PflOff.legCount.toNat < 976 := (by decide); omega) (by rcases hDisjMF' with h | h <;> omega)).trans
-            (hS1Rd8 fData PflOff.legCount hFHi (by have : PflOff.legCount.toNat < 976 := (by decide); omega)))))
     · have hPay0 : pay = 0 := UInt64.toNat_inj.mp (by
         have : (0 : UInt64).toNat = 0 := rfl
         have : ¬ (0 < pay.toNat) := fun hp => hPos (UInt64.lt_iff_toNat_lt.mpr hp); omega)
@@ -3879,9 +3844,8 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
         hS1Rd8 lp LegOff.active (by omega) (by have : LegOff.active.toNat < 104 := (by decide); omega),
         (hS1Rd8 lp LegOff.side (by omega) (by have : LegOff.side.toNat < 104 := (by decide); omega)).trans hLegFlat,
         (hS1Rd64 lp LegOff.rawBasis (by omega) (by have : LegOff.rawBasis.toNat + 8 ≤ 104 := (by decide); omega)).trans hLegRaw0,
-        (hS1Rd64 lp LegOff.lockedMm (by omega) (by have : LegOff.lockedMm.toNat + 8 ≤ 104 := (by decide); omega)).trans hLegLk0,
-        hS1Rd8 fData PflOff.legCount hFHi (by have : PflOff.legCount.toNat < 976 := (by decide); omega)⟩
-  obtain ⟨s2, hPayBlkOk, h2Cap, h2RP, h2TR, h2TP, h2Ins, h2TIns, h2Buf, h2TBuf, h2Rew, h2TRew, h2Act, h2Side, h2Raw0, h2Lk0, h2Cnt⟩ := hPayBlock
+        (hS1Rd64 lp LegOff.lockedMm (by omega) (by have : LegOff.lockedMm.toNat + 8 ≤ 104 := (by decide); omega)).trans hLegLk0⟩
+  obtain ⟨s2, hPayBlkOk, h2Cap, h2RP, h2TR, h2TP, h2Ins, h2TIns, h2Buf, h2TBuf, h2Rew, h2TRew, h2Act, h2Side, h2Raw0, h2Lk0⟩ := hPayBlock
   -- Step 3: `if posPnl > 0 then subU64At mData MktOff.totalPosPnl posPnl`
   have hPnlBlock : ∃ s3,
       (∀ {β : Type} (k : Unit → SolanaM β) (r : β) (sEnd : SvmState), k () s3 = .ok r sEnd →
@@ -3901,8 +3865,7 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
       s3.readU8 (lp + LegOff.active) = s.readU8 (lp + LegOff.active) ∧
       s3.readU8 (lp + LegOff.side) = SIDE_FLAT ∧
       s3.readU64 (lp + LegOff.rawBasis) = 0 ∧
-      s3.readU64 (lp + LegOff.lockedMm) = 0 ∧
-      s3.readU8 (fData + PflOff.legCount) = cnt0 := by
+      s3.readU64 (lp + LegOff.lockedMm) = 0 := by
     by_cases hP : posPnl > 0
     · let s3 := s2.writeU64 (mData + MktOff.totalPosPnl) (s2.readU64 (mData + MktOff.totalPosPnl) - posPnl)
       have hTPOff : MktOff.totalPosPnl.toNat = 192 := rfl
@@ -3919,10 +3882,9 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
         (hWrOut8 s2 mData MktOff.totalPosPnl _ lp LegOff.active (by omega) (by have : LegOff.active.toNat < 104 := (by decide); omega) (by rcases hDisjMF' with h | h <;> omega)).trans h2Act,
         (hWrOut8 s2 mData MktOff.totalPosPnl _ lp LegOff.side (by omega) (by have : LegOff.side.toNat < 104 := (by decide); omega) (by rcases hDisjMF' with h | h <;> omega)).trans h2Side,
         (hWrOut64 s2 mData MktOff.totalPosPnl _ lp LegOff.rawBasis (by omega) (by have : LegOff.rawBasis.toNat + 8 ≤ 104 := (by decide); omega) (by rcases hDisjMF' with h | h <;> omega)).trans h2Raw0,
-        (hWrOut64 s2 mData MktOff.totalPosPnl _ lp LegOff.lockedMm (by omega) (by have : LegOff.lockedMm.toNat + 8 ≤ 104 := (by decide); omega) (by rcases hDisjMF' with h | h <;> omega)).trans h2Lk0,
-        (hWrOut8 s2 mData MktOff.totalPosPnl _ fData PflOff.legCount (by omega) (by have : PflOff.legCount.toNat < 976 := (by decide); omega) (by rcases hDisjMF' with h | h <;> omega)).trans h2Cnt⟩
-    · exact ⟨s2, fun _ _ _ hk => by simp only [hP, ↓reduceIte]; exact hk, h2Cap, h2RP, h2TR, h2Ins, h2TIns, h2Buf, h2TBuf, h2Rew, h2TRew, h2Act, h2Side, h2Raw0, h2Lk0, h2Cnt⟩
-  obtain ⟨s3, hPnlBlkOk, h3Cap, h3RP, h3TR, h3Ins, h3TIns, h3Buf, h3TBuf, h3Rew, h3TRew, h3Act, h3Side, h3Raw0, h3Lk0, h3Cnt⟩ := hPnlBlock
+        (hWrOut64 s2 mData MktOff.totalPosPnl _ lp LegOff.lockedMm (by omega) (by have : LegOff.lockedMm.toNat + 8 ≤ 104 := (by decide); omega) (by rcases hDisjMF' with h | h <;> omega)).trans h2Lk0⟩
+    · exact ⟨s2, fun _ _ _ hk => by simp only [hP, ↓reduceIte]; exact hk, h2Cap, h2RP, h2TR, h2Ins, h2TIns, h2Buf, h2TBuf, h2Rew, h2TRew, h2Act, h2Side, h2Raw0, h2Lk0⟩
+  obtain ⟨s3, hPnlBlkOk, h3Cap, h3RP, h3TR, h3Ins, h3TIns, h3Buf, h3TBuf, h3Rew, h3TRew, h3Act, h3Side, h3Raw0, h3Lk0⟩ := hPnlBlock
   -- Step 4: `storeU64 lp LegOff.posPnl 0` + `freeLegIfEmpty fData slotIdx`:
   let s4 := s3.writeU64 (lp + LegOff.posPnl) 0
   have hLPOff : LegOff.posPnl.toNat = 64 := rfl
@@ -3936,12 +3898,10 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
   have h4Pnl0 : s4.readU64 (lp + LegOff.posPnl) = 0 := SvmState.readU64_writeU64_same s3 _ 0
   have h4Lk0 : s4.readU64 (lp + LegOff.lockedMm) = 0 :=
     (hWrOut64 s3 lp LegOff.posPnl 0 lp LegOff.lockedMm (by omega) (by have : LegOff.lockedMm.toNat + 8 ≤ 104 := (by decide); omega) (by have : LegOff.lockedMm.toNat = 96 := rfl; omega)).trans h3Lk0
-  have h4Cnt : s4.readU8 (fData + PflOff.legCount) = cnt0 :=
-    (hWrOut8 s3 lp LegOff.posPnl 0 fData PflOff.legCount (by omega) (by have : PflOff.legCount.toNat < 976 := (by decide); omega) (by have : PflOff.legCount.toNat = 4 := rfl; omega)).trans h3Cnt
   have h4Cap : s4.readU64 (fData + PflOff.capital) = cap0 + pay :=
     (hWrOut64 s3 lp LegOff.posPnl 0 fData PflOff.capital (by omega) (by have : PflOff.capital.toNat + 8 ≤ 976 := (by decide); omega) (by have : PflOff.capital.toNat = 88 := rfl; omega)).trans h3Cap
-  obtain ⟨s5, hFreeOk, _, h5Act, h5Pnl, h5Cnt, h5Cap, h5Out⟩ := freeLegIfEmpty_clears hFNW' hSlot h4Act h4Side h4Raw0 h4Pnl0 h4Lk0
-  rw [h4Cnt] at h5Cnt; rw [h4Cap] at h5Cap
+  obtain ⟨s5, hFreeOk, _, h5Act, h5Pnl, h5Cap, h5Out⟩ := freeLegIfEmpty_clears hFNW' hSlot h4Act h4Side h4Raw0 h4Pnl0 h4Lk0
+  rw [h4Cap] at h5Cap
   -- Step 5: `sweepResolvedDust dData mData` (reads in `s5` on `dData`/`mData` equal those in `s3`!):
   have h5Mkt64 : ∀ (o : UInt64), o.toNat + 8 ≤ 464 → s5.readU64 (mData + o) = s3.readU64 (mData + o) := fun o ho => by
     have := u64_add_toNat_noWrap (a := mData) (b := o) (by omega)
@@ -4026,13 +3986,11 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
       simp only [hZF, Bool.false_eq_true, ↓reduceIte]
       exact step_ok hPayRun hAfterPay
   refine ⟨s6, hHandleOk, fun n acc0 hIx hIxLen hOp => by rw [(dispatch_eq_of_op hIx hIxLen).2.2.2 hOp]; exact hHandleOk,
-    ?_, ?_, ?_, h6CapNat, by rw [h6Cap, hPayEqU64], ?_⟩
+    ?_, ?_, h6CapNat, by rw [h6Cap, hPayEqU64], ?_⟩
   · have : LegOff.active.toNat = 0 := rfl; have := u64_add_toNat_noWrap (a := lp) (b := LegOff.active) (by omega)
     exact (h6PflMem (lp + LegOff.active) ⟨by omega, by omega⟩).trans h5Act
   · have : LegOff.posPnl.toNat = 64 := rfl; have := u64_add_toNat_noWrap (a := lp) (b := LegOff.posPnl) (by omega)
     exact (readU64_eq_of_memEqRange (by omega) fun x hx => h6PflMem x ⟨by have := hx.1; omega, by have := hx.2; omega⟩).trans h5Pnl
-  · have : PflOff.legCount.toNat = 4 := rfl; have := u64_add_toNat_noWrap (a := fData) (b := PflOff.legCount) (by omega)
-    exact (h6PflMem (fData + PflOff.legCount) ⟨by omega, by omega⟩).trans h5Cnt
   · rintro ⟨hPPos, hDPos⟩
     have hPNe : (posPnl == 0) = false := beq_eq_false_iff_ne.mpr (fun h => by rw [h] at hPPos; exact Nat.lt_irrefl 0 hPPos)
     have hDNe : (resDen == 0) = false := beq_eq_false_iff_ne.mpr (fun h => by rw [h] at hDPos; exact Nat.lt_irrefl 0 hDPos)
@@ -4529,13 +4487,11 @@ private theorem realizeWinnerPnl_windDown_succeeds {dData mData fData posPnl : U
     (_hDisjDF : spansDisjoint dData DexOff.size fData PflOff.size)
     (_hDisjMF : spansDisjoint mData MktOff.size fData PflOff.size)
     (hWD : s.readU8 (mData + MktOff.status) = STATUS_WINDDOWN)
-    (hHasRaw : 0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
-               0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat)
     (hPnlLeT : posPnl.toNat ≤ (s.readU64 (mData + MktOff.totalPosPnl)).toNat)
     (hResGe : (s.readU64 (mData + MktOff.realizedPool)).toNat ≤ (s.readU64 (dData + DexOff.totalResidual)).toNat)
     (_hCapLkOv : (s.readU64 (fData + PflOff.capital)).toNat + (s.readU64 (fData + PflOff.totalLockedMm)).toNat + posPnl.toNat < 2 ^ 64)
     (_hTCapOv : (s.readU64 (dData + DexOff.totalCapital)).toNat + posPnl.toNat < 2 ^ 64) :
-    ∃ ret s', Program.realizeWinnerPnl dData mData fData posPnl false s = .ok ret s' ∧
+    ∃ ret s', Program.realizeWinnerPnl dData mData fData posPnl s = .ok ret s' ∧
       s.stackSp.toNat - 8 ≤ s'.stackSp.toNat ∧ s'.stackSp.toNat ≤ s.stackSp.toNat ∧
       (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat →
         ¬ inSpan (mData + MktOff.realizedPool) 8 x → ¬ inSpan (mData + MktOff.totalPosPnl) 8 x →
@@ -4551,17 +4507,10 @@ private theorem realizeWinnerPnl_windDown_succeeds {dData mData fData posPnl : U
   · refine ⟨0, s, by simp only [hP0, ↓reduceIte]; rfl, by omega, Nat.le_refl _, fun _ _ _ _ _ _ _ => rfl, hResGe, by omega, by omega, by omega⟩
   · have hP0F : (posPnl == 0) = false := Bool.eq_false_iff.mpr hP0
     have hNotAct : (s.readU8 (mData + MktOff.status) != STATUS_ACTIVE) = true := by rw [hWD]; rfl
-    have hHasOpen : (s.readU64 (mData + MktOff.rawBasisLong) > 0 || s.readU64 (mData + MktOff.rawBasisShort) > 0) = true := by
-      rcases hHasRaw with hL | hS
-      · have hGt : s.readU64 (mData + MktOff.rawBasisLong) > 0 := UInt64.lt_iff_toNat_lt.mpr hL
-        simp [hGt]
-      · have hGt : s.readU64 (mData + MktOff.rawBasisShort) > 0 := UInt64.lt_iff_toNat_lt.mpr hS
-        simp [hGt]
     refine ⟨posPnl, s, by
       simp only [hP0F, Bool.false_eq_true, ↓reduceIte]
       exact step_ld64 (step_ld64 (step_ld8 (by
-        simp only [hNotAct, Bool.true_or, ↓reduceIte]
-        exact step_ld64 (step_ld64 (by simp only [hHasOpen, ↓reduceIte]; rfl))))),
+        simp only [hNotAct, ↓reduceIte]; rfl))),
       by omega, Nat.le_refl _, fun _ _ _ _ _ _ _ => rfl, hResGe, by omega, by omega, by omega⟩
 
 private theorem settleAndRefreshLeg_windDown_succeeds
@@ -4575,8 +4524,6 @@ private theorem settleAndRefreshLeg_windDown_succeeds
     (hDisjMF : spansDisjoint mData MktOff.size fData PflOff.size)
     (hSlot : slotIdx.toNat < 8)
     (hWD : s.readU8 (mData + MktOff.status) = STATUS_WINDDOWN)
-    (hHasRaw : 0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
-               0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat)
     (hSideNe : s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) ≠ SIDE_FLAT)
     (hRawPos : 0 < (s.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis)).toNat)
     (hRawLe : (s.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis)).toNat ≤ rawMax.toNat)
@@ -4608,7 +4555,7 @@ private theorem settleAndRefreshLeg_windDown_succeeds
                    then (s.readU64 (fData + PflOff.totalMm) - s.readU64 (lp + LegOff.cachedMm)).toNat else 0
     let baseIm0 := if s.readU64 (fData + PflOff.totalIm) ≥ s.readU64 (lp + LegOff.cachedIm)
                    then (s.readU64 (fData + PflOff.totalIm) - s.readU64 (lp + LegOff.cachedIm)).toNat else 0
-    ∃ sf s', Program.settleAndRefreshLeg dData mData fData slotIdx curSlot false allowBankrupt s = .ok sf s' ∧
+    ∃ sf s', Program.settleAndRefreshLeg dData mData fData slotIdx curSlot allowBankrupt s = .ok sf s' ∧
       s.stackSp.toNat - 48 ≤ s'.stackSp.toNat ∧ s'.stackSp.toNat ≤ s.stackSp.toNat ∧
       (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat →
         ¬ inSpan (mData + MktOff.realizedPool) 8 x → ¬ inSpan (mData + MktOff.totalPosPnl) 8 x →
@@ -4657,7 +4604,6 @@ private theorem settleAndRefreshLeg_windDown_succeeds
   obtain ⟨posPnl', s2, hRealOk, hSp2Lo, hSp2Hi, hS2Out, h2ResGe, h2TPGe, h2TCLe, h2CapLkLe⟩ :=
     realizeWinnerPnl_windDown_succeeds (dData := dData) (mData := mData) (fData := fData) (posPnl := posPnl) (s := s1)
       (by change 8 ≤ s.stackSp.toNat; omega) hSpHi hDHi hDNW hMHi hMNW hFHi hFNW hDisjDM hDisjDF hDisjMF hS1WD
-      (by rw [hS1Mkt64 MktOff.rawBasisLong (by decide), hS1Mkt64 MktOff.rawBasisShort (by decide)]; exact hHasRaw)
       (by rw [hS1Mkt64 MktOff.totalPosPnl (by decide)]; exact hPnlLeT)
       (by rw [hS1Mkt64 MktOff.realizedPool (by decide), hS1Dex64 DexOff.totalResidual (by decide)]; exact hResGe)
       (by rw [hS1Disj64 fData PflOff.capital (by omega) (by omega), hS1Disj64 fData PflOff.totalLockedMm (by omega) (by omega)]; exact hCapLkOv)
@@ -5248,7 +5194,7 @@ private theorem op13_clearDeadLeg_tail_succeeds
     exact step_ok hClsOk hTailCont
 
 /-- **Change 1 (`op13_clearDeadLeg_winddown_succeeds` — Constructive on Compiled `Program.handleClearDeadLeg` & `Program.dispatch`)**:
-    In `STATUS_WINDDOWN` once `curSlot ≥ windDownSlot + exitWindow`, for **ANY open leg**
+    In `STATUS_WINDDOWN`, for **ANY open leg**
     (`side ≠ SIDE_FLAT`, `0 < rawB ≤ rSide`, `oiSide ≤ rSide`, `0 < activeLegs`),
     executing compiled `Program.handleClearDeadLeg input s` (and `Program.dispatch input s` on
     `IxOp.clearDeadLeg`) **UNCONDITIONALLY SUCCEEDS**, strictly decrementing `activeLegs`
@@ -5281,10 +5227,6 @@ theorem op13_clearDeadLeg_winddown_succeeds {input : Ptr} {s : SvmState}
     (hMktDex  : accKey s dex = readPubkey s (AccountView.dataPtr mkt + MktOff.dex))
     (hPflDex  : accKey s dex = readPubkey s (AccountView.dataPtr pfl + PflOff.dex))
     (hWD      : s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN)
-    (hUnlOv   : (s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot)).toNat +
-                (s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow)).toNat < 2 ^ 64)
-    (hUnlGe   : s.slot ≥ s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) +
-                         s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow))
     (hSlot    : slotIdx.toNat < 8)
     (hAct     : s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.active) ≠ 0)
     (hMid     : s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.marketId) =
@@ -5366,15 +5308,6 @@ theorem op13_clearDeadLeg_winddown_succeeds {input : Ptr} {s : SvmState}
   have hDSz : DexOff.size.toNat = 136 := rfl; have hMSz : MktOff.size.toNat = 464 := rfl
   have hFSz : PflOff.size.toNat = 976 := rfl; have h8 : (8 : UInt64).toNat = 8 := rfl
   have hLpN : lp.toNat = fData.toNat + 144 + slotIdx.toNat * 104 := legPtrAt_u64_eq fData slotIdx hFNW' hSlot
-  have hHasRawS : 0 < (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∨
-                  0 < (s.readU64 (mData + MktOff.rawBasisShort)).toNat := by
-    have hRawLe' : rawB.toNat ≤ rSide0.toNat := hRawLeSide
-    have hRPos : 0 < rSide0.toNat := Nat.lt_of_lt_of_le hRawPos hRawLe'
-    by_cases hSL : isL = true
-    · left; have : rOff = MktOff.rawBasisLong := by simp only [rOff, hSL, ↓reduceIte]
-      rwa [← this]
-    · right; have : rOff = MktOff.rawBasisShort := by simp only [rOff, Bool.eq_false_iff.mpr hSL, Bool.false_eq_true, ↓reduceIte]
-      rwa [← this]
   -- Step 1: `getClockSlot` (cost 40):
   obtain ⟨sClk, hClkOk, hClkSp, _, _, _, hClkHi⟩ := program_getClockSlot_succeeds s (by omega) hSpHi
   have hClkSpN : sClk.stackSp.toNat = s.stackSp.toNat - 40 := by
@@ -5414,7 +5347,7 @@ theorem op13_clearDeadLeg_winddown_succeeds {input : Ptr} {s : SvmState}
     settleAndRefreshLeg_windDown_succeeds (dData := dData) (mData := mData) (fData := fData)
       (slotIdx := slotIdx) (curSlot := s.slot) (rawMax := rawB) (allowBankrupt := true) (s := sClk)
       (by omega) (by omega) hDHi hDNW' hMHi hMNW' hFHi hFNW' hDisjDM' hDisjDF' hDisjMF' hSlot
-      hClkWD (by rw [hClkMkt64 MktOff.rawBasisLong (by decide), hClkMkt64 MktOff.rawBasisShort (by decide)]; exact hHasRawS)
+      hClkWD
       (by rw [hClkSide]; exact hSideNe) (by rw [hClkRawB]; exact hRawPos) (by rw [hClkRawB]; exact Nat.le_refl _)
       (by rw [hClkSide, hClkLp64 LegOff.entryK (by decide)]; dsimp only [sideU]
           rw [hClkMkt64 _ (by split <;> decide)]; exact hEntryK)
@@ -5503,13 +5436,7 @@ theorem op13_clearDeadLeg_winddown_succeeds {input : Ptr} {s : SvmState}
       (step_ok ((prog_requireKeyEq_ok_iff ..).mpr ⟨hMktDex, rfl⟩)
       (step_ok ((prog_requireKeyEq_ok_iff ..).mpr ⟨hPflDex, rfl⟩)
       (step_ld8 (step_req (by rw [hWD]; rfl) (step_ok hClkOk ?_)))))))))))
-    rw [hWD]
-    simp only [beq_self_eq_true, ↓reduceIte]
-    refine step_ld64 (step_ld64 ?_)
-    rw [hClkMkt64 MktOff.windDownSlot (by decide), hClkMkt64 MktOff.exitWindow (by decide)]
-    refine step_ok ((checkedAdd64_ok_iff ..).mpr ⟨hUnlOv, rfl, u64_add_toNat_noWrap hUnlOv, rfl⟩)
-      (step_req (decide_eq_true hUnlGe) (step_ld64 (step_ok hClkFind
-      (step_req (decide_eq_true (UInt64.lt_iff_toNat_lt.mpr hSlot)) ?_))))
+    refine step_ld64 (step_ok hClkFind (step_req (decide_eq_true (UInt64.lt_iff_toNat_lt.mpr hSlot)) ?_))
     have hClkLegMkt : accKey sClk mkt = readPubkey sClk (lp + LegOff.market) := by
       have : LegOff.market.toNat + 32 ≤ 104 := by decide
       unfold accKey
@@ -5524,7 +5451,9 @@ theorem op13_clearDeadLeg_winddown_succeeds {input : Ptr} {s : SvmState}
     refine step_ok ((prog_requireKeyEq_ok_iff ..).mpr ⟨hClkLegMkt, rfl⟩) (step_ld8 (step_ld64 ?_))
     rw [hClkSide, hClkRawB]
     refine step_req hSideReq (step_ok hSetOk ?_)
-    dsimp only [dData, fData, lp, sideU, rawB] at hTailOk ⊢
+    have hStEq : (s.readU8 (AccountView.dataPtr mkt + MktOff.status) == STATUS_WINDDOWN) = true := by rw [hWD]; rfl
+    simp only [hStEq]
+    dsimp only [dData, mData, fData, lp, sideU, rawB] at hTailOk ⊢
     exact hTailOk
   exact ⟨sFin, hHandleOk, fun _ _ hIx hIxLen hOp => by rw [(dispatch_eq_of_op hIx hIxLen).2.1 hOp]; exact hHandleOk,
     hFinActEq, hFinActLt, hFinRSide, hFinRSub, hFinRLt, hFinOiSide, hFinOiLe, hFinLastZ, hFinOtherOi, hFinOtherR⟩
@@ -5532,24 +5461,23 @@ theorem op13_clearDeadLeg_winddown_succeeds {input : Ptr} {s : SvmState}
 /-- **P8 Constructive Outage-Exit Opcode Bundle (`p8_all_outage_exit_ops_constructive`)**:
     Closes Audit Gap 5 & Change 1 by bundling **CONSTRUCTIVE SINGLE-TX `Program.dispatch` SUCCESS**
     (with exact post-state transitions and zero unconstrained assumptions) for ALL 4 outage-exit opcodes:
-    1. **Op 14 (`StartWindDown`)**: transitions stale active market → `STATUS_WINDDOWN` at `windDownSlot = s.slot`.
-    2. **Op 13 (`ClearDeadLeg`)**: in `STATUS_WINDDOWN` once `curSlot ≥ windDownSlot + exitWindow`, closes
+    1. **Op 14 (`StartWindDown`)**: transitions stale active market → `STATUS_WINDDOWN` (permissionless, zero signer needed).
+    2. **Op 13 (`ClearDeadLeg`)**: in `STATUS_WINDDOWN`, closes
        ANY open leg (`side ≠ SIDE_FLAT`, `0 < rawB ≤ rSide`), decrementing `activeLegs` by 1, reducing
        `rawBasisSide' = rSide - rawB`, reducing `oiSide'` pro-rata (`oiSide' ≤ rawBasisSide'`), zeroing
        `oiSide' = 0 ∧ rawBasisSide' = 0` on the last leg, and leaving the opposite side unchanged.
     3. **Op 16 (`ResolveMarket`)**: transitions zero-OI wind-down market → `STATUS_RESOLVED` with exact
        `resolvedNum = min(rPool, totPnl)` and `resolvedDen = totPnl`.
-    4. **Op 17 (`ClaimResolved`)**: clears the resolved flat leg (`active' = 0`, `posPnl' = 0`), decrements
-       `pfl.legCount`, and credits the **EXACT** pro-rata payout `payout = if resDen == 0 || posPnl == 0 then 0 else mulDivNat posPnl resNum resDen`
+    4. **Op 17 (`ClaimResolved`)**: clears the resolved flat leg (`active' = 0`, `posPnl' = 0`),
+       and credits the **EXACT** pro-rata payout `payout = if resDen == 0 || posPnl == 0 then 0 else mulDivNat posPnl resNum resDen`
        to `pfl.capital`. -/
 theorem p8_all_outage_exit_ops_constructive :
     -- 1. Op 14 StartWindDown constructive `Program.dispatch` success
-    (∀ {input : Ptr} {s : SvmState} {mkt caller : AccountView} {n : UInt64} {acc0 : AccountView}
+    (∀ {input : Ptr} {s : SvmState} {mkt : AccountView} {n : UInt64} {acc0 : AccountView}
        {ix : LeanSVM.ByteSlice} {progId : Ptr},
-      parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, caller, ix, progId) s →
+      parseStrict1 input PErr.aliasedAccounts s = .ok (mkt, ix, progId) s →
       parseIxOnly input s = .ok (n, acc0, ix, progId) s →
       ix.len ≥ 1 → s.readU8 ix.ptr = IxOp.startWindDown →
-      s.readU8 (caller + ABI.accIsSignerOffset) ≠ 0 →
       s.readU8 (mkt + ABI.accIsWritableOffset) ≠ 0 →
       accOwner s mkt = readPubkey s progId →
       s.readU64 (mkt + ABI.accDataLenOffset) = MktOff.size →
@@ -5562,8 +5490,7 @@ theorem p8_all_outage_exit_ops_constructive :
       s.slot - s.readU64 (AccountView.dataPtr mkt + MktOff.lastOracleSlot) >
         s.readU64 (AccountView.dataPtr mkt + MktOff.maxStaleness) →
       ∃ s', Program.dispatch input s = .ok () s' ∧
-        s'.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN ∧
-        s'.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) = s.slot) ∧
+        s'.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN) ∧
     -- 2. Op 13 ClearDeadLeg single-leg wind-down close constructive `Program.dispatch` success
     (∀ {input : Ptr} {s : SvmState} {dex mkt pfl : AccountView} {n : UInt64} {acc0 : AccountView}
        {ix : LeanSVM.ByteSlice} {progId : Ptr} {slotIdx : UInt64},
@@ -5592,10 +5519,6 @@ theorem p8_all_outage_exit_ops_constructive :
       accKey s dex = readPubkey s (AccountView.dataPtr mkt + MktOff.dex) →
       accKey s dex = readPubkey s (AccountView.dataPtr pfl + PflOff.dex) →
       s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN →
-      (s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot)).toNat +
-        (s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow)).toNat < 2 ^ 64 →
-      s.slot ≥ s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) +
-               s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow) →
       slotIdx.toNat < 8 →
       s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.active) ≠ 0 →
       s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.marketId) =
@@ -5797,24 +5720,23 @@ theorem p8_all_outage_exit_ops_constructive :
       let posPnl := s.readU64 (lp + LegOff.posPnl)
       let resNum := s.readU64 (mData + MktOff.resolvedNum)
       let resDen := s.readU64 (mData + MktOff.resolvedDen)
-      let cap0 := s.readU64 (fData + PflOff.capital); let cnt0 := s.readU8 (fData + PflOff.legCount)
+      let cap0 := s.readU64 (fData + PflOff.capital)
       let payoutNat := if resDen == 0 || posPnl == 0 then 0 else mulDivNat posPnl.toNat resNum.toNat resDen.toNat
       ∃ s', Program.dispatch input s = .ok () s' ∧
         s'.readU8 (lp + LegOff.active) = 0 ∧
         s'.readU64 (lp + LegOff.posPnl) = 0 ∧
-        s'.readU8 (fData + PflOff.legCount) = (if cnt0 > 0 then cnt0 - 1 else 0) ∧
         (s'.readU64 (fData + PflOff.capital)).toNat = cap0.toNat + payoutNat) := by
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro _ _ _ _ _ _ _ _ hParse hIx hIxLen hOp h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13
-    obtain ⟨s', hOk, hSt, hWd⟩ := op14_startWindDown_succeeds hParse h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13
-    exact ⟨s', by rw [(dispatch_eq_of_op hIx hIxLen).1 hOp]; exact hOk, hSt, hWd⟩
+  · intro _ _ _ _ _ _ _ hParse hIx hIxLen hOp h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12
+    obtain ⟨s', hOk, hSt⟩ := op14_startWindDown_succeeds hParse h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12
+    exact ⟨s', by rw [(dispatch_eq_of_op hIx hIxLen).1 hOp]; exact hOk, hSt⟩
   · intro _ _ _ _ _ _ _ _ _ _ hParse hIx hIxLen hOp h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16
       h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40
-      h41 h42 h43 h44 h45 h46 h47 h48
+      h41 h42 h43 h44 h45 h46
     obtain ⟨s', _, hDisp, hActEq, hActLt, hRSide, _, hRLt, hOiEq, hOiLe, hLastZ, hOtherOi, hOtherR⟩ :=
       op13_clearDeadLeg_winddown_succeeds hParse h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16
         h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40
-        h41 h42 h43 h44 h45 h46 h47 h48
+        h41 h42 h43 h44 h45 h46
     exact ⟨s', hDisp _ _ hIx hIxLen hOp, hActEq, hActLt, hRSide, hRLt, hOiEq, hOiLe, hLastZ, hOtherOi, hOtherR⟩
   · intro _ _ _ _ _ _ _ _ hParse hIx hIxLen hOp h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15
       h16 h17 h18 h19 h20 h21 h22 h23 h24 h25
@@ -5824,11 +5746,11 @@ theorem p8_all_outage_exit_ops_constructive :
   · intro _ _ _ _ _ _ _ _ _ _ hParse hIx hIxLen hOp h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15
       h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39
       h40 h41 h42 h43 h44 h45 h46
-    obtain ⟨s', _, hDisp, hAct, hPnl, hCnt, hCap, _, _⟩ :=
+    obtain ⟨s', _, hDisp, hAct, hPnl, hCap, _, _⟩ :=
       op17_claimResolved_succeeds hParse h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15
         h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39
         h40 h41 h42 h43 h44 h45 h46
-    exact ⟨s', hDisp _ _ hIx hIxLen hOp, hAct, hPnl, hCnt, hCap⟩
+    exact ⟨s', hDisp _ _ hIx hIxLen hOp, hAct, hPnl, hCap⟩
 
 /-- **THEOREM P8 (`can_always_exit_stale_market_bounded` — Real Chained `Program.dispatch` Trace)**:
     Composes the 5 actual compiled `Program.dispatch` stages:
@@ -5891,7 +5813,7 @@ theorem p8_winddown_activeLegs_bounded_termination {S : Type}
 
 /-- **Change 1 Concrete Step-Level Wind-Down Progress (`change1_winddown_step_progress`)**:
     For **ANY** open leg (`side = SIDE_LONG ∨ side = SIDE_SHORT`, `0 < rawB ≤ rSide`,
-    `oiSide ≤ rSide`, `0 < activeLegs`, `st = STATUS_WINDDOWN`, `windDownSlot + exitWindow ≤ curSlot`),
+    `oiSide ≤ rSide`, `0 < activeLegs`, `st = STATUS_WINDDOWN`),
     single-leg `Op 13 ClearDeadLeg` via compiled `Program.dispatch` **UNCONDITIONALLY SUCCEEDS**,
     strictly decreasing `activeLegs` (`activeLegs' = activeLegs - 1 < activeLegs`) and `rawBasisSide`
     (`rawBasisLong' + rawBasisShort' < rawBasisLong + rawBasisShort`), preserving BOTH
@@ -5925,10 +5847,6 @@ theorem change1_winddown_step_progress {input : Ptr} {s : SvmState}
     (hMktDex  : accKey s dex = readPubkey s (AccountView.dataPtr mkt + MktOff.dex))
     (hPflDex  : accKey s dex = readPubkey s (AccountView.dataPtr pfl + PflOff.dex))
     (hWD      : s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_WINDDOWN)
-    (hUnlOv   : (s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot)).toNat +
-                (s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow)).toNat < 2 ^ 64)
-    (hUnlGe   : s.slot ≥ s.readU64 (AccountView.dataPtr mkt + MktOff.windDownSlot) +
-                         s.readU64 (AccountView.dataPtr mkt + MktOff.exitWindow))
     (hSlot    : slotIdx.toNat < 8)
     (hAct     : s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.active) ≠ 0)
     (hMid     : s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.marketId) =
@@ -5994,7 +5912,7 @@ theorem change1_winddown_step_progress {input : Ptr} {s : SvmState}
   obtain ⟨s', _, hDisp, hActEq, hActLt, _, _, hRLt, _, hOiLe, hLastZ, hOtherOi, hOtherR⟩ :=
     op13_clearDeadLeg_winddown_succeeds hParse hSpLo hSpHi hDexHi hMktHi hPflHi hDNW hMNW hFNW
       hDisjDM hDisjDF hDisjMF hDexWr hMktWr hPflWr hDexOwn hDexLen hDexMag hMktOwn hMktLen hMktMag
-      hPflOwn hPflLen hPflMag hMktDex hPflDex hWD hUnlOv hUnlGe hSlot hAct hMid hFirst hMktKeyHi hLegMkt
+      hPflOwn hPflLen hPflMag hMktDex hPflDex hWD hSlot hAct hMid hFirst hMktKeyHi hLegMkt
       hSideNe hRawPos hEntryK hAdlLLe hAdlSLe hActGe1 hPnlLeT hResGe hCapLkOv hTCapOv hLockLe hSyncB
       hRawLeSide hOiLeSide
   refine ⟨s', hDisp _ _ hIx hIxLen hOp, hActEq, hActLt, ?_, ?_, ?_, hLastZ⟩

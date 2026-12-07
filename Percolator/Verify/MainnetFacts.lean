@@ -100,7 +100,7 @@ def MAINNET_ETH_REW_AUTH : Pubkey :=
     SECTION 2: VERIFIED v2 ELF SHA-256 DIGESTS (`sha256sum build/*.so`)
     =========================================================================== -/
 
-def V2_PERCOLATOR_ELF_SHA256       : String := "395fdd2fce72761efe021f1badef6dfac6266c77842485c4d4584962c2df0e93"
+def V2_PERCOLATOR_ELF_SHA256       : String := "8526e42287f30d959d2fddbf64063954d096ba31ea37677427aa35f73291dafc"
 def V2_ORACLE_ADAPTER_ELF_SHA256   : String := "aa40b29e832eca748e04271ed3cd5b28551b21d65cb2ef78c533e589a0715cba"
 def V2_REWARD_MODULE_ELF_SHA256    : String := "7f067ab8dfc04e8c7bd3ccbcdf996bd19b493b300cbb8f1298986a60755a279c"
 def V2_INSURANCE_MODULE_ELF_SHA256 : String := "f9114dfcbe44acd451ae105ea9688d7fdd0b53f0252109cd6cff110d6a8071c2"

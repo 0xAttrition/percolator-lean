@@ -342,23 +342,17 @@ theorem bounty5_k90_censorship_survival_mm1000_m20
 
 /-- **Issue #20 (`issue20_openSpreadCapBps_bounds`)**:
     For any market satisfying `mmBps + maxMoveBps ≤ imBps`, the open spread cap
-    `cap := min (8 * maxMoveBps) (imBps - mmBps)` satisfies
-    `maxMoveBps ≤ cap ∧ mmBps + cap ≤ imBps ∧ cap ≤ 8 * maxMoveBps`. -/
+    `cap := imBps - mmBps` satisfies `maxMoveBps ≤ cap ∧ mmBps + cap ≤ imBps`. -/
 theorem issue20_openSpreadCapBps_bounds (imBps mmBps maxMoveBps : Nat)
     (hGap : mmBps + maxMoveBps ≤ imBps) :
-    let cap := min (8 * maxMoveBps) (imBps - mmBps)
-    maxMoveBps ≤ cap ∧ mmBps + cap ≤ imBps ∧ cap ≤ 8 * maxMoveBps := by
+    let cap := imBps - mmBps
+    maxMoveBps ≤ cap ∧ mmBps + cap ≤ imBps := by
   intro cap
-  have h1 : maxMoveBps ≤ imBps - mmBps := by omega
-  have h2 : maxMoveBps ≤ 8 * maxMoveBps := by omega
-  have h3 : cap ≤ imBps - mmBps := Nat.min_le_right _ _
-  have h4 : cap ≤ 8 * maxMoveBps := Nat.min_le_left _ _
-  have h5 : maxMoveBps ≤ cap := (Nat.le_min).mpr ⟨h2, h1⟩
-  exact ⟨h5, by omega, h4⟩
+  exact ⟨by omega, by omega⟩
 
 /-- **Issue #20 / Bounty-5 Concrete Corollary (`bounty5_k200_censorship_survival_mm500_m4`)**:
     For `mmBps = 500` (5% MM), `imBps = 1000`, `liqFeeBps = 50`, `maxMoveBps = 4`
-    (`dt == 1` half-step `effMaxMove = 4 / 2 = 2` bps/slot, `openSpreadCapBps = 32` bps),
+    (`dt == 1` half-step `effMaxMove = 4 / 2 = 2` bps/slot, `openCapBps = 500` bps),
     `200` consecutive censored slots (`~80s` / `50` Solana leaders) + post-jump `liqFee` remain
     strictly inside `500` bps (`mmBps`) with **zero bad debt**! -/
 theorem bounty5_k200_censorship_survival_mm500_m4
@@ -367,7 +361,7 @@ theorem bounty5_k200_censorship_survival_mm500_m4
     (hMm : (ceilDiv (qty * P 0) POS_SCALE.toNat * 500) / BPS_DEN.toNat ≤ eq₀)
     (hFee : liqFee ≤ ((qty * P 200) / POS_SCALE.toNat * 50) / BPS_DEN.toNat) :
     4 / 2 = 2 ∧
-    min (8 * 4) (1000 - 500) = 32 ∧
+    1000 - 500 = 500 ∧
     (10000 + 2) ^ 200 * (10000 + 50) ≤ 10000 ^ 200 * (10000 + 500) ∧
     iterMaxPrice 2 200 (P 0) * 10000 ^ 200 ≤ P 0 * (10000 + 2) ^ 200 ∧
     let loss := (qty * MathSpecs.natAbsDiff (P 200) (P 0)) / POS_SCALE.toNat
@@ -382,7 +376,7 @@ theorem bounty5_k200_censorship_survival_mm500_m4
 
 /-- **Issue #20 / Bounty-5 Concrete Corollary (`bounty5_k145_censorship_survival_mm500_m6`)**:
     For `mmBps = 500` (5% MM), `imBps = 1000`, `liqFeeBps = 50`, `maxMoveBps = 6`
-    (`dt == 1` half-step `effMaxMove = 6 / 2 = 3` bps/slot, `openSpreadCapBps = 48` bps),
+    (`dt == 1` half-step `effMaxMove = 6 / 2 = 3` bps/slot, `openCapBps = 500` bps),
     `145` consecutive censored slots (`~58s` / `36` Solana leaders) + post-jump `liqFee` remain
     strictly inside `500` bps (`mmBps`) with **zero bad debt**! -/
 theorem bounty5_k145_censorship_survival_mm500_m6
@@ -391,7 +385,7 @@ theorem bounty5_k145_censorship_survival_mm500_m6
     (hMm : (ceilDiv (qty * P 0) POS_SCALE.toNat * 500) / BPS_DEN.toNat ≤ eq₀)
     (hFee : liqFee ≤ ((qty * P 145) / POS_SCALE.toNat * 50) / BPS_DEN.toNat) :
     6 / 2 = 3 ∧
-    min (8 * 6) (1000 - 500) = 48 ∧
+    1000 - 500 = 500 ∧
     (10000 + 3) ^ 145 * (10000 + 50) ≤ 10000 ^ 145 * (10000 + 500) ∧
     iterMaxPrice 3 145 (P 0) * 10000 ^ 145 ≤ P 0 * (10000 + 3) ^ 145 ∧
     let loss := (qty * MathSpecs.natAbsDiff (P 145) (P 0)) / POS_SCALE.toNat
