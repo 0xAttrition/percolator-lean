@@ -14,6 +14,10 @@ namespace Percolator
 
 def POS_SCALE        : UInt64 := 1_000_000          -- 10^6 (size & price fixed-point scale)
 def ADL_ONE          : UInt64 := 1_000_000_000      -- 10^9 (derived side ADL index scale)
+/-- Extra 4 decimal digits in `kLong`/`kShort` accumulators: cuts post-ADL reduced-side
+    rounding bleed by 10,000× while preserving ~42 yr of max-cap funding room at $100k BTC
+    (~4.2 yr at $1M `MAX_PRICE`). -/
+def K_SCALE          : UInt64 := 10_000             -- 10^4 (extra precision digits in kLong/kShort)
 def BPS_DEN          : UInt64 := 10_000             -- basis points denominator
 def K_ZERO           : UInt64 := 0x4000000000000000 -- 2^62 unbiased zero for cumulative K_side
 def MAX_PRICE        : UInt64 := 1_000_000_000_000      -- $1,000,000 at E6
@@ -166,7 +170,7 @@ namespace MktOff
   def insFronted      : UInt64 := 360 -- u64 (current USDC fronted from I_m into winner pfl.capital, repaid senior before R_m)
   def insuranceAuth   : UInt64 := 368 -- Pubkey (32B birth-frozen authority PDA/wallet allowed to withdraw unencumbered I_m; 0 = donate-only)
   def buffer          : UInt64 := 400 -- u64 (B_m: isolated per-market bad-debt backstop cash)
-  def bufferAuth      : UInt64 := 408 -- Pubkey (32B birth-frozen withdraw authority; 0 = donate-only, swept to rewardAccrued at ResolveMarket)
+  def bufferAuth      : UInt64 := 408 -- Pubkey (32B birth-frozen withdraw authority; 0 = donate-only, swept to rewardAccrued or insurance at ResolveMarket)
   def cumFronted      : UInt64 := 440 -- u64 (monotonic wrapping counter of USDC fronted from I_m)
   def cumRepaid       : UInt64 := 448 -- u64 (monotonic wrapping counter of USDC repaid to insFronted in creditMarketFromLoser)
   def cumBadDebtPaid  : UInt64 := 456 -- u64 (monotonic wrapping counter of USDC charged from buffer)

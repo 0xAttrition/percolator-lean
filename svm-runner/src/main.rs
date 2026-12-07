@@ -292,6 +292,7 @@ const LEG_HEADER: usize = 144;
 const LEG_STRIDE: usize = 104;
 const POS_SCALE: u64 = 1_000_000;
 const ADL_ONE: u64 = 1_000_000_000;
+const K_SCALE: u64 = 10_000;
 
 fn make_spl_mint(decimals: u8, supply: u64, mint_auth: &Address) -> Vec<u8> {
     let mut data = vec![0u8; 82];
@@ -2894,7 +2895,7 @@ fn main() {
     }
     assert_eq!(read_u64(&svm, &comp_mkt2, MKT_MARK_PRICE), 115 * POS_SCALE, "OracleAdapter converged smoothly to $115!");
     let k_long_delta = read_u64(&svm, &comp_mkt2, MKT_K_LONG) - k_long_pre_crank;
-    assert_eq!(k_long_delta, 15 * POS_SCALE, "S9: fundingCfg == 0 market pays exact zero external funding (kLong delta == 15e6)!");
+    assert_eq!(k_long_delta, 15 * POS_SCALE * K_SCALE, "S9: fundingCfg == 0 market pays exact zero external funding (kLong delta == 15e6 * K_SCALE)!");
     // Cleanly close temporary 1.0 OI & withdraw so `all_pfls4` invariants remain exact!
     send_ok(&mut svm, ix_refresh_leg(prog_id, dex, comp_mkt2, c9_sp, false), &payer, &[&payer]);
     send_ok(&mut svm, ix_trade(prog_id, dex, comp_mkt2, c9_lp, c9_l.pubkey(), c9_sp, c9_s.pubkey(), 1, POS_SCALE), &payer, &[&payer, &c9_l, &c9_s]);

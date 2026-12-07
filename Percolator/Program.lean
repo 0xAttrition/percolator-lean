@@ -124,9 +124,10 @@ def checkDexVaultAndMint (dexData : Ptr) (mint vaultPda tokProg : AccountView) :
     - When `insuranceAuth != 0`: routes `realizedPool` dust → `m.insurance` (`DexOff.totalInsurance`).
     - When `insuranceAuth == 0` and `rewardRecipient != 0`: routes `realizedPool` dust (and on
       `STATUS_RESOLVED`, any orphan `m.insurance`) → `m.rewardAccrued` (`DexOff.totalRewards`).
-    - When `bufferAuth == 0` and `rewardRecipient != 0` on `STATUS_RESOLVED`: routes any orphan
-      `m.buffer` → `m.rewardAccrued` (`DexOff.totalRewards`). When `bufferAuth != 0`, leaves
-      `m.buffer` untouched so `bufferAuth` can withdraw it via Op 25!
+    - When `bufferAuth == 0` on `STATUS_RESOLVED`: routes any orphan `m.buffer` → `m.rewardAccrued`
+      (`DexOff.totalRewards`) if `rewardRecipient != 0`, else → `m.insurance` (`DexOff.totalInsurance`)
+      if `insuranceAuth != 0`. When `bufferAuth != 0`, leaves `m.buffer` untouched so `bufferAuth`
+      can withdraw it via Op 25!
     - When BOTH `insuranceAuth == 0` and `rewardRecipient == 0`: routes `realizedPool` dust →
       `m.insurance` (`DexOff.totalInsurance`). Zero DEX-level surplus sink; 100% 5-bucket conserved! -/
 def sweepResolvedDust (dData mData : Ptr) : SolanaM Unit := do
@@ -156,13 +157,19 @@ def sweepResolvedDust (dData mData : Ptr) : SolanaM Unit := do
           addU64At mData MktOff.rewardAccrued orphanIns
           addU64At dData DexOff.totalRewards orphanIns
       let hasBufAuth := !(← pubkeyIsZero (mData + MktOff.bufferAuth))
-      if !hasBufAuth && hasRewRec then
+      if !hasBufAuth then
         let orphanBuf ← loadU64 mData MktOff.buffer
         if orphanBuf > 0 then
-          storeU64 mData MktOff.buffer 0
-          subU64At dData DexOff.totalBuffer orphanBuf
-          addU64At mData MktOff.rewardAccrued orphanBuf
-          addU64At dData DexOff.totalRewards orphanBuf
+          if hasRewRec then
+            storeU64 mData MktOff.buffer 0
+            subU64At dData DexOff.totalBuffer orphanBuf
+            addU64At mData MktOff.rewardAccrued orphanBuf
+            addU64At dData DexOff.totalRewards orphanBuf
+          else if hasInsAuth then
+            storeU64 mData MktOff.buffer 0
+            subU64At dData DexOff.totalBuffer orphanBuf
+            addU64At mData MktOff.insurance orphanBuf
+            addU64At dData DexOff.totalInsurance orphanBuf
 
 /-! ### Portfolio Multi-Leg Slot Helpers (Loop over `MAX_LEGS = 8`) -/
 
@@ -276,7 +283,7 @@ def verifyLegFreshAgainstMkt (pflData lp mkt progId curSlot : UInt64) (requireLo
   else
     SolanaM.require (entryK > kSide) PErr.stalePortfolioLeg
     let rawB ← loadU64 lp LegOff.rawBasis
-    let loss ← mulDiv64CeilSat rawB (entryK - kSide) POS_SCALE
+    let loss ← mulDiv64CeilSat rawB (entryK - kSide) (POS_SCALE * K_SCALE)
     let avail1 ← checkedAdd64 (← loadU64 lp LegOff.posPnl) (← loadU64 pflData PflOff.capital)
     let availTot ← checkedAdd64 avail1 (← loadU64 lp LegOff.lockedMm)
     SolanaM.require (loss > availTot) PErr.stalePortfolioLeg
@@ -691,10 +698,10 @@ def settleAndRefreshLeg (dexData mktData pflData : Ptr) (slotIdx curSlot : UInt6
     let kSide ← loadU64 mktData (if side == SIDE_LONG then MktOff.kLong else MktOff.kShort)
     let entryK ← loadU64 lp LegOff.entryK
     if kSide > entryK then
-      let rawGain ← mulDiv64Sat rawB (kSide - entryK) POS_SCALE
+      let rawGain ← mulDiv64Sat rawB (kSide - entryK) (POS_SCALE * K_SCALE)
       posPnl ← creditSatGain mktData posPnl rawGain
     else if entryK > kSide then
-      let loss ← mulDiv64CeilSat rawB (entryK - kSide) POS_SCALE
+      let loss ← mulDiv64CeilSat rawB (entryK - kSide) (POS_SCALE * K_SCALE)
       let (pp', sf') ← settleFirewallLoss dexData mktData pflData lp posPnl loss allowBankrupt
       if sf' > 0 then
         if (← loadU8 mktData MktOff.status) == STATUS_ACTIVE &&
@@ -993,8 +1000,9 @@ def applySidePay (mData : Ptr) (winLong : Bool) (delta : UInt64) : SolanaM Unit 
   let adlW ← loadU64 mData winAdlOff
   let oiL  ← loadU64 mData loseOiOff
   let rL   ← loadU64 mData loseROff
-  addU64At mData winKOff (← mulDiv64 adlW delta ADL_ONE)
-  let dkL ← if rL == 0 then pure delta else mulDiv64Ceil oiL delta rL
+  let deltaK ← checkedMul64 delta K_SCALE
+  addU64At mData winKOff (← mulDiv64 adlW deltaK ADL_ONE)
+  let dkL ← if rL == 0 then pure deltaK else mulDiv64Ceil oiL deltaK rL
   subU64At mData loseKOff dkL
 
 def handleUpdateOracle (input : Ptr) : SolanaM Unit := do
@@ -1334,7 +1342,7 @@ def handleRefreshLeg (input : Ptr) : SolanaM Unit := do
     let kSide  ← loadU64 mData (if side == SIDE_LONG then MktOff.kLong else MktOff.kShort)
     let entryK ← loadU64 lp LegOff.entryK
     SolanaM.require (entryK > kSide) PErr.positionHealthy
-    let loss     ← mulDiv64CeilSat rawB (entryK - kSide) POS_SCALE
+    let loss     ← mulDiv64CeilSat rawB (entryK - kSide) (POS_SCALE * K_SCALE)
     let avail1   ← checkedAdd64 (← loadU64 lp LegOff.posPnl) (← loadU64 fData PflOff.capital)
     let availTot ← checkedAdd64 avail1 (← loadU64 lp LegOff.lockedMm)
     SolanaM.require (loss > availTot) PErr.positionHealthy
@@ -1355,7 +1363,8 @@ def handleRefreshLeg (input : Ptr) : SolanaM Unit := do
 /-- Apply optional `execPrice` spread transfer directly between Long & Short `capital`.
     Preserves `C_tot` identically and allows external CLOB/AMM/matcher CPIs with real spreads!
     - `clampSpread = true` (`mode = 0`, `mode = 2/3`, or `limitPrice == 0` matcher closes):
-      enforces `|execPrice - markP| <= maxMoveBps` (blocks margin-stripping & unbounded matcher fills).
+      enforces `|execPrice - markP| <= min(8 * maxMoveBps, imBps - mmBps)` (decouples tight
+      high-K oracle clamps from normal opening spreads while preserving IM→MM sandwich safety).
     - `clampSpread = false` (bilateral signed `mode = 1` closes & limit-guarded `TradeWithMatcher` closes):
       allows users to reprice and exit OI immediately at the real price during oracle catch-up ramps! -/
 def applyExecSpread (mData fLData fSData : Ptr) (qty execPrice : UInt64)
@@ -1365,7 +1374,13 @@ def applyExecSpread (mData fLData fSData : Ptr) (qty execPrice : UInt64)
   if execPrice == markP then return ()
   let diff := if execPrice > markP then execPrice - markP else markP - execPrice
   if clampSpread then
-    let maxSlip ← mulDiv64 markP (← loadU64 mData MktOff.maxMoveBps) BPS_DEN
+    let rawMaxMove ← loadU64 mData MktOff.maxMoveBps
+    let imBps ← loadU64 mData MktOff.imBps
+    let mmBps ← loadU64 mData MktOff.mmBps
+    let imGap := imBps - mmBps
+    let eightM := rawMaxMove * 8
+    let openCapBps := if eightM < imGap then eightM else imGap
+    let maxSlip ← mulDiv64 markP openCapBps BPS_DEN
     SolanaM.require (diff <= maxSlip) PErr.execPriceClamp
   let spread ← mulDiv64Ceil qty diff POS_SCALE
   if spread > 0 then

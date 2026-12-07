@@ -2624,8 +2624,10 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
     (hResGe  : (s.readU64 (mData + MktOff.realizedPool)).toNat ≤ (s.readU64 (dData + DexOff.totalResidual)).toNat)
     (hInsGe  : (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s.readU64 (dData + DexOff.totalInsurance)).toNat)
     (hBufGe  : (s.readU64 (mData + MktOff.buffer)).toNat ≤ (s.readU64 (dData + DexOff.totalBuffer)).toNat)
-    (hInsOv  : (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat < 2 ^ 64)
-    (hTInsOv : (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat < 2 ^ 64)
+    (hInsOv  : (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
+               (s.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64)
+    (hTInsOv : (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
+               (s.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64)
     (hRewOv  : (s.readU64 (mData + MktOff.rewardAccrued)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
                (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64)
     (hTRewOv : (s.readU64 (dData + DexOff.totalRewards)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
@@ -2694,6 +2696,8 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
         (∀ x, inResFields mData x → st'.mem x = st.mem x) ∧
         st'.readU64 (mData + MktOff.buffer) = st.readU64 (mData + MktOff.buffer) ∧
         st'.readU64 (dData + DexOff.totalBuffer) = st.readU64 (dData + DexOff.totalBuffer) ∧
+        (st'.readU64 (mData + MktOff.insurance)).toNat ≤ (st.readU64 (mData + MktOff.insurance)).toNat ∧
+        (st'.readU64 (dData + DexOff.totalInsurance)).toNat ≤ (st.readU64 (dData + DexOff.totalInsurance)).toNat ∧
         (st'.readU64 (mData + MktOff.rewardAccrued)).toNat ≤ (st.readU64 (mData + MktOff.rewardAccrued)).toNat + (st.readU64 (mData + MktOff.insurance)).toNat ∧
         (st'.readU64 (dData + DexOff.totalRewards)).toNat ≤ (st.readU64 (dData + DexOff.totalRewards)).toNat + (st.readU64 (mData + MktOff.insurance)).toNat :=
     fun st hasInsAuth hasRewRec hIGe hROv hTROv => by
@@ -2723,6 +2727,15 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
               ((hMktDisjDex64 MktOff.rewardAccrued DexOff.totalBuffer u2 _ (by decide) (by decide)).trans
                 ((hDexDisjDex64 DexOff.totalInsurance DexOff.totalBuffer u1 _ (by decide) (by decide) (by decide)).trans
                   (hMktDisjDex64 MktOff.insurance DexOff.totalBuffer st 0 (by decide) (by decide))))
+          have hu4Ins : u4.readU64 (mData + MktOff.insurance) = 0 :=
+            (hDexDisjMkt64 DexOff.totalRewards MktOff.insurance u3 _ (by decide) (by decide)).trans
+              ((hMktDisj64 MktOff.rewardAccrued MktOff.insurance u2 _ (by decide) (by decide) (by decide)).trans
+                ((hDexDisjMkt64 DexOff.totalInsurance MktOff.insurance u1 _ (by decide) (by decide)).trans
+                  (SvmState.readU64_writeU64_same st _ _)))
+          have hu4TIns : u4.readU64 (dData + DexOff.totalInsurance) = st.readU64 (dData + DexOff.totalInsurance) - orph :=
+            (hDexDisjDex64 DexOff.totalRewards DexOff.totalInsurance u3 _ (by decide) (by decide) (by decide)).trans
+              ((hMktDisjDex64 MktOff.rewardAccrued DexOff.totalInsurance u2 _ (by decide) (by decide)).trans
+                ((SvmState.readU64_writeU64_same u1 _ _).trans (by rw [hu1I])))
           have hu4Rew : u4.readU64 (mData + MktOff.rewardAccrued) = st.readU64 (mData + MktOff.rewardAccrued) + orph :=
             (hDexDisjMkt64 DexOff.totalRewards MktOff.rewardAccrued u3 _ (by decide) (by decide)).trans
               ((SvmState.readU64_writeU64_same u2 _ _).trans (by rw [hu2R]))
@@ -2734,59 +2747,95 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
             ((hNotResDex DexOff.totalInsurance u1 _ (by decide) x hx).trans
             (hNotResMkt MktOff.insurance st 0 (by decide) (by decide) x hx))),
             hu4Buf, hu4TBuf,
+            by rw [hu4Ins]; exact Nat.zero_le _,
+            by rw [hu4TIns, u64_sub_toNat_noWrap hIGe]; exact Nat.sub_le _ _,
             by rw [hu4Rew, u64_add_toNat_noWrap hROv]; exact Nat.le_refl _,
             by rw [hu4TRew, u64_add_toNat_noWrap hTROv]; exact Nat.le_refl _⟩
           intro k sEnd hk; simp only [hCond, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph] at hPos; simp only [hPos, ↓reduceIte]
           exact step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by change orph.toNat ≤ (u1.readU64 (dData + DexOff.totalInsurance)).toNat; dsimp only [orph]; rw [hu1I]; exact hIGe, rfl⟩)
             (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by change (u2.readU64 (mData + MktOff.rewardAccrued)).toNat + orph.toNat < 2 ^ 64; dsimp only [orph]; rw [hu2R]; exact hROv, rfl⟩)
               (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by change (u3.readU64 (dData + DexOff.totalRewards)).toNat + orph.toNat < 2 ^ 64; dsimp only [orph]; rw [hu3TR]; exact hTROv, rfl⟩) hk)))
-        · refine ⟨st, ?_, fun _ _ => rfl, rfl, rfl, by omega, by omega⟩
+        · refine ⟨st, ?_, fun _ _ => rfl, rfl, rfl, Nat.le_refl _, Nat.le_refl _, by omega, by omega⟩
           intro k sEnd hk; simp only [hCond, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph] at hPos; simp only [hPos, ↓reduceIte]; exact hk
       · have hCondF : (!hasInsAuth && hasRewRec) = false := Bool.eq_false_iff.mpr hCond
-        refine ⟨st, ?_, fun _ _ => rfl, rfl, rfl, by omega, by omega⟩
+        refine ⟨st, ?_, fun _ _ => rfl, rfl, rfl, Nat.le_refl _, Nat.le_refl _, by omega, by omega⟩
         intro k sEnd hk; simp only [hCondF, Bool.false_eq_true, ↓reduceIte]; exact hk
-  have hOrphanBuf : ∀ (st : SvmState) (hasRewRec : Bool),
+  have hOrphanBuf : ∀ (st : SvmState) (hasInsAuth hasRewRec : Bool),
       (st.readU64 (mData + MktOff.buffer)).toNat ≤ (st.readU64 (dData + DexOff.totalBuffer)).toNat →
       (st.readU64 (mData + MktOff.rewardAccrued)).toNat + (st.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 →
       (st.readU64 (dData + DexOff.totalRewards)).toNat + (st.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 →
+      (st.readU64 (mData + MktOff.insurance)).toNat + (st.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 →
+      (st.readU64 (dData + DexOff.totalInsurance)).toNat + (st.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 →
       ∃ st', (do
         let hasBufAuth := !(← Program.pubkeyIsZero (mData + MktOff.bufferAuth))
-        if !hasBufAuth && hasRewRec then
+        if !hasBufAuth then
           let orphanBuf ← loadU64 mData MktOff.buffer
           if orphanBuf > 0 then
-            storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
-            Program.addU64At mData MktOff.rewardAccrued orphanBuf; Program.addU64At dData DexOff.totalRewards orphanBuf) st = .ok () st' ∧
+            if hasRewRec then
+              storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
+              Program.addU64At mData MktOff.rewardAccrued orphanBuf; Program.addU64At dData DexOff.totalRewards orphanBuf
+            else if hasInsAuth then
+              storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
+              Program.addU64At mData MktOff.insurance orphanBuf; Program.addU64At dData DexOff.totalInsurance orphanBuf) st = .ok () st' ∧
         ∀ x, inResFields mData x → st'.mem x = st.mem x :=
-    fun st hasRewRec hBGe hROv hTROv => by
+    fun st hasInsAuth hasRewRec hBGe hROv hTROv hIOv hTIOv => by
       let hasBufAuth : Bool := !decide (readPubkey st (mData + MktOff.bufferAuth) = Pubkey.zero)
-      by_cases hCond : (!hasBufAuth && hasRewRec) = true
+      by_cases hCond : (!hasBufAuth) = true
       · let orph := st.readU64 (mData + MktOff.buffer)
         by_cases hPos : orph > 0
-        · let u1 := st.writeU64 (mData + MktOff.buffer) 0
-          let u2 := u1.writeU64 (dData + DexOff.totalBuffer) (u1.readU64 (dData + DexOff.totalBuffer) - orph)
-          let u3 := u2.writeU64 (mData + MktOff.rewardAccrued) (u2.readU64 (mData + MktOff.rewardAccrued) + orph)
-          let u4 := u3.writeU64 (dData + DexOff.totalRewards) (u3.readU64 (dData + DexOff.totalRewards) + orph)
-          have hu1B : u1.readU64 (dData + DexOff.totalBuffer) = st.readU64 (dData + DexOff.totalBuffer) :=
-            hMktDisjDex64 MktOff.buffer DexOff.totalBuffer st 0 (by decide) (by decide)
-          have hu2R : u2.readU64 (mData + MktOff.rewardAccrued) = st.readU64 (mData + MktOff.rewardAccrued) :=
-            (hDexDisjMkt64 DexOff.totalBuffer MktOff.rewardAccrued u1 _ (by decide) (by decide)).trans
-              (hMktDisj64 MktOff.buffer MktOff.rewardAccrued st 0 (by decide) (by decide) (by decide))
-          have hu3TR : u3.readU64 (dData + DexOff.totalRewards) = st.readU64 (dData + DexOff.totalRewards) :=
-            (hMktDisjDex64 MktOff.rewardAccrued DexOff.totalRewards u2 _ (by decide) (by decide)).trans
-              ((hDexDisjDex64 DexOff.totalBuffer DexOff.totalRewards u1 _ (by decide) (by decide) (by decide)).trans
-                (hMktDisjDex64 MktOff.buffer DexOff.totalRewards st 0 (by decide) (by decide)))
-          refine ⟨u4, step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_, fun x hx =>
-            (hNotResDex DexOff.totalRewards u3 _ (by decide) x hx).trans
-            ((hNotResMkt MktOff.rewardAccrued u2 _ (by decide) (by decide) x hx).trans
-            ((hNotResDex DexOff.totalBuffer u1 _ (by decide) x hx).trans
-            (hNotResMkt MktOff.buffer st 0 (by decide) (by decide) x hx)))⟩
-          dsimp only [hasBufAuth] at hCond; simp only [hCond, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph] at hPos; simp only [hPos, ↓reduceIte]
-          exact step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by change orph.toNat ≤ (u1.readU64 (dData + DexOff.totalBuffer)).toNat; dsimp only [orph]; rw [hu1B]; exact hBGe, rfl⟩)
-            (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by change (u2.readU64 (mData + MktOff.rewardAccrued)).toNat + orph.toNat < 2 ^ 64; dsimp only [orph]; rw [hu2R]; exact hROv, rfl⟩)
-              ((prog_addU64At_ok_iff ..).mpr ⟨by change (u3.readU64 (dData + DexOff.totalRewards)).toNat + orph.toNat < 2 ^ 64; dsimp only [orph]; rw [hu3TR]; exact hTROv, rfl⟩)))
+        · by_cases hRewT : hasRewRec = true
+          · let u1 := st.writeU64 (mData + MktOff.buffer) 0
+            let u2 := u1.writeU64 (dData + DexOff.totalBuffer) (u1.readU64 (dData + DexOff.totalBuffer) - orph)
+            let u3 := u2.writeU64 (mData + MktOff.rewardAccrued) (u2.readU64 (mData + MktOff.rewardAccrued) + orph)
+            let u4 := u3.writeU64 (dData + DexOff.totalRewards) (u3.readU64 (dData + DexOff.totalRewards) + orph)
+            have hu1B : u1.readU64 (dData + DexOff.totalBuffer) = st.readU64 (dData + DexOff.totalBuffer) :=
+              hMktDisjDex64 MktOff.buffer DexOff.totalBuffer st 0 (by decide) (by decide)
+            have hu2R : u2.readU64 (mData + MktOff.rewardAccrued) = st.readU64 (mData + MktOff.rewardAccrued) :=
+              (hDexDisjMkt64 DexOff.totalBuffer MktOff.rewardAccrued u1 _ (by decide) (by decide)).trans
+                (hMktDisj64 MktOff.buffer MktOff.rewardAccrued st 0 (by decide) (by decide) (by decide))
+            have hu3TR : u3.readU64 (dData + DexOff.totalRewards) = st.readU64 (dData + DexOff.totalRewards) :=
+              (hMktDisjDex64 MktOff.rewardAccrued DexOff.totalRewards u2 _ (by decide) (by decide)).trans
+                ((hDexDisjDex64 DexOff.totalBuffer DexOff.totalRewards u1 _ (by decide) (by decide) (by decide)).trans
+                  (hMktDisjDex64 MktOff.buffer DexOff.totalRewards st 0 (by decide) (by decide)))
+            refine ⟨u4, step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_, fun x hx =>
+              (hNotResDex DexOff.totalRewards u3 _ (by decide) x hx).trans
+              ((hNotResMkt MktOff.rewardAccrued u2 _ (by decide) (by decide) x hx).trans
+              ((hNotResDex DexOff.totalBuffer u1 _ (by decide) x hx).trans
+              (hNotResMkt MktOff.buffer st 0 (by decide) (by decide) x hx)))⟩
+            dsimp only [hasBufAuth] at hCond; simp only [hCond, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph] at hPos; simp only [hPos, hRewT, ↓reduceIte]
+            exact step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by change orph.toNat ≤ (u1.readU64 (dData + DexOff.totalBuffer)).toNat; dsimp only [orph]; rw [hu1B]; exact hBGe, rfl⟩)
+              (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by change (u2.readU64 (mData + MktOff.rewardAccrued)).toNat + orph.toNat < 2 ^ 64; dsimp only [orph]; rw [hu2R]; exact hROv, rfl⟩)
+                ((prog_addU64At_ok_iff ..).mpr ⟨by change (u3.readU64 (dData + DexOff.totalRewards)).toNat + orph.toNat < 2 ^ 64; dsimp only [orph]; rw [hu3TR]; exact hTROv, rfl⟩)))
+          · have hRewF : hasRewRec = false := Bool.eq_false_iff.mpr hRewT
+            by_cases hInsT : hasInsAuth = true
+            · let u1 := st.writeU64 (mData + MktOff.buffer) 0
+              let u2 := u1.writeU64 (dData + DexOff.totalBuffer) (u1.readU64 (dData + DexOff.totalBuffer) - orph)
+              let u3 := u2.writeU64 (mData + MktOff.insurance) (u2.readU64 (mData + MktOff.insurance) + orph)
+              let u4 := u3.writeU64 (dData + DexOff.totalInsurance) (u3.readU64 (dData + DexOff.totalInsurance) + orph)
+              have hu1B : u1.readU64 (dData + DexOff.totalBuffer) = st.readU64 (dData + DexOff.totalBuffer) :=
+                hMktDisjDex64 MktOff.buffer DexOff.totalBuffer st 0 (by decide) (by decide)
+              have hu2I : u2.readU64 (mData + MktOff.insurance) = st.readU64 (mData + MktOff.insurance) :=
+                (hDexDisjMkt64 DexOff.totalBuffer MktOff.insurance u1 _ (by decide) (by decide)).trans
+                  (hMktDisj64 MktOff.buffer MktOff.insurance st 0 (by decide) (by decide) (by decide))
+              have hu3TI : u3.readU64 (dData + DexOff.totalInsurance) = st.readU64 (dData + DexOff.totalInsurance) :=
+                (hMktDisjDex64 MktOff.insurance DexOff.totalInsurance u2 _ (by decide) (by decide)).trans
+                  ((hDexDisjDex64 DexOff.totalBuffer DexOff.totalInsurance u1 _ (by decide) (by decide) (by decide)).trans
+                    (hMktDisjDex64 MktOff.buffer DexOff.totalInsurance st 0 (by decide) (by decide)))
+              refine ⟨u4, step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_, fun x hx =>
+                (hNotResDex DexOff.totalInsurance u3 _ (by decide) x hx).trans
+                ((hNotResMkt MktOff.insurance u2 _ (by decide) (by decide) x hx).trans
+                ((hNotResDex DexOff.totalBuffer u1 _ (by decide) x hx).trans
+                (hNotResMkt MktOff.buffer st 0 (by decide) (by decide) x hx)))⟩
+              dsimp only [hasBufAuth] at hCond; simp only [hCond, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph] at hPos; simp only [hPos, hRewF, hInsT, Bool.false_eq_true, ↓reduceIte]
+              exact step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by change orph.toNat ≤ (u1.readU64 (dData + DexOff.totalBuffer)).toNat; dsimp only [orph]; rw [hu1B]; exact hBGe, rfl⟩)
+                (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by change (u2.readU64 (mData + MktOff.insurance)).toNat + orph.toNat < 2 ^ 64; dsimp only [orph]; rw [hu2I]; exact hIOv, rfl⟩)
+                  ((prog_addU64At_ok_iff ..).mpr ⟨by change (u3.readU64 (dData + DexOff.totalInsurance)).toNat + orph.toNat < 2 ^ 64; dsimp only [orph]; rw [hu3TI]; exact hTIOv, rfl⟩)))
+            · have hInsF : hasInsAuth = false := Bool.eq_false_iff.mpr hInsT
+              refine ⟨st, step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_, fun _ _ => rfl⟩
+              dsimp only [hasBufAuth] at hCond; simp only [hCond, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph] at hPos; simp only [hPos, hRewF, hInsF, Bool.false_eq_true, ↓reduceIte]; rfl
         · refine ⟨st, step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_, fun _ _ => rfl⟩
           dsimp only [hasBufAuth] at hCond; simp only [hCond, ↓reduceIte]; refine step_ld64 ?_; dsimp only [orph] at hPos; simp only [hPos, ↓reduceIte]; rfl
-      · have hCondF : (!hasBufAuth && hasRewRec) = false := Bool.eq_false_iff.mpr hCond
+      · have hCondF : (!hasBufAuth) = false := Bool.eq_false_iff.mpr hCond
         refine ⟨st, step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩) ?_, fun _ _ => rfl⟩
         dsimp only [hasBufAuth] at hCondF; simp only [hCondF, Bool.false_eq_true, ↓reduceIte]; rfl
   have hOrphan : ∀ (st : SvmState) (hasInsAuth hasRewRec : Bool),
@@ -2796,6 +2845,8 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
         (st.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 →
       (st.readU64 (dData + DexOff.totalRewards)).toNat + (st.readU64 (mData + MktOff.insurance)).toNat +
         (st.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 →
+      (st.readU64 (mData + MktOff.insurance)).toNat + (st.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 →
+      (st.readU64 (dData + DexOff.totalInsurance)).toNat + (st.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 →
       ∃ st', (do
         if (← loadU8 mData MktOff.status) == STATUS_RESOLVED then
           storeU64 mData MktOff.insFronted 0
@@ -2805,12 +2856,16 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
               storeU64 mData MktOff.insurance 0; Program.subU64At dData DexOff.totalInsurance orphanIns
               Program.addU64At mData MktOff.rewardAccrued orphanIns; Program.addU64At dData DexOff.totalRewards orphanIns
           let hasBufAuth := !(← Program.pubkeyIsZero (mData + MktOff.bufferAuth))
-          if !hasBufAuth && hasRewRec then
+          if !hasBufAuth then
             let orphanBuf ← loadU64 mData MktOff.buffer
             if orphanBuf > 0 then
-              storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
-              Program.addU64At mData MktOff.rewardAccrued orphanBuf; Program.addU64At dData DexOff.totalRewards orphanBuf) st = .ok () st' ∧
-        ∀ x, inResFields mData x → st'.mem x = st.mem x := fun st hasInsAuth hasRewRec hIGe hBGe hROv hTROv => by
+              if hasRewRec then
+                storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
+                Program.addU64At mData MktOff.rewardAccrued orphanBuf; Program.addU64At dData DexOff.totalRewards orphanBuf
+              else if hasInsAuth then
+                storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
+                Program.addU64At mData MktOff.insurance orphanBuf; Program.addU64At dData DexOff.totalInsurance orphanBuf) st = .ok () st' ∧
+        ∀ x, inResFields mData x → st'.mem x = st.mem x := fun st hasInsAuth hasRewRec hIGe hBGe hROv hTROv hIOv hTIOv => by
     by_cases hSt : (st.readU8 (mData + MktOff.status) == STATUS_RESOLVED) = true
     · let st0 := st.writeU64 (mData + MktOff.insFronted) 0
       have hSt0Res : ∀ x, inResFields mData x → st0.mem x = st.mem x :=
@@ -2827,22 +2882,28 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
         hMktDisj64 MktOff.insFronted MktOff.rewardAccrued st 0 (by decide) (by decide) (by decide)
       have hSt0TRew : st0.readU64 (dData + DexOff.totalRewards) = st.readU64 (dData + DexOff.totalRewards) :=
         hMktDisjDex64 MktOff.insFronted DexOff.totalRewards st 0 (by decide) (by decide)
-      obtain ⟨st1, hInsOk, hInsRes, h1Buf, h1TBuf, h1Rew, h1TRew⟩ := hOrphanIns st0 hasInsAuth hasRewRec
+      obtain ⟨st1, hInsOk, hInsRes, h1Buf, h1TBuf, h1Ins, h1TIns, h1Rew, h1TRew⟩ := hOrphanIns st0 hasInsAuth hasRewRec
         (by rw [hSt0Ins, hSt0TIns]; exact hIGe)
         (by rw [hSt0Rew, hSt0Ins]; omega) (by rw [hSt0TRew, hSt0Ins]; omega)
-      obtain ⟨st2, hBufOk, hBufRes⟩ := hOrphanBuf st1 hasRewRec
+      obtain ⟨st2, hBufOk, hBufRes⟩ := hOrphanBuf st1 hasInsAuth hasRewRec
         (by rw [h1Buf, h1TBuf, hSt0Buf, hSt0TBuf]; exact hBGe)
         (by rw [h1Buf, hSt0Buf]; rw [hSt0Rew, hSt0Ins] at h1Rew; omega)
         (by rw [h1Buf, hSt0Buf]; rw [hSt0TRew, hSt0Ins] at h1TRew; omega)
+        (by rw [h1Buf, hSt0Buf]; rw [hSt0Ins] at h1Ins; omega)
+        (by rw [h1Buf, hSt0Buf]; rw [hSt0TIns] at h1TIns; omega)
       refine ⟨st2, step_ld8 ?_, fun x hx => (hBufRes x hx).trans ((hInsRes x hx).trans (hSt0Res x hx))⟩
       simp only [hSt, ↓reduceIte]
       exact step_st64 (hInsOk (fun __r => do
         let hasBufAuth := !(← Program.pubkeyIsZero (mData + MktOff.bufferAuth))
-        if !hasBufAuth && hasRewRec then
+        if !hasBufAuth then
           let orphanBuf ← loadU64 mData MktOff.buffer
           if orphanBuf > 0 then
-            storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
-            Program.addU64At mData MktOff.rewardAccrued orphanBuf; Program.addU64At dData DexOff.totalRewards orphanBuf) st2 hBufOk)
+            if hasRewRec then
+              storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
+              Program.addU64At mData MktOff.rewardAccrued orphanBuf; Program.addU64At dData DexOff.totalRewards orphanBuf
+            else if hasInsAuth then
+              storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
+              Program.addU64At mData MktOff.insurance orphanBuf; Program.addU64At dData DexOff.totalInsurance orphanBuf) st2 hBufOk)
     · refine ⟨st, step_ld8 ?_, fun _ _ => rfl⟩
       have hStF : (st.readU8 (mData + MktOff.status) == STATUS_RESOLVED) = false :=
         Bool.eq_false_iff.mpr (fun h => hSt h)
@@ -2887,11 +2948,15 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
                 storeU64 mData MktOff.insurance 0; Program.subU64At dData DexOff.totalInsurance orphanIns
                 Program.addU64At mData MktOff.rewardAccrued orphanIns; Program.addU64At dData DexOff.totalRewards orphanIns
             let hasBufAuth := !(← Program.pubkeyIsZero (mData + MktOff.bufferAuth))
-            if !hasBufAuth && hasRewRec then
+            if !hasBufAuth then
               let orphanBuf ← loadU64 mData MktOff.buffer
               if orphanBuf > 0 then
-                storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
-                Program.addU64At mData MktOff.rewardAccrued orphanBuf; Program.addU64At dData DexOff.totalRewards orphanBuf) s2 = .ok () s5 ∧
+                if hasRewRec then
+                  storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
+                  Program.addU64At mData MktOff.rewardAccrued orphanBuf; Program.addU64At dData DexOff.totalRewards orphanBuf
+                else if hasInsAuth then
+                  storeU64 mData MktOff.buffer 0; Program.subU64At dData DexOff.totalBuffer orphanBuf
+                  Program.addU64At mData MktOff.insurance orphanBuf; Program.addU64At dData DexOff.totalInsurance orphanBuf) s2 = .ok () s5 ∧
           ∀ x, inResFields mData x → s5.mem x = s.mem x := by
         let s3 := s2.writeU64 (mData + MktOff.insurance) (s2.readU64 (mData + MktOff.insurance) + dust)
         let s4 := s3.writeU64 (dData + DexOff.totalInsurance) (s3.readU64 (dData + DexOff.totalInsurance) + dust)
@@ -2914,13 +2979,18 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
         have hs4TRew : s4.readU64 (dData + DexOff.totalRewards) = s.readU64 (dData + DexOff.totalRewards) :=
           (hDexDisjDex64 DexOff.totalInsurance DexOff.totalRewards s3 _ (by decide) (by decide) (by decide)).trans
             ((hMktDisjDex64 MktOff.insurance DexOff.totalRewards s2 _ (by decide) (by decide)).trans hs2TRew)
+        have hDustN : dust.toNat = (s.readU64 (mData + MktOff.realizedPool)).toNat := rfl
+        have hInsOv0 : (s.readU64 (mData + MktOff.insurance)).toNat + dust.toNat < 2 ^ 64 := by rw [hDustN]; omega
+        have hTInsOv0 : (s.readU64 (dData + DexOff.totalInsurance)).toNat + dust.toNat < 2 ^ 64 := by rw [hDustN]; omega
         obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s4 hasInsAuth hasRewRec
-          (by rw [hs4Ins, hs4TIns, u64_add_toNat_noWrap hInsOv, u64_add_toNat_noWrap hTInsOv]; omega)
+          (by rw [hs4Ins, hs4TIns, u64_add_toNat_noWrap hInsOv0, u64_add_toNat_noWrap hTInsOv0]; omega)
           (by rw [hs4Buf, hs4TBuf]; exact hBufGe)
-          (by rw [hs4Rew, hs4Ins, hs4Buf, u64_add_toNat_noWrap hInsOv]; omega)
-          (by rw [hs4TRew, hs4Ins, hs4Buf, u64_add_toNat_noWrap hInsOv]; omega)
-        exact ⟨s5, step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by rw [hs2Ins]; exact hInsOv, rfl⟩)
-          (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by rw [hs3TIns]; exact hTInsOv, rfl⟩) hOrph),
+          (by rw [hs4Rew, hs4Ins, hs4Buf, u64_add_toNat_noWrap hInsOv0, hDustN]; omega)
+          (by rw [hs4TRew, hs4Ins, hs4Buf, u64_add_toNat_noWrap hInsOv0, hDustN]; omega)
+          (by rw [hs4Ins, hs4Buf, u64_add_toNat_noWrap hInsOv0, hDustN]; exact hInsOv)
+          (by rw [hs4TIns, hs4Buf, u64_add_toNat_noWrap hTInsOv0, hDustN]; exact hTInsOv)
+        exact ⟨s5, step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by rw [hs2Ins]; exact hInsOv0, rfl⟩)
+          (step_ok ((prog_addU64At_ok_iff ..).mpr ⟨by rw [hs3TIns]; exact hTInsOv0, rfl⟩) hOrph),
           fun x hx => (hOrphF x hx).trans ((hNotResDex DexOff.totalInsurance s3 _ (by decide) x hx).trans
             ((hNotResMkt MktOff.insurance s2 _ (by decide) (by decide) x hx).trans (hS2Res x hx)))⟩
       by_cases hAuthT : hasInsAuth = true
@@ -2961,6 +3031,8 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
             (by rw [hs4Buf, hs4TBuf]; exact hBufGe)
             (by rw [hs4Rew, hs4Ins, hs4Buf, u64_add_toNat_noWrap (by omega), hDustN]; exact hRewOv)
             (by rw [hs4TRew, hs4Ins, hs4Buf, u64_add_toNat_noWrap (by omega), hDustN]; exact hTRewOv)
+            (by rw [hs4Ins, hs4Buf]; omega)
+            (by rw [hs4TIns, hs4Buf]; omega)
           refine ⟨s5, step_ld64 ?_, fun x hx => (hOrphF x hx).trans ((hNotResDex DexOff.totalRewards s3 _ (by decide) x hx).trans
             ((hNotResMkt MktOff.rewardAccrued s2 _ (by decide) (by decide) x hx).trans (hS2Res x hx)))⟩
           simp only [hPnl0, ↓reduceIte]
@@ -2982,7 +3054,7 @@ private theorem sweepResolvedDust_succeeds {dData mData : Ptr} {s : SvmState}
           refine step_st64 (step_ok ((prog_subU64At_ok_iff ..).mpr ⟨by rw [hs1Res]; exact hResGe, rfl⟩) ?_)
           dsimp only [hasInsAuth, hasRewRec] at hAuthF hNzF hTail
           simp only [hAuthF, hNzF, Bool.false_eq_true, ↓reduceIte] at hTail ⊢; exact hTail
-    · obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s hasInsAuth hasRewRec hInsGe hBufGe (by omega) (by omega)
+    · obtain ⟨s5, hOrph, hOrphF⟩ := hOrphan s hasInsAuth hasRewRec hInsGe hBufGe (by omega) (by omega) (by omega) (by omega)
       refine ⟨s5, step_ld64 ?_, hOrphF⟩
       simp only [hPnl0, ↓reduceIte]
       refine step_ok ((prog_pubkeyIsZero_ok_iff ..).mpr ⟨rfl, rfl⟩)
@@ -3027,9 +3099,11 @@ theorem op16_resolveMarket_succeeds {input : Ptr} {s : SvmState}
     (hBufGe   : (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat ≤
                   (s.readU64 (AccountView.dataPtr dex + DexOff.totalBuffer)).toNat)
     (hInsOv   : (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
-                  (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat < 2 ^ 64)
+                  (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
+                  (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat < 2 ^ 64)
     (hTInsOv  : (s.readU64 (AccountView.dataPtr dex + DexOff.totalInsurance)).toNat +
-                  (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat < 2 ^ 64)
+                  (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
+                  (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat < 2 ^ 64)
     (hRewOv   : (s.readU64 (AccountView.dataPtr mkt + MktOff.rewardAccrued)).toNat +
                   (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
                   (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
@@ -3086,8 +3160,10 @@ theorem op16_resolveMarket_succeeds {input : Ptr} {s : SvmState}
     (by rw [hS3Mkt64 MktOff.realizedPool (by decide) (by decide), hS3Dex64 DexOff.totalResidual (by decide)]; exact hResGe)
     (by rw [hS3Mkt64 MktOff.insurance (by decide) (by decide), hS3Dex64 DexOff.totalInsurance (by decide)]; exact hInsGe)
     (by rw [hS3Mkt64 MktOff.buffer (by decide) (by decide), hS3Dex64 DexOff.totalBuffer (by decide)]; exact hBufGe)
-    (by rw [hS3Mkt64 MktOff.insurance (by decide) (by decide), hS3Mkt64 MktOff.realizedPool (by decide) (by decide)]; exact hInsOv)
-    (by rw [hS3Dex64 DexOff.totalInsurance (by decide), hS3Mkt64 MktOff.realizedPool (by decide) (by decide)]; exact hTInsOv)
+    (by rw [hS3Mkt64 MktOff.insurance (by decide) (by decide), hS3Mkt64 MktOff.realizedPool (by decide) (by decide),
+            hS3Mkt64 MktOff.buffer (by decide) (by decide)]; exact hInsOv)
+    (by rw [hS3Dex64 DexOff.totalInsurance (by decide), hS3Mkt64 MktOff.realizedPool (by decide) (by decide),
+            hS3Mkt64 MktOff.buffer (by decide) (by decide)]; exact hTInsOv)
     (by rw [hS3Mkt64 MktOff.rewardAccrued (by decide) (by decide), hS3Mkt64 MktOff.realizedPool (by decide) (by decide),
             hS3Mkt64 MktOff.insurance (by decide) (by decide), hS3Mkt64 MktOff.buffer (by decide) (by decide)]; exact hRewOv)
     (by rw [hS3Dex64 DexOff.totalRewards (by decide), hS3Mkt64 MktOff.realizedPool (by decide) (by decide),
@@ -3390,33 +3466,52 @@ private theorem sweepResolvedDust_writesWithin {dData mData : Ptr}
             Program.addU64At mData MktOff.rewardAccrued orphanIns
             Program.addU64At dData DexOff.totalRewards orphanIns
         let hasBufAuth := !(← Program.pubkeyIsZero (mData + MktOff.bufferAuth))
-        if !hasBufAuth && hasRewRec then
+        if !hasBufAuth then
           let orphanBuf ← loadU64 mData MktOff.buffer
           if orphanBuf > 0 then
-            storeU64 mData MktOff.buffer 0
-            Program.subU64At dData DexOff.totalBuffer orphanBuf
-            Program.addU64At mData MktOff.rewardAccrued orphanBuf
-            Program.addU64At dData DexOff.totalRewards orphanBuf) := fun _ hasRewRec => by
+            if hasRewRec then
+              storeU64 mData MktOff.buffer 0
+              Program.subU64At dData DexOff.totalBuffer orphanBuf
+              Program.addU64At mData MktOff.rewardAccrued orphanBuf
+              Program.addU64At dData DexOff.totalRewards orphanBuf
+            else if hasInsAuth then
+              storeU64 mData MktOff.buffer 0
+              Program.subU64At dData DexOff.totalBuffer orphanBuf
+              Program.addU64At mData MktOff.insurance orphanBuf
+              Program.addU64At dData DexOff.totalInsurance orphanBuf) := fun hasInsAuth hasRewRec => by
     refine WritesWithin.bind (.of_pureM_any R (PureM.loadU8 _ _)) fun _ =>
       WritesWithin.ite _ (fun _ =>
         WritesWithin.bind (hStM MktOff.insFronted 0 (by decide)) fun _ => ?_) (fun _ => .pure R ())
     have hk : WritesWithin R (do
         let hasBufAuth := !(← Program.pubkeyIsZero (mData + MktOff.bufferAuth))
-        if !hasBufAuth && hasRewRec then
+        if !hasBufAuth then
           let orphanBuf ← loadU64 mData MktOff.buffer
           if orphanBuf > 0 then
-            storeU64 mData MktOff.buffer 0
-            Program.subU64At dData DexOff.totalBuffer orphanBuf
-            Program.addU64At mData MktOff.rewardAccrued orphanBuf
-            Program.addU64At dData DexOff.totalRewards orphanBuf) :=
+            if hasRewRec then
+              storeU64 mData MktOff.buffer 0
+              Program.subU64At dData DexOff.totalBuffer orphanBuf
+              Program.addU64At mData MktOff.rewardAccrued orphanBuf
+              Program.addU64At dData DexOff.totalRewards orphanBuf
+            else if hasInsAuth then
+              storeU64 mData MktOff.buffer 0
+              Program.subU64At dData DexOff.totalBuffer orphanBuf
+              Program.addU64At mData MktOff.insurance orphanBuf
+              Program.addU64At dData DexOff.totalInsurance orphanBuf) :=
       WritesWithin.bind (.of_pureM_any R (pureM_prog_pubkeyIsZero _)) fun _ =>
       WritesWithin.ite _ (fun _ =>
         WritesWithin.bind (.of_pureM_any R (PureM.loadU64 _ _)) fun _ =>
         WritesWithin.ite _ (fun _ =>
-          WritesWithin.bind (hStM MktOff.buffer 0 (by decide)) fun _ =>
-          WritesWithin.bind (hSubDAt DexOff.totalBuffer _ (by decide)) fun _ =>
-          WritesWithin.bind (hAddM MktOff.rewardAccrued _ (by decide)) fun _ =>
-          hAddD DexOff.totalRewards _ (by decide)) (fun _ => .pure R ())) (fun _ => .pure R ())
+          WritesWithin.ite _ (fun _ =>
+            WritesWithin.bind (hStM MktOff.buffer 0 (by decide)) fun _ =>
+            WritesWithin.bind (hSubDAt DexOff.totalBuffer _ (by decide)) fun _ =>
+            WritesWithin.bind (hAddM MktOff.rewardAccrued _ (by decide)) fun _ =>
+            hAddD DexOff.totalRewards _ (by decide))
+            (fun _ => WritesWithin.ite _ (fun _ =>
+              WritesWithin.bind (hStM MktOff.buffer 0 (by decide)) fun _ =>
+              WritesWithin.bind (hSubDAt DexOff.totalBuffer _ (by decide)) fun _ =>
+              WritesWithin.bind (hAddM MktOff.insurance _ (by decide)) fun _ =>
+              hAddD DexOff.totalInsurance _ (by decide)) (fun _ => .pure R ())))
+          (fun _ => .pure R ())) (fun _ => .pure R ())
     exact WritesWithin.ite _ (fun _ =>
       WritesWithin.bind (.of_pureM_any R (PureM.loadU64 _ _)) fun _ =>
       WritesWithin.ite _ (fun _ =>
@@ -3525,9 +3620,11 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
     (hBufGe   : (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat ≤
                   (s.readU64 (AccountView.dataPtr dex + DexOff.totalBuffer)).toNat)
     (hInsOv   : (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
-                  (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat < 2 ^ 64)
+                  (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
+                  (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat < 2 ^ 64)
     (hTInsOv  : (s.readU64 (AccountView.dataPtr dex + DexOff.totalInsurance)).toNat +
-                  (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat < 2 ^ 64)
+                  (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
+                  (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat < 2 ^ 64)
     (hRewOv   : (s.readU64 (AccountView.dataPtr mkt + MktOff.rewardAccrued)).toNat +
                   (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
                   (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
@@ -3573,8 +3670,10 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
   have hResGe' : (s.readU64 (mData + MktOff.realizedPool)).toNat ≤ (s.readU64 (dData + DexOff.totalResidual)).toNat := hResGe
   have hInsGe' : (s.readU64 (mData + MktOff.insurance)).toNat ≤ (s.readU64 (dData + DexOff.totalInsurance)).toNat := hInsGe
   have hBufGe' : (s.readU64 (mData + MktOff.buffer)).toNat ≤ (s.readU64 (dData + DexOff.totalBuffer)).toNat := hBufGe
-  have hInsOv' : (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat < 2 ^ 64 := hInsOv
-  have hTInsOv' : (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat < 2 ^ 64 := hTInsOv
+  have hInsOv' : (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
+      (s.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 := hInsOv
+  have hTInsOv' : (s.readU64 (dData + DexOff.totalInsurance)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
+      (s.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 := hTInsOv
   have hRewOv' : (s.readU64 (mData + MktOff.rewardAccrued)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
       (s.readU64 (mData + MktOff.insurance)).toNat + (s.readU64 (mData + MktOff.buffer)).toNat < 2 ^ 64 := hRewOv
   have hTRewOv' : (s.readU64 (dData + DexOff.totalRewards)).toNat + (s.readU64 (mData + MktOff.realizedPool)).toNat +
@@ -3864,8 +3963,8 @@ theorem op17_claimResolved_succeeds {input : Ptr} {s : SvmState}
     (by rw [h5RPSub, h5TRSub]; omega)
     (by rw [h5Mkt64 MktOff.insurance (by decide), h3Ins, h5Dex64 DexOff.totalInsurance (by decide), h3TIns]; exact hInsGe')
     (by rw [h5Mkt64 MktOff.buffer (by decide), h3Buf, h5Dex64 DexOff.totalBuffer (by decide), h3TBuf]; exact hBufGe')
-    (by rw [h5Mkt64 MktOff.insurance (by decide), h3Ins, h5RPSub]; omega)
-    (by rw [h5Dex64 DexOff.totalInsurance (by decide), h3TIns, h5RPSub]; omega)
+    (by rw [h5Mkt64 MktOff.insurance (by decide), h3Ins, h5RPSub, h5Mkt64 MktOff.buffer (by decide), h3Buf]; omega)
+    (by rw [h5Dex64 DexOff.totalInsurance (by decide), h3TIns, h5RPSub, h5Mkt64 MktOff.buffer (by decide), h3Buf]; omega)
     (by rw [h5Mkt64 MktOff.rewardAccrued (by decide), h3Rew, h5RPSub, h5Mkt64 MktOff.insurance (by decide), h3Ins,
             h5Mkt64 MktOff.buffer (by decide), h3Buf]; omega)
     (by rw [h5Dex64 DexOff.totalRewards (by decide), h3TRew, h5RPSub, h5Mkt64 MktOff.insurance (by decide), h3Ins,
@@ -5589,9 +5688,11 @@ theorem p8_all_outage_exit_ops_constructive :
       (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat ≤
         (s.readU64 (AccountView.dataPtr dex + DexOff.totalBuffer)).toNat →
       (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
-        (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat < 2 ^ 64 →
+        (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
+        (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat < 2 ^ 64 →
       (s.readU64 (AccountView.dataPtr dex + DexOff.totalInsurance)).toNat +
-        (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat < 2 ^ 64 →
+        (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
+        (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat < 2 ^ 64 →
       (s.readU64 (AccountView.dataPtr mkt + MktOff.rewardAccrued)).toNat +
         (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
         (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
@@ -5678,9 +5779,11 @@ theorem p8_all_outage_exit_ops_constructive :
       (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat ≤
         (s.readU64 (AccountView.dataPtr dex + DexOff.totalBuffer)).toNat →
       (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
-        (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat < 2 ^ 64 →
+        (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
+        (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat < 2 ^ 64 →
       (s.readU64 (AccountView.dataPtr dex + DexOff.totalInsurance)).toNat +
-        (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat < 2 ^ 64 →
+        (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
+        (s.readU64 (AccountView.dataPtr mkt + MktOff.buffer)).toNat < 2 ^ 64 →
       (s.readU64 (AccountView.dataPtr mkt + MktOff.rewardAccrued)).toNat +
         (s.readU64 (AccountView.dataPtr mkt + MktOff.realizedPool)).toNat +
         (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +

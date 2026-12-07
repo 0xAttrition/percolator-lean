@@ -433,6 +433,40 @@ theorem effOracleMaxMoveBps_le (lastSlot curSlot maxMoveBps : Nat) :
   · exact Nat.div_le_self _ _
   · exact Nat.le_refl _
 
+/-- Compiled opening execution-spread cap in bps (`Program.applyExecSpread`):
+    `min (rawMaxMove * 8) (imBps - mmBps)` in `UInt64`, equal to
+    `min (8 * rawMaxMove.toNat) (imBps.toNat - mmBps.toNat) ≤ imBps.toNat - mmBps.toNat`
+    for every birth-valid market (`mmBps < imBps ≤ BPS_DEN`, `maxMoveBps ≤ 1500`). -/
+def openExecSpreadCapBps (maxMoveBps imBps mmBps : UInt64) : UInt64 :=
+  let imGap := imBps - mmBps
+  let eightM := maxMoveBps * 8
+  if eightM < imGap then eightM else imGap
+
+theorem openExecSpreadCapBps_toNat_eq {maxMoveBps imBps mmBps : UInt64}
+    (hMmLe : mmBps.toNat ≤ imBps.toNat) (hMax : maxMoveBps.toNat * 8 < 2 ^ 64) :
+    (openExecSpreadCapBps maxMoveBps imBps mmBps).toNat =
+      min (8 * maxMoveBps.toNat) (imBps.toNat - mmBps.toNat) := by
+  unfold openExecSpreadCapBps
+  dsimp only
+  have hSub : (imBps - mmBps).toNat = imBps.toNat - mmBps.toNat := by
+    rw [UInt64.toNat_sub_of_le imBps mmBps (UInt64.le_iff_toNat_le.mpr hMmLe)]
+  have hMul : (maxMoveBps * 8).toNat = maxMoveBps.toNat * 8 := by
+    rw [UInt64.toNat_mul, show (8 : UInt64).toNat = 8 from rfl, Nat.mod_eq_of_lt hMax]
+  split
+  · next h =>
+    have hlt : (maxMoveBps * 8).toNat < (imBps - mmBps).toNat := UInt64.lt_iff_toNat_lt.mp h
+    rw [hMul, hSub] at hlt; rw [hMul]; omega
+  · next h =>
+    have hge : (imBps - mmBps).toNat ≤ (maxMoveBps * 8).toNat :=
+      Nat.le_of_not_lt fun hlt => h (UInt64.lt_iff_toNat_lt.mpr hlt)
+    rw [hMul, hSub] at hge; rw [hSub]; omega
+
+theorem openExecSpreadCapBps_le_imGap {maxMoveBps imBps mmBps : UInt64}
+    (hMmLe : mmBps.toNat ≤ imBps.toNat) (hMax : maxMoveBps.toNat * 8 < 2 ^ 64) :
+    (openExecSpreadCapBps maxMoveBps imBps mmBps).toNat ≤ imBps.toNat - mmBps.toNat := by
+  rw [openExecSpreadCapBps_toNat_eq hMmLe hMax]
+  exact Nat.min_le_right _ _
+
 /-- Exact upper bound on trade fee paid by one portfolio in `tradeCore` (`mode ∈ {0,1,2,3}`)
     or `tradeNettedCore` (`mode = 4`, at most 2 fee sub-steps: hand-off + open). -/
 def maxTradeFeeNat (mode : UInt8) (qty markPrice tradeFeeBps : Nat) : Nat :=
@@ -644,6 +678,8 @@ def acctMktMmBps           (a : ChainAcct) : UInt64 := byteArrayReadU64    a.dat
 def acctMktLiqFeeBps       (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.liqFeeBps.toNat
 def acctMktTradeFeeBps     (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.tradeFeeBps.toNat
 def acctMktMaxMoveBps      (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.maxMoveBps.toNat
+def acctMktOpenSpreadCapBps (a : ChainAcct) : UInt64 :=
+  openExecSpreadCapBps (acctMktMaxMoveBps a) (acctMktImBps a) (acctMktMmBps a)
 def acctMktMaxOi           (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.maxOi.toNat
 def acctMktRealizedPool    (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.realizedPool.toNat
 def acctMktInsurance       (a : ChainAcct) : UInt64 := byteArrayReadU64    a.data MktOff.insurance.toNat
@@ -780,6 +816,11 @@ def allLegsBytesEq (a1 a2 : ChainAcct) : Prop :=
 /-- Bit-for-bit equality of all 7 leg slots OTHER than `slotIdx`. -/
 def otherLegsBytesEq (a1 a2 : ChainAcct) (slotIdx : Nat) : Prop :=
   ∀ j : Nat, j < MAX_LEGS.toNat → j ≠ slotIdx → legBytesEq a1 a2 j
+
+/-- Bit-for-bit equality of every active leg slot whose `marketId ≠ mid` (Proof B trade isolation). -/
+def otherMktIdLegsBytesEq (a1 a2 : ChainAcct) (mid : UInt64) : Prop :=
+  ∀ j : Nat, j < MAX_LEGS.toNat →
+    acctLegActive a1 j ≠ 0 → acctLegMarketId a1 j ≠ mid → legBytesEq a1 a2 j
 
 theorem legBytesEq_refl (a : ChainAcct) (i : Nat) : legBytesEq a a i :=
   fun _ _ => rfl
@@ -1060,7 +1101,7 @@ def acctLegSettleLoss (m1 a1 : ChainAcct) (i : Nat) : Nat :=
   let kSide := (if side = SIDE_LONG then acctMktKLong m1 else acctMktKShort m1).toNat
   if acctLegActive a1 i ≠ 0 ∧ acctLegMarketId a1 i = acctMktMarketId m1 ∧
      side ≠ SIDE_FLAT ∧ 0 < rawB ∧ kSide < entryK
-  then mulDivCeilSatNat rawB (entryK - kSide) POS_SCALE.toNat
+  then mulDivCeilSatNat rawB (entryK - kSide) (POS_SCALE * K_SCALE).toNat
   else 0
 
 /-- Total pre-state settlement loss across all `MAX_LEGS = 8` leg slots of `a1` on market `m1`. -/
@@ -1350,9 +1391,9 @@ structure SettleRecord where
     saturated `gain` upper bound, and per-leg `lockedMm` firewall shortfall upper bound. -/
 def SettleRecord.valid (r : SettleRecord) : Prop :=
   r.loss = (if r.side ≠ SIDE_FLAT ∧ 0 < r.rawB ∧ r.kSide < r.entryK
-    then mulDivCeilSatNat r.rawB (r.entryK - r.kSide) POS_SCALE.toNat else 0) ∧
+    then mulDivCeilSatNat r.rawB (r.entryK - r.kSide) (POS_SCALE * K_SCALE).toNat else 0) ∧
   r.gain ≤ (if r.side ≠ SIDE_FLAT ∧ 0 < r.rawB ∧ r.entryK < r.kSide
-    then mulDivSatNat r.rawB (r.kSide - r.entryK) POS_SCALE.toNat else 0) ∧
+    then mulDivSatNat r.rawB (r.kSide - r.entryK) (POS_SCALE * K_SCALE).toNat else 0) ∧
   r.shortfall ≤ r.loss - r.posPnl - r.lockedMm
 
 /-- **Item 1 Byte Linkage (`SettleRecord.linkedToChain`)**:
@@ -1381,7 +1422,7 @@ def SettleRecord.zero (pflKey mktKey : Pubkey) (slotIdx : Nat) (side : UInt8)
     (rawB entryK kSide posPnl lockedMm : Nat) : SettleRecord :=
   ⟨pflKey, mktKey, slotIdx, side, rawB, entryK, kSide, posPnl, lockedMm,
    if side ≠ SIDE_FLAT ∧ 0 < rawB ∧ kSide < entryK
-     then mulDivCeilSatNat rawB (entryK - kSide) POS_SCALE.toNat else 0,
+     then mulDivCeilSatNat rawB (entryK - kSide) (POS_SCALE * K_SCALE).toNat else 0,
    0, 0⟩
 
 theorem SettleRecord.zero_valid (pflKey mktKey : Pubkey) (slotIdx : Nat) (side : UInt8)
@@ -1391,7 +1432,7 @@ theorem SettleRecord.zero_valid (pflKey mktKey : Pubkey) (slotIdx : Nat) (side :
   exact ⟨rfl, Nat.zero_le _, Nat.zero_le _⟩
 
 theorem SettleRecord.loss_le_absDiff {r : SettleRecord} (hv : r.valid) :
-    r.loss ≤ mulDivCeilSatNat r.rawB (natAbsDiff r.kSide r.entryK) POS_SCALE.toNat := by
+    r.loss ≤ mulDivCeilSatNat r.rawB (natAbsDiff r.kSide r.entryK) (POS_SCALE * K_SCALE).toNat := by
   rw [hv.1]
   split
   · next h =>
@@ -1401,7 +1442,7 @@ theorem SettleRecord.loss_le_absDiff {r : SettleRecord} (hv : r.valid) :
   · exact Nat.zero_le _
 
 theorem SettleRecord.gain_le_absDiff {r : SettleRecord} (hv : r.valid) :
-    r.gain ≤ mulDivSatNat r.rawB (natAbsDiff r.kSide r.entryK) POS_SCALE.toNat := by
+    r.gain ≤ mulDivSatNat r.rawB (natAbsDiff r.kSide r.entryK) (POS_SCALE * K_SCALE).toNat := by
   refine Nat.le_trans hv.2.1 ?_
   split
   · next h =>
@@ -1412,8 +1453,9 @@ theorem SettleRecord.gain_le_absDiff {r : SettleRecord} (hv : r.valid) :
 
 /-- **Item 1 Oracle Mark-Price & `k`-Accumulator Clamp (`OracleMarkClamped`)**:
     For every non-empty live market (`oiLong ≠ 0 ∨ oiShort ≠ 0 ∨ rawBasisLong ≠ 0 ∨ rawBasisShort ≠ 0`)
-    satisfying `ChainMktAdlProRataInv`, any single chain step `c₁ → c₂` bounds `|ΔmarkPrice|`,
-    `|ΔkLong|`, and `|ΔkShort|` by `mulDivNat markPrice₁ (effOracleMaxMoveBps lastSlot₁ c₁.slot maxMoveBps) BPS_DEN`,
+    satisfying `ChainMktAdlProRataInv`, any single chain step `c₁ → c₂` bounds `|ΔmarkPrice|`
+    by `maxMove := mulDivNat markPrice₁ (effOracleMaxMoveBps lastSlot₁ c₁.slot maxMoveBps) BPS_DEN`,
+    and `|ΔkLong|`, `|ΔkShort|` by `maxMove * K_SCALE` (matching `K_SCALE = 10_000` in `applySidePay`),
     and whenever `markPrice`, `kLong`, or `kShort` changes, `lastOracleSlot` strictly advances to `c₁.slot`
     (1-update-per-slot rate limit). -/
 def OracleMarkClamped (progId : Pubkey) (c1 c2 : Chain) : Prop :=
@@ -1426,8 +1468,8 @@ def OracleMarkClamped (progId : Pubkey) (c1 c2 : Chain) : Prop :=
     let effBps := effOracleMaxMoveBps (acctMktLastOracleSlot m1).toNat c1.slot.toNat (acctMktMaxMoveBps m1).toNat
     let maxMove := mulDivNat (acctMktMarkPrice m1).toNat effBps BPS_DEN.toNat
     natAbsDiff (acctMktMarkPrice m2).toNat (acctMktMarkPrice m1).toNat ≤ maxMove ∧
-    natAbsDiff (acctMktKLong m2).toNat (acctMktKLong m1).toNat ≤ maxMove ∧
-    natAbsDiff (acctMktKShort m2).toNat (acctMktKShort m1).toNat ≤ maxMove ∧
+    natAbsDiff (acctMktKLong m2).toNat (acctMktKLong m1).toNat ≤ maxMove * K_SCALE.toNat ∧
+    natAbsDiff (acctMktKShort m2).toNat (acctMktKShort m1).toNat ≤ maxMove * K_SCALE.toNat ∧
     ((acctMktMarkPrice m2 ≠ acctMktMarkPrice m1 ∨
       acctMktKLong m2 ≠ acctMktKLong m1 ∨
       acctMktKShort m2 ≠ acctMktKShort m1) →
@@ -1680,7 +1722,7 @@ structure MatcherFillBounds where
   maxQty        : Nat
   limitPrice    : Nat
   markPrice     : Nat
-  maxMoveBps    : Nat
+  openCapBps    : Nat
   takerIsBuying : Bool
   clampSpread   : Bool
   deriving DecidableEq, Repr
@@ -1692,12 +1734,12 @@ def MatcherFillBounds.valid (m : MatcherFillBounds) : Prop :=
     (m.takerIsBuying = true → m.execPrice ≤ m.limitPrice) ∧
     (m.takerIsBuying = false → m.limitPrice ≤ m.execPrice)) ∧
   (m.clampSpread = true →
-    natAbsDiff m.execPrice m.markPrice ≤ mulDivNat m.markPrice m.maxMoveBps BPS_DEN.toNat)
+    natAbsDiff m.execPrice m.markPrice ≤ mulDivNat m.markPrice m.openCapBps BPS_DEN.toNat)
 
 /-- **Item 2 Per-Leg External Matcher Trade Record (`MatcherTradeLeg`)**:
     Supports both single-market (`k = 1`) and multi-market basket (`k ∈ [1..8]`)
     `TradeWithMatcher` fills, tying every leg's `fee`, `spreadPaid`, `spreadRecv`,
-    `settleLoss`, `markPrice`, and `maxMoveBps` directly to `c1.accts mktKey`. -/
+    `settleLoss`, `markPrice`, and `openCapBps` directly to `c1.accts mktKey`. -/
 structure MatcherTradeLeg where
   mktKey     : Pubkey
   mode       : UInt8
@@ -1713,11 +1755,19 @@ def MatcherTradeLeg.valid (df : DeploymentFacts) (c1 : Chain) (a1 : ChainAcct) (
   l.bounds.valid ∧
   ∃ m1, c1.accts l.mktKey = some m1 ∧ isLiveMktAcct df.percProgId m1 ∧ acctMktDex m1 = df.dexKey ∧
     l.bounds.markPrice = (acctMktMarkPrice m1).toNat ∧
-    l.bounds.maxMoveBps = (acctMktMaxMoveBps m1).toNat ∧
+    l.bounds.openCapBps = (acctMktOpenSpreadCapBps m1).toNat ∧
     l.fee ≤ maxTradeFeeNat l.mode l.bounds.fillQty (acctMktMarkPrice m1).toNat (acctMktTradeFeeBps m1).toNat ∧
     l.spreadPaid ≤ maxTradeSpreadNat l.mode l.bounds.fillQty l.bounds.execPrice (acctMktMarkPrice m1).toNat ∧
     l.spreadRecv ≤ maxTradeSpreadNat l.mode l.bounds.fillQty l.bounds.execPrice (acctMktMarkPrice m1).toNat ∧
     ((l.mode ≠ 4 ∨ PflLegsClean a1) → l.settleLoss ≤ acctPflMktLossSum m1 a1)
+
+/-- Bit-for-bit equality of every active leg slot whose `marketId` is distinct from every
+    market in a `TradeWithMatcher` batch `legs` (Proof B batch-trade isolation). -/
+def otherMktIdsLegsBytesEq (c1 : Chain) (a1 a2 : ChainAcct) (legs : List MatcherTradeLeg) : Prop :=
+  ∀ j : Nat, j < MAX_LEGS.toNat →
+    acctLegActive a1 j ≠ 0 →
+    (∀ l ∈ legs, ∀ m1, c1.accts l.mktKey = some m1 → acctLegMarketId a1 j ≠ acctMktMarketId m1) →
+    legBytesEq a1 a2 j
 
 /-- **11-Constructor Bounded Per-Portfolio Step Event (`BoundedStepEvent`)**:
     ZERO arbitrary `capDelta : Int` — every capital/leg transition (including trades!) is
@@ -1785,9 +1835,10 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
         spreadRecv ≤ maxTradeSpreadNat mode qty execPrice (acctMktMarkPrice m1).toNat ∧
         ((mode = 0 ∨ mode = 2 ∨ mode = 3) → execPrice ≠ 0 →
           natAbsDiff execPrice (acctMktMarkPrice m1).toNat ≤
-            mulDivNat (acctMktMarkPrice m1).toNat (acctMktMaxMoveBps m1).toNat BPS_DEN.toNat) ∧
+            mulDivNat (acctMktMarkPrice m1).toNat (acctMktOpenSpreadCapBps m1).toNat BPS_DEN.toNat) ∧
         acctPflTotalCap a1 ≤ acctPflTotalCap a2 + settleLoss + fee + spreadPaid ∧
-        ((mode ≠ 4 ∨ PflLegsClean a1) → settleLoss ≤ acctPflMktLossSum m1 a1)
+        ((mode ≠ 4 ∨ PflLegsClean a1) → settleLoss ≤ acctPflMktLossSum m1 a1) ∧
+        otherMktIdLegsBytesEq a1 a2 (acctMktMarketId m1)
   | .matcherTrade legs isTaker =>
     legs ≠ [] ∧ legs.length ≤ MAX_LEGS.toNat ∧
     ∃ a1 a2, c1.accts pKey = some a1 ∧ c2.accts pKey = some a2 ∧
@@ -1799,7 +1850,8 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
       acctPflTotalCap a1 ≤ acctPflTotalCap a2 +
         listSum (legs.map (·.settleLoss)) +
         listSum (legs.map (·.fee)) +
-        listSum (legs.map (·.spreadPaid))
+        listSum (legs.map (·.spreadPaid)) ∧
+      otherMktIdsLegsBytesEq c1 a1 a2 legs
   | .liquidation mktKey slotIdx rec liq =>
     slotIdx < MAX_LEGS.toNat ∧ rec.pflKey = pKey ∧ rec.mktKey = mktKey ∧ rec.slotIdx = slotIdx ∧
     rec.valid ∧ rec.linkedToChain df.percProgId c1 ∧ liq.valid ∧

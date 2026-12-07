@@ -280,8 +280,10 @@ theorem compiled_applyExecSpread_rounds_up
     cases clampSpread
     · simp only [Bool.false_eq_true, ↓reduceIte] at hOk; exact ⟨s, by omega, Nat.le_refl _, rfl, rfl, hOk⟩
     · simp only [↓reduceIte, DoStep.do_bind_ok_iff] at hOk
-      rcases hOk with ⟨_, sA, hLM, maxSlip, s1', hMD, _, sReq, hReq, hRest⟩
+      rcases hOk with ⟨_, sA, hLM, _, sB, hLI, _, sC, hLMM, maxSlip, s1', hMD, _, sReq, hReq, hRest⟩
       rcases DoStep.do_readU64_ok hLM with ⟨_, hSA⟩; subst sA
+      rcases DoStep.do_readU64_ok hLI with ⟨_, hSB⟩; subst sB
+      rcases DoStep.do_readU64_ok hLMM with ⟨_, hSC⟩; subst sC
       rcases (DoStep.do_require_ok_iff ..).mp hReq with ⟨_, hSReq⟩; subst sReq
       have ⟨_, _, hsp1', hMem1'⟩ := Math.mulDiv64_ok_spec _ _ _ _ _ _ (by omega) hMD
       have ⟨hSp1Lo, hSp1Le⟩ : 8 ≤ s1'.stackSp.toNat ∧ s1'.stackSp.toNat ≤ s.stackSp.toNat := by
@@ -592,6 +594,139 @@ theorem compiled_oracle_delta_k_zero_sum
   exact oracle_delta_k_zero_sum oiW.toNat oiL.toNat rawW.toNat rawL.toNat adlW.toNat diff.toNat
     hAdlW hOiLe hRawLPos
 
+private theorem ceilMulDiv_mul_scale (a b d k : Nat) (hd : 0 < d) (hk : 0 < k) :
+    ceilMulDiv a (b * k) (d * k) = ceilMulDiv a b d := by
+  unfold ceilMulDiv MathSpecs.ceilMulDiv MathSpecs.ceilDiv
+  have hab : 1 ≤ a * b + d := Nat.succ_le_of_lt (Nat.add_pos_right _ hd)
+  have hnum : a * (b * k) + d * k - 1 = (a * b + d - 1) * k + (k - 1) := by
+    have h1 : a * (b * k) + d * k = (a * b + d) * k := by
+      rw [← Nat.mul_assoc, Nat.add_mul]
+    have h2 : (a * b + d) * k = (a * b + d - 1) * k + k := by
+      calc (a * b + d) * k = ((a * b + d - 1) + 1) * k := by rw [Nat.sub_add_cancel hab]
+        _ = (a * b + d - 1) * k + k := by rw [Nat.add_mul, Nat.one_mul]
+    rw [h1, h2]
+    have hk1 : 1 ≤ k := hk
+    omega
+  have hlt : ((a * b + d - 1) % d) * k + (k - 1) < d * k := by
+    have h1 : (a * b + d - 1) % d + 1 ≤ d := Nat.succ_le_of_lt (Nat.mod_lt _ hd)
+    have h2 : ((a * b + d - 1) % d + 1) * k ≤ d * k := Nat.mul_le_mul_right k h1
+    rw [Nat.add_mul, Nat.one_mul] at h2
+    omega
+  have hq : d * ((a * b + d - 1) / d) + (a * b + d - 1) % d = a * b + d - 1 := Nat.div_add_mod _ _
+  have hnum2 : (a * b + d - 1) * k + (k - 1) =
+      d * k * ((a * b + d - 1) / d) + ((a * b + d - 1) % d * k + (k - 1)) := by
+    have h1 : (a * b + d - 1) * k = (d * ((a * b + d - 1) / d) + (a * b + d - 1) % d) * k :=
+      congrArg (· * k) hq.symm
+    rw [h1, Nat.add_mul, Nat.mul_assoc, Nat.mul_comm ((a * b + d - 1) / d) k, ← Nat.mul_assoc, Nat.add_assoc]
+  rw [hnum, hnum2]
+  have hlow : (a * b + d - 1) / d * (d * k) ≤
+      d * k * ((a * b + d - 1) / d) + ((a * b + d - 1) % d * k + (k - 1)) := by
+    rw [Nat.mul_comm _ (d * k)]; exact Nat.le_add_right _ _
+  have hhigh : d * k * ((a * b + d - 1) / d) + ((a * b + d - 1) % d * k + (k - 1)) <
+      ((a * b + d - 1) / d + 1) * (d * k) := by
+    rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm ((a * b + d - 1) / d) (d * k)]
+    exact Nat.add_lt_add_left hlt _
+  exact Nat.div_eq_of_lt_le hlow hhigh
+
+/-- **Change 3 (`change3_k_scale_unreduced_exact`)**:
+    With `K_SCALE = 10_000`, unreduced sides (`adl = ADL_ONE`, `oi = rawBasis`) get exact
+    `deltaK = delta * K_SCALE` in `applySidePay`, produce bit-for-bit identical gain and
+    ceiled-loss dollars as before Change 3 (`POS_SCALE * K_SCALE` cancels `K_SCALE`), and
+    never overflow `UInt64` for `delta ≤ MAX_PRICE`. -/
+theorem change3_k_scale_unreduced_exact (rawB oi delta : Nat) :
+    let deltaK := delta * K_SCALE.toNat
+    floorMulDiv ADL_ONE.toNat deltaK ADL_ONE.toNat = deltaK ∧
+    (0 < oi → MathSpecs.ceilDiv (oi * deltaK) oi = deltaK) ∧
+    floorMulDiv rawB deltaK (POS_SCALE.toNat * K_SCALE.toNat) =
+      floorMulDiv rawB delta POS_SCALE.toNat ∧
+    ceilMulDiv rawB deltaK (POS_SCALE.toNat * K_SCALE.toNat) =
+      ceilMulDiv rawB delta POS_SCALE.toNat ∧
+    (delta ≤ MAX_PRICE.toNat →
+      deltaK < 2 ^ 64 ∧ POS_SCALE.toNat * K_SCALE.toNat < 2 ^ 64) := by
+  intro deltaK
+  have hAdlPos : 0 < ADL_ONE.toNat := by decide
+  have hPosScale : 0 < POS_SCALE.toNat := by decide
+  have hKPos : 0 < K_SCALE.toNat := by decide
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · unfold floorMulDiv MathSpecs.floorMulDiv
+    exact Nat.mul_div_cancel_left deltaK hAdlPos
+  · intro hoi
+    unfold MathSpecs.ceilDiv
+    have h1 : deltaK * oi ≤ oi * deltaK + oi - 1 := by rw [Nat.mul_comm]; omega
+    have h2 : oi * deltaK + oi - 1 < (deltaK + 1) * oi := by
+      rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm deltaK oi]; omega
+    exact Nat.div_eq_of_lt_le h1 h2
+  · unfold floorMulDiv MathSpecs.floorMulDiv
+    rw [show rawB * (delta * K_SCALE.toNat) = rawB * delta * K_SCALE.toNat from (Nat.mul_assoc _ _ _).symm,
+        Nat.mul_comm POS_SCALE.toNat K_SCALE.toNat]
+    exact Nat.mul_div_mul_right (rawB * delta) POS_SCALE.toNat hKPos
+  · exact ceilMulDiv_mul_scale rawB delta POS_SCALE.toNat K_SCALE.toNat hPosScale hKPos
+  · intro hMax
+    have hKVal : K_SCALE.toNat = 10_000 := rfl
+    have hMaxVal : MAX_PRICE.toNat = 1_000_000_000_000 := rfl
+    have hPosVal : POS_SCALE.toNat = 1_000_000 := rfl
+    exact ⟨by dsimp only [deltaK]; rw [hKVal]; omega, by rw [hPosVal, hKVal]; decide⟩
+
+private theorem leg_list_zero_sum (rawW rawL dkW dkL den : Nat)
+    (hDen : 0 < den) (hZeroSum : rawW * dkW ≤ rawL * dkL)
+    (winLegs loseLegs : List Nat) (hWSum : winLegs.sum ≤ rawW) (hLSum : rawL ≤ loseLegs.sum) :
+    (winLegs.map (fun b => floorMulDiv b dkW den)).sum ≤
+    (loseLegs.map (fun b => ceilMulDiv b dkL den)).sum := by
+  apply Nat.le_of_mul_le_mul_right _ hDen
+  calc (winLegs.map (fun b => floorMulDiv b dkW den)).sum * den
+      ≤ winLegs.sum * dkW := sum_floorMulDiv_le winLegs dkW den hDen
+    _ ≤ rawW * dkW := Nat.mul_le_mul_right dkW hWSum
+    _ ≤ rawL * dkL := hZeroSum
+    _ ≤ loseLegs.sum * dkL := Nat.mul_le_mul_right dkL hLSum
+    _ ≤ (loseLegs.map (fun b => ceilMulDiv b dkL den)).sum * den :=
+          sum_le_ceilMulDiv loseLegs dkL den hDen
+
+/-- **Change 3 (`change3_k_scale_asymmetric_zero_sum`)**:
+    Change 3's `deltaK = delta * K_SCALE` preserves exact asymmetric-ADL zero-sum
+    `rawW * dkW ≤ rawL * dkL`, single-leg dollar solvency under `POS_SCALE * K_SCALE`,
+    and aggregate leg-sum solvency `∑ ⌊b_i * dkW / (POS_SCALE * K_SCALE)⌋ ≤ ∑ ⌈b_j * dkL / (POS_SCALE * K_SCALE)⌉`! -/
+theorem change3_k_scale_asymmetric_zero_sum
+    (oiW oiL rawW rawL adlW delta : Nat)
+    (hAdlW : adlW * rawW ≤ ADL_ONE.toNat * oiW) (hOiLe : oiW ≤ oiL) (hRawL : 0 < rawL) :
+    let deltaK := delta * K_SCALE.toNat
+    let dkW := floorMulDiv adlW deltaK ADL_ONE.toNat
+    let dkL := ceilMulDiv oiL deltaK rawL
+    rawW * dkW ≤ oiW * deltaK ∧
+    oiL * deltaK ≤ rawL * dkL ∧
+    rawW * dkW ≤ rawL * dkL ∧
+    floorMulDiv rawW dkW (POS_SCALE.toNat * K_SCALE.toNat) ≤
+      ceilMulDiv rawL dkL (POS_SCALE.toNat * K_SCALE.toNat) ∧
+    ∀ (winLegs loseLegs : List Nat),
+      winLegs.sum ≤ rawW → rawL ≤ loseLegs.sum →
+      (winLegs.map (fun b => floorMulDiv b dkW (POS_SCALE.toNat * K_SCALE.toNat))).sum ≤
+      (loseLegs.map (fun b => ceilMulDiv b dkL (POS_SCALE.toNat * K_SCALE.toNat))).sum := by
+  intro deltaK dkW dkL
+  have hAdlPos : 0 < ADL_ONE.toNat := by decide
+  have hDenPos : 0 < POS_SCALE.toNat * K_SCALE.toNat := Nat.mul_pos (by decide) (by decide)
+  have hWin : rawW * dkW ≤ oiW * deltaK := by
+    apply Nat.le_of_mul_le_mul_right _ hAdlPos
+    calc rawW * dkW * ADL_ONE.toNat
+        = rawW * (dkW * ADL_ONE.toNat) := Nat.mul_assoc _ _ _
+      _ ≤ rawW * (adlW * deltaK) := Nat.mul_le_mul_left rawW (MathSpecs.floorMulDiv_mul_le adlW deltaK ADL_ONE.toNat hAdlPos)
+      _ = (adlW * rawW) * deltaK := by rw [← Nat.mul_assoc, Nat.mul_comm rawW adlW]
+      _ ≤ (ADL_ONE.toNat * oiW) * deltaK := Nat.mul_le_mul_right deltaK hAdlW
+      _ = oiW * deltaK * ADL_ONE.toNat := by rw [Nat.mul_assoc, Nat.mul_comm ADL_ONE.toNat (oiW * deltaK)]
+  have hLose : oiL * deltaK ≤ rawL * dkL := by
+    rw [Nat.mul_comm rawL dkL]; exact MathSpecs.ceilMulDiv_mul_ge oiL deltaK rawL hRawL
+  have hZeroSum : rawW * dkW ≤ rawL * dkL :=
+    Nat.le_trans hWin (Nat.le_trans (Nat.mul_le_mul_right deltaK hOiLe) hLose)
+  have hSingle : floorMulDiv rawW dkW (POS_SCALE.toNat * K_SCALE.toNat) ≤
+      ceilMulDiv rawL dkL (POS_SCALE.toNat * K_SCALE.toNat) := by
+    apply Nat.le_of_mul_le_mul_right _ hDenPos
+    calc floorMulDiv rawW dkW (POS_SCALE.toNat * K_SCALE.toNat) * (POS_SCALE.toNat * K_SCALE.toNat)
+        ≤ rawW * dkW := MathSpecs.floorMulDiv_mul_le _ _ _ hDenPos
+      _ ≤ rawL * dkL := hZeroSum
+      _ ≤ ceilMulDiv rawL dkL (POS_SCALE.toNat * K_SCALE.toNat) * (POS_SCALE.toNat * K_SCALE.toNat) :=
+          MathSpecs.ceilMulDiv_mul_ge _ _ _ hDenPos
+  exact ⟨hWin, hLose, hZeroSum, hSingle, fun winLegs loseLegs hWSum hLSum =>
+    leg_list_zero_sum rawW rawL dkW dkL (POS_SCALE.toNat * K_SCALE.toNat) hDenPos hZeroSum
+      winLegs loseLegs hWSum hLSum⟩
+
 /-! ===========================================================================
     SECTION 6: COMPILED WINNER PAYOUT LOWER BOUNDS, SENIOR REPAYMENT &
     FRONTING GUARDS (GAPS 6, 7, 10)
@@ -848,6 +983,47 @@ theorem compiled_settleGain_exact
       min (min (2 ^ 64 - 1) (mulDivNat rawB.toNat dK.toNat POS_SCALE.toNat))
           (min (2 ^ 64 - 1 - posPnl.toNat) (2 ^ 64 - 1 - (s.readU64 (mData + MktOff.totalPosPnl)).toNat)) =
       min (mulDivNat rawB.toNat dK.toNat POS_SCALE.toNat)
+          (min (2 ^ 64 - 1 - posPnl.toNat) (2 ^ 64 - 1 - (s.readU64 (mData + MktOff.totalPosPnl)).toNat)) := by
+    omega
+  rw [hMinEq] at hPosEq hTotEq
+  exact ⟨hPosEq, hTotEq, fun h1 h2 => ⟨by omega, by omega⟩⟩
+
+/-- **Change 3 (`compiled_settleGain_k_scale_exact`)**:
+    Composed winning settlement path `mulDiv64Sat rawB dK (POS_SCALE * K_SCALE) >>= creditSatGain mData posPnl`
+    (matching `Program.settleAndRefreshLeg` under `K_SCALE = 10_000`): when no `u64` saturation occurs,
+    BOTH `posPnl'` AND `totalPosPnl'` advance by EXACT `mulDivNat rawB dK (POS_SCALE * K_SCALE)`. -/
+theorem compiled_settleGain_k_scale_exact
+    (mData posPnl rawB dK posPnl' : UInt64) (s s' : SvmState)
+    (hSp : 8 ≤ s.stackSp.toNat)
+    (hMktOk : mData.toNat + MktOff.size.toNat ≤ 2 ^ 64)
+    (hMktAbove : s.stackSp.toNat ≤ mData.toNat)
+    (hOk : (do
+      let rawGain ← Program.mulDiv64Sat rawB dK (POS_SCALE * K_SCALE)
+      Program.creditSatGain mData posPnl rawGain) s = .ok posPnl' s') :
+    let curTot := (s.readU64 (mData + MktOff.totalPosPnl)).toNat
+    let rawNat := mulDivNat rawB.toNat dK.toNat (POS_SCALE.toNat * K_SCALE.toNat)
+    let gain   := min rawNat (min (2 ^ 64 - 1 - posPnl.toNat) (2 ^ 64 - 1 - curTot))
+    posPnl'.toNat = posPnl.toNat + gain ∧
+    (s'.readU64 (mData + MktOff.totalPosPnl)).toNat = curTot + gain ∧
+    (posPnl.toNat + rawNat < 2 ^ 64 → curTot + rawNat < 2 ^ 64 →
+      posPnl'.toNat = posPnl.toNat + rawNat ∧
+      (s'.readU64 (mData + MktOff.totalPosPnl)).toNat = curTot + rawNat) := by
+  have hMktSz : MktOff.size.toNat = 464 := rfl
+  have hMTot : MktOff.totalPosPnl.toNat = 192 := rfl
+  have hDenEq : (POS_SCALE * K_SCALE).toNat = POS_SCALE.toNat * K_SCALE.toNat := by decide
+  rcases (DoStep.do_bind_ok_iff ..).mp hOk with ⟨rawGain, s1, hMul, hCred⟩
+  have ⟨hRawEq, _, _, hMem1⟩ :=
+    compiled_mulDiv64Sat_exact rawB dK (POS_SCALE * K_SCALE) rawGain s s1 hSp (by decide) hMul
+  have ⟨hPosEq, hTotEq, _, _, _⟩ := compiled_creditSatGain_exact mData posPnl rawGain posPnl' s1 s' hMktOk hCred
+  have hTotRead1 : s1.readU64 (mData + MktOff.totalPosPnl) = s.readU64 (mData + MktOff.totalPosPnl) :=
+    readU64_above_stack s s1 (mData + MktOff.totalPosPnl)
+      (by rw [u64_add_toNat_noWrap (by omega)]; omega)
+      (by rw [u64_add_toNat_noWrap (by omega)]; omega) hMem1
+  rw [hTotRead1, hRawEq, hDenEq] at hPosEq hTotEq
+  have hMinEq :
+      min (min (2 ^ 64 - 1) (mulDivNat rawB.toNat dK.toNat (POS_SCALE.toNat * K_SCALE.toNat)))
+          (min (2 ^ 64 - 1 - posPnl.toNat) (2 ^ 64 - 1 - (s.readU64 (mData + MktOff.totalPosPnl)).toNat)) =
+      min (mulDivNat rawB.toNat dK.toNat (POS_SCALE.toNat * K_SCALE.toNat))
           (min (2 ^ 64 - 1 - posPnl.toNat) (2 ^ 64 - 1 - (s.readU64 (mData + MktOff.totalPosPnl)).toNat)) := by
     omega
   rw [hMinEq] at hPosEq hTotEq

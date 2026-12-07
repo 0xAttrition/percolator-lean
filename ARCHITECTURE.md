@@ -234,9 +234,9 @@ Requires sibling checkout `../lean-svm` built with `LeanSVM.CPI.checkTokenOr2022
 ```bash
 # 1. Build Lean 4 specs & HygieneCheck, compile + --certify all 9 production ELFs
 #    (plus test-only evil_matcher.so), run all 17 LiteSVM verification/fuzz suites,
-#    and run all 49 standalone Rust/LiteSVM release tests (`cargo test --release`):
+#    and run all 53 standalone Rust/LiteSVM release tests (`cargo test --release`):
 ./scripts/build-and-test.sh
 
-# 2. Or run the 49 standalone Rust/LiteSVM release tests directly:
+# 2. Or run the 53 standalone Rust/LiteSVM release tests directly:
 cargo test --manifest-path svm-runner/Cargo.toml --release
 ```

@@ -244,8 +244,8 @@ private theorem oracleClamp_of_unchanged_fields {m1 m2 : ChainAcct} {curSlot : U
     let effBps := effOracleMaxMoveBps (acctMktLastOracleSlot m1).toNat curSlot.toNat (acctMktMaxMoveBps m1).toNat
     let maxMove := mulDivNat (acctMktMarkPrice m1).toNat effBps BPS_DEN.toNat
     natAbsDiff (acctMktMarkPrice m2).toNat (acctMktMarkPrice m1).toNat ≤ maxMove ∧
-    natAbsDiff (acctMktKLong m2).toNat (acctMktKLong m1).toNat ≤ maxMove ∧
-    natAbsDiff (acctMktKShort m2).toNat (acctMktKShort m1).toNat ≤ maxMove ∧
+    natAbsDiff (acctMktKLong m2).toNat (acctMktKLong m1).toNat ≤ maxMove * K_SCALE.toNat ∧
+    natAbsDiff (acctMktKShort m2).toNat (acctMktKShort m1).toNat ≤ maxMove * K_SCALE.toNat ∧
     ((acctMktMarkPrice m2 ≠ acctMktMarkPrice m1 ∨ acctMktKLong m2 ≠ acctMktKLong m1 ∨
       acctMktKShort m2 ≠ acctMktKShort m1) →
       (acctMktLastOracleSlot m1).toNat < (acctMktLastOracleSlot m2).toNat ∧ acctMktLastOracleSlot m2 = curSlot) :=
@@ -293,7 +293,7 @@ private theorem mkEmptyEventsSummary
       let effBps := effOracleMaxMoveBps (acctMktLastOracleSlot m1).toNat c.slot.toNat (acctMktMaxMoveBps m1).toNat
       let maxMove := mulDivNat (acctMktMarkPrice m1).toNat effBps BPS_DEN.toNat
       natAbsDiff (acctMktMarkPrice m2).toNat (acctMktMarkPrice m1).toNat ≤ maxMove ∧
-      natAbsDiff (acctMktKLong m2).toNat (acctMktKLong m1).toNat ≤ maxMove ∧ natAbsDiff (acctMktKShort m2).toNat (acctMktKShort m1).toNat ≤ maxMove ∧
+      natAbsDiff (acctMktKLong m2).toNat (acctMktKLong m1).toNat ≤ maxMove * K_SCALE.toNat ∧ natAbsDiff (acctMktKShort m2).toNat (acctMktKShort m1).toNat ≤ maxMove * K_SCALE.toNat ∧
       ((acctMktMarkPrice m2 ≠ acctMktMarkPrice m1 ∨ acctMktKLong m2 ≠ acctMktKLong m1 ∨ acctMktKShort m2 ≠ acctMktKShort m1) →
         (acctMktLastOracleSlot m1).toNat < (acctMktLastOracleSlot m2).toNat ∧ acctMktLastOracleSlot m2 = c.slot))
     (hAdlPr : ∀ mKey a1 a2, DirtyKeys mKey → c.accts mKey = some a1 → (commitTx c metas signers sPost).accts mKey = some a2 →
@@ -1561,8 +1561,8 @@ theorem op4_updateOracle_summary
         let maxMove := mulDivNat oldPrice.toNat effBps BPS_DEN.toNat
         sPost.readU64 (mData + MktOff.markPrice) = newPrice ∧ sPost.readU64 (mData + MktOff.lastOracleSlot) = curSlot ∧
         natAbsDiff (sPost.readU64 (mData + MktOff.markPrice)).toNat oldPrice.toNat ≤ maxMove ∧
-        natAbsDiff (sPost.readU64 (mData + MktOff.kLong)).toNat (sCk.readU64 (mData + MktOff.kLong)).toNat ≤ maxMove ∧
-        natAbsDiff (sPost.readU64 (mData + MktOff.kShort)).toNat (sCk.readU64 (mData + MktOff.kShort)).toNat ≤ maxMove) := by
+        natAbsDiff (sPost.readU64 (mData + MktOff.kLong)).toNat (sCk.readU64 (mData + MktOff.kLong)).toNat ≤ maxMove * K_SCALE.toNat ∧
+        natAbsDiff (sPost.readU64 (mData + MktOff.kShort)).toNat (sCk.readU64 (mData + MktOff.kShort)).toNat ≤ maxMove * K_SCALE.toNat) := by
     let W := MemStackOr (UpdateOracleWriteSet mData)
     by_cases hE : isEmpty = true
     · have hE' := hE; dsimp only [isEmpty, mData, specs] at hE'; simp only [hE', ↓reduceIte] at hCall
@@ -1617,8 +1617,8 @@ theorem op4_updateOracle_summary
            (sCk.readU64 (mData + MktOff.adlLong)).toNat ≤ ADL_ONE.toNat → (sCk.readU64 (mData + MktOff.adlShort)).toNat ≤ ADL_ONE.toNat →
            sPost.readU64 (mData + MktOff.markPrice) = newPrice ∧ sPost.readU64 (mData + MktOff.lastOracleSlot) = curSlot ∧
            natAbsDiff (sPost.readU64 (mData + MktOff.markPrice)).toNat oldPrice.toNat ≤ maxAllowed.toNat ∧
-           natAbsDiff (sPost.readU64 (mData + MktOff.kLong)).toNat (sCk.readU64 (mData + MktOff.kLong)).toNat ≤ maxAllowed.toNat ∧
-           natAbsDiff (sPost.readU64 (mData + MktOff.kShort)).toNat (sCk.readU64 (mData + MktOff.kShort)).toNat ≤ maxAllowed.toNat) := by
+           natAbsDiff (sPost.readU64 (mData + MktOff.kLong)).toNat (sCk.readU64 (mData + MktOff.kLong)).toNat ≤ maxAllowed.toNat * K_SCALE.toNat ∧
+           natAbsDiff (sPost.readU64 (mData + MktOff.kShort)).toNat (sCk.readU64 (mData + MktOff.kShort)).toNat ≤ maxAllowed.toNat * K_SCALE.toNat) := by
         let WPre := MemStackOr (fun x => inSpan (mData + MktOff.premiumEwma) 8 x)
         have hTailClamp : ∀ (s3 : SvmState) (fe : UInt64) (fs : UInt8), StackRoom s3 160 → memEqOutside s3.mem s1.mem W → memEqOutside s3.mem sCk.mem WPre →
             diff.toNat + fe.toNat ≤ maxAllowed.toNat →
@@ -1636,8 +1636,8 @@ theorem op4_updateOracle_summary
              (sCk.readU64 (mData + MktOff.adlLong)).toNat ≤ ADL_ONE.toNat → (sCk.readU64 (mData + MktOff.adlShort)).toNat ≤ ADL_ONE.toNat →
              sPost.readU64 (mData + MktOff.markPrice) = newPrice ∧ sPost.readU64 (mData + MktOff.lastOracleSlot) = curSlot ∧
              natAbsDiff (sPost.readU64 (mData + MktOff.markPrice)).toNat oldPrice.toNat ≤ maxAllowed.toNat ∧
-             natAbsDiff (sPost.readU64 (mData + MktOff.kLong)).toNat (sCk.readU64 (mData + MktOff.kLong)).toNat ≤ maxAllowed.toNat ∧
-             natAbsDiff (sPost.readU64 (mData + MktOff.kShort)).toNat (sCk.readU64 (mData + MktOff.kShort)).toNat ≤ maxAllowed.toNat) := fun s3 fe fs hRoom3 hW3 hPre3 hTotLe hTail =>
+             natAbsDiff (sPost.readU64 (mData + MktOff.kLong)).toNat (sCk.readU64 (mData + MktOff.kLong)).toNat ≤ maxAllowed.toNat * K_SCALE.toNat ∧
+             natAbsDiff (sPost.readU64 (mData + MktOff.kShort)).toNat (sCk.readU64 (mData + MktOff.kShort)).toNat ≤ maxAllowed.toNat * K_SCALE.toNat) := fun s3 fe fs hRoom3 hW3 hPre3 hTotLe hTail =>
           ⟨memEqOutside_trans (updateOracle_tail_spec mData oldPrice newPrice diff _ _ curSlot fe fs s3 sPost hm (hRoom3.mono (by omega)) hTail) hW3, fun hOiL hOiS hAL hAS => by
             have ⟨hP', hS', hKL', hKS'⟩ := KernelSpecs.kernel_updateOracle_tail_clamp_spec mData oldPrice newPrice diff _ _ curSlot fe fs s3 sPost hm (hRoom3.mono (by omega))
               (by rw [hFieldPres s3 hPre3 MktOff.oiLong (Or.inl rfl), hFieldPres s3 hPre3 MktOff.rawBasisLong (Or.inr (Or.inr (Or.inl rfl)))]; exact hOiL)
@@ -1646,7 +1646,9 @@ theorem op4_updateOracle_summary
               (by rw [hFieldPres s3 hPre3 MktOff.adlShort (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))]; exact hAS) hTail
             rw [hFieldPres s3 hPre3 MktOff.kLong (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))] at hKL'
             rw [hFieldPres s3 hPre3 MktOff.kShort (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl)))))))] at hKS'
-            exact ⟨hP', hS', by rw [hP', hDiffNat]; omega, Nat.le_trans hKL' hTotLe, Nat.le_trans hKS' hTotLe⟩⟩
+            exact ⟨hP', hS', by rw [hP', hDiffNat]; omega,
+              Nat.le_trans hKL' (Nat.mul_le_mul_right K_SCALE.toNat hTotLe),
+              Nat.le_trans hKS' (Nat.mul_le_mul_right K_SCALE.toNat hTotLe)⟩⟩
         by_cases hCfg : (s1.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) + MktOff.fundingCfg) != 0) = true
         · rw [ite_eq_left_iff.mpr (fun h => absurd hCfg h)] at hCall
           have ⟨_, hCall⟩ := bind_require_ok hCall; have ⟨hDiffLeB, hCall⟩ := bind_require_ok hCall

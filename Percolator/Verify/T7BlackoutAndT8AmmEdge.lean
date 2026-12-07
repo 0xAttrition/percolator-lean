@@ -97,6 +97,313 @@ theorem multi_window_collusion_bound (P : Nat → Nat) (maxMoveBps m K : Nat)
 theorem concrete_k4_five_slot_compound_under_381bps :
     (10_000 + 75) ^ 5 ≤ 10_381 * 10_000 ^ 4 := by decide
 
+/-- Exact `N`-slot compounded upper-price trajectory with per-slot bps cap `m`:
+    `stepMaxPrice m p = p + p * m / 10000`. -/
+def stepMaxPrice (m p : Nat) : Nat :=
+  p + p * m / 10000
+
+def iterMaxPrice (m : Nat) : Nat → Nat → Nat
+  | 0, p => p
+  | n + 1, p => iterMaxPrice m n (stepMaxPrice m p)
+
+/-- **General `N`-slot compounded price step (`iterMaxPrice_pow_bound`)**:
+    `iterMaxPrice m n p * (10000 ^ n) ≤ p * ((10000 + m) ^ n)`. -/
+theorem iterMaxPrice_pow_bound (m n p : Nat) :
+    iterMaxPrice m n p * (10000 ^ n) ≤ p * ((10000 + m) ^ n) := by
+  induction n generalizing p with
+  | zero => simp [iterMaxPrice]
+  | succ n ih =>
+    have key : ∀ q : Nat, (q + q * m / 10000) * 10000 ≤ q * (10000 + m) := by
+      intro q
+      have h1 : (q * m / 10000) * 10000 ≤ q * m := Nat.div_mul_le_self _ _
+      calc (q + q * m / 10000) * 10000
+          = q * 10000 + (q * m / 10000) * 10000 := by rw [Nat.add_mul]
+        _ ≤ q * 10000 + q * m := Nat.add_le_add_left h1 _
+        _ = q * (10000 + m) := by rw [Nat.mul_add]
+    have h1 := ih (p + p * m / 10000)
+    have h2 : iterMaxPrice m n (p + p * m / 10000) * 10000 ^ n * 10000
+        ≤ (p + p * m / 10000) * (10000 + m) ^ n * 10000 := Nat.mul_le_mul_right _ h1
+    have h3 : (p + p * m / 10000) * (10000 + m) ^ n * 10000
+        = (p + p * m / 10000) * 10000 * (10000 + m) ^ n := Nat.mul_right_comm _ _ _
+    have h4 : (p + p * m / 10000) * 10000 * (10000 + m) ^ n
+        ≤ p * (10000 + m) * (10000 + m) ^ n := Nat.mul_le_mul_right _ (key p)
+    have h5 : p * (10000 + m) * (10000 + m) ^ n = p * ((10000 + m) ^ n * (10000 + m)) := by
+      rw [Nat.mul_assoc, Nat.mul_comm (10000 + m) ((10000 + m) ^ n)]
+    calc iterMaxPrice m (n + 1) p * 10000 ^ (n + 1)
+        = iterMaxPrice m n (p + p * m / 10000) * 10000 ^ n * 10000 := by
+            simp only [iterMaxPrice, stepMaxPrice, Nat.pow_succ, Nat.mul_assoc]
+      _ ≤ (p + p * m / 10000) * (10000 + m) ^ n * 10000 := h2
+      _ = (p + p * m / 10000) * 10000 * (10000 + m) ^ n := h3
+      _ ≤ p * (10000 + m) * (10000 + m) ^ n := h4
+      _ = p * ((10000 + m) ^ n * (10000 + m)) := h5
+      _ = p * (10000 + m) ^ (n + 1) := by rw [Nat.pow_succ]
+
+private theorem nslot_censorship_survival_of_clamp
+    (P : Nat → Nat) (qty effM N mmBps liqFeeBps eq₀ liqFee : Nat)
+    (hFeeLe : liqFeeBps ≤ BPS_DEN.toNat)
+    (hMmLe : mmBps ≤ BPS_DEN.toNat)
+    (hStep : ∀ i, MathSpecs.natAbsDiff (P (i + 1)) (P i) ≤ (P i * effM) / BPS_DEN.toNat)
+    (hUpPoly : (BPS_DEN.toNat + effM) ^ N * (BPS_DEN.toNat + liqFeeBps) ≤
+                 BPS_DEN.toNat ^ N * (BPS_DEN.toNat + mmBps))
+    (hDnPoly : BPS_DEN.toNat ^ N * (BPS_DEN.toNat - mmBps) ≤
+                 (BPS_DEN.toNat - effM) ^ N * (BPS_DEN.toNat - liqFeeBps))
+    (hMm : (ceilDiv (qty * P 0) POS_SCALE.toNat * mmBps) / BPS_DEN.toNat ≤ eq₀)
+    (hFee : liqFee ≤ ((qty * P N) / POS_SCALE.toNat * liqFeeBps) / BPS_DEN.toNat) :
+    let loss := (qty * MathSpecs.natAbsDiff (P N) (P 0)) / POS_SCALE.toNat
+    loss ≤ eq₀ ∧ loss + liqFee ≤ eq₀ := by
+  have hBpsPos : 0 < BPS_DEN.toNat := by decide
+  have hScalePos : 0 < POS_SCALE.toNat := by decide
+  have hPowPos : 0 < BPS_DEN.toNat ^ N := Nat.pow_pos hBpsPos
+  let D := BPS_DEN.toNat
+  let not₀ := ceilDiv (qty * P 0) POS_SCALE.toNat
+  have hNot0 : qty * P 0 ≤ not₀ * POS_SCALE.toNat := mul_le_ceilDiv_mul hScalePos
+  have hFeeLe1 : liqFee * D ≤ (qty * P N) / POS_SCALE.toNat * liqFeeBps :=
+    (Nat.le_div_iff_mul_le hBpsPos).mp hFee
+  have hFeeLe2 : liqFee * D * POS_SCALE.toNat ≤ qty * P N * liqFeeBps := by
+    calc liqFee * D * POS_SCALE.toNat
+        ≤ ((qty * P N) / POS_SCALE.toNat * liqFeeBps) * POS_SCALE.toNat :=
+          Nat.mul_le_mul_right _ hFeeLe1
+      _ = ((qty * P N) / POS_SCALE.toNat * POS_SCALE.toNat) * liqFeeBps :=
+          Nat.mul_right_comm _ _ _
+      _ ≤ (qty * P N) * liqFeeBps :=
+          Nat.mul_le_mul_right _ (Nat.div_mul_le_self _ _)
+  let loss := (qty * MathSpecs.natAbsDiff (P N) (P 0)) / POS_SCALE.toNat
+  have hSumLe : loss + liqFee ≤ (not₀ * mmBps) / D := by
+    apply (Nat.le_div_iff_mul_le hBpsPos).mpr
+    refine Nat.le_of_mul_le_mul_right ?_ hScalePos
+    refine Nat.le_of_mul_le_mul_right ?_ hPowPos
+    have hLossLe : loss * D * POS_SCALE.toNat ≤ qty * MathSpecs.natAbsDiff (P N) (P 0) * D := by
+      calc loss * D * POS_SCALE.toNat
+          = (loss * POS_SCALE.toNat) * D := Nat.mul_right_comm _ _ _
+        _ ≤ (qty * MathSpecs.natAbsDiff (P N) (P 0)) * D :=
+            Nat.mul_le_mul_right _ (Nat.div_mul_le_self _ _)
+    by_cases hDir : P 0 ≤ P N
+    · have hDiff : MathSpecs.natAbsDiff (P N) (P 0) = P N - P 0 := by
+        unfold MathSpecs.natAbsDiff; simp [hDir]
+      have hUpStep : ∀ i, P (i + 1) * D ≤ P i * (D + effM) := by
+        intro i
+        have hi := hStep i
+        by_cases hge : P (i + 1) ≥ P i
+        · have hd : MathSpecs.natAbsDiff (P (i + 1)) (P i) = P (i + 1) - P i := by
+            unfold MathSpecs.natAbsDiff; simp [hge]
+          rw [hd] at hi
+          have hm : (P i * effM) / D * D ≤ P i * effM := Nat.div_mul_le_self _ _
+          have : (P (i + 1) - P i) * D ≤ (P i * effM) / D * D := Nat.mul_le_mul_right _ hi
+          rw [Nat.sub_mul] at this
+          have hPi : P i * D ≤ P (i + 1) * D := Nat.mul_le_mul_right _ hge
+          rw [Nat.mul_add]; omega
+        · have : P (i + 1) * D ≤ P i * D := Nat.mul_le_mul_right _ (by omega)
+          have : P i * D ≤ P i * (D + effM) := Nat.mul_le_mul_left _ (by omega)
+          omega
+      have hUpN : P N * D ^ N ≤ P 0 * (D + effM) ^ N :=
+        oracle_clamp_step_compound P effM hUpStep N
+      have hMain : (qty * (P N - P 0) * D + qty * P N * liqFeeBps) * D ^ N ≤
+          qty * P 0 * mmBps * D ^ N := by
+        have hSub1 : qty * (P N - P 0) * D = qty * P N * D - qty * P 0 * D := by
+          rw [Nat.mul_sub_left_distrib, Nat.sub_mul]
+        have hSub2 : qty * P N * (D + liqFeeBps) = qty * P N * D + qty * P N * liqFeeBps :=
+          Nat.mul_add _ _ _
+        have hSub : qty * (P N - P 0) * D + qty * P N * liqFeeBps =
+            qty * P N * (D + liqFeeBps) - qty * P 0 * D := by
+          have : qty * P 0 * D ≤ qty * P N * D := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hDir)
+          omega
+        rw [hSub, Nat.sub_mul]
+        have h1 : qty * P N * (D + liqFeeBps) * D ^ N ≤ qty * P 0 * ((D + effM) ^ N * (D + liqFeeBps)) := by
+          calc qty * P N * (D + liqFeeBps) * D ^ N
+              = qty * (P N * D ^ N) * (D + liqFeeBps) := by ac_rfl
+            _ ≤ qty * (P 0 * (D + effM) ^ N) * (D + liqFeeBps) :=
+                Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hUpN)
+            _ = qty * P 0 * ((D + effM) ^ N * (D + liqFeeBps)) := by ac_rfl
+        have h2 : qty * P 0 * ((D + effM) ^ N * (D + liqFeeBps)) ≤
+            qty * P 0 * (D ^ N * (D + mmBps)) := Nat.mul_le_mul_left _ hUpPoly
+        have h3 : qty * P 0 * (D ^ N * (D + mmBps)) =
+            qty * P 0 * D * D ^ N + qty * P 0 * mmBps * D ^ N := by
+          rw [Nat.mul_add, Nat.mul_add]; ac_rfl
+        omega
+      calc (loss + liqFee) * D * POS_SCALE.toNat * D ^ N
+          = (loss * D * POS_SCALE.toNat + liqFee * D * POS_SCALE.toNat) * D ^ N := by
+              rw [Nat.add_mul, Nat.add_mul, Nat.add_mul]
+        _ ≤ (qty * MathSpecs.natAbsDiff (P N) (P 0) * D + qty * P N * liqFeeBps) * D ^ N :=
+              Nat.mul_le_mul_right _ (Nat.add_le_add hLossLe hFeeLe2)
+        _ = (qty * (P N - P 0) * D + qty * P N * liqFeeBps) * D ^ N := by rw [hDiff]
+        _ ≤ qty * P 0 * mmBps * D ^ N := hMain
+        _ ≤ not₀ * POS_SCALE.toNat * mmBps * D ^ N :=
+              Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ hNot0)
+        _ = not₀ * mmBps * POS_SCALE.toNat * D ^ N := by ac_rfl
+    · have hLt : P N < P 0 := Nat.lt_of_not_ge hDir
+      have hDiff : MathSpecs.natAbsDiff (P N) (P 0) = P 0 - P N := by
+        unfold MathSpecs.natAbsDiff
+        have hnge : ¬ (P N ≥ P 0) := by omega
+        simp [hnge]
+      have hDnStep : ∀ i, P i * (D - effM) ≤ P (i + 1) * D := by
+        intro i
+        have hi := hStep i
+        by_cases hle : P (i + 1) ≤ P i
+        · have hd : MathSpecs.natAbsDiff (P (i + 1)) (P i) = P i - P (i + 1) := by
+            unfold MathSpecs.natAbsDiff
+            by_cases hge : P (i + 1) ≥ P i
+            · simp [hge]; omega
+            · simp [hge]
+          rw [hd] at hi
+          have hm : (P i * effM) / D * D ≤ P i * effM := Nat.div_mul_le_self _ _
+          have : (P i - P (i + 1)) * D ≤ (P i * effM) / D * D := Nat.mul_le_mul_right _ hi
+          rw [Nat.sub_mul] at this
+          have hPi : P (i + 1) * D ≤ P i * D := Nat.mul_le_mul_right _ hle
+          rw [Nat.mul_sub_left_distrib]
+          omega
+        · have hPi : P i * D ≤ P (i + 1) * D := Nat.mul_le_mul_right _ (by omega)
+          have hEff : P i * (D - effM) ≤ P i * D := Nat.mul_le_mul_left _ (Nat.sub_le _ _)
+          omega
+      have hDnN : P 0 * (D - effM) ^ N ≤ P N * D ^ N :=
+        oracle_clamp_down_compound P effM hDnStep N
+      have hMain : (qty * (P 0 - P N) * D + qty * P N * liqFeeBps) * D ^ N ≤
+          qty * P 0 * mmBps * D ^ N := by
+        have hSub : qty * (P 0 - P N) * D + qty * P N * liqFeeBps =
+            qty * P 0 * D - qty * P N * (D - liqFeeBps) := by
+          rw [Nat.mul_sub_left_distrib, Nat.sub_mul, Nat.mul_sub_left_distrib]
+          have h1 : qty * P N * liqFeeBps ≤ qty * P N * D := Nat.mul_le_mul_left _ hFeeLe
+          have h2 : qty * P N * D ≤ qty * P 0 * D := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ (Nat.le_of_lt hLt))
+          omega
+        rw [hSub, Nat.sub_mul]
+        have h1 : qty * P 0 * (D ^ N * (D - mmBps)) ≤
+            qty * P 0 * ((D - effM) ^ N * (D - liqFeeBps)) := Nat.mul_le_mul_left _ hDnPoly
+        have h2 : qty * P 0 * ((D - effM) ^ N * (D - liqFeeBps)) ≤
+            qty * P N * (D - liqFeeBps) * D ^ N := by
+          calc qty * P 0 * ((D - effM) ^ N * (D - liqFeeBps))
+              = qty * (P 0 * (D - effM) ^ N) * (D - liqFeeBps) := by ac_rfl
+            _ ≤ qty * (P N * D ^ N) * (D - liqFeeBps) :=
+                Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hDnN)
+            _ = qty * P N * (D - liqFeeBps) * D ^ N := by ac_rfl
+        have h3 : qty * P 0 * (D ^ N * (D - mmBps)) =
+            qty * P 0 * D * D ^ N - qty * P 0 * mmBps * D ^ N := by
+          rw [Nat.mul_sub_left_distrib, Nat.mul_sub_left_distrib]; ac_rfl
+        have h4 : qty * P 0 * mmBps * D ^ N ≤ qty * P 0 * D * D ^ N := by
+          calc qty * P 0 * mmBps * D ^ N
+              = qty * P 0 * D ^ N * mmBps := by ac_rfl
+            _ ≤ qty * P 0 * D ^ N * D := Nat.mul_le_mul_left _ hMmLe
+            _ = qty * P 0 * D * D ^ N := by ac_rfl
+        omega
+      calc (loss + liqFee) * D * POS_SCALE.toNat * D ^ N
+          = (loss * D * POS_SCALE.toNat + liqFee * D * POS_SCALE.toNat) * D ^ N := by
+              rw [Nat.add_mul, Nat.add_mul, Nat.add_mul]
+        _ ≤ (qty * MathSpecs.natAbsDiff (P N) (P 0) * D + qty * P N * liqFeeBps) * D ^ N :=
+              Nat.mul_le_mul_right _ (Nat.add_le_add hLossLe hFeeLe2)
+        _ = (qty * (P 0 - P N) * D + qty * P N * liqFeeBps) * D ^ N := by rw [hDiff]
+        _ ≤ qty * P 0 * mmBps * D ^ N := hMain
+        _ ≤ not₀ * POS_SCALE.toNat * mmBps * D ^ N :=
+              Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ hNot0)
+        _ = not₀ * mmBps * POS_SCALE.toNat * D ^ N := by ac_rfl
+  dsimp only [not₀, D, loss] at hSumLe
+  exact ⟨by omega, by omega⟩
+
+/-- **Bounty-5 Concrete Corollary (`bounty5_k72_censorship_survival_mm1000_m25`)**:
+    For `mmBps = 1000`, `liqFeeBps = 50`, `maxMoveBps = 25` (`dt == 1` half-step `effMaxMove = 25 / 2 = 12` bps/slot),
+    `72` consecutive censored slots (`~29s` / `18` Solana leaders) + post-jump `liqFee` remain
+    strictly inside `1000` bps (`mmBps`) with **zero bad debt**! -/
+theorem bounty5_k72_censorship_survival_mm1000_m25
+    (P : Nat → Nat) (qty eq₀ liqFee : Nat)
+    (hStep : ∀ i, MathSpecs.natAbsDiff (P (i + 1)) (P i) ≤ (P i * (25 / 2)) / BPS_DEN.toNat)
+    (hMm : (ceilDiv (qty * P 0) POS_SCALE.toNat * 1000) / BPS_DEN.toNat ≤ eq₀)
+    (hFee : liqFee ≤ ((qty * P 72) / POS_SCALE.toNat * 50) / BPS_DEN.toNat) :
+    25 / 2 = 12 ∧
+    (10000 + 12) ^ 72 * (10000 + 50) ≤ 10000 ^ 72 * (10000 + 1000) ∧
+    iterMaxPrice 12 72 (P 0) * 10000 ^ 72 ≤ P 0 * (10000 + 12) ^ 72 ∧
+    let loss := (qty * MathSpecs.natAbsDiff (P 72) (P 0)) / POS_SCALE.toNat
+    loss ≤ eq₀ ∧ loss + liqFee ≤ eq₀ := by
+  have hUp : (BPS_DEN.toNat + 12) ^ 72 * (BPS_DEN.toNat + 50) ≤
+      BPS_DEN.toNat ^ 72 * (BPS_DEN.toNat + 1000) := by decide
+  have hDn : BPS_DEN.toNat ^ 72 * (BPS_DEN.toNat - 1000) ≤
+      (BPS_DEN.toNat - 12) ^ 72 * (BPS_DEN.toNat - 50) := by decide
+  have hSurv := nslot_censorship_survival_of_clamp P qty 12 72 1000 50 eq₀ liqFee
+    (by decide) (by decide) hStep hUp hDn hMm hFee
+  exact ⟨rfl, hUp, iterMaxPrice_pow_bound 12 72 (P 0), hSurv⟩
+
+/-- **Bounty-5 Concrete Corollary (`bounty5_k90_censorship_survival_mm1000_m20`)**:
+    For `mmBps = 1000`, `liqFeeBps = 50`, `maxMoveBps = 20` (`dt == 1` half-step `effMaxMove = 20 / 2 = 10` bps/slot),
+    `90` consecutive censored slots (`~36s` / `22` Solana leaders) + post-jump `liqFee` remain
+    strictly inside `1000` bps (`mmBps`) with **zero bad debt**! -/
+theorem bounty5_k90_censorship_survival_mm1000_m20
+    (P : Nat → Nat) (qty eq₀ liqFee : Nat)
+    (hStep : ∀ i, MathSpecs.natAbsDiff (P (i + 1)) (P i) ≤ (P i * (20 / 2)) / BPS_DEN.toNat)
+    (hMm : (ceilDiv (qty * P 0) POS_SCALE.toNat * 1000) / BPS_DEN.toNat ≤ eq₀)
+    (hFee : liqFee ≤ ((qty * P 90) / POS_SCALE.toNat * 50) / BPS_DEN.toNat) :
+    20 / 2 = 10 ∧
+    (10000 + 10) ^ 90 * (10000 + 50) ≤ 10000 ^ 90 * (10000 + 1000) ∧
+    iterMaxPrice 10 90 (P 0) * 10000 ^ 90 ≤ P 0 * (10000 + 10) ^ 90 ∧
+    let loss := (qty * MathSpecs.natAbsDiff (P 90) (P 0)) / POS_SCALE.toNat
+    loss ≤ eq₀ ∧ loss + liqFee ≤ eq₀ := by
+  have hUp : (BPS_DEN.toNat + 10) ^ 90 * (BPS_DEN.toNat + 50) ≤
+      BPS_DEN.toNat ^ 90 * (BPS_DEN.toNat + 1000) := by decide
+  have hDn : BPS_DEN.toNat ^ 90 * (BPS_DEN.toNat - 1000) ≤
+      (BPS_DEN.toNat - 10) ^ 90 * (BPS_DEN.toNat - 50) := by decide
+  have hSurv := nslot_censorship_survival_of_clamp P qty 10 90 1000 50 eq₀ liqFee
+    (by decide) (by decide) hStep hUp hDn hMm hFee
+  exact ⟨rfl, hUp, iterMaxPrice_pow_bound 10 90 (P 0), hSurv⟩
+
+/-- **Issue #20 (`issue20_openSpreadCapBps_bounds`)**:
+    For any market satisfying `mmBps + maxMoveBps ≤ imBps`, the open spread cap
+    `cap := min (8 * maxMoveBps) (imBps - mmBps)` satisfies
+    `maxMoveBps ≤ cap ∧ mmBps + cap ≤ imBps ∧ cap ≤ 8 * maxMoveBps`. -/
+theorem issue20_openSpreadCapBps_bounds (imBps mmBps maxMoveBps : Nat)
+    (hGap : mmBps + maxMoveBps ≤ imBps) :
+    let cap := min (8 * maxMoveBps) (imBps - mmBps)
+    maxMoveBps ≤ cap ∧ mmBps + cap ≤ imBps ∧ cap ≤ 8 * maxMoveBps := by
+  intro cap
+  have h1 : maxMoveBps ≤ imBps - mmBps := by omega
+  have h2 : maxMoveBps ≤ 8 * maxMoveBps := by omega
+  have h3 : cap ≤ imBps - mmBps := Nat.min_le_right _ _
+  have h4 : cap ≤ 8 * maxMoveBps := Nat.min_le_left _ _
+  have h5 : maxMoveBps ≤ cap := (Nat.le_min).mpr ⟨h2, h1⟩
+  exact ⟨h5, by omega, h4⟩
+
+/-- **Issue #20 / Bounty-5 Concrete Corollary (`bounty5_k200_censorship_survival_mm500_m4`)**:
+    For `mmBps = 500` (5% MM), `imBps = 1000`, `liqFeeBps = 50`, `maxMoveBps = 4`
+    (`dt == 1` half-step `effMaxMove = 4 / 2 = 2` bps/slot, `openSpreadCapBps = 32` bps),
+    `200` consecutive censored slots (`~80s` / `50` Solana leaders) + post-jump `liqFee` remain
+    strictly inside `500` bps (`mmBps`) with **zero bad debt**! -/
+theorem bounty5_k200_censorship_survival_mm500_m4
+    (P : Nat → Nat) (qty eq₀ liqFee : Nat)
+    (hStep : ∀ i, MathSpecs.natAbsDiff (P (i + 1)) (P i) ≤ (P i * (4 / 2)) / BPS_DEN.toNat)
+    (hMm : (ceilDiv (qty * P 0) POS_SCALE.toNat * 500) / BPS_DEN.toNat ≤ eq₀)
+    (hFee : liqFee ≤ ((qty * P 200) / POS_SCALE.toNat * 50) / BPS_DEN.toNat) :
+    4 / 2 = 2 ∧
+    min (8 * 4) (1000 - 500) = 32 ∧
+    (10000 + 2) ^ 200 * (10000 + 50) ≤ 10000 ^ 200 * (10000 + 500) ∧
+    iterMaxPrice 2 200 (P 0) * 10000 ^ 200 ≤ P 0 * (10000 + 2) ^ 200 ∧
+    let loss := (qty * MathSpecs.natAbsDiff (P 200) (P 0)) / POS_SCALE.toNat
+    loss ≤ eq₀ ∧ loss + liqFee ≤ eq₀ := by
+  have hUp : (BPS_DEN.toNat + 2) ^ 200 * (BPS_DEN.toNat + 50) ≤
+      BPS_DEN.toNat ^ 200 * (BPS_DEN.toNat + 500) := by decide
+  have hDn : BPS_DEN.toNat ^ 200 * (BPS_DEN.toNat - 500) ≤
+      (BPS_DEN.toNat - 2) ^ 200 * (BPS_DEN.toNat - 50) := by decide
+  have hSurv := nslot_censorship_survival_of_clamp P qty 2 200 500 50 eq₀ liqFee
+    (by decide) (by decide) hStep hUp hDn hMm hFee
+  exact ⟨rfl, rfl, hUp, iterMaxPrice_pow_bound 2 200 (P 0), hSurv⟩
+
+/-- **Issue #20 / Bounty-5 Concrete Corollary (`bounty5_k145_censorship_survival_mm500_m6`)**:
+    For `mmBps = 500` (5% MM), `imBps = 1000`, `liqFeeBps = 50`, `maxMoveBps = 6`
+    (`dt == 1` half-step `effMaxMove = 6 / 2 = 3` bps/slot, `openSpreadCapBps = 48` bps),
+    `145` consecutive censored slots (`~58s` / `36` Solana leaders) + post-jump `liqFee` remain
+    strictly inside `500` bps (`mmBps`) with **zero bad debt**! -/
+theorem bounty5_k145_censorship_survival_mm500_m6
+    (P : Nat → Nat) (qty eq₀ liqFee : Nat)
+    (hStep : ∀ i, MathSpecs.natAbsDiff (P (i + 1)) (P i) ≤ (P i * (6 / 2)) / BPS_DEN.toNat)
+    (hMm : (ceilDiv (qty * P 0) POS_SCALE.toNat * 500) / BPS_DEN.toNat ≤ eq₀)
+    (hFee : liqFee ≤ ((qty * P 145) / POS_SCALE.toNat * 50) / BPS_DEN.toNat) :
+    6 / 2 = 3 ∧
+    min (8 * 6) (1000 - 500) = 48 ∧
+    (10000 + 3) ^ 145 * (10000 + 50) ≤ 10000 ^ 145 * (10000 + 500) ∧
+    iterMaxPrice 3 145 (P 0) * 10000 ^ 145 ≤ P 0 * (10000 + 3) ^ 145 ∧
+    let loss := (qty * MathSpecs.natAbsDiff (P 145) (P 0)) / POS_SCALE.toNat
+    loss ≤ eq₀ ∧ loss + liqFee ≤ eq₀ := by
+  have hUp : (BPS_DEN.toNat + 3) ^ 145 * (BPS_DEN.toNat + 50) ≤
+      BPS_DEN.toNat ^ 145 * (BPS_DEN.toNat + 500) := by decide
+  have hDn : BPS_DEN.toNat ^ 145 * (BPS_DEN.toNat - 500) ≤
+      (BPS_DEN.toNat - 3) ^ 145 * (BPS_DEN.toNat - 50) := by decide
+  have hSurv := nslot_censorship_survival_of_clamp P qty 3 145 500 50 eq₀ liqFee
+    (by decide) (by decide) hStep hUp hDn hMm hFee
+  exact ⟨rfl, rfl, hUp, iterMaxPrice_pow_bound 3 145 (P 0), hSurv⟩
+
 /-! ===========================================================================
     SECTION 2 & 3: T8 & S3 — `OracleAmmMatcher` COUNTEREXAMPLES, FULL-EDGE & STALENESS
     =========================================================================== -/

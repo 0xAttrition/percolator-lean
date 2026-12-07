@@ -2372,7 +2372,7 @@ theorem only_you_or_your_opted_in_matcher_can_trade
   | signedTrade _ _ _ _ _ _ _ _ => rw [hEv] at hVal; exact absurd hVal.1 hNoSig
   | matcherTrade legs isTaker =>
     rw [hEv] at hVal
-    rcases hVal with ⟨hNe, hLen, a1, a2, h1, h2, _, _, _, _, hTak, hLp, hLegsV, hCapLo⟩
+    rcases hVal with ⟨hNe, hLen, a1, a2, h1, h2, _, _, _, _, hTak, hLp, hLegsV, hCapLo, _⟩
     cases isTaker
     · refine ⟨rfl, hNe, hLen, ?_, a1, a2, h1, h2, hLegsV, hCapLo⟩
       unfold chainPflMatcherCtx Chain.acctOrEmpty; rw [h1]; exact hLp rfl
@@ -3130,12 +3130,12 @@ theorem account_balance_ledger_exact_and_bounded
   · intro e he mktKey mode qty execPrice settleLoss fee spreadPaid spreadRecv hEv
     have ⟨hVal, _⟩ := hChain.all_valid e he
     rw [hEv] at hVal
-    rcases hVal with ⟨hSig, _, _, a1, a2, h1, h2, _, _, _, _, m1, hm1, hLiveM1, _, hFee, hSpP, _, _, hCap, hLoss⟩
+    rcases hVal with ⟨hSig, _, _, a1, a2, h1, h2, _, _, _, _, m1, hm1, hLiveM1, _, hFee, hSpP, _, _, hCap, hLoss, _⟩
     exact ⟨hSig, a1, a2, m1, h1, h2, hm1, hLiveM1, hFee, hSpP, hCap, hLoss⟩
   · intro e he legs isTaker hEv
     have ⟨hVal, _⟩ := hChain.all_valid e he
     rw [hEv] at hVal
-    rcases hVal with ⟨_, _, a1, a2, h1, h2, _, _, _, _, _, _, hLegsV, hCap⟩
+    rcases hVal with ⟨_, _, a1, a2, h1, h2, _, _, _, _, _, _, hLegsV, hCap, _⟩
     exact ⟨a1, a2, h1, h2, hLegsV, hCap⟩
 
 /-! ===========================================================================

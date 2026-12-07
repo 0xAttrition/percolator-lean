@@ -696,15 +696,15 @@ pub fn test_boring_position_flip_long_to_short(elf: &[u8]) {
 /// 5. Boring bid/ask `execPrice` spread fills & clamp rejections (`Custom(130)`).
 pub fn test_boring_exec_price_bid_ask_spread(elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
-    // maxMoveBps = 200 (2% -> [$98, $102] valid execPrice band at $100 mark)
+    // imBps = 1000, mmBps = 500 -> openCapBps = min(8 * maxMoveBps, imBps - mmBps) = 500 bps ([$95, $105] valid band at $100 mark)
     let btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 0, 200);
     let taker = e.create_trader(1_000 * POS_SCALE, 100 * POS_SCALE);
     let maker = e.create_trader(1_000 * POS_SCALE, 100 * POS_SCALE);
 
-    // Out-of-clamp execPrice ($102.50 > $102, $97.50 < $98) rejected with ExecPriceClamp (130)
+    // Out-of-clamp execPrice ($105.50 > $105, $94.50 < $95) rejected with ExecPriceClamp (130)
     send_err_custom(
         &mut e.svm,
-        ix_trade_ext(e.prog_id, e.dex, btc, taker.pfl, taker.kp.pubkey(), maker.pfl, maker.kp.pubkey(), 0, 2 * POS_SCALE, 102_500_000),
+        ix_trade_ext(e.prog_id, e.dex, btc, taker.pfl, taker.kp.pubkey(), maker.pfl, maker.kp.pubkey(), 0, 2 * POS_SCALE, 105_500_000),
         &e.payer,
         &[&e.payer, &taker.kp, &maker.kp],
         130,
@@ -712,7 +712,7 @@ pub fn test_boring_exec_price_bid_ask_spread(elf: &[u8]) {
     );
     send_err_custom(
         &mut e.svm,
-        ix_trade_ext(e.prog_id, e.dex, btc, taker.pfl, taker.kp.pubkey(), maker.pfl, maker.kp.pubkey(), 0, 2 * POS_SCALE, 97_500_000),
+        ix_trade_ext(e.prog_id, e.dex, btc, taker.pfl, taker.kp.pubkey(), maker.pfl, maker.kp.pubkey(), 0, 2 * POS_SCALE, 94_500_000),
         &e.payer,
         &[&e.payer, &taker.kp, &maker.kp],
         130,
@@ -2497,11 +2497,11 @@ pub fn test_18_mode4_netting_flip_and_adversarial_edge_cases(elf: &[u8]) {
     e.check("t18-3stage-atomic-flip");
 
     // (f) mode=4 execPrice spread direction consistency across ALL 3 stages + out-of-clamp rejection:
-    //     Out-of-clamp execPrice ($105 vs $100 mark, max spread $0.75) rejected with ExecPriceClamp(130)
+    //     Out-of-clamp execPrice ($106 vs $100 mark, openCapBps = min(8*75, 1000-500) = 500 bps = $5) rejected with ExecPriceClamp(130)
     send_err_custom(
         &mut e.svm,
         with_trailing_markets(
-            ix_trade_ext(e.prog_id, e.dex, eth, bob.pfl, bob.kp.pubkey(), alice.pfl, alice.kp.pubkey(), 4, 5 * POS_SCALE, 105 * POS_SCALE),
+            ix_trade_ext(e.prog_id, e.dex, eth, bob.pfl, bob.kp.pubkey(), alice.pfl, alice.kp.pubkey(), 4, 5 * POS_SCALE, 106 * POS_SCALE),
             &[btc],
         ),
         &e.payer,
@@ -7982,7 +7982,11 @@ pub fn run_all_boring_tests(elf: &[u8], matcher_elf: &[u8], limit_matcher_elf: &
     test_47_change2_buffer_absorbs_bad_debt_and_keeps_trading(elf, matcher_elf, adapter_elf, oracle_amm_elf);
     test_48_change2_buffer_empty_triggers_winddown_and_counters(elf);
     test_49_change2_buffer_charge_repays_front_and_orphan_sweep(elf);
-    println!("[PASS] Suite 12: 49 Boring Exchange, Security, S10 Wind-Down & Change 2 Bad-Debt Buffer LiteSVM Tests!");
+    test_50_change4_cross_market_default_blocked_by_keeper_refresh(elf);
+    test_51_change4_keeper_refresh_window_4_5_vs_6_7_moves(elf);
+    test_52_change3_k_scale_eliminates_reduced_side_bleed(elf);
+    test_53_issue20_k200_spread_decoupling(elf);
+    println!("[PASS] Suite 12: 53 Boring Exchange, Security, S10 Wind-Down, Change 2/3/4 & Issue #20 LiteSVM Tests!");
 }
 
 /// 42. Issue #14 Finding 1 Regression: Non-reducing `OracleAmmMatcher` quotes MUST fail closed
@@ -9814,6 +9818,454 @@ pub fn test_49_change2_buffer_charge_repays_front_and_orphan_sweep(elf: &[u8]) {
     println!("       [t49] Change 2 Buffer Senior Front-Repay & Orphan Sweep PASSED: buffer repaid insFronted senior ($44 cumFronted==cumRepaid), bufferAuth post-resolution withdraw, donate-only orphan sweep -> ClaimReward -> Tombstone!");
 }
 
+/// 50. Change 4 Regression Probe 1 (Cross-Market Default Blocked by Keeper Refresh):
+///     Trader holds spare free collateral + losing short in honest market `M` + self-matched long in
+///     hostile market `N` where the trader runs the oracle. When `M` moves 12% against the short:
+///     - Without any `RefreshLeg` on `M`, settling the loss in `N` strips free collateral and allows
+///       bankrupt mode-0 liquidation on `M`, charging `M`'s buffer (`> 0`, exactly $46) and netting the
+///       trader's three accounts that exact charge.
+///     - With ONE permissionless `RefreshLeg` on `M` before the `N` strip, the accrued loss on `M` is
+///       settled against free collateral first; the subsequent `N` strip + mode-0 default attempt is
+///       rejected, `M`'s buffer charge is `0`, `cumBadDebtPaid == 0`, and trader net gain is `0`.
+pub fn test_50_change4_cross_market_default_blocked_by_keeper_refresh(elf: &[u8]) {
+    fn try_send(e: &mut BoringEnv, ix: Instruction, signers: &[&Keypair]) -> Result<(), String> {
+        e.svm.expire_blockhash();
+        let bh = e.svm.latest_blockhash();
+        let msg = Message::new(&[ix], Some(&e.payer.pubkey()));
+        let tx = Transaction::new(signers, msg, bh);
+        match e.svm.send_transaction(tx) {
+            Ok(_) => Ok(()),
+            Err(err) => Err(format!("{:?}", err.err)),
+        }
+    }
+
+    fn leg_pos_pnl(e: &BoringEnv, pfl: Address, mkt: Address) -> u64 {
+        let mid = read_u64(&e.svm, &mkt, 8);
+        for slot in 0..8usize {
+            let base = 144 + slot * 104;
+            if read_u8(&e.svm, &pfl, base) != 0 && read_u64(&e.svm, &pfl, base + 8) == mid {
+                return read_u64(&e.svm, &pfl, base + 64);
+            }
+        }
+        0
+    }
+
+    let mut charged_no_refresh = 0u64;
+    let mut gain_no_refresh = 0i128;
+
+    for keeper_refreshes in [false, true] {
+        let mut e = BoringEnv::new(elf);
+        let keep_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+        let m = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 1000);
+        let n = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 1000);
+        e.deposit_buffer(m, 1_000 * POS_SCALE);
+
+        let a1 = e.create_trader(10_000 * POS_SCALE, 2_000 * POS_SCALE); // defaults in M
+        let a2 = e.create_trader(10_000 * POS_SCALE, 1_000 * POS_SCALE); // counterparty in M
+        let a3 = e.create_trader(100_000 * POS_SCALE, 5_000 * POS_SCALE); // trader's counterparty in N
+        let total0 = e.capital(&a1) + e.capital(&a2) + e.capital(&a3);
+
+        e.trade(m, &a2, &a1, 0, 10 * POS_SCALE);  // a1 short 10 @ $100 in M ($1,000 notional)
+        e.trade(n, &a1, &a3, 0, 180 * POS_SCALE); // a1 long 180 @ $100 in N ($18,000 notional)
+
+        // M moves 12% against a1's short; nobody refreshes a1's M leg yet.
+        e.update_oracle(m, 112 * POS_SCALE, 0, 0);
+        e.touch_oracle(n);
+        e.refresh(n, &a1);
+
+        // Before the N strip, a1 has spare free collateral so both liquidation modes are rejected as healthy.
+        let liq = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+        let payer = e.payer.insecure_clone();
+        let ix0 = with_trailing_markets(
+            ix_liquidate(e.prog_id, e.dex, m, a1.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID),
+            &[n],
+        );
+        let ix1 = with_trailing_markets(
+            ix_liquidate_ext(
+                e.prog_id, e.dex, m, a1.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID,
+                1, 0, Some((liq.pfl, liq.kp.pubkey())),
+            ),
+            &[n],
+        );
+        assert!(try_send(&mut e, ix0, &[&payer]).is_err(), "pre-strip mode 0 must reject healthy account");
+        assert!(try_send(&mut e, ix1, &[&payer, &liq.kp]).is_err(), "pre-strip mode 1 must reject healthy account");
+
+        if keeper_refreshes {
+            // Permissionless keeper defence: settle M's accrued loss while free collateral is still present.
+            e.refresh(m, &a1);
+        }
+
+        // Second market N moves 6% against a1's long ($1,080 loss > remaining free collateral).
+        e.update_oracle(n, 94 * POS_SCALE, 0, 0);
+        e.touch_oracle(m);
+        let buf0 = read_u64(&e.svm, &m, MKT_BUFFER);
+
+        // Same slot: settle N to strip free collateral, then attempt bankrupt liquidation in M.
+        e.refresh(n, &a1);
+        let ix2 = with_trailing_markets(
+            ix_liquidate(e.prog_id, e.dex, m, a1.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID),
+            &[n],
+        );
+        let r = try_send(&mut e, ix2, &[&payer]);
+        let buf1 = read_u64(&e.svm, &m, MKT_BUFFER);
+        let charged = buf0 - buf1;
+        let cum_bd = read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID);
+
+        e.refresh(m, &a2);
+        e.refresh(n, &a3);
+        let total1 = e.capital(&a1) + e.capital(&a2) + e.capital(&a3)
+            + leg_pos_pnl(&e, a2.pfl, m) + leg_pos_pnl(&e, a3.pfl, n)
+            + leg_pos_pnl(&e, a1.pfl, m) + leg_pos_pnl(&e, a1.pfl, n);
+        let gain = total1 as i128 - total0 as i128;
+
+        if !keeper_refreshes {
+            assert!(r.is_ok(), "without keeper refresh, cross-market strip enables bankrupt liquidation in M");
+            assert!(charged > 0, "without keeper refresh, M's buffer must be charged (> 0)");
+            assert_eq!(charged, 46 * POS_SCALE, "expected exact $46 buffer charge with no refresh");
+            assert_eq!(cum_bd, charged, "MKT_CUM_BAD_DEBT_PAID must equal exact buffer charge");
+            assert_eq!(gain, charged as i128, "trader's three accounts must gain the exact buffer charge");
+            charged_no_refresh = charged;
+            gain_no_refresh = gain;
+        } else {
+            assert!(r.is_err(), "with one keeper RefreshLeg on M before N strip, bankrupt liquidation must be rejected");
+            assert_eq!(charged, 0, "with keeper refresh, M's buffer charge must be 0");
+            assert_eq!(cum_bd, 0, "with keeper refresh, MKT_CUM_BAD_DEBT_PAID must be 0");
+            assert_eq!(gain, 0, "with keeper refresh, trader net gain across all three accounts must be 0");
+        }
+        e.check(if keeper_refreshes { "t50-with-keeper-refresh" } else { "t50-no-keeper-refresh" });
+    }
+
+    println!(
+        "       [t50] Change 4 Cross-Market Default Blocked by Keeper Refresh PASSED: no-refresh charged={} (gain={}), 1-refresh charged=0 (gain=0)!",
+        charged_no_refresh, gain_no_refresh
+    );
+}
+
+/// 51. Change 4 Regression Probe 2 (Keeper Refresh Window: 4–5 vs 6–7 Unrefreshed Max Moves):
+///     After a keeper `RefreshLeg` on market `M` (MM = 5%, creation-clamped speed limit = 87 bps),
+///     price moves against the short at maximum clamped size every 2 slots with no further refresh,
+///     then the trader strips free collateral via market `N` and attempts bankrupt liquidation on `M`:
+///     - After 4 or 5 unrefreshed max moves: bankrupt default attempt FAILS (`buffer` charged = `0`,
+///       `cumBadDebtPaid = 0`), and a keeper immediately takes the position over (`mode = 1` succeeds).
+///     - After 6 or 7 unrefreshed max moves: bankrupt default attempt SUCCEEDS and charges `M`'s buffer (`> 0`).
+pub fn test_51_change4_keeper_refresh_window_4_5_vs_6_7_moves(elf: &[u8]) {
+    fn try_send(e: &mut BoringEnv, ix: Instruction, signers: &[&Keypair]) -> Result<(), String> {
+        e.svm.expire_blockhash();
+        let bh = e.svm.latest_blockhash();
+        let msg = Message::new(&[ix], Some(&e.payer.pubkey()));
+        let tx = Transaction::new(signers, msg, bh);
+        match e.svm.send_transaction(tx) {
+            Ok(_) => Ok(()),
+            Err(err) => Err(format!("{:?}", err.err)),
+        }
+    }
+
+    let mut charges = Vec::new();
+    for steps in [4u64, 5, 6, 7] {
+        let mut e = BoringEnv::new(elf);
+        let keep_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+        let m = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 1000);
+        let n = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 1000);
+        e.deposit_buffer(m, 1_000 * POS_SCALE);
+
+        let a1 = e.create_trader(10_000 * POS_SCALE, 2_000 * POS_SCALE);
+        let a2 = e.create_trader(10_000 * POS_SCALE, 1_000 * POS_SCALE);
+        let a3 = e.create_trader(100_000 * POS_SCALE, 5_000 * POS_SCALE);
+        let liq = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+
+        e.trade(m, &a2, &a1, 0, 10 * POS_SCALE);  // a1 short 10 @ $100 in M
+        e.trade(n, &a1, &a3, 0, 180 * POS_SCALE); // a1 long 180 @ $100 in N
+        let max_move = read_u64(&e.svm, &m, MKT_MAX_MOVE_BPS);
+        assert_eq!(max_move, 87, "creation rule clamps test market speed limit to 87 bps");
+
+        // N's loss accrued in advance and left unsettled (6.5% of $18,000 = $1,170 > free collateral).
+        e.update_oracle(n, 93_500_000, 0, 0);
+        e.touch_oracle(m);
+
+        // Keeper's last refresh on M (locked MM is full).
+        e.refresh(m, &a1);
+
+        // `steps` unrefreshed maximum-size moves against a1's short, one every 2 slots.
+        for _ in 0..steps {
+            let p = read_u64(&e.svm, &m, MKT_MARK_PRICE);
+            let np = p + (p as u128 * max_move as u128 / 10_000) as u64;
+            e.advance_slot(2);
+            send_ok(
+                &mut e.svm,
+                ix_update_oracle(e.prog_id, m, e.oracle.pubkey(), np, 0, 0),
+                &e.payer,
+                &[&e.payer, &e.oracle],
+            );
+        }
+
+        // Same slot: strip free collateral via N, then attempt bankrupt mode-0 liquidation on M.
+        e.refresh(n, &a1);
+        let payer = e.payer.insecure_clone();
+        let buf0 = read_u64(&e.svm, &m, MKT_BUFFER);
+        let ix0 = with_trailing_markets(
+            ix_liquidate(e.prog_id, e.dex, m, a1.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID),
+            &[n],
+        );
+        let r0 = try_send(&mut e, ix0, &[&payer]);
+        let buf1 = read_u64(&e.svm, &m, MKT_BUFFER);
+        let charged = buf0 - buf1;
+
+        // Keeper's next action: mode-1 takeover.
+        let ix1 = with_trailing_markets(
+            ix_liquidate_ext(
+                e.prog_id, e.dex, m, a1.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID,
+                1, 0, Some((liq.pfl, liq.kp.pubkey())),
+            ),
+            &[n],
+        );
+        let r1 = try_send(&mut e, ix1, &[&payer, &liq.kp]);
+        let buf2 = read_u64(&e.svm, &m, MKT_BUFFER);
+
+        if steps <= 5 {
+            assert!(r0.is_err(), "after {steps} unrefreshed max moves, bankrupt default MUST fail");
+            assert_eq!(charged, 0, "after {steps} unrefreshed max moves, buffer charged MUST be 0");
+            assert!(r1.is_ok(), "after {steps} unrefreshed max moves, keeper mode=1 takeover MUST succeed");
+            assert_eq!(buf2, buf0, "keeper takeover MUST leave buffer untouched");
+            assert_eq!(read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID), 0);
+            assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 0);
+        } else {
+            assert!(r0.is_ok(), "after {steps} unrefreshed max moves, bankrupt default MUST succeed");
+            assert!(charged > 0, "after {steps} unrefreshed max moves, M's buffer MUST be charged (> 0)");
+            assert_eq!(read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID), charged);
+            assert!(r1.is_err(), "after {steps} unrefreshed max moves, position already liquidated as bankrupt");
+        }
+        charges.push((steps, charged));
+        e.check(&format!("t51-keeper-window-steps-{steps}"));
+    }
+
+    println!(
+        "       [t51] Change 4 Keeper Refresh Window (4–5 vs 6–7 Moves) PASSED: charges={:?} (4,5 => blocked + mode=1 takeover; 6,7 => buffer charged)!",
+        charges
+    );
+}
+
+/// 52. Change 3 (`K_SCALE = 10_000`) Reduced-Side Bleed Fix + Orphan `buffer -> insurance` Fallback:
+///     Part A: Reproduces `/tmp/perc.md` Issue 1 — a covered bankruptcy reduces the opposite side
+///       by ~4% (non-exact ratio `9597 / 9997`), then runs 2,000 up-1-unit / down-1-unit oracle
+///       cycles on a $1 contract (4,000 `UpdateOracle` calls). Asserts reduced-side rounding bleed
+///       drops ~10,000× to `< $0.005` (instead of `~$20` pre-Change-3).
+///     Part B: Market with `bufferAuth == 0`, `rewardRecipient == 0`, `insuranceAuth != 0` holding
+///       unspent buffer sweeps orphan `buffer -> insurance` at `ResolveMarket`, `insuranceAuth`
+///       withdraws it via `WithdrawInsurance`, and `TombstoneMarket` succeeds cleanly!
+pub fn test_52_change3_k_scale_eliminates_reduced_side_bleed(elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+
+    // -------------------------------------------------------------------------
+    // Part A: Covered bankruptcy (~4% non-exact reduction) + 2,000 ±1-unit cycles
+    // -------------------------------------------------------------------------
+    let bleed = {
+        let keep_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+        // $1.00 contract, im=10%, mm=5%, liqFee=50bps, tradeFee=0, maxMove=87bps
+        let m = e.create_market(1 * POS_SCALE, 10, 1000, 500, 50, 0, 87);
+        e.deposit_buffer(m, 500 * POS_SCALE);
+
+        // Non-exact ~4.0012% reduction: small_long = 400, big_long = 9597, total short = 9997
+        // (9597 / 9997 = 0.959987996... is non-terminating in base 10, genuinely testing K_SCALE!)
+        let small_long = e.create_trader(1_000 * POS_SCALE, 45 * POS_SCALE);
+        let big_long   = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+        let short_t    = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+
+        e.trade(m, &small_long, &short_t, 0, 400 * POS_SCALE);
+        e.trade(m, &big_long,   &short_t, 0, 9_597 * POS_SCALE);
+
+        // Drop price from $1.00 to $0.80 so small_long loses $80 vs $45 capital ($35 shortfall covered by buffer)
+        e.update_oracle(m, 800_000, 0, 0);
+        send_ok(
+            &mut e.svm,
+            ix_liquidate(e.prog_id, e.dex, m, small_long.pfl, keep_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID),
+            &e.payer, &[&e.payer],
+        );
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 0, "Part A: market remains STATUS_ACTIVE after covered bankruptcy");
+        assert_eq!(read_u64(&e.svm, &m, MKT_OI_SHORT), 9_597 * POS_SCALE);
+        assert_eq!(read_u64(&e.svm, &m, MKT_RAW_BASIS_SHORT), 9_997 * POS_SCALE);
+        let adl_short = read_u64(&e.svm, &m, MKT_ADL_SHORT);
+        assert!(adl_short < ADL_ONE && adl_short > 950_000_000, "Part A: short side reduced by ~4% (adlShort={adl_short})");
+
+        // Settle both surviving sides at $0.80 to establish clean baseline
+        e.refresh(m, &big_long);
+        e.refresh(m, &short_t);
+        let leg_pnl = |env: &BoringEnv, pfl: Address| -> u64 {
+            let mid = read_u64(&env.svm, &m, 8);
+            for slot in 0..8usize {
+                let base = 144 + slot * 104;
+                if read_u8(&env.svm, &pfl, base) != 0 && read_u64(&env.svm, &pfl, base + 8) == mid {
+                    return read_u64(&env.svm, &pfl, base + 64);
+                }
+            }
+            0
+        };
+        let eq_pre = e.capital(&big_long) + leg_pnl(&e, big_long.pfl)
+                   + e.capital(&short_t)  + leg_pnl(&e, short_t.pfl);
+        let base_price = read_u64(&e.svm, &m, MKT_MARK_PRICE);
+        assert_eq!(base_price, 800_000);
+
+        // Run 2,000 up-1-unit / down-1-unit oracle cycles (4,000 UpdateOracle calls).
+        // Pre-Change-3, short side lost ~$20.00; with K_SCALE = 10_000, bleed drops ~10,000x to ~$0.002 (< $0.005)!
+        for _ in 0..2_000u64 {
+            e.advance_slot(2);
+            send_ok(
+                &mut e.svm,
+                ix_update_oracle(e.prog_id, m, e.oracle.pubkey(), base_price + 1, 0, 0),
+                &e.payer, &[&e.payer, &e.oracle],
+            );
+            e.advance_slot(2);
+            send_ok(
+                &mut e.svm,
+                ix_update_oracle(e.prog_id, m, e.oracle.pubkey(), base_price, 0, 0),
+                &e.payer, &[&e.payer, &e.oracle],
+            );
+        }
+
+        e.refresh(m, &big_long);
+        e.refresh(m, &short_t);
+        let eq_post = e.capital(&big_long) + leg_pnl(&e, big_long.pfl)
+                    + e.capital(&short_t)  + leg_pnl(&e, short_t.pfl);
+        assert!(eq_pre >= eq_post, "Part A: rounding must never fabricate money (eq_post={eq_post} <= eq_pre={eq_pre})");
+        let bleed = eq_pre - eq_post;
+        assert!(
+            bleed < 5_000, // < $0.005 (vs ~$20 = 20_000_000 pre-Change-3!)
+            "Part A: Change 3 K_SCALE=10_000 must reduce 2,000-cycle bleed to < $0.005 (5_000), got {bleed}!"
+        );
+        e.check("t52-part-a-k-scale-bleed");
+        bleed
+    };
+
+    // -------------------------------------------------------------------------
+    // Part B: Orphan `buffer -> insurance` fallback when `bufferAuth == 0 && rewardRecipient == 0 && insuranceAuth != 0`
+    // -------------------------------------------------------------------------
+    {
+        let ins_auth = Keypair::new();
+        e.svm.airdrop(&ins_auth.pubkey(), 1_000_000_000).unwrap();
+        let ins_tok = create_tok_acc(&mut e.svm, &e.mint, &ins_auth.pubkey(), 0);
+        let m2 = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(
+            &mut e.svm,
+            ix_create_market_full_buf(
+                e.prog_id, e.dex, m2, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 600, 50, 0, 100, 1_000_000 * POS_SCALE, 10, 50, 1,
+                None, 0, None, Some(ins_auth.pubkey()), None, // rewardRecipient=0, insuranceAuth!=0, bufferAuth=0!
+            ),
+            &e.payer, &[&e.payer, &e.admin],
+        );
+        e.markets.push(m2);
+        e.deposit_buffer(m2, 25 * POS_SCALE);
+
+        let tot_buf_pre = read_u64(&e.svm, &e.dex, DEX_TOTAL_BUFFER);
+        let tot_ins_pre = read_u64(&e.svm, &e.dex, DEX_TOTAL_INSURANCE);
+
+        e.advance_slot(60);
+        send_ok(&mut e.svm, ix_start_wind_down(e.prog_id, m2, e.admin.pubkey()), &e.payer, &[&e.payer, &e.admin]);
+        send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m2), &e.payer, &[&e.payer]);
+
+        assert_eq!(read_u64(&e.svm, &m2, MKT_BUFFER), 0, "Part B: orphan buffer swept to 0 at ResolveMarket!");
+        assert_eq!(read_u64(&e.svm, &m2, MKT_INSURANCE), 25 * POS_SCALE, "Part B: orphan buffer swept into insurance!");
+        assert_eq!(read_u64(&e.svm, &e.dex, DEX_TOTAL_BUFFER), tot_buf_pre - 25 * POS_SCALE, "Part B: Dex.totalBuffer decremented");
+        assert_eq!(read_u64(&e.svm, &e.dex, DEX_TOTAL_INSURANCE), tot_ins_pre + 25 * POS_SCALE, "Part B: Dex.totalInsurance incremented");
+        e.check("t52-part-b-orphan-buffer-to-ins");
+
+        // insuranceAuth withdraws the swept $25, then TombstoneMarket succeeds cleanly!
+        send_ok(
+            &mut e.svm,
+            ix_withdraw_insurance(e.prog_id, e.dex, m2, ins_auth.pubkey(), ins_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 25 * POS_SCALE),
+            &e.payer, &[&e.payer, &ins_auth],
+        );
+        assert_eq!(token_amount(&e.svm, &ins_tok), 25 * POS_SCALE);
+        assert_eq!(read_u64(&e.svm, &m2, MKT_INSURANCE), 0);
+        send_ok(&mut e.svm, ix_tombstone_market(e.prog_id, m2), &e.payer, &[&e.payer]);
+        assert_eq!(read_u8(&e.svm, &m2, MKT_STATUS), 3, "Part B: TombstoneMarket succeeded after orphan buffer -> insurance withdrawal!");
+        e.check("t52-part-b-tombstoned");
+    }
+
+    println!(
+        "       [t52] Change 3 K_SCALE=10_000 & Orphan Buffer->Insurance Fallback PASSED: 2,000-cycle reduced-side bleed = {} micro-USD (< $0.005 vs ~$20 pre-fix!), orphan buffer swept to insurance -> withdrawn -> tombstoned!",
+        bleed
+    );
+}
+
+/// 53. Issue #20 (`openSpreadCapBps = min(8 * maxMoveBps, imBps - mmBps)`):
+///     Decouples tight high-K oracle speed limits from normal opening bid/ask spreads while keeping
+///     every opening fill strictly within the IM->MM safety gap!
+///     - Market 1 (`imBps = 1000, mmBps = 500, liqFeeBps = 50, maxMoveBps = 4`):
+///       `openCapBps = min(8 * 4, 1000 - 500) = 32 bps` -> `+32 bps` & `-32 bps` SUCCEED,
+///       `+33 bps` & `-33 bps` REJECTED with `PErr.execPriceClamp (130)`!
+///     - Market 2 (`imBps = 520, mmBps = 500, liqFeeBps = 50, maxMoveBps = 10`):
+///       `openCapBps = min(8 * 10, 520 - 500) = 20 bps` -> `+20 bps` SUCCEEDS,
+///       `+21 bps` REJECTED with `PErr.execPriceClamp (130)`!
+pub fn test_53_issue20_k200_spread_decoupling(elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+
+    // Market 1: 5% MM, K≈200 tight oracle clamp (`maxMoveBps = 4` -> `openCapBps = 8 * 4 = 32 bps`)
+    let m1 = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_create_market(
+            e.prog_id, e.dex, m1, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+            100 * POS_SCALE, 10, 50, 1000, 500, 50, 0, 4, 1_000_000 * POS_SCALE,
+        ),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+    e.markets.push(m1);
+    assert_eq!(read_u64(&e.svm, &m1, MKT_MAX_MOVE_BPS), 4);
+
+    let alice = e.create_trader(2_000 * POS_SCALE, 1_000 * POS_SCALE);
+    let bob   = e.create_trader(2_000 * POS_SCALE, 1_000 * POS_SCALE);
+
+    // +33 bps ($100.33) and -33 bps ($99.67) MUST be rejected with PErr.execPriceClamp (130)!
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_ext(e.prog_id, e.dex, m1, alice.pfl, alice.kp.pubkey(), bob.pfl, bob.kp.pubkey(), 0, POS_SCALE, 100_330_000),
+        &e.payer, &[&e.payer, &alice.kp, &bob.kp], 130,
+        "Issue #20: +33 bps exceeds 8 * maxMoveBps (32 bps) -> PErr.execPriceClamp (130)",
+    );
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_ext(e.prog_id, e.dex, m1, alice.pfl, alice.kp.pubkey(), bob.pfl, bob.kp.pubkey(), 0, POS_SCALE, 99_670_000),
+        &e.payer, &[&e.payer, &alice.kp, &bob.kp], 130,
+        "Issue #20: -33 bps exceeds 8 * maxMoveBps (32 bps) -> PErr.execPriceClamp (130)",
+    );
+
+    // +32 bps ($100.32) and -32 bps ($99.68) MUST SUCCEED cleanly!
+    let alice_pre = e.capital(&alice);
+    let bob_pre   = e.capital(&bob);
+    e.trade_ext(m1, &alice, &bob, 0, POS_SCALE, 100_320_000);
+    assert_eq!(e.capital(&alice), alice_pre - 320_000, "Issue #20: +32 bps opening fill paid exact $0.32 spread");
+    assert_eq!(e.capital(&bob),   bob_pre   + 320_000, "Issue #20: +32 bps maker received exact $0.32 spread");
+    e.trade_ext(m1, &alice, &bob, 0, POS_SCALE, 99_680_000);
+    assert_eq!(e.capital(&alice), alice_pre, "Issue #20: -32 bps opening fill offset exact $0.32 spread");
+    assert_eq!(e.capital(&bob),   bob_pre,   "Issue #20: -32 bps maker paid exact $0.32 spread");
+    e.check("t53-m1-eight-m-cap");
+
+    // Market 2: `imBps - mmBps = 20 bps < 8 * maxMoveBps = 80 bps` -> `openCapBps = 20 bps`!
+    let m2 = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_create_market(
+            e.prog_id, e.dex, m2, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+            100 * POS_SCALE, 10, 50, 520, 500, 50, 0, 10, 1_000_000 * POS_SCALE,
+        ),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+    e.markets.push(m2);
+    let carol = e.create_trader(2_000 * POS_SCALE, 1_000 * POS_SCALE);
+    let dave  = e.create_trader(2_000 * POS_SCALE, 1_000 * POS_SCALE);
+
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_ext(e.prog_id, e.dex, m2, carol.pfl, carol.kp.pubkey(), dave.pfl, dave.kp.pubkey(), 0, POS_SCALE, 100_210_000),
+        &e.payer, &[&e.payer, &carol.kp, &dave.kp], 130,
+        "Issue #20: +21 bps exceeds imBps - mmBps (20 bps) -> PErr.execPriceClamp (130)",
+    );
+    e.trade_ext(m2, &carol, &dave, 0, POS_SCALE, 100_200_000);
+    e.check("t53-m2-im-gap-cap");
+
+    println!("       [t53] Issue #20 K=200 Spread Decoupling PASSED: maxMoveBps=4 allows +/-32 bps & rejects +/-33 bps (130); imGap=20 caps at +20 bps & rejects +21 bps (130)!");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9890,4 +10342,8 @@ mod tests {
     #[test] fn boring_47_change2_buffer_absorbs_bad_debt_and_keeps_trading() { let (e, m, _, adp, _, _, oamm, _, _) = load_elfs(); test_47_change2_buffer_absorbs_bad_debt_and_keeps_trading(&e, &m, &adp, &oamm); }
     #[test] fn boring_48_change2_buffer_empty_triggers_winddown_and_counters() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_48_change2_buffer_empty_triggers_winddown_and_counters(&e); }
     #[test] fn boring_49_change2_buffer_charge_repays_front_and_orphan_sweep() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_49_change2_buffer_charge_repays_front_and_orphan_sweep(&e); }
+    #[test] fn boring_50_change4_cross_market_default_blocked_by_keeper_refresh() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_50_change4_cross_market_default_blocked_by_keeper_refresh(&e); }
+    #[test] fn boring_51_change4_keeper_refresh_window_4_5_vs_6_7_moves() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_51_change4_keeper_refresh_window_4_5_vs_6_7_moves(&e); }
+    #[test] fn boring_52_change3_k_scale_eliminates_reduced_side_bleed() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_52_change3_k_scale_eliminates_reduced_side_bleed(&e); }
+    #[test] fn boring_53_issue20_k200_spread_decoupling() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_53_issue20_k200_spread_decoupling(&e); }
 }
