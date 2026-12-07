@@ -6,11 +6,8 @@
   2. `hostile_market_E_step_preserves_good_market_G`: single-step frame preserving `mktG` (all 10 fields),
      cross-margined Bob's `mktG` leg at `slotG` (all 6 fields), and pure-`G` Alice.
   3. `hostile_E_only_trace_preserves_G_and_bob_leg`: `LeanSVM.Verify.disjoint_market_frame_lift` on `mktE`-only traces.
-  4. `two_market_isolation_E_vs_G_trace`, `mainnet_two_market_isolation_E_vs_G_trace`, &
-     `mainnet_frozen_loaderLinked_two_market_isolation_E_vs_G_trace`: all-sequences mixed-trace isolation & W4 lifts.
-  5. `keeper_hypothesis_zero_bad_debt_zero_buffer_charge_zero_adl_trace`,
-     `mainnet_keeper_hypothesis_isolation_E_vs_G_trace`, &
-     `mainnet_frozen_loaderLinked_keeper_hypothesis_isolation_E_vs_G_trace`: Proof B Step 3 / Change 4
+  4. `two_market_isolation_E_vs_G_trace`: all-sequences mixed-trace isolation.
+  5. `keeper_hypothesis_zero_bad_debt_zero_buffer_charge_zero_adl_trace`: Proof B Step 3 / Change 4
      pure market-`G`-only keeper-hypothesis corollary (0 shortfall, 0 buffer charges & non-decreasing buffer,
      0 ADL dilution, and no bad-debt buffer-charge wind-down).
   Pure Lean 4 Core (`[propext, Classical.choice, Quot.sound]`): 0 `sorry`, 0 `axiom`, 0 warnings, 0 heartbeat bumps.
@@ -26,7 +23,7 @@ namespace Percolator.Verify.ProofB_MarketIsolation
 
 open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe getClockSlot
 open LeanSVM.Verify Percolator Percolator.Verify Percolator.Verify.Spec Percolator.Verify.Promises
-open Percolator.Verify.MainnetFacts Percolator.Verify.Composition
+open Percolator.Verify.Composition
 open Percolator.Verify.KeeperTraceAlgebra Percolator.Verify.ChainPnlSolvent
 
 /-! ### Section 1: Explicit `MarketTargetsOnly` Predicate & `mktG` / Bob-Leg Projections -/
@@ -363,40 +360,6 @@ theorem two_market_isolation_E_vs_G_trace
     have hLp := (lp_no_dilution_or_self_trade_drain hDisp hAvoid hTr hInv0 hNoInsSig hG0 hLiveG0 hGN hLiveGN).1
     exact ⟨hLp.1, hLp.2.1, hLp.2.2.2.1, hLp.2.2.2.2.1⟩
 
-/-- Mainnet lift of `two_market_isolation_E_vs_G_trace`. -/
-theorem mainnet_two_market_isolation_E_vs_G_trace
-    (hUnique : MainnetVaultUnique) {allowedSigners : Pubkey → Prop}
-    {c0 cN : Chain} {mktE mktG : Pubkey} {aG0 aGN : ChainAcct} (hMktNe : mktE ≠ mktG)
-    (hTr : PercolatorAgaveTrace mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-             allowedSigners mainnetAllowedInboundPdas c0 cN)
-    (hInv0 : ChainGlobalInv mainnetDeploymentFacts c0) (hG0 : c0.accts mktG = some aG0)
-    (hLiveG0 : isLiveMktAcct MAINNET_PERCOLATOR_PROG aG0) (hDexG0 : acctMktDex aG0 = MAINNET_DEX)
-    (hGN : cN.accts mktG = some aGN) (hLiveGN : isLiveMktAcct MAINNET_PERCOLATOR_PROG aGN) :
-    TwoMarketIsolationBundle mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-      allowedSigners mainnetAllowedInboundPdas mktE mktG c0 cN aG0 aGN :=
-  two_market_isolation_E_vs_G_trace (mainnet_dispatch_summary hUnique) mainnet_inboundPdas_avoid_vault
-    hMktNe hTr hInv0 hG0 hLiveG0 hDexG0 hGN hLiveGN
-
-/-- W4 Frozen `LoaderLinkedTrace` lift of `mainnet_two_market_isolation_E_vs_G_trace`. -/
-theorem mainnet_frozen_loaderLinked_two_market_isolation_E_vs_G_trace
-    (hUnique : MainnetVaultUnique) {pdPerc pdOrac pdAmm pdRew : Pubkey}
-    {execOfBytes : ByteArray → Ptr → SolanaM Unit} {elfBytes : ByteArray} {allowedSigners : Pubkey → Prop}
-    {c0 cN : Chain} {a0 : ChainAcct} {mktE mktG : Pubkey} {aG0 aGN : ChainAcct} (hMktNe : mktE ≠ mktG)
-    (hTr : PercolatorLoaderLinkedTrace mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-             pdPerc execOfBytes allowedSigners mainnetAllowedInboundPdas c0 cN)
-    (hPd0 : c0.accts pdPerc = some a0) (hAllFrozen : mainnetAllProgramsFrozen c0 pdPerc pdOrac pdAmm pdRew)
-    (hHolds0 : programDataHoldsElf elfBytes a0) (hExactSize : a0.data.size = PROGRAM_DATA_HEADER_SIZE + elfBytes.size)
-    (hExecElf : execOfBytes elfBytes = Program.dispatch) (hInv0 : ChainGlobalInv mainnetDeploymentFacts c0)
-    (hG0 : c0.accts mktG = some aG0) (hLiveG0 : isLiveMktAcct MAINNET_PERCOLATOR_PROG aG0)
-    (hDexG0 : acctMktDex aG0 = MAINNET_DEX) (hGN : cN.accts mktG = some aGN)
-    (hLiveGN : isLiveMktAcct MAINNET_PERCOLATOR_PROG aGN) :
-    (∃ aN, cN.accts pdPerc = some aN ∧ aN.isFrozenProgramData ∧
-      programDataHoldsElf elfBytes aN ∧ liveElfBytes cN pdPerc = elfBytes) ∧
-    TwoMarketIsolationBundle mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-      allowedSigners mainnetAllowedInboundPdas mktE mktG c0 cN aG0 aGN :=
-  let ⟨hFrzN, _, hAg⟩ := mainnet_frozen_loaderLinked_promises hUnique hTr hPd0 hAllFrozen hHolds0 hExactSize hExecElf hInv0
-  ⟨hFrzN, mainnet_two_market_isolation_E_vs_G_trace hUnique hMktNe hAg hInv0 hG0 hLiveG0 hDexG0 hGN hLiveGN⟩
-
 /-! ### Section 5: Proof B Step 3 — Keeper-Hypothesis Corollary (Change 4) -/
 
 private theorem mktNeverResolvedOnTrace_prefix_pb
@@ -696,41 +659,6 @@ theorem keeper_hypothesis_zero_bad_debt_zero_buffer_charge_zero_adl_trace
             omega
   · rw [hGN] at hGN'; cases hGN'
     exact absurd hCl (isLiveMktAcct_not_closed hLiveGN)
-
-/-- Mainnet lift of `keeper_hypothesis_zero_bad_debt_zero_buffer_charge_zero_adl_trace`. -/
-theorem mainnet_keeper_hypothesis_isolation_E_vs_G_trace
-    (hUnique : MainnetVaultUnique) {allowedSigners : Pubkey → Prop}
-    {c0 cN : Chain} {mktE mktG : Pubkey} {aG0 aGN : ChainAcct} (hMktNe : mktE ≠ mktG)
-    (hTr : PercolatorAgaveTrace mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-             allowedSigners mainnetAllowedInboundPdas c0 cN)
-    (hInv0 : ChainGlobalInv mainnetDeploymentFacts c0) (hG0 : c0.accts mktG = some aG0)
-    (hLiveG0 : isLiveMktAcct MAINNET_PERCOLATOR_PROG aG0) (hDexG0 : acctMktDex aG0 = MAINNET_DEX)
-    (hGN : cN.accts mktG = some aGN) (hLiveGN : isLiveMktAcct MAINNET_PERCOLATOR_PROG aGN) :
-    KeeperHypothesisIsolationBundle mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-      allowedSigners mainnetAllowedInboundPdas mktE mktG c0 cN aG0 aGN :=
-  keeper_hypothesis_zero_bad_debt_zero_buffer_charge_zero_adl_trace
-    (mainnet_dispatch_summary hUnique) mainnet_inboundPdas_avoid_vault
-    hMktNe hTr hInv0 hG0 hLiveG0 hDexG0 hGN hLiveGN
-
-/-- W4 Frozen `LoaderLinkedTrace` lift of `mainnet_keeper_hypothesis_isolation_E_vs_G_trace`. -/
-theorem mainnet_frozen_loaderLinked_keeper_hypothesis_isolation_E_vs_G_trace
-    (hUnique : MainnetVaultUnique) {pdPerc pdOrac pdAmm pdRew : Pubkey}
-    {execOfBytes : ByteArray → Ptr → SolanaM Unit} {elfBytes : ByteArray} {allowedSigners : Pubkey → Prop}
-    {c0 cN : Chain} {a0 : ChainAcct} {mktE mktG : Pubkey} {aG0 aGN : ChainAcct} (hMktNe : mktE ≠ mktG)
-    (hTr : PercolatorLoaderLinkedTrace mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-             pdPerc execOfBytes allowedSigners mainnetAllowedInboundPdas c0 cN)
-    (hPd0 : c0.accts pdPerc = some a0) (hAllFrozen : mainnetAllProgramsFrozen c0 pdPerc pdOrac pdAmm pdRew)
-    (hHolds0 : programDataHoldsElf elfBytes a0) (hExactSize : a0.data.size = PROGRAM_DATA_HEADER_SIZE + elfBytes.size)
-    (hExecElf : execOfBytes elfBytes = Program.dispatch) (hInv0 : ChainGlobalInv mainnetDeploymentFacts c0)
-    (hG0 : c0.accts mktG = some aG0) (hLiveG0 : isLiveMktAcct MAINNET_PERCOLATOR_PROG aG0)
-    (hDexG0 : acctMktDex aG0 = MAINNET_DEX) (hGN : cN.accts mktG = some aGN)
-    (hLiveGN : isLiveMktAcct MAINNET_PERCOLATOR_PROG aGN) :
-    (∃ aN, cN.accts pdPerc = some aN ∧ aN.isFrozenProgramData ∧
-      programDataHoldsElf elfBytes aN ∧ liveElfBytes cN pdPerc = elfBytes) ∧
-    KeeperHypothesisIsolationBundle mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-      allowedSigners mainnetAllowedInboundPdas mktE mktG c0 cN aG0 aGN :=
-  let ⟨hFrzN, _, hAg⟩ := mainnet_frozen_loaderLinked_promises hUnique hTr hPd0 hAllFrozen hHolds0 hExactSize hExecElf hInv0
-  ⟨hFrzN, mainnet_keeper_hypothesis_isolation_E_vs_G_trace hUnique hMktNe hAg hInv0 hG0 hLiveG0 hDexG0 hGN hLiveGN⟩
 
 /-! ### Section 6: Real-Trace Keeper Induction & `maxFrontBps = 5000` Zero Insurance Loss
     (Closes `/tmp/perc.md` §2.2 — NO Free `TraceLedger`!) -/
@@ -1067,42 +995,6 @@ theorem joint_keeper_solvent_trace_flat_end_ins5000_noloss
     hKTr hM0 hL0 hDex0 hAct0 hRules0 hAdl0 hMaxFr0 hF0
     hMN hLN hDexN hSolvN hFlatL hFlatS hMutexN hFrontInvN
 
-/-- **Mainnet Real-Trace Honest-Keeper + `maxFrontBps = 5000` Zero Insurance Loss Lift
-    (`mainnet_realTrace_honestKeeper_ins5000_noloss`)**. -/
-theorem mainnet_realTrace_honestKeeper_ins5000_noloss
-    (hUnique : MainnetVaultUnique) {allowedSigners : Pubkey → Prop}
-    {c0 cN : Chain} {mktG : Pubkey} {aG0 aGN : ChainAcct}
-    (hTr : PercolatorKeeperGuardedAgaveTrace mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-             allowedSigners mainnetAllowedInboundPdas mktG c0 cN)
-    (hInv0 : ChainGlobalInv mainnetDeploymentFacts c0)
-    (hRules0 : ChainMktCreationRules mainnetDeploymentFacts c0 mktG)
-    (hG0 : c0.accts mktG = some aG0)
-    (hDexG0 : acctMktDex aG0 = MAINNET_DEX)
-    (hAct0 : acctMktStatus aG0 = STATUS_ACTIVE)
-    (hF0 : acctMktInsFronted aG0 = 0)
-    (hGN : cN.accts mktG = some aGN) :
-    ChainGlobalInv mainnetDeploymentFacts cN ∧
-    ChainMktCreationRules mainnetDeploymentFacts cN mktG ∧
-    acctMktStatus aGN = STATUS_ACTIVE ∧
-    (acctMktBuffer aG0).toNat ≤ (acctMktBuffer aGN).toNat ∧
-    ((acctMktAdlLong aG0).toNat ≤ (acctMktAdlLong aGN).toNat ∧
-     (acctMktAdlShort aG0).toNat ≤ (acctMktAdlShort aGN).toNat ∧
-     (acctMktAdlLong aG0 = ADL_ONE → acctMktAdlLong aGN = ADL_ONE) ∧
-     (acctMktAdlShort aG0 = ADL_ONE → acctMktAdlShort aGN = ADL_ONE)) ∧
-    (acctMktInsurance aG0).toNat + (acctMktInsFronted aG0).toNat ≤
-      (acctMktInsurance aGN).toNat + (acctMktInsFronted aGN).toNat ∧
-    (∀ {pflKeys : List Pubkey},
-      ChainMktPnlSolventInv mainnetDeploymentFacts cN mktG pflKeys →
-      acctMktRawBasisLong aGN = 0 →
-      acctMktRawBasisShort aGN = 0 →
-      acctMktInsFronted aGN = 0 ∧
-      (acctMktTotalPosPnl aGN).toNat ≤ (acctMktRealizedPool aGN).toNat ∧
-      acctMktCumRepaid aGN = acctMktCumFronted aGN ∧
-      (acctMktInsurance aG0).toNat ≤ (acctMktInsurance aGN).toNat) :=
-  realTrace_honestKeeper_zero_bad_debt_zero_buffer_charge_ins5000_noloss
-    (mainnet_dispatch_summary hUnique) mainnet_inboundPdas_avoid_vault
-    hTr hInv0 hRules0 hG0 hDexG0 hAct0 hF0 hGN
-
 /-- **W4 Keeper-Guarded `ProgramLoaderLinkedStep`**:
     pairs `PercolatorLoaderLinkedStep` directly with `KeeperGuardedStep` on the exact same
     step `c1 → c2` and `signers` (and connects `execOfBytes (liveElfBytes c1 pdPerc) = Program.dispatch`
@@ -1172,55 +1064,5 @@ theorem frozen_keeperGuardedLoaderLinkedTrace_to_keeperGuardedAgaveTrace
     (percolatorKeeperGuardedLoaderLinkedTrace_to_loaderLinkedTrace hTr)
     hPd0 hFrozen0 hHolds0 hExactSize hBindEp hExecElf).1
   exact ⟨hFrzN, hKAg⟩
-
-/-- **W4 Frozen `ProgramLoaderLinkedTrace` Lift (`mainnet_frozen_loaderLinked_realTrace_honestKeeper_ins5000_noloss`)**:
-    Once `pdPerc` is frozen under `mainnetAllProgramsFrozen`, ANY `PercolatorKeeperGuardedLoaderLinkedTrace`
-    keeps `pdPerc` permanently frozen with identical `elfBytes`, preserves `ChainGlobalInv` and
-    `ChainMktCreationRules`, guarantees zero bad-debt wind-down / zero buffer charges / zero ADL dilution,
-    and proves Gap 4 (`totalPosPnl ≤ realizedPool`) + zero insurance loss at `maxFrontBps = 5000`
-    upon flat settlement. -/
-theorem mainnet_frozen_loaderLinked_realTrace_honestKeeper_ins5000_noloss
-    (hUnique : MainnetVaultUnique) {pdPerc pdOrac pdAmm pdRew : Pubkey}
-    {execOfBytes : ByteArray → Ptr → SolanaM Unit} {elfBytes : ByteArray} {allowedSigners : Pubkey → Prop}
-    {c0 cN : Chain} {a0 : ChainAcct} {mktG : Pubkey} {aG0 aGN : ChainAcct}
-    (hTr : PercolatorKeeperGuardedLoaderLinkedTrace mainnetDeploymentFacts (mainnetPercolatorTCB hUnique)
-             pdPerc execOfBytes allowedSigners mainnetAllowedInboundPdas mktG c0 cN)
-    (hPd0 : c0.accts pdPerc = some a0) (hAllFrozen : mainnetAllProgramsFrozen c0 pdPerc pdOrac pdAmm pdRew)
-    (hHolds0 : programDataHoldsElf elfBytes a0) (hExactSize : a0.data.size = PROGRAM_DATA_HEADER_SIZE + elfBytes.size)
-    (hExecElf : execOfBytes elfBytes = Program.dispatch)
-    (hInv0 : ChainGlobalInv mainnetDeploymentFacts c0)
-    (hRules0 : ChainMktCreationRules mainnetDeploymentFacts c0 mktG)
-    (hG0 : c0.accts mktG = some aG0)
-    (hDexG0 : acctMktDex aG0 = MAINNET_DEX)
-    (hAct0 : acctMktStatus aG0 = STATUS_ACTIVE)
-    (hF0 : acctMktInsFronted aG0 = 0)
-    (hGN : cN.accts mktG = some aGN) :
-    (∃ aN, cN.accts pdPerc = some aN ∧ aN.isFrozenProgramData ∧
-      programDataHoldsElf elfBytes aN ∧ liveElfBytes cN pdPerc = elfBytes) ∧
-    ChainGlobalInv mainnetDeploymentFacts cN ∧
-    ChainMktCreationRules mainnetDeploymentFacts cN mktG ∧
-    acctMktStatus aGN = STATUS_ACTIVE ∧
-    (acctMktBuffer aG0).toNat ≤ (acctMktBuffer aGN).toNat ∧
-    ((acctMktAdlLong aG0).toNat ≤ (acctMktAdlLong aGN).toNat ∧
-     (acctMktAdlShort aG0).toNat ≤ (acctMktAdlShort aGN).toNat ∧
-     (acctMktAdlLong aG0 = ADL_ONE → acctMktAdlLong aGN = ADL_ONE) ∧
-     (acctMktAdlShort aG0 = ADL_ONE → acctMktAdlShort aGN = ADL_ONE)) ∧
-    (acctMktInsurance aG0).toNat + (acctMktInsFronted aG0).toNat ≤
-      (acctMktInsurance aGN).toNat + (acctMktInsFronted aGN).toNat ∧
-    (∀ {pflKeys : List Pubkey},
-      ChainMktPnlSolventInv mainnetDeploymentFacts cN mktG pflKeys →
-      acctMktRawBasisLong aGN = 0 →
-      acctMktRawBasisShort aGN = 0 →
-      acctMktInsFronted aGN = 0 ∧
-      (acctMktTotalPosPnl aGN).toNat ≤ (acctMktRealizedPool aGN).toNat ∧
-      acctMktCumRepaid aGN = acctMktCumFronted aGN ∧
-      (acctMktInsurance aG0).toNat ≤ (acctMktInsurance aGN).toNat) := by
-  have hFrz0 : a0.isFrozenProgramData := by
-    rcases hAllFrozen.1 with ⟨aF, hPdF, hFrzF⟩
-    rw [hPd0] at hPdF; cases hPdF; exact hFrzF
-  obtain ⟨hFrzN, hKAg⟩ := frozen_keeperGuardedLoaderLinkedTrace_to_keeperGuardedAgaveTrace
-    (binding := mainnetPercolatorBinding elfBytes) hTr hPd0 hFrz0 hHolds0 hExactSize rfl hExecElf
-  exact ⟨hFrzN, mainnet_realTrace_honestKeeper_ins5000_noloss
-    hUnique hKAg hInv0 hRules0 hG0 hDexG0 hAct0 hF0 hGN⟩
 
 end Percolator.Verify.ProofB_MarketIsolation

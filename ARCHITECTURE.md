@@ -227,14 +227,14 @@ All 8 production companion programs live in `Percolator/*.lean`, compile to stan
 
 ## 5. Build & Test Commands
 
-`lean-svm` is pinned in [`lakefile.toml`](lakefile.toml) / [`lake-manifest.json`](lake-manifest.json) (commit `dd12ad91a158407d5725fa945b1571e6c21cc9cb`) and fetched/built automatically by Lake — no manual sibling checkout is required.
+`lean-svm` is pinned in [`lakefile.toml`](lakefile.toml) / [`lake-manifest.json`](lake-manifest.json) (commit `0bf03527d7fb8c0872b9dfb488f173766e93a1d6`) and fetched/built automatically by Lake — no manual sibling checkout is required.
 
 ```bash
 # 1. Build Lean 4 specs & HygieneCheck, compile + --certify all 9 production ELFs
 #    (plus test-only evil_matcher.so), run all 17 LiteSVM verification/fuzz suites,
-#    and run all 55 standalone Rust/LiteSVM release tests (`cargo test --release`):
+#    and run all 58 standalone Rust/LiteSVM release tests (`cargo test --release`):
 ./scripts/build-and-test.sh
 
-# 2. Or run the 55 standalone Rust/LiteSVM release tests directly:
+# 2. Or run the 58 standalone Rust/LiteSVM release tests directly:
 cargo test --manifest-path svm-runner/Cargo.toml --release
 ```

@@ -9,7 +9,6 @@ import Percolator.InsuranceModule
 import Percolator.PercolatorVault
 import Percolator.EwmaOracle
 import Percolator.Verify.Assumptions
-import Percolator.Verify.MainnetFacts
 import Percolator.Verify.Spec
 import Percolator.Verify.KernelSpecs
 import Percolator.Verify.T2OutflowAuth

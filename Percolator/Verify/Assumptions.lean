@@ -18,18 +18,17 @@ open Percolator
 open Std.Do
 
 /-! ===========================================================================
-    SECTION 1: SINGLE AUDITABLE TCB & NAMED v2 DEPLOYMENT FACTS
+    SECTION 1: SINGLE AUDITABLE TCB & DEPLOYMENT FACTS
     =========================================================================== -/
 
 /-- **Cryptographic & Runtime TCB (`PercolatorTCB`)**:
     Strictly satisfiable, non-vacuous trust assumptions (ZERO false global `PdaInjective`,
     refuted in `LeanSVM.Verify.not_global_pda_injective`):
-    1. Exact concrete vault PDA derivation (`vaultPdaDerived`, discharged by `decide` via
-       `LeanSVM.Verify.CryptoPda.createProgramAddress_isValidPda` in `MainnetFacts`).
-    2. Bounded (`seeds.length ≤ 512`) fixed-target second-preimage uniqueness for ONE concrete
+    1. Exact vault PDA derivation (`vaultPdaDerived`, discharged via
+       `LeanSVM.Verify.CryptoPda.createProgramAddress_isValidPda`).
+    2. Bounded (`seeds.length ≤ 512`) fixed-target second-preimage uniqueness for the
        deployed `vaultPdaKey` (`PdaTargetSeedUnique`).
-    3. Ed25519 off-curve separation (`isOffCurve`, instantiated to `ConcreteIsOffCurvePda` in
-       `MainnetFacts`, proved by `decide`). -/
+    3. Ed25519 off-curve separation (`isOffCurve`). -/
 structure PercolatorTCB (percProgId dexKey vaultPdaKey : Pubkey) (vaultBump : UInt8) where
   vaultPdaDerived :
     pdaDerive (pda3SeedsBytes TAG_DEX_VAULT dexKey vaultBump) (pubkeyToBytes percProgId) =
@@ -70,50 +69,16 @@ theorem PercolatorTCB.vaultPda_not_in_sanitized_signers {percProgId dexKey vault
     vaultPdaKey ∉ msgSigners msg := fun hMem =>
   (sanitizedTx_signers_authorized_and_onCurve hSan hEd vaultPdaKey hMem).2 tcb.vaultPdaIsOffCurve
 
-/-- Certified v2 `oracle_amm_matcher.so` ELF SHA-256 hex digest (fail-closed Op 1/3 deleted). -/
-def CERTIFIED_AMM_MATCHER_V2_ELF_SHA256 : String :=
-  "943a6756eb1386f7f65536186e83856a0eb2b815dc1edb3e72e8cab5ccc571e1"
-
-/-- **Named v2 Mainnet Deployment Facts (`DeploymentFacts`)**:
-    Every deployment-specific fact is an EXPLICIT hypothesis checked against live cluster state —
-    cleaned for v2 compact ABI (`DexOff.size = 136`, `MktOff.size = 464`; deleted `feeVaultKey`
-    and `maxFrontBps`/`maxFrontBpsBound`). -/
+/-- **Generic Deployment Parameters (`DeploymentFacts`)**:
+    Captures only the deployment-specific program ID, DEX key, vault token/PDA keys,
+    and quote mint key for v2 compact ABI (`DexOff.size = 136`, `MktOff.size = 464`). -/
 structure DeploymentFacts where
   percProgId             : Pubkey
   percProgNeSpl          : percProgId ≠ splTokenProgId
-  oracleAdapterId        : Pubkey
-  ammMatcherId           : Pubkey
-  vaultProgId            : Pubkey
-  rewardModProgId        : Pubkey
-  upgradeAuthority       : Pubkey
   dexKey                 : Pubkey
   vaultTokKey            : Pubkey
   vaultPdaKey            : Pubkey
   quoteMintKey           : Pubkey
-  deployedPdas           : List (List UInt8 × List UInt8)
-  deployedPdasDistinct   : PdaListDistinct deployedPdas
-  isDeployedExternalProg : Pubkey → Prop
-  isProtectedOwner       : Pubkey → Prop
-  noInboundCpiPdaAuth_holds :
-    ∀ (extProg ownerKey pk : Pubkey) (seeds : List UInt8),
-      isDeployedExternalProg extProg →
-      isProtectedOwner ownerKey →
-      seeds.length ≤ 512 →
-      pdaDerive seeds (pubkeyToBytes extProg) = pubkeyToBytes pk →
-      ConcreteIsOffCurvePda pk →
-      pk ≠ ownerKey
-  ammMatcherElfSha256    : String
-  ammMatcherMatchesFix   : ammMatcherElfSha256 = CERTIFIED_AMM_MATCHER_V2_ELF_SHA256
-  pythMaxFeedAgeSecs     : Nat
-  ammBaseSpreadBps       : Nat
-  coreTradeFeeBps        : Nat
-  ammBaseSpread_ge5      : 5 ≤ ammBaseSpreadBps
-  coreTradeFee_ge2       : 2 ≤ coreTradeFeeBps
-  prize1BtcInsKey        : Pubkey
-  prize2EthInsKey        : Pubkey
-  prize3LooseKey         : Pubkey
-  prize4CrossKey         : Pubkey
-  prize5AmmKey           : Pubkey
 
 /-! ===========================================================================
     SECTION 2: v2 ZERO-ADMIN / DEAD-OPCODE REJECTION THEOREM (PROVED!)
@@ -121,27 +86,28 @@ structure DeploymentFacts where
 
 /-- Deleted / unassigned instruction opcodes in `percolator-lean` v2:
     `1` (`updateCreateFee`), `3` (`updateMarketAuth`), `15` (`forceClosePair`),
-    `20` (`sweepSurplus`), and `op ≥ 26` (Ops `24` `DepositBuffer` & `25` `WithdrawBuffer` are live). -/
+    `18` (`tombstoneMarket`), `20` (`sweepSurplus`), and `op ≥ 26` (Ops `24` `DepositBuffer` & `25` `WithdrawBuffer` are live). -/
 def isDeadOp (op : UInt8) : Prop :=
-  op = 1 ∨ op = 3 ∨ op = 15 ∨ op = 20 ∨ 26 ≤ op.toNat
+  op = 1 ∨ op = 3 ∨ op = 15 ∨ op = 18 ∨ op = 20 ∨ 26 ≤ op.toNat
 
 private theorem deadOp_beq_false (op c : UInt8) (hDead : isDeadOp op)
-    (hc : c ≠ 1 ∧ c ≠ 3 ∧ c ≠ 15 ∧ c ≠ 20 ∧ c.toNat < 26) : (op == c) = false := by
+    (hc : c ≠ 1 ∧ c ≠ 3 ∧ c ≠ 15 ∧ c ≠ 18 ∧ c ≠ 20 ∧ c.toNat < 26) : (op == c) = false := by
   rw [beq_eq_false_iff_ne]
   rintro rfl
-  rcases hDead with rfl | rfl | rfl | rfl | hge
+  rcases hDead with rfl | rfl | rfl | rfl | rfl | hge
   · exact hc.1 rfl
   · exact hc.2.1 rfl
   · exact hc.2.2.1 rfl
   · exact hc.2.2.2.1 rfl
-  · exact Nat.not_lt.mpr hge hc.2.2.2.2
+  · exact hc.2.2.2.2.1 rfl
+  · exact Nat.not_lt.mpr hge hc.2.2.2.2.2
 
 private theorem solanaM_bind_ok {α β : Type} {m : SolanaM α} {f : α → SolanaM β}
     {a : α} {s s1 : SvmState} (hm : m s = .ok a s1) : (m >>= f) s = f a s1 := by
   change SolanaM.bind m f s = f a s1; unfold SolanaM.bind; rw [hm]
 
 /-- **v2 Zero-Admin / Dead-Opcode Rejection (`dispatch_dead_ops_always_fail`)**:
-    In `Percolator.Program.dispatch`, deleted ops `1`, `3`, `15`, `20` and any `op ≥ 26`
+    In `Percolator.Program.dispatch`, deleted ops `1`, `3`, `15`, `18`, `20` and any `op ≥ 26`
     unconditionally fail with `PErr.invalidInstruction (123)` on EVERY state! -/
 theorem dispatch_dead_ops_always_fail (input : Ptr) (s s1 : SvmState)
     (n : UInt64) (acc0 : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)

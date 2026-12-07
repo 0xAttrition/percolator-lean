@@ -12,7 +12,7 @@ namespace Percolator.Verify.ProofC_WindDownLiveness
 open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe getClockSlot
 open LeanSVM.Verify LeanSVM.Verify.ChainLegSum LeanSVM.Verify.DoStep LeanSVM.Verify.ChainLiveness
 open LeanSVM.Input Percolator Percolator.Verify Percolator.Verify.Spec Percolator.Verify.KernelSpecs
-open Percolator.Verify.Liveness Percolator.Verify.MainnetFacts
+open Percolator.Verify.Liveness
 
 private theorem svmPfl_eq_of_mem_eq {fData : Ptr} {s s' : SvmState}
     (hf : PflPtrValid fData) (hEq : ∀ x, inSpan fData PflOff.size x → s'.mem x = s.mem x) :

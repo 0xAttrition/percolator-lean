@@ -48,7 +48,6 @@
 -/
 import LeanSVM.Verify.ProgramTrace
 import Percolator.Verify.Spec
-import Percolator.Verify.MainnetFacts
 import Percolator.Verify.KernelSpecs
 import Percolator.Verify.T2OutflowAuth
 import Percolator.Verify.T5OracleAuth
@@ -125,7 +124,7 @@ theorem PercolatorDispatchStepSummary.toChainStepSummary
   exact ⟨w.core⟩
 
 /-- Authorized inbound CPI PDAs (e.g. `oracle_adapter` & `reward_module` authority PDAs)
-    are distinct from the DEX vault PDA (`MainnetFacts.mainnetAllowedInboundPdas_ne_vault`). -/
+    are distinct from the DEX vault PDA (`df.vaultPdaKey`). -/
 def InboundPdasAvoidVault (df : DeploymentFacts) (allowedInboundPdas : Pubkey → Prop) : Prop :=
   ∀ k, allowedInboundPdas k → k ≠ df.vaultPdaKey
 
@@ -4073,40 +4072,6 @@ theorem frozen_loaderLinked_preserves_promises
   loaderLinkedTrace_preserves_of_programTrace_inv
     (fun _ _ hInv hAg => PercolatorAgaveTrace.preserves_globalInv hDisp hAvoid hAg hInv)
     hTr hPd0 hFrozen0 hHolds0 hExactSize hBindEp hExecElf hInv0
-
-/-- **W4 Concrete Mainnet Freeze Specialization (`mainnet_frozen_loaderLinked_preserves_promises`)**. -/
-theorem mainnet_frozen_loaderLinked_preserves_promises
-    (hUnique : PdaTargetSeedUnique MainnetFacts.MAINNET_VAULT_PDA
-      (pda3SeedsBytes TAG_DEX_VAULT MainnetFacts.MAINNET_DEX MainnetFacts.MAINNET_VAULT_BUMP)
-      (pubkeyToBytes MainnetFacts.MAINNET_PERCOLATOR_PROG))
-    {pdPerc pdOrac pdAmm pdRew : Pubkey}
-    {execOfBytes : ByteArray → Ptr → SolanaM Unit}
-    {elfBytes : ByteArray} {allowedSigners : Pubkey → Prop}
-    {c0 cN : Chain} {a0 : ChainAcct}
-    (hDisp : PercolatorDispatchStepSummary MainnetFacts.mainnetDeploymentFacts
-      (MainnetFacts.mainnetPercolatorTCB hUnique))
-    (hTr : PercolatorLoaderLinkedTrace MainnetFacts.mainnetDeploymentFacts
-      (MainnetFacts.mainnetPercolatorTCB hUnique) pdPerc execOfBytes
-      allowedSigners MainnetFacts.mainnetAllowedInboundPdas c0 cN)
-    (hPd0 : c0.accts pdPerc = some a0)
-    (hAllFrozen : MainnetFacts.mainnetAllProgramsFrozen c0 pdPerc pdOrac pdAmm pdRew)
-    (hHolds0 : programDataHoldsElf elfBytes a0)
-    (hExactSize : a0.data.size = PROGRAM_DATA_HEADER_SIZE + elfBytes.size)
-    (hExecElf : execOfBytes elfBytes = Program.dispatch)
-    (hInv0 : ChainGlobalInv MainnetFacts.mainnetDeploymentFacts c0) :
-    (∃ aN, cN.accts pdPerc = some aN ∧ aN.isFrozenProgramData ∧
-      programDataHoldsElf elfBytes aN ∧
-      liveElfBytes cN pdPerc = elfBytes) ∧
-    ChainGlobalInv MainnetFacts.mainnetDeploymentFacts cN ∧
-    PercolatorAgaveTrace MainnetFacts.mainnetDeploymentFacts
-      (MainnetFacts.mainnetPercolatorTCB hUnique)
-      allowedSigners MainnetFacts.mainnetAllowedInboundPdas c0 cN := by
-  rcases hAllFrozen.1 with ⟨aF, hPdF, hFrzF⟩
-  rw [hPd0] at hPdF; cases hPdF
-  exact frozen_loaderLinked_preserves_promises
-    (binding := MainnetFacts.mainnetPercolatorBinding elfBytes)
-    hDisp MainnetFacts.mainnetAllowedInboundPdas_ne_vault
-    hTr hPd0 hFrzF hHolds0 hExactSize rfl hExecElf hInv0
 
 /-! ===========================================================================
     SECTION 7: PDD HEADLINE THEOREM EXPORTS (WAVE A & WAVE B SECURITY AUDIT)

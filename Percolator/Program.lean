@@ -1845,7 +1845,11 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   freeLegIfEmpty fData slotIdx
 
 def handleClearDeadLeg (input : Ptr) : SolanaM Unit := do
-  let (dex, mkt, pfl, _, progId) ← parseStrict3 input PErr.aliasedAccounts
+  let (n, dex, _, progId) ← parseIxOnly input
+  SolanaM.require (n >= 3) Err.notEnoughAccountKeys
+  let mkt ← AccountView.nextCursor dex
+  let pfl ← AccountView.nextCursor mkt
+  requireNonDup dex; requireNonDup mkt; requireNonDup pfl
   requireWritable dex; requireWritable mkt; requireWritable pfl
   checkOwnedMagic dex progId DexOff.size MAGIC_DEX
   checkOwnedMagic mkt progId MktOff.size MAGIC_MARKET
@@ -1868,7 +1872,19 @@ def handleClearDeadLeg (input : Ptr) : SolanaM Unit := do
   let side ← loadU8 lp LegOff.side
   let rawB ← loadU64 lp LegOff.rawBasis
   SolanaM.require (side != SIDE_FLAT && rawB > 0) PErr.invalidSide
-  let _ ← settleAndRefreshLeg dData mData fData slotIdx curSlot
+  let sf ← settleAndRefreshLeg dData mData fData slotIdx curSlot
+  if sf > 0 then
+    let mktArr ← stackAlloc 8
+    storeU64 mktArr 0 mkt
+    let tc := if n > 3 then n - 3 else 0
+    let ts ← if tc > 0 then AccountView.nextCursor pfl else pure 0
+    let freshCtx ← stackAlloc 40
+    storeU64 freshCtx 0  progId
+    storeU64 freshCtx 8  mktArr
+    storeU64 freshCtx 16 1
+    storeU64 freshCtx 24 ts
+    storeU64 freshCtx 32 tc
+    checkAllLegsFreshLoop fData freshCtx curSlot 0 false
 
   if side == SIDE_LONG then
     closeSingleLegSide mData MktOff.oiLong MktOff.rawBasisLong MktOff.adlLong rawB (st == STATUS_WINDDOWN)

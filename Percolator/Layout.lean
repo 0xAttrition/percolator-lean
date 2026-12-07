@@ -229,7 +229,7 @@ theorem layout_sizes_valid :
     PflOff.headerSize + MAX_LEGS * PflOff.legStride == PflOff.size ∧ PflOff.size % 8 == 0 := by
   decide
 
-/-! ### Instruction Opcodes (22 minimal unified instructions) -/
+/-! ### Instruction Opcodes (21 minimal unified instructions) -/
 
 namespace IxOp
   def initDex             : UInt8 := 0
@@ -248,7 +248,7 @@ namespace IxOp
   -- op 15 removed (was forceClosePair)
   def resolveMarket       : UInt8 := 16
   def claimResolved       : UInt8 := 17
-  def tombstoneMarket     : UInt8 := 18
+  -- op 18 removed (was tombstoneMarket)
   def closeAccount        : UInt8 := 19
   def claimReward         : UInt8 := 21
   def setPortfolioMatcher : UInt8 := 22

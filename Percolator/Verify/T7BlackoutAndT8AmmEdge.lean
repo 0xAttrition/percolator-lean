@@ -1795,8 +1795,10 @@ private theorem oracleAmmQuoteBody_mem_footprint
 
 /-- **T8J (`amm_quote_dex_pinned`)**:
     Directly on compiled `OracleAmmMatcher.handleOracleAmmQuote`:
-    EVERY succeeding `Op 2 (OracleAmmQuote)` verifies that `lpPfl.dex = ctx.dex`
-    (blocking cross-DEX `marketId`-collision spoofing) AND leaves `AmmOff.dex` untouched in `s'`! -/
+    EVERY succeeding `Op 2 (OracleAmmQuote)` verifies that `lpPfl.dex = ctx.dex`,
+    `lpPfl.matcherCtx = ctx.key`, AND `lpPfl.key = ctx.lpPfl` (blocking cross-DEX
+    `marketId`-collision spoofing AND `Op 22` portfolio-binding hijacks) AND leaves
+    both `AmmOff.dex` and `AmmOff.lpPfl` untouched in `s'`! -/
 theorem amm_quote_dex_pinned {input : Ptr} {s s' : SvmState}
     (hOk : OracleAmmMatcher.handleOracleAmmQuote input s = .ok () s') :
     ∃ (ctx feedAcc lpPfl : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
@@ -1808,11 +1810,14 @@ theorem amm_quote_dex_pinned {input : Ptr} {s s' : SvmState}
       readPubkey s (AccountView.dataPtr lpPfl + PflOff.dex) =
         readPubkey s (AccountView.dataPtr ctx + AmmOff.dex) ∧
       readPubkey s (AccountView.dataPtr lpPfl + PflOff.matcherCtx) = accKey s ctx ∧
+      accKey s lpPfl = readPubkey s (AccountView.dataPtr ctx + AmmOff.lpPfl) ∧
       (ACC_MEM_LO.toNat ≤ (AccountView.dataPtr ctx).toNat →
        (AccountView.dataPtr ctx).toNat + AmmOff.size.toNat ≤ 2 ^ 64 →
        256 ≤ s.stackSp.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat →
        readPubkey s' (AccountView.dataPtr ctx + AmmOff.dex) =
-         readPubkey s (AccountView.dataPtr ctx + AmmOff.dex)) := by
+         readPubkey s (AccountView.dataPtr ctx + AmmOff.dex) ∧
+       readPubkey s' (AccountView.dataPtr ctx + AmmOff.lpPfl) =
+         readPubkey s (AccountView.dataPtr ctx + AmmOff.lpPfl)) := by
   unfold OracleAmmMatcher.handleOracleAmmQuote at hOk
   rw [DoStep.do_bind_pure_ok_iff (PureM.parseStrict3 input PErr.aliasedAccounts)] at hOk
   rcases hOk with ⟨⟨ctx, feedAcc, lpPfl, ix, progId⟩, hP, k⟩
@@ -1839,15 +1844,19 @@ theorem amm_quote_dex_pinned {input : Ptr} {s s' : SvmState}
   rw [bind_ok_iff] at k; rcases k with ⟨_, s1, hLpDex, k⟩; rcases (pubkeyEq_ok_iff ..).mp hLpDex with ⟨rfl, hS1⟩; subst s1
   rcases peel_req k with ⟨hLpDexB, k⟩
   rw [bind_ok_iff] at k; rcases k with ⟨_, s1, hLpMc, k⟩; rcases (pubkeyEq_ok_iff ..).mp hLpMc with ⟨rfl, hS1⟩; subst s1
-  rcases peel_req k with ⟨hLpMcB, hBody⟩
+  rcases peel_req k with ⟨hLpMcB, k⟩
+  rw [bind_ok_iff] at k; rcases k with ⟨_, s1, hLpKey, k⟩; rcases (pubkeyEq_ok_iff ..).mp hLpKey with ⟨rfl, hS1⟩; subst s1
+  rcases peel_req k with ⟨hLpKeyB, hBody⟩
   refine ⟨ctx, feedAcc, lpPfl, ix, progId, hP,
     of_decide_eq_true hCtxOB, beq_iff_eq.mp hCtxLB, beq_iff_eq.mp hCtxMB,
-    of_decide_eq_true hLpOB, of_decide_eq_true hLpDexB, of_decide_eq_true hLpMcB, ?_⟩
+    of_decide_eq_true hLpOB, of_decide_eq_true hLpDexB, of_decide_eq_true hLpMcB,
+    of_decide_eq_true hLpKeyB, ?_⟩
   intro hdLo hdHi hSpLo hSpHi
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hNAllB hMSlotLtB
   have hSz : AmmOff.size.toNat = 1712 := rfl; have hMax : MAX_LEGS.toNat = 8 := rfl
   have hBase : AmmOff.slotsBase.toNat = 304 := rfl; have hStride : AmmOff.slotStride.toNat = 176 := rfl
   have hDexOff : AmmOff.dex.toNat = 112 := rfl
+  have hLpOff : AmmOff.lpPfl.toNat = 80 := rfl
   have hNLe8 : (s.readU8 (AccountView.dataPtr ctx + AmmOff.allowedCount)).toUInt64.toNat ≤ 8 := by
     rw [← hMax]; exact UInt64.le_iff_toNat_le.mp hNAllB.2
   have hMLt8 : mSlot.toNat < 8 := Nat.lt_of_lt_of_le (UInt64.lt_iff_toNat_lt.mp hMSlotLtB) hNLe8
@@ -1864,9 +1873,114 @@ theorem amm_quote_dex_pinned {input : Ptr} {s s' : SvmState}
     (by omega) (by omega) (by omega) hSpLo hSpHi hBody
   have hDexPtr : (AccountView.dataPtr ctx + AmmOff.dex).toNat = (AccountView.dataPtr ctx).toNat + 112 :=
     u64_add_nw (by omega)
-  exact readPubkey_eq_of_memEqRange (by omega) fun x hx => by
-    unfold inSpan at hx; have h32 : (32 : UInt64).toNat = 32 := rfl
-    exact hFoot x (by omega) (Or.inr (by omega)) (Or.inl (by omega))
+  have hLpPtr : (AccountView.dataPtr ctx + AmmOff.lpPfl).toNat = (AccountView.dataPtr ctx).toNat + 80 :=
+    u64_add_nw (by omega)
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  refine ⟨readPubkey_eq_of_memEqRange (by omega) fun x hx => by
+    unfold inSpan at hx; exact hFoot x (by omega) (Or.inr (by omega)) (Or.inl (by omega)),
+    readPubkey_eq_of_memEqRange (by omega) fun x hx => by
+    unfold inSpan at hx; exact hFoot x (by omega) (Or.inr (by omega)) (Or.inl (by omega))⟩
+
+/-- **Issue #30 (`amm_op2_rejects_unpinned_portfolio`)**:
+    Directly on compiled `OracleAmmMatcher.handleOracleAmmQuote`:
+    ANY portfolio `lpPfl` whose pubkey ≠ `ctx.lpPfl` — **even if bound via `Op 22 SetPortfolioMatcher`**
+    so `lpPfl.matcherCtx = ctx.key` — is unconditionally **REJECTED** with `AErr.badPortfolio (605)`
+    and `s' = s` (zero vol/VPIN/inventory mutation)! -/
+theorem amm_op2_rejects_unpinned_portfolio {input : Ptr} {s : SvmState}
+    {ctx feedAcc lpPfl : AccountView} {ix : LeanSVM.ByteSlice} {progId : Ptr} {mSlot : UInt64}
+    (hParse : Input.parseStrict3 input PErr.aliasedAccounts s = .ok (ctx, feedAcc, lpPfl, ix, progId) s)
+    (hIxLen : ix.len ≥ 80)
+    (hWrit : s.readU8 (ctx + ABI.accIsWritableOffset) ≠ 0)
+    (hCtxOwn : accOwner s ctx = readPubkey s progId)
+    (hCtxLen : s.readU64 (ctx + ABI.accDataLenOffset) = AmmOff.size)
+    (hCtxMag : s.readU32 (AccountView.dataPtr ctx + AmmOff.magic) = MAGIC_MRET)
+    (hK : (s.readU8 (ix.ptr + 1)).toUInt64 = 1)
+    (hMode : s.readU8 (ix.ptr + 32) = 0 ∨ s.readU8 (ix.ptr + 32) = 1 ∨ s.readU8 (ix.ptr + 32) = 4)
+    (hMaxQ : s.readU64 (ix.ptr + 48) > 0)
+    (hMarkP : s.readU64 (ix.ptr + 64) > 0)
+    (hNAll : 1 ≤ (s.readU8 (AccountView.dataPtr ctx + AmmOff.allowedCount)).toUInt64 ∧
+             (s.readU8 (AccountView.dataPtr ctx + AmmOff.allowedCount)).toUInt64 ≤ MAX_LEGS)
+    (hFind : OracleAmmMatcher.findAmmMarketSlotLoop (AccountView.dataPtr ctx)
+               (s.readU64 (ix.ptr + 40)) 0 (s.readU8 (AccountView.dataPtr ctx + AmmOff.allowedCount)).toUInt64 s = .ok mSlot s)
+    (hMSlot : mSlot < (s.readU8 (AccountView.dataPtr ctx + AmmOff.allowedCount)).toUInt64)
+    (hLpOwn : accOwner s lpPfl = readPubkey s (AccountView.dataPtr ctx + AmmOff.percolatorProg))
+    (hLpLen : s.readU64 (lpPfl + ABI.accDataLenOffset) = PflOff.size)
+    (hLpMag : s.readU32 (AccountView.dataPtr lpPfl + PflOff.magic) = MAGIC_PORTFOLIO)
+    (hLpDex : readPubkey s (AccountView.dataPtr lpPfl + PflOff.dex) =
+                readPubkey s (AccountView.dataPtr ctx + AmmOff.dex))
+    (hLpMc : readPubkey s (AccountView.dataPtr lpPfl + PflOff.matcherCtx) = accKey s ctx)
+    (hUnpinned : accKey s lpPfl ≠ readPubkey s (AccountView.dataPtr ctx + AmmOff.lpPfl)) :
+    OracleAmmMatcher.handleOracleAmmQuote input s = .err AErr.badPortfolio s := by
+  have hStepReq : ∀ (b : Bool) (e : UInt64) (k : Unit → SolanaM Unit),
+      b = true → (SolanaM.require b e >>= k) s = k () s := fun b e k hb => by
+    subst hb; rfl
+  have hStepEq : ∀ (p1 p2 : Ptr) (k : Bool → SolanaM Unit),
+      (pubkeyEq p1 p2 >>= k) s = k (decide (readPubkey s p1 = readPubkey s p2)) s := fun p1 p2 k => by
+    change SolanaM.bind (pubkeyEq p1 p2) k s = _; unfold SolanaM.bind
+    rw [(pubkeyEq_ok_iff p1 p2 _ s s).mpr ⟨rfl, rfl⟩]
+  have hStepLd8 : ∀ (p off : UInt64) (k : UInt8 → SolanaM Unit),
+      (loadU8 p off >>= k) s = k (s.readU8 (p + off)) s := fun p off k => by
+    change SolanaM.bind (loadU8 p off) k s = _; unfold SolanaM.bind; rfl
+  have hStepLd32 : ∀ (p off : UInt64) (k : UInt32 → SolanaM Unit),
+      (loadU32 p off >>= k) s = k (s.readU32 (p + off)) s := fun p off k => by
+    change SolanaM.bind (loadU32 p off) k s = _; unfold SolanaM.bind; rfl
+  have hStepLd64 : ∀ (p off : UInt64) (k : UInt64 → SolanaM Unit),
+      (loadU64 p off >>= k) s = k (s.readU64 (p + off)) s := fun p off k => by
+    change SolanaM.bind (loadU64 p off) k s = _; unfold SolanaM.bind; rfl
+  have hStepLen : ∀ (a : AccountView) (k : UInt64 → SolanaM Unit),
+      (AccountView.dataLen a >>= k) s = k (s.readU64 (a + ABI.accDataLenOffset)) s := fun a k => by
+    change SolanaM.bind (AccountView.dataLen a) k s = _; unfold SolanaM.bind AccountView.dataLen; rfl
+  have hModeB : ((s.readU8 (ix.ptr + 32) == 0 || s.readU8 (ix.ptr + 32) == 1 || s.readU8 (ix.ptr + 32) == 4) &&
+      decide (s.readU64 (ix.ptr + 48) > 0) && decide (s.readU64 (ix.ptr + 64) > 0)) = true := by
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, or_assoc]
+    exact ⟨⟨hMode, hMaxQ⟩, hMarkP⟩
+  have hNAllB : (decide (1 ≤ (s.readU8 (AccountView.dataPtr ctx + AmmOff.allowedCount)).toUInt64) &&
+      decide ((s.readU8 (AccountView.dataPtr ctx + AmmOff.allowedCount)).toUInt64 ≤ MAX_LEGS)) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]; exact hNAll
+  have hUnpinnedF : decide (readPubkey s (AccountView.keyPtr lpPfl) =
+      readPubkey s (AccountView.dataPtr ctx + AmmOff.lpPfl)) = false :=
+    decide_eq_false hUnpinned
+  have hCtxOwn' : readPubkey s (AccountView.ownerPtr ctx) = readPubkey s progId := hCtxOwn
+  have hLpOwn' : readPubkey s (AccountView.ownerPtr lpPfl) = readPubkey s (AccountView.dataPtr ctx + AmmOff.percolatorProg) := hLpOwn
+  have hLpMc' : readPubkey s (AccountView.dataPtr lpPfl + PflOff.matcherCtx) = readPubkey s (AccountView.keyPtr ctx) := hLpMc
+  unfold OracleAmmMatcher.handleOracleAmmQuote
+  change SolanaM.bind (Input.parseStrict3 input PErr.aliasedAccounts) _ s = _
+  rw [show SolanaM.bind (Input.parseStrict3 input PErr.aliasedAccounts) _ s = _ from by
+    unfold SolanaM.bind; rw [hParse]]
+  dsimp only
+  rw [hStepReq _ _ _ (decide_eq_true hIxLen)]
+  have hWrEq : AccountView.isWritable ctx s = .ok true s := by
+    change (SolanaM.bind (loadU8 ctx ABI.accIsWritableOffset) (fun a => SolanaM.pure (a != 0))) s = .ok true s
+    unfold SolanaM.bind loadU8 rawLoadU8 SolanaM.pure
+    dsimp only; simp [bne_iff_ne, hWrit]
+  have hStepWr : ∀ (k : Bool → SolanaM Unit), (AccountView.isWritable ctx >>= k) s = k true s := fun k => by
+    change SolanaM.bind (AccountView.isWritable ctx) k s = _; unfold SolanaM.bind; rw [hWrEq]
+  rw [hStepWr _]
+  rw [hStepReq _ _ _ rfl]
+  rw [hStepEq _ _ _, hStepReq _ _ _ (decide_eq_true hCtxOwn')]
+  rw [hStepLen _ _, hStepReq _ _ _ (beq_iff_eq.mpr hCtxLen)]
+  rw [hStepLd32 _ _ _, hStepReq _ _ _ (beq_iff_eq.mpr hCtxMag)]
+  rw [hStepLd8 _ _ _, hStepReq _ _ _ (beq_iff_eq.mpr hK)]
+  rw [hStepLd64 _ _ _, hStepLd8 _ _ _, hStepLd8 _ _ _, hStepLd8 _ _ _,
+      hStepLd64 _ _ _, hStepLd64 _ _ _, hStepLd64 _ _ _, hStepLd64 _ _ _]
+  have hPtr32_8  : ix.ptr + 32 + 8  = ix.ptr + 40 := by rw [UInt64.add_assoc]; rfl
+  have hPtr32_16 : ix.ptr + 32 + 16 = ix.ptr + 48 := by rw [UInt64.add_assoc]; rfl
+  have hPtr32_32 : ix.ptr + 32 + 32 = ix.ptr + 64 := by rw [UInt64.add_assoc]; rfl
+  rw [show ix.ptr + 32 + 0 = ix.ptr + 32 from by simp, hPtr32_8, hPtr32_16, hPtr32_32]
+  rw [hStepReq _ _ _ hModeB]
+  rw [hStepLd8 _ _ _, hStepReq _ _ _ hNAllB]
+  change SolanaM.bind (OracleAmmMatcher.findAmmMarketSlotLoop _ _ _ _) _ s = _
+  rw [show SolanaM.bind (OracleAmmMatcher.findAmmMarketSlotLoop _ _ _ _) _ s = _ from by
+    unfold SolanaM.bind; rw [hFind]]
+  dsimp only
+  rw [hStepReq _ _ _ (decide_eq_true hMSlot)]
+  rw [hStepEq _ _ _, hStepReq _ _ _ (decide_eq_true hLpOwn')]
+  rw [hStepLen _ _, hStepReq _ _ _ (beq_iff_eq.mpr hLpLen)]
+  rw [hStepLd32 _ _ _, hStepReq _ _ _ (beq_iff_eq.mpr hLpMag)]
+  rw [hStepEq _ _ _, hStepReq _ _ _ (decide_eq_true hLpDex)]
+  rw [hStepEq _ _ _, hStepReq _ _ _ (decide_eq_true hLpMc')]
+  rw [hStepEq _ _ _, hUnpinnedF]
+  rfl
 
 /-- **T8K (`amm_unauthenticated_op2_no_vol_mutation`)**:
     Directly on compiled `OracleAmmMatcher.oracleAmmQuoteBody`:

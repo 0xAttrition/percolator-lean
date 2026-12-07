@@ -1903,12 +1903,14 @@ private theorem op21_parse_prefix
     (s : SvmState) {sPost : SvmState} {specs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput s ACC_MEM_LO specs ixLen)
     (hOk : Program.handleClaimReward ACC_MEM_LO s = .ok () sPost) :
-    ∃ (claimAmt : UInt64) (h7 : 7 ≤ specs.length)
-      (hnd0 : (specs[0]'(by omega)).isDup = false)
-      (hnd1 : (specs[1]'(by omega)).isDup = false)
-      (hnd4 : (specs[4]'(by omega)).isDup = false)
-      (hnd5 : (specs[5]'(by omega)).isDup = false)
-      (hnd6 : (specs[6]'(by omega)).isDup = false),
+    ∃ (claimAmt : UInt64),
+      7 ≤ specs.length ∧
+      (∀ (h7 : 7 ≤ specs.length),
+        (specs[0]'(by omega)).isDup = false ∧
+        (specs[1]'(by omega)).isDup = false ∧
+        (specs[4]'(by omega)).isDup = false ∧
+        (specs[5]'(by omega)).isDup = false ∧
+        (specs[6]'(by omega)).isDup = false) ∧
       let dex := accPtr ACC_MEM_LO specs 0
       let mkt := accPtr ACC_MEM_LO specs 1
       let mint := accPtr ACC_MEM_LO specs 3
@@ -1958,7 +1960,7 @@ private theorem op21_parse_prefix
   have hs16 : s16 = s := by unfold loadU64 at hL2; cases hL2; rfl
   subst s16
   have ⟨_, k18⟩ := bind_require_ok k17
-  exact ⟨_, h7, hnd0, hnd1, hnd4, hnd5, hnd6,
+  exact ⟨_, h7, fun _ => ⟨hnd0, hnd1, hnd4, hnd5, hnd6⟩,
     ((prog_requireWritable_ok_iff ..).mp hWD).1,
     ((prog_requireWritable_ok_iff ..).mp hWM).1,
     ((prog_requireWritable_ok_iff ..).mp hWV).1,
@@ -1977,17 +1979,17 @@ private theorem op21_parse_exec
     (hB : AgaveTxBounds c metas signers ix)
     (hOk : Program.handleClaimReward ACC_MEM_LO
       (serializeTxWithCpi c metas signers ix df.percProgId hCpi) = .ok () sPost) :
-    ∃ (claimAmt : UInt64) (hM7 : 7 ≤ metas.length)
-      (hnd0 : ((txAccSpecs c metas signers)[0]'(by rw [txAccSpecs_length]; omega)).isDup = false)
-      (hnd1 : ((txAccSpecs c metas signers)[1]'(by rw [txAccSpecs_length]; omega)).isDup = false)
-      (hnd4 : ((txAccSpecs c metas signers)[4]'(by rw [txAccSpecs_length]; omega)).isDup = false)
-      (hnd5 : ((txAccSpecs c metas signers)[5]'(by rw [txAccSpecs_length]; omega)).isDup = false)
-      (hnd6 : ((txAccSpecs c metas signers)[6]'(by rw [txAccSpecs_length]; omega)).isDup = false),
+    ∃ (claimAmt : UInt64) (hM7 : 7 ≤ metas.length),
       let sPre := serializeTxWithCpi c metas signers ix df.percProgId hCpi
       let dex := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0
       let mkt := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1
       let vaultPda := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 4
       let destTok := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 5
+      ((txAccSpecs c metas signers)[0]'(by rw [txAccSpecs_length]; omega)).isDup = false ∧
+      ((txAccSpecs c metas signers)[1]'(by rw [txAccSpecs_length]; omega)).isDup = false ∧
+      ((txAccSpecs c metas signers)[4]'(by rw [txAccSpecs_length]; omega)).isDup = false ∧
+      ((txAccSpecs c metas signers)[5]'(by rw [txAccSpecs_length]; omega)).isDup = false ∧
+      ((txAccSpecs c metas signers)[6]'(by rw [txAccSpecs_length]; omega)).isDup = false ∧
       (∃ d0, c.accts (metas[0]'(by omega)).key = some d0 ∧ isLiveDexAcct df.percProgId d0) ∧
       (∃ m0, c.accts (metas[1]'(by omega)).key = some m0 ∧ isLiveMktAcct df.percProgId m0) ∧
       metaIsWritable metas (metas[0]'(by omega)).key = true ∧
@@ -2026,8 +2028,9 @@ private theorem op21_parse_exec
           sPre.callerProgramId = pubkeyToBytes (accKey sPre vaultPda)) := by
   have hv := serializeTxWithCpi_valid_input_of_bounds c metas signers ix df.percProgId hCpi hB
   have hSL : (txAccSpecs c metas signers).length = metas.length := txAccSpecs_length c metas signers
-  obtain ⟨claimAmt, h7, hnd0, hnd1, hnd4, hnd5, hnd6, hWDB, hWMB, hWVB, hWTB, hCD, hCM, hDM,
+  obtain ⟨claimAmt, h7, hndAll, hWDB, hWMB, hWVB, hWTB, hCD, hCM, hDM,
     hTok, hNeVD, hVpR, k18⟩ := op21_parse_prefix _ hv hOk
+  obtain ⟨hnd0, hnd1, hnd4, hnd5, hnd6⟩ := hndAll h7
   have hM7 : 7 ≤ metas.length := by omega
   have hnd0' : ((txAccSpecs c metas signers)[0]'(by rw [hSL]; omega)).isDup = false := hnd0
   have hnd1' : ((txAccSpecs c metas signers)[1]'(by rw [hSL]; omega)).isDup = false := hnd1
@@ -4808,8 +4811,9 @@ private theorem op23_parse_prefix_spec
     (hProgIdEq : readPubkey s (afterAccsPtr ACC_MEM_LO specs + 8 + ixLen) = progId)
     (hSpEq : s.stackSp = STACK_MEM_HI)
     (hOk : Program.handleTradeWithMatcher ACC_MEM_LO s = .ok () sPost) :
-    ∃ (k : UInt64) (hkEq : k = (s.readU8 (afterAccsPtr ACC_MEM_LO specs + 8 + 1)).toUInt64)
+    ∃ (k : UInt64)
       (hkPos : 1 ≤ k.toNat) (hkLe : k.toNat ≤ 8) (hLen6k : 6 + k.toNat ≤ specs.length),
+      k = (s.readU8 (afterAccsPtr ACC_MEM_LO specs + 8 + 1)).toUInt64 ∧
       2 + k.toNat * 18 ≤ ixLen.toNat ∧
       (specs[0]'(by omega)).isDup = false ∧ (specs[1]'(by omega)).isDup = false ∧
       (specs[2]'(by omega)).isDup = false ∧ (specs[3]'(by omega)).isDup = false ∧
@@ -4923,7 +4927,7 @@ private theorem op23_parse_prefix_spec
   have ⟨hClkSp, hClkCpi, hClkAcc⟩ := prog_getClockSlot_full hSpEq hClk
   obtain ⟨st12, hSt12Sp, hSt12Cpi, hSt12Acc, hSt12Req0, hC0, hC8, hC16, hC24, hC32, hC40, hC48, hOk⟩ :=
     op23_req_ctx_setup (s := s) hClkSp (hClkCpi.trans hCpiEq) hClkAcc hOk
-  exact ⟨k, rfl, hkPos, hkLe, hLen6k, hIx2k, hNd0, hNd1, hNd2, hNd3, hNd4, hNd5,
+  exact ⟨k, hkPos, hkLe, hLen6k, rfl, hIx2k, hNd0, hNd1, hNd2, hNd3, hNd4, hNd5,
     ((prog_requireSigner_ok_iff ..).mp hSig2Ok).1, ((prog_requireWritable_ok_iff ..).mp hWrt0Ok).1,
     ((prog_requireWritable_ok_iff ..).mp hWrt1Ok).1, ((prog_requireWritable_ok_iff ..).mp hWrt3Ok).1,
     ((prog_requireWritable_ok_iff ..).mp hWrt5Ok).1, hOwn0P.trans hProgIdEq, hLen0, hMag0,
@@ -4948,7 +4952,7 @@ private theorem op23_exec_spec
     ∃ k : Nat, Op23ExecPost progId s sPost specs k := by
   have hHiVal : STACK_MEM_HI.toNat = 0x300000000 := rfl
   have hAccLoVal : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  obtain ⟨k, _, hkPos, hkLe, hLen6k, hIx2k, hNd0, hNd1, hNd2, hNd3, hNd4, hNd5,
+  obtain ⟨k, hkPos, hkLe, hLen6k, _, hIx2k, hNd0, hNd1, hNd2, hNd3, hNd4, hNd5,
     hSig2, hWrt0, hWrt1, hWrt3, hWrt5, hOwn0, hLen0, hMag0, hOwn1, hLen1, hMag1, hDex1, hOwner1,
     hOwn3, hLen3, hMag3, hDex3, hMcNz3, hMcEq3, hOwn5, hMpNeProg, hMcLenNat,
     curSlot, st12, hSt12Sp, hSt12Cpi, hSt12Acc, hSt12Req0,

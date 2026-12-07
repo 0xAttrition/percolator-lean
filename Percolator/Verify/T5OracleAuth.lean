@@ -1929,12 +1929,71 @@ private theorem ite_svm_ok_iff {c : Prop} [Decidable c] {m1 m2 : SolanaM α}
     (if c then m1 else m2) s = .ok a s' ↔ (c ∧ m1 s = .ok a s') ∨ (¬ c ∧ m2 s = .ok a s') := by
   by_cases hc : c <;> simp [hc]
 
-private theorem computeCrankStep_stack_frame
-    {oldP feedPrice rawMaxMove fundBps curSlot lastSlot : UInt64} {isEmpty : Bool}
+private theorem computeCrankStep_fund_frame
+    {oldP feedPrice fundBps mktFundCfg curSlot lastSlot remBudget np : UInt64}
     {r : UInt64 × UInt8 × UInt64} {s s' : SvmState}
     (hSp : 16 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (h : OracleAdapter.computeCrankStep oldP feedPrice rawMaxMove fundBps curSlot lastSlot isEmpty s = .ok r s') :
+    (h : (do
+        let (fSign, fE6) ← if mktFundCfg != 0 && fundBps > 0 && feedPrice != oldP && remBudget > 0 then do
+            let maxFundE6 := ((mktFundCfg >>> 32) &&& 0xFFFF) * 100
+            let dt := if curSlot > lastSlot then curSlot - lastSlot else 0
+            let dtCap := if dt < SLOTS_PER_8H * 10 then dt else SLOTS_PER_8H * 10
+            let maxFundDelta ←
+              if dtCap == 0 then pure 0
+              else Math.mulDiv64 oldP (maxFundE6 * dtCap) (POS_SCALE * SLOTS_PER_8H)
+            let fundCap := if maxFundDelta < remBudget then maxFundDelta else remBudget
+            let rawF ← Math.mulDiv64 oldP fundBps BPS_DEN
+            let f := if rawF < fundCap then rawF else fundCap
+            if f == 0 then pure (0, 0)
+            else
+              let sign : UInt8 := if oldP > feedPrice then 0 else 1
+              pure (sign, f)
+          else pure (0, 0)
+        return (np, fSign, fE6)) s = .ok r s') :
     StackStep s s' 16 ∧ memEqOutside s'.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) := by
+  rw [ite_svm_ok_iff] at h; rcases h with ⟨_, h⟩ | ⟨_, h⟩
+  · have hCase2 : ∀ (maxFundDelta : UInt64) (s2 : SvmState),
+        StackStep s s2 8 → memEqOutside s2.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) →
+        (do
+          let fundCap := if maxFundDelta < remBudget then maxFundDelta else remBudget
+          let rawF ← Math.mulDiv64 oldP fundBps BPS_DEN
+          let f := if rawF < fundCap then rawF else fundCap
+          let (fSign, fE6) ← if f == 0 then pure (0, 0)
+            else
+              let sign : UInt8 := if oldP > feedPrice then 0 else 1
+              pure (sign, f)
+          return (np, fSign, fE6)) s2 = .ok r s' →
+        StackStep s s' 16 ∧ memEqOutside s'.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) := by
+      intro maxFundDelta s2 hSt2 hFr2 h3
+      rw [do_bind_ok_iff] at h3; rcases h3 with ⟨rawF, s3, hM3, h3⟩
+      have ⟨_, _, _, _, hSt3, hFr3, _, _⟩ :=
+        mulDiv64_full_spec oldP fundBps BPS_DEN rawF s2 s3 ⟨by have := hSt2.1; omega, by have := hSt2.2; omega⟩ hM3
+      rcases ite_sol_cases h3 with ⟨_, hp⟩ | ⟨_, hp⟩
+      · rw [do_bind_pure_ok_iff (PureM.pure _)] at hp; rcases hp with ⟨_, _, hp⟩
+        rcases (do_pure_ok_iff ..).mp hp with ⟨_, hs'⟩; subst hs'
+        exact ⟨⟨by have := hSt2.1; have := hSt3.1; omega, by have := hSt2.2; have := hSt3.2; omega⟩,
+          memEqOutside_trans hFr3 hFr2⟩
+      · rw [do_bind_pure_ok_iff (PureM.pure _)] at hp; rcases hp with ⟨_, _, hp⟩
+        rcases (do_pure_ok_iff ..).mp hp with ⟨_, hs'⟩; subst hs'
+        exact ⟨⟨by have := hSt2.1; have := hSt3.1; omega, by have := hSt2.2; have := hSt3.2; omega⟩,
+          memEqOutside_trans hFr3 hFr2⟩
+    rcases ite_sol_cases h with ⟨_, h2p⟩ | ⟨_, h2m⟩
+    · rw [do_bind_pure_ok_iff (PureM.pure _)] at h2p; rcases h2p with ⟨maxFundDelta, _, h2p⟩
+      exact hCase2 maxFundDelta s ⟨Nat.sub_le _ _, Nat.le_refl _⟩ (fun _ _ => rfl) h2p
+    · rw [do_bind_ok_iff] at h2m; rcases h2m with ⟨maxFundDelta, s2, h2, h2m⟩
+      have ⟨_, _, _, _, hSt2, hFr2, _, _⟩ :=
+        mulDiv64_full_spec oldP _ _ maxFundDelta s s2 ⟨by omega, hHi⟩ h2
+      exact hCase2 maxFundDelta s2 hSt2 hFr2 h2m
+  · rw [do_bind_pure_ok_iff (PureM.pure _)] at h; rcases h with ⟨_, _, h⟩
+    rcases (do_pure_ok_iff ..).mp h with ⟨_, hs'⟩; subst hs'
+    exact ⟨⟨Nat.sub_le _ _, Nat.le_refl _⟩, fun _ _ => rfl⟩
+
+private theorem computeCrankStep_stack_frame
+    {oldP feedPrice rawMaxMove fundBps mktFundCfg curSlot lastSlot : UInt64} {isEmpty : Bool}
+    {r : UInt64 × UInt8 × UInt64} {s s' : SvmState}
+    (hSp : 24 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : OracleAdapter.computeCrankStep oldP feedPrice rawMaxMove fundBps mktFundCfg curSlot lastSlot isEmpty s = .ok r s') :
+    StackStep s s' 24 ∧ memEqOutside s'.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) := by
   unfold OracleAdapter.computeCrankStep at h
   by_cases he : isEmpty = true
   · simp only [he, ↓reduceIte] at h
@@ -1944,17 +2003,10 @@ private theorem computeCrankStep_stack_frame
     rw [do_bind_ok_iff] at h; rcases h with ⟨maxAllowed, s1, h1, h⟩
     have ⟨_, _, _, _, hSt1, hFr1, _, _⟩ :=
       mulDiv64_full_spec oldP _ BPS_DEN maxAllowed s s1 ⟨by omega, hHi⟩ h1
-    rw [ite_svm_ok_iff] at h; rcases h with ⟨_, h⟩ | ⟨_, h⟩
-    · rw [do_bind_ok_iff] at h; rcases h with ⟨rawF, s2, h2, h⟩
-      have ⟨_, _, _, _, hSt2, hFr2, _, _⟩ :=
-        mulDiv64_full_spec oldP fundBps BPS_DEN rawF s1 s2 ⟨by have := hSt1.1; omega, by have := hSt1.2; omega⟩ h2
-      rw [do_bind_pure_ok_iff (PureM.pure _)] at h; rcases h with ⟨_, _, h⟩
-      rcases (do_pure_ok_iff ..).mp h with ⟨_, hs'⟩; subst hs'
-      exact ⟨⟨by have := hSt1.1; have := hSt2.1; omega, by have := hSt1.2; have := hSt2.2; omega⟩,
-        memEqOutside_trans hFr2 hFr1⟩
-    · rw [do_bind_pure_ok_iff (PureM.pure _)] at h; rcases h with ⟨_, _, h⟩
-      rcases (do_pure_ok_iff ..).mp h with ⟨_, hs'⟩; subst hs'
-      exact ⟨⟨by have := hSt1.1; omega, by have := hSt1.2; omega⟩, hFr1⟩
+    have ⟨hSt2, hFr2⟩ := computeCrankStep_fund_frame
+      (by have := hSt1.1; omega) (by have := hSt1.2; omega) h
+    exact ⟨⟨by have := hSt1.1; have := hSt2.1; omega, by have := hSt1.2; have := hSt2.2; omega⟩,
+      memEqOutside_trans hFr2 hFr1⟩
 
 private theorem crankBaseConf_frame {rawBaseP baseC maxConfBps : UInt64}
     {jp : Bool → SolanaM Unit} {s s' : SvmState}
@@ -3777,7 +3829,7 @@ theorem op4_updateOracle_exact_k_direction_and_funding {input : Ptr} {s s' : Svm
 theorem op4_updateOracle_price_sign_pure {input : Ptr} {s s' : SvmState}
     (hSpLo : 104 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : Program.handleUpdateOracle input s = .ok () s') :
-    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr) (effFundE6 : UInt64),
+    ∃ (mkt oracleAuth : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
       parseStrict2 input PErr.aliasedAccounts s = .ok (mkt, oracleAuth, ix, progId) s ∧
       (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
        (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
@@ -3796,7 +3848,7 @@ theorem op4_updateOracle_price_sign_pure {input : Ptr} {s s' : SvmState}
        let kS       := s.readU64 (mData + MktOff.kShort)
        let kL'      := s'.readU64 (mData + MktOff.kLong)
        let kS'      := s'.readU64 (mData + MktOff.kShort)
-       (effFundE6 = 0 →
+       (s.readU64 (ix.ptr + 10) = 0 →
          (oldPrice.toNat ≤ newPrice.toNat →
            kL.toNat ≤ kL'.toNat ∧ kS'.toNat ≤ kS.toNat ∧
            kL'.toNat = kL.toNat + oracleWinDelta adlL.toNat (newPrice.toNat - oldPrice.toNat) ∧
@@ -3809,13 +3861,18 @@ theorem op4_updateOracle_price_sign_pure {input : Ptr} {s s' : SvmState}
            (newPrice.toNat < oldPrice.toNat → (rL.toNat = 0 ∨ 0 < oiL.toNat) → kL'.toNat < kL.toNat)))) := by
   obtain ⟨mkt, oracleAuth, ix, progId, newPrice, _, efe, h0, _, _, hMain⟩ :=
     op4_updateOracle_exact_k_direction_and_funding hSpLo hSpHi h
-  refine ⟨mkt, oracleAuth, ix, progId, efe, h0,
+  refine ⟨mkt, oracleAuth, ix, progId, h0,
     fun hmHi hmNW hixHi hixNW hNE => ?_⟩
   have hM := hMain hmHi hmNW hixHi hixNW hNE
   dsimp only at hM ⊢
-  obtain ⟨_, hMp', _, _, _, _, _, _, hUp, hDn, _, _, _⟩ := hM
+  obtain ⟨_, hMp', _, _, _, _, _, _, hUp, hDn, _, hNZ, hZ⟩ := hM
   rw [hMp']
-  refine fun he0 => ⟨fun hGe => ?_, fun hLe => ?_⟩
+  refine fun hExt0 => ?_
+  have he0 : efe = 0 := by
+    by_cases hFc : s.readU64 (AccountView.dataPtr mkt + MktOff.fundingCfg) = 0
+    · exact (hZ hFc).2.2.1
+    · exact (hNZ hFc).2.1.trans hExt0
+  refine ⟨fun hGe => ?_, fun hLe => ?_⟩
   · obtain ⟨hKLGe, hKLEq, hKSLe, hKSEq⟩ := hUp he0 hGe
     refine ⟨hKLGe, hKSLe, hKLEq, hKSEq, fun hLt hSide => ?_⟩
     have hPos := oracleLoseDelta_pos

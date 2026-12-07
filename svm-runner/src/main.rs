@@ -192,7 +192,7 @@ struct OracleAmmEvCfg {
 }
 
 fn ix_init_oracle_amm_ev(
-    amm_prog: Address, ctx: Address, payer: Address, perc_prog: Address, paused: u8,
+    amm_prog: Address, ctx: Address, lp_pfl: Address, perc_prog: Address, paused: u8,
     base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
     conf_mult_bps: u64, max_util_bps: u64, ev: OracleAmmEvCfg,
     markets: &[OracleAmmMarketSpec],
@@ -215,7 +215,7 @@ fn ix_init_oracle_amm_ev(
     data[62..64].copy_from_slice(&ev.ewma_decay_slots.to_le_bytes());
     let mut accounts = vec![
         AccountMeta::new(ctx, true),
-        AccountMeta::new_readonly(payer, false),
+        AccountMeta::new_readonly(lp_pfl, false),
         AccountMeta::new_readonly(perc_prog, false),
     ];
     for (i, m) in markets.iter().enumerate() {
@@ -239,27 +239,27 @@ fn ix_init_oracle_amm_ev(
 }
 
 fn ix_init_oracle_amm_multi(
-    amm_prog: Address, ctx: Address, payer: Address, perc_prog: Address, paused: u8,
+    amm_prog: Address, ctx: Address, lp_pfl: Address, perc_prog: Address, paused: u8,
     base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
     conf_mult_bps: u64, max_util_bps: u64,
     markets: &[OracleAmmMarketSpec],
 ) -> Instruction {
     ix_init_oracle_amm_ev(
-        amm_prog, ctx, payer, perc_prog, paused,
+        amm_prog, ctx, lp_pfl, perc_prog, paused,
         base_spread_bps, reduce_spread_bps, max_skew_bps, impact_bps,
         conf_mult_bps, max_util_bps, OracleAmmEvCfg::default(), markets,
     )
 }
 
 fn ix_init_oracle_amm(
-    amm_prog: Address, ctx: Address, payer: Address, perc_prog: Address, feed: Address, mkt: Address, adp: Address,
+    amm_prog: Address, ctx: Address, lp_pfl: Address, perc_prog: Address, feed: Address, mkt: Address, adp: Address,
     paused: u8, feed_type: u8, market_id: u64,
     base_spread_bps: u64, reduce_spread_bps: u64, max_skew_bps: u64, impact_bps: u64,
     conf_mult_bps: u64, max_inv_qty: u64, max_fill_qty: u64, max_util_bps: u64,
     max_feed_age: u64, max_conf_bps: u64, feed_id: Option<[u8; 32]>,
 ) -> Instruction {
     ix_init_oracle_amm_multi(
-        amm_prog, ctx, payer, perc_prog, paused,
+        amm_prog, ctx, lp_pfl, perc_prog, paused,
         base_spread_bps, reduce_spread_bps, max_skew_bps, impact_bps,
         conf_mult_bps, max_util_bps,
         &[OracleAmmMarketSpec {
@@ -4895,7 +4895,7 @@ fn main() {
     let pv_amm_ctx_kp = create_prog_acc_kp(&mut svm, &amm_prog, ORACLE_AMM_SIZE);
     let pv_amm_ctx = pv_amm_ctx_kp.pubkey();
     send_ok(&mut svm, ix_init_oracle_amm_multi(
-        amm_prog, pv_amm_ctx, payer.pubkey(), prog_id, 0,
+        amm_prog, pv_amm_ctx, pv_pfl, prog_id, 0,
         20, 5, 25, 10, 10_000, 10_000, &h_specs,
     ), &payer, &[&payer, &pv_amm_ctx_kp]);
 
@@ -4985,7 +4985,7 @@ fn main() {
     let liq_amm_ctx_kp = create_prog_acc_kp(&mut svm, &amm_prog, ORACLE_AMM_SIZE);
     let liq_amm_ctx = liq_amm_ctx_kp.pubkey();
     send_ok(&mut svm, ix_init_oracle_amm_multi(
-        amm_prog, liq_amm_ctx, payer.pubkey(), prog_id, 1, // paused = 1 (REDUCE-ONLY Liquidation Vault!)
+        amm_prog, liq_amm_ctx, liq_pfl, prog_id, 1, // paused = 1 (REDUCE-ONLY Liquidation Vault!)
         20, 5, 25, 10, 10_000, 10_000, &h_specs,
     ), &payer, &[&payer, &liq_amm_ctx_kp]);
     send_ok(&mut svm, ix_init_pv_vault(
@@ -5252,7 +5252,7 @@ fn main() {
         // 16C-2: Binding `OracleAmmCtx` allowing `[x_btc_adp_mid, x_atk_adp_mid]` -> REJECTED Custom(508) (`VErr.marketNotAllowed`)!
         let x_scam_amm_kp = create_prog_acc_kp(&mut svm, &amm_prog, ORACLE_AMM_SIZE);
         let x_scam_amm = x_scam_amm_kp.pubkey();
-        send_ok(&mut svm, ix_init_oracle_amm_multi(amm_prog, x_scam_amm, payer.pubkey(), prog_id, 1, 20, 5, 25, 10, 10_000, 10_000, &[
+        send_ok(&mut svm, ix_init_oracle_amm_multi(amm_prog, x_scam_amm, x_pv_pfl, prog_id, 1, 20, 5, 25, 10, 10_000, 10_000, &[
             OracleAmmMarketSpec { feed: x_btc_feed, mkt: x_btc_adp_mkt, adp: x_btc_adp, feed_type: 1, corr_group: 0, market_id: x_btc_adp_mid, max_inv_qty: 10 * POS_SCALE, max_fill_qty: 10 * POS_SCALE, max_feed_age: 60, max_conf_bps: 100, feed_id: Some(x_btc_fid) },
             OracleAmmMarketSpec { feed: x_atk_feed, mkt: x_atk_adp_mkt, adp: x_atk_adp, feed_type: 1, corr_group: 0, market_id: x_atk_adp_mid, max_inv_qty: 10 * POS_SCALE, max_fill_qty: 10 * POS_SCALE, max_feed_age: 60, max_conf_bps: 100, feed_id: Some(x_atk_fid) },
         ]), &payer, &[&payer, &x_scam_amm_kp]);
@@ -5261,7 +5261,7 @@ fn main() {
         // One-shot bind of valid `OracleAmmCtx` allowing ONLY `[x_btc_adp_mid]` -> SUCCEEDS!
         let x_good_amm_kp = create_prog_acc_kp(&mut svm, &amm_prog, ORACLE_AMM_SIZE);
         let x_good_amm = x_good_amm_kp.pubkey();
-        send_ok(&mut svm, ix_init_oracle_amm(amm_prog, x_good_amm, payer.pubkey(), prog_id, x_btc_feed, x_btc_adp_mkt, x_btc_adp, 1, 1, x_btc_adp_mid, 20, 5, 25, 10, 10_000, 10 * POS_SCALE, 10 * POS_SCALE, 10_000, 60, 100, Some(x_btc_fid)), &payer, &[&payer, &x_good_amm_kp]);
+        send_ok(&mut svm, ix_init_oracle_amm(amm_prog, x_good_amm, x_pv_pfl, prog_id, x_btc_feed, x_btc_adp_mkt, x_btc_adp, 1, 1, x_btc_adp_mid, 20, 5, 25, 10, 10_000, 10 * POS_SCALE, 10 * POS_SCALE, 10_000, 60, 100, Some(x_btc_fid)), &payer, &[&payer, &x_good_amm_kp]);
         send_ok(&mut svm, ix_set_pv_matcher(pv_prog, x_pv_vault, payer.pubkey(), x_pv_pfl, x_pv_pda, prog_id, Some(x_good_amm), None), &payer, &[&payer, &x_pv_vault_kp]);
 
         // 16B: Anonymous attacker tries TradeWithMatcher on unlisted `x_atk_mkt` against PercolatorVault -> REJECTED Custom(601) (`AErr.marketMismatch`)!
@@ -5514,7 +5514,7 @@ fn main() {
         ), &payer, &[&payer, &f_pv_vault_kp]);
         let f_amm_ctx_kp = create_prog_acc_kp(&mut svm, &amm_prog, ORACLE_AMM_SIZE);
         let f_amm_ctx = f_amm_ctx_kp.pubkey();
-        send_ok(&mut svm, ix_init_oracle_amm_multi(amm_prog, f_amm_ctx, payer.pubkey(), prog_id, 0, 20, 5, 25, 10, 10_000, 10_000, &f_amm_specs), &payer, &[&payer, &f_amm_ctx_kp]);
+        send_ok(&mut svm, ix_init_oracle_amm_multi(amm_prog, f_amm_ctx, f_pv_pfl, prog_id, 0, 20, 5, 25, 10, 10_000, 10_000, &f_amm_specs), &payer, &[&payer, &f_amm_ctx_kp]);
         send_ok(&mut svm, ix_set_pv_matcher(pv_prog, f_pv_vault, payer.pubkey(), f_pv_pfl, f_pv_pda, prog_id, Some(f_amm_ctx), None), &payer, &[&payer, &f_pv_vault_kp]);
 
         let f_liq_vault_kp = create_prog_acc_kp(&mut svm, &pv_prog, PV_SIZE);
@@ -5528,7 +5528,7 @@ fn main() {
         ), &payer, &[&payer, &f_liq_vault_kp]);
         let f_liq_amm_ctx_kp = create_prog_acc_kp(&mut svm, &amm_prog, ORACLE_AMM_SIZE);
         let f_liq_amm_ctx = f_liq_amm_ctx_kp.pubkey();
-        send_ok(&mut svm, ix_init_oracle_amm_multi(amm_prog, f_liq_amm_ctx, payer.pubkey(), prog_id, 1, 20, 5, 25, 10, 10_000, 10_000, &f_amm_specs), &payer, &[&payer, &f_liq_amm_ctx_kp]);
+        send_ok(&mut svm, ix_init_oracle_amm_multi(amm_prog, f_liq_amm_ctx, f_liq_pfl, prog_id, 1, 20, 5, 25, 10, 10_000, 10_000, &f_amm_specs), &payer, &[&payer, &f_liq_amm_ctx_kp]);
         send_ok(&mut svm, ix_set_pv_matcher(pv_prog, f_liq_vault, payer.pubkey(), f_liq_pfl, f_liq_pda, prog_id, Some(f_liq_amm_ctx), None), &payer, &[&payer, &f_liq_vault_kp]);
 
         let f_evil_ctx = create_prog_acc(&mut svm, &evil_prog, PROP_AMM_SIZE);

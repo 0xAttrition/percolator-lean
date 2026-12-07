@@ -603,7 +603,7 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
     - Loaded market (`isEmpty = false`): `dt == 1` half-step pacing (`rawMaxMove >>> 1`) + clamped
       step + residual bounded premium funding (`diff + fundE6 ≤ ⌊oldP * effMaxMove / 10000⌋`). -/
 @[inline] def computeCrankStep
-    (oldP feedPrice rawMaxMove fundBps curSlot lastSlot : UInt64) (isEmpty : Bool) :
+    (oldP feedPrice rawMaxMove fundBps mktFundCfg curSlot lastSlot : UInt64) (isEmpty : Bool) :
     SolanaM (UInt64 × UInt8 × UInt64) := do
   if isEmpty then
     return (feedPrice, 0, 0)
@@ -620,11 +620,20 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
       let s := if raw < maxAllowed then raw else maxAllowed
       if oldP > s then (oldP - s, s) else (1, oldP - 1)
   let remBudget := if maxAllowed >= step then maxAllowed - step else 0
-  let (fSign, fE6) ← if feedPrice != oldP && remBudget > 0 && fundBps > 0 then do
+  let (fSign, fE6) ← if mktFundCfg != 0 && fundBps > 0 && feedPrice != oldP && remBudget > 0 then do
+      let maxFundE6 := ((mktFundCfg >>> 32) &&& 0xFFFF) * 100
+      let dt := if curSlot > lastSlot then curSlot - lastSlot else 0
+      let dtCap := if dt < SLOTS_PER_8H * 10 then dt else SLOTS_PER_8H * 10
+      let maxFundDelta ←
+        if dtCap == 0 then pure 0
+        else mulDiv64 oldP (maxFundE6 * dtCap) (POS_SCALE * SLOTS_PER_8H)
+      let fundCap := if maxFundDelta < remBudget then maxFundDelta else remBudget
       let rawF ← mulDiv64 oldP fundBps BPS_DEN
-      let f := if rawF < remBudget then rawF else remBudget
-      let sign : UInt8 := if oldP > feedPrice then 0 else 1
-      pure (sign, f)
+      let f := if rawF < fundCap then rawF else fundCap
+      if f == 0 then pure (0, 0)
+      else
+        let sign : UInt8 := if oldP > feedPrice then 0 else 1
+        pure (sign, f)
     else pure (0, 0)
   return (np, fSign, fE6)
 
@@ -731,8 +740,7 @@ def handleCrank (input : Ptr) : SolanaM Unit := do
   let rawMaxMove ← loadU64 mData MktOff.maxMoveBps
   let mktFundCfg ← loadU64 mData MktOff.fundingCfg
   let rawFundBps ← loadU64 aData AdpOff.fundingBpsPerStep
-  let fundBps    := if mktFundCfg != 0 then 0 else rawFundBps
-  let (newP, fundSign, fundE6) ← computeCrankStep oldP feedPrice rawMaxMove fundBps curSlot lastSlot isEmpty
+  let (newP, fundSign, fundE6) ← computeCrankStep oldP feedPrice rawMaxMove rawFundBps mktFundCfg curSlot lastSlot isEmpty
 
   -- CPI `percolator::UpdateOracle(mkt[W], oracAuthPda[S])`
   let buf ← stackAlloc 280

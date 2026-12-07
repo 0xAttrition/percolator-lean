@@ -69,6 +69,7 @@ namespace AmmOff
   def status            : UInt64 := 4    -- u32 (0 = ok)
   def seq               : UInt64 := 8    -- u64
   def quotesBase        : UInt64 := 16   -- 1 × 16B `(execPrice:u64, fillQty:u64)` (`k == 1` enforced!)
+  def lpPfl             : UInt64 := 80   -- Pubkey (32B IMMUTABLE pinned LP Portfolio pubkey; blocks Op 22 binding hijack!)
   def dex               : UInt64 := 112  -- Pubkey (32B IMMUTABLE pinned Percolator `Dex` from `mkt_0.dex`; blocks cross-DEX marketId collision!)
   def baseSpreadBps     : UInt64 := 144  -- u64 (half-spread when increasing AMM inventory)
   def reduceSpreadBps   : UInt64 := 152  -- u64 (tighter spread when reducing AMM inventory)
@@ -718,27 +719,36 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := nMkts.toNat_lt; omega)]
   omega
 
+def ammPubkeyIsZero (p : Ptr) : SolanaM Bool := do
+  let w0 ← loadU64 p 0
+  let w1 ← loadU64 p 8
+  let w2 ← loadU64 p 16
+  let w3 ← loadU64 p 24
+  return (w0 == 0 && w1 == 0 && w2 == 0 && w3 == 0)
+
 /-- Op 0 (`InitOracleAmm`): Initialize a 100% immutable, zero-owner `1,712`-byte
     multi-market (`1..8` markets) EV+ GLFT / Avellaneda-Stoikov Oracle AMM context.
     Requires `isSigner ctx` (closes 2-tx mempool front-run hijack) and cryptographically pins
-    each market's feed against its live `OracleAdapter` PDA via `sol_sha256`!
+    the LP Portfolio pubkey (`Account #1`), `percProg`, `dex`, and each market's feed against its live
+    `OracleAdapter` PDA via `sol_sha256`!
     Accounts (`3 + 3 * nMkts`):
-      `0. ctx (W, S)`, `1. payer (unused)`, `2. percProg (R, executable)`,
+      `0. ctx (W, S)`, `1. lpPfl (R, nonzero pinned LP Portfolio)`, `2. percProg (R, executable)`,
       `3..3+3*nMkts-1`: triples `(feedAcc_i (R), mkt_i (R), adp_i (R))`. -/
 def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
   let (n, ctx, ix, progId) ← parseIxOnly input
   SolanaM.require (n >= 6 && ix.len >= 64) Err.invalidInstructionData
-  let payer    ← AccountView.nextCursor ctx
-  let percProg ← AccountView.nextCursor payer
+  let lpPflAcc ← AccountView.nextCursor ctx
+  let percProg ← AccountView.nextCursor lpPflAcc
   let feed0    ← AccountView.nextCursor percProg
   SolanaM.require ((← rawLoadU8 ctx) == ABI.nonDupMarker &&
-                   (← rawLoadU8 payer) == ABI.nonDupMarker &&
+                   (← rawLoadU8 lpPflAcc) == ABI.nonDupMarker &&
                    (← rawLoadU8 percProg) == ABI.nonDupMarker) PErr.aliasedAccounts
   SolanaM.require (← AccountView.isSigner ctx) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable ctx) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr ctx) progId) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen ctx) == AmmOff.size) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr ctx) 0) == 0) Err.accountAlreadyInitialized
+  SolanaM.require (!(← ammPubkeyIsZero (AccountView.keyPtr lpPflAcc))) PErr.invalidParams
   SolanaM.require (← AccountView.isExecutable percProg) PErr.invalidParams
   SolanaM.require (!(← pubkeyEq (AccountView.keyPtr percProg) progId)) PErr.invalidParams
 
@@ -779,6 +789,7 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
   zeroWords d 0 (AmmOff.size >>> 3)
   storeU32 d AmmOff.magic MAGIC_MRET
   storeU32 d AmmOff.status 0
+  pubkeyCopy (d + AmmOff.lpPfl)          (AccountView.keyPtr lpPflAcc)
   pubkeyCopy (d + AmmOff.percolatorProg) (AccountView.keyPtr percProg)
   storeU64 d AmmOff.baseSpreadBps     baseSpreadBps
   storeU64 d AmmOff.reduceSpreadBps   reduceSpreadBps
@@ -1113,6 +1124,7 @@ def handleOracleAmmQuote (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← loadU32 fData PflOff.magic) == MAGIC_PORTFOLIO) AErr.badPortfolio
   SolanaM.require (← pubkeyEq (fData + PflOff.dex) (d + AmmOff.dex)) PErr.dexMismatch
   SolanaM.require (← pubkeyEq (fData + PflOff.matcherCtx) (AccountView.keyPtr ctx)) AErr.badPortfolio
+  SolanaM.require (← pubkeyEq (AccountView.keyPtr lpPfl) (d + AmmOff.lpPfl)) AErr.badPortfolio
   oracleAmmQuoteBody d sPtr fData feedAcc reqSeq mid maxQty markP maxMove mSlot nAllowed mode takerIsLong isRamping
 
 def dispatch (input : Ptr) : SolanaM Unit := do

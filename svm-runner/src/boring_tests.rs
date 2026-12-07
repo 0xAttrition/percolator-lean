@@ -4222,7 +4222,7 @@ pub fn test_26_percolator_product_ux_outage_matrix(
 
     let pv_amm_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
     let pv_amm = pv_amm_kp.pubkey();
-    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, pv_amm, e.payer.pubkey(), e.prog_id, btc_feed, btc, btc_adp, 1, 1, btc_mid, 10, 5, 15, 5, 10_000, 20 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid_btc)), &e.payer, &[&e.payer, &pv_amm_kp]);
+    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, pv_amm, pv_pfl, e.prog_id, btc_feed, btc, btc_adp, 1, 1, btc_mid, 10, 5, 15, 5, 10_000, 20 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid_btc)), &e.payer, &[&e.payer, &pv_amm_kp]);
     send_ok(&mut e.svm, ix_set_pv_matcher(pv_prog, pv_vault, e.payer.pubkey(), pv_pfl, pv_pda, e.prog_id, Some(pv_amm), None), &e.payer, &[&e.payer, &pv_vault_kp]);
 
     // Step 1: Outage ramp down toward $85 — mid-ramp at mark ~$95.10 while live Pyth spot = $85.00,
@@ -4775,7 +4775,7 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
     // Bind genuine 1744B OracleAmmCtx & open Long 5 units on PercolatorVault vs u2s_pv!
     let pv_amm_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
     let pv_amm = pv_amm_kp.pubkey();
-    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, pv_amm, e.payer.pubkey(), e.prog_id, feed28, m2_pv, adp28, 0, 1, m2_pv_id, 10, 5, 15, 5, 10_000, 20 * POS_SCALE, 20 * POS_SCALE, 20_000, 60, 100, Some(fid28)), &e.payer, &[&e.payer, &pv_amm_kp]);
+    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, pv_amm, pv_pfl, e.prog_id, feed28, m2_pv, adp28, 0, 1, m2_pv_id, 10, 5, 15, 5, 10_000, 20 * POS_SCALE, 20 * POS_SCALE, 20_000, 60, 100, Some(fid28)), &e.payer, &[&e.payer, &pv_amm_kp]);
     send_ok(&mut e.svm, ix_set_pv_matcher(pv_prog, pv_vault, e.payer.pubkey(), pv_pfl, pv_pda, e.prog_id, Some(pv_amm), None), &e.payer, &[&e.payer, &pv_vault_kp]);
     let u2s_pv = e.create_trader(500 * POS_SCALE, 300 * POS_SCALE);
     send_ok(&mut e.svm, ix_trade_with_matcher(e.prog_id, e.dex, m2_pv, u2s_pv.pfl, u2s_pv.kp.pubkey(), pv_pfl, amm_prog, pv_amm, Some(feed28), 0, false, 5 * POS_SCALE, 99 * POS_SCALE), &e.payer, &[&e.payer, &u2s_pv.kp]);
@@ -5151,23 +5151,23 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
             AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(cust_mkt, false),
             AccountMeta::new_readonly(fake_custom_feed, false),
         ], data: cadp }, &e.payer, &[&e.payer, &cust_adp_kp]);
-        let bad_custom_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
-        let bad_custom_ctx = bad_custom_ctx_kp.pubkey();
-        send_ok(
-            &mut e.svm,
-            ix_init_oracle_amm(
-                amm_prog, bad_custom_ctx, e.payer.pubkey(), e.prog_id, fake_custom_feed, cust_mkt, cust_adp,
-                0, 0, cust_mid, 15, 3, 18, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
-            ),
-            &e.payer, &[&e.payer, &bad_custom_ctx_kp],
-        );
-        // Vault allowing cust_mid still rejects FEED_CUSTOM (0) ctx with 507!
         let v_cust_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_SIZE);
         let v_cust = v_cust_kp.pubkey();
         let (auth_c, bump_c) = Address::find_program_address(&[b"pvlt", v_cust.as_ref()], &pv_prog);
         let pfl_c = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
         let fee_c = create_tok_acc(&mut e.svm, &e.mint, &auth_c, 0);
         e.portfolios.push(pfl_c);
+        let bad_custom_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+        let bad_custom_ctx = bad_custom_ctx_kp.pubkey();
+        send_ok(
+            &mut e.svm,
+            ix_init_oracle_amm(
+                amm_prog, bad_custom_ctx, pfl_c, e.prog_id, fake_custom_feed, cust_mkt, cust_adp,
+                0, 0, cust_mid, 15, 3, 18, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
+            ),
+            &e.payer, &[&e.payer, &bad_custom_ctx_kp],
+        );
+        // Vault allowing cust_mid still rejects FEED_CUSTOM (0) ctx with 507!
         send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, v_cust, e.payer.pubkey(), e.dex, pfl_c, auth_c, fee_c, e.prog_id, amm_prog, bump_c, 0, 0, POS_SCALE, &[cust_mid]), &e.payer, &[&e.payer, &v_cust_kp]);
         send_err_custom(
             &mut e.svm,
@@ -5183,7 +5183,7 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, feed_acc, m_amm, adp_acc,
+            amm_prog, amm_ctx, pfl_b, e.prog_id, feed_acc, m_amm, adp_acc,
             0, 1, m_amm_id,
             15,          // baseSpreadBps = 15 bps
             3,           // reduceSpreadBps = 3 bps
@@ -5564,7 +5564,7 @@ pub fn test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(
     send_err_custom(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, lp.kp.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+            amm_prog, amm_ctx, lp.pfl, e.prog_id, feed_acc, mkt, adp_acc,
             0, 0, mid, 15, 3, 25, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
         ),
         &e.payer, &[&e.payer, &amm_ctx_kp], 103, "InitOracleAmm MUST reject maxSkewBps > baseSpread + reduceSpread (103)",
@@ -5574,7 +5574,7 @@ pub fn test_31_oracle_amm_lof_hardening_skew_cap_and_reducing_divergence(
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, lp.kp.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+            amm_prog, amm_ctx, lp.pfl, e.prog_id, feed_acc, mkt, adp_acc,
             0, 0, mid, 15, 3, 18, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
         ),
         &e.payer, &[&e.payer, &amm_ctx_kp],
@@ -5808,7 +5808,7 @@ pub fn test_33_issue121_pv_symmetric_nav_no_newcomer_loss(
     );
     let pv_amm_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
     let pv_amm = pv_amm_kp.pubkey();
-    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, pv_amm, e.payer.pubkey(), e.prog_id, feed, m, adp, 0, 1, m_id, 5, 2, 7, 5, 10_000, 20 * POS_SCALE, 20 * POS_SCALE, 20_000, 60, 100, Some(fid)), &e.payer, &[&e.payer, &pv_amm_kp]);
+    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, pv_amm, pv_pfl, e.prog_id, feed, m, adp, 0, 1, m_id, 5, 2, 7, 5, 10_000, 20 * POS_SCALE, 20 * POS_SCALE, 20_000, 60, 100, Some(fid)), &e.payer, &[&e.payer, &pv_amm_kp]);
     send_ok(&mut e.svm, ix_set_pv_matcher(pv_prog, pv_vault, e.payer.pubkey(), pv_pfl, pv_pda, e.prog_id, Some(pv_amm), None), &e.payer, &[&e.payer, &pv_vault_kp]);
 
     // 3. Taker goes Short 10 units against Vault (Vault is Long 10 units @ ~$100)
@@ -6004,7 +6004,7 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     send_err_custom(
         &mut e.svm,
         ix_init_oracle_amm_multi(
-            amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
+            amm_prog, amm_ctx, v_pfl, e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
             &[
                 OracleAmmMarketSpec { feed: btc_feed, mkt: m_btc, adp: btc_adp, feed_type: 1, corr_group: 1, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 60, max_conf_bps: 500, feed_id: Some(btc_fid) },
                 OracleAmmMarketSpec { feed: eth_feed, mkt: m_btc, adp: eth_adp, feed_type: 1, corr_group: 1, market_id: btc_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 60, max_conf_bps: 500, feed_id: Some(eth_fid) },
@@ -6015,7 +6015,7 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     send_err_custom(
         &mut e.svm,
         ix_init_oracle_amm_multi(
-            amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
+            amm_prog, amm_ctx, v_pfl, e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
             &[
                 OracleAmmMarketSpec { feed: btc_feed, mkt: m_btc, adp: btc_adp, feed_type: 1, corr_group: 1, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 60, max_conf_bps: 500, feed_id: Some(btc_fid) },
                 OracleAmmMarketSpec { feed: eth_feed, mkt: m_eth, adp: eth_adp, feed_type: 1, corr_group: 1, market_id: btc_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 60, max_conf_bps: 500, feed_id: Some(eth_fid) },
@@ -6027,7 +6027,7 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm_multi(
-            amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
+            amm_prog, amm_ctx, v_pfl, e.prog_id, 0, 15, 3, 18, 10, 20_000, 20_000,
             &[
                 OracleAmmMarketSpec { feed: btc_feed, mkt: m_btc, adp: btc_adp, feed_type: 1, corr_group: 1, market_id: btc_id, max_inv_qty: 200 * POS_SCALE, max_fill_qty: 150 * POS_SCALE, max_feed_age: 60, max_conf_bps: 500, feed_id: Some(btc_fid) },
                 OracleAmmMarketSpec { feed: eth_feed, mkt: m_eth, adp: eth_adp, feed_type: 1, corr_group: 1, market_id: eth_id, max_inv_qty: 400 * POS_SCALE, max_fill_qty: 300 * POS_SCALE, max_feed_age: 60, max_conf_bps: 500, feed_id: Some(eth_fid) },
@@ -6283,7 +6283,7 @@ pub fn test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(
     send_err_custom(
         &mut e.svm,
         ix_init_oracle_amm_ev(
-            amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, 0, 20, 5, 15, 5, 20_000, 20_000,
+            amm_prog, amm_ctx, v_pfl, e.prog_id, 0, 20, 5, 15, 5, 20_000, 20_000,
             OracleAmmEvCfg { cross_beta_bps: 15, toxic_flow_max_bps: 40, basis_surcharge_bps: 10_000, quad_impact_bps: 20, vol_mult_bps: 5_000, ewma_decay_slots: 32 },
             &mkts,
         ),
@@ -6294,7 +6294,7 @@ pub fn test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm_ev(
-            amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, 0, 20, 5, 15, 5, 20_000, 20_000,
+            amm_prog, amm_ctx, v_pfl, e.prog_id, 0, 20, 5, 15, 5, 20_000, 20_000,
             OracleAmmEvCfg { cross_beta_bps: 10, toxic_flow_max_bps: 40, basis_surcharge_bps: 10_000, quad_impact_bps: 20, vol_mult_bps: 5_000, ewma_decay_slots: 32 },
             &mkts,
         ),
@@ -6880,24 +6880,32 @@ pub fn test_39_bounty5_dumb_operator_isolation(
     unsigned_amm_ix.accounts[0].is_signer = false;
     send_err(&mut e.svm, unsigned_amm_ix, &e.payer, &[&e.payer], "Bounty 5 Atk 1b: InitOracleAmm rejects unsigned ctx");
 
-    // Create valid zero-key AMM ctx (`paused=0`) AND valid zero-key Liq ctx (`paused=1`):
-    let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
-    let amm_ctx = amm_ctx_kp.pubkey();
-    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, btc_feed, m_btc, adp, 0, 1, btc_mid, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(btc_fid)), &e.payer, &[&e.payer, &amm_ctx_kp]);
-    send_err_custom(&mut e.svm, Instruction { program_id: amm_prog, accounts: vec![AccountMeta::new(amm_ctx, false), AccountMeta::new_readonly(e.payer.pubkey(), true)], data: vec![1] }, &e.payer, &[&e.payer], 123, "Bounty 5 Atk 2c: Removed OracleAmmMatcher Op 1 UpdateOracleAmm fails invalidInstruction (123)");
-    send_err_custom(&mut e.svm, Instruction { program_id: amm_prog, accounts: vec![AccountMeta::new(amm_ctx, false), AccountMeta::new_readonly(e.payer.pubkey(), true)], data: vec![3] }, &e.payer, &[&e.payer], 123, "Bounty 5 Atk 2d: Removed OracleAmmMatcher Op 3 BurnAmmOwner fails invalidInstruction (123)");
-
-    let liq_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
-    let liq_ctx = liq_ctx_kp.pubkey();
-    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, liq_ctx, e.payer.pubkey(), e.prog_id, btc_feed, m_btc, adp, 1, 1, btc_mid, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(btc_fid)), &e.payer, &[&e.payer, &liq_ctx_kp]);
-
-    // ATTACK 4 (272B PropAMM bind, unsigned InitVault, swap/revoke matcherCtx on PercolatorVault):
+    // Create vault accounts + zero-key AMM ctx (`paused=0`) AND valid zero-key Liq ctx (`paused=1`) pinned to `ammv_pfl` / `liqv_pfl`:
     let ammv_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_SIZE);
     let ammv = ammv_kp.pubkey();
     let (ammv_pda, ammv_bump) = Address::find_program_address(&[b"pvlt", ammv.as_ref()], &pv_prog);
     let ammv_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
     e.portfolios.push(ammv_pfl);
     let ammv_fee = create_tok_acc(&mut e.svm, &e.mint, &ammv_pda, 0);
+
+    let liqv_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_SIZE);
+    let liqv = liqv_kp.pubkey();
+    let (liqv_pda, liqv_bump) = Address::find_program_address(&[b"pvlt", liqv.as_ref()], &pv_prog);
+    let liqv_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
+    e.portfolios.push(liqv_pfl);
+    let liqv_fee = create_tok_acc(&mut e.svm, &e.mint, &liqv_pda, 0);
+
+    let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    let amm_ctx = amm_ctx_kp.pubkey();
+    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, amm_ctx, ammv_pfl, e.prog_id, btc_feed, m_btc, adp, 0, 1, btc_mid, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(btc_fid)), &e.payer, &[&e.payer, &amm_ctx_kp]);
+    send_err_custom(&mut e.svm, Instruction { program_id: amm_prog, accounts: vec![AccountMeta::new(amm_ctx, false), AccountMeta::new_readonly(e.payer.pubkey(), true)], data: vec![1] }, &e.payer, &[&e.payer], 123, "Bounty 5 Atk 2c: Removed OracleAmmMatcher Op 1 UpdateOracleAmm fails invalidInstruction (123)");
+    send_err_custom(&mut e.svm, Instruction { program_id: amm_prog, accounts: vec![AccountMeta::new(amm_ctx, false), AccountMeta::new_readonly(e.payer.pubkey(), true)], data: vec![3] }, &e.payer, &[&e.payer], 123, "Bounty 5 Atk 2d: Removed OracleAmmMatcher Op 3 BurnAmmOwner fails invalidInstruction (123)");
+
+    let liq_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    let liq_ctx = liq_ctx_kp.pubkey();
+    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, liq_ctx, liqv_pfl, e.prog_id, btc_feed, m_btc, adp, 1, 1, btc_mid, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(btc_fid)), &e.payer, &[&e.payer, &liq_ctx_kp]);
+
+    // ATTACK 4 (272B PropAMM bind, unsigned InitVault, swap/revoke matcherCtx on PercolatorVault):
     let mut unsigned_iv = ix_init_pv_vault(pv_prog, ammv, e.payer.pubkey(), e.dex, ammv_pfl, ammv_pda, ammv_fee, e.prog_id, amm_prog, ammv_bump, 0, 0, POS_SCALE, &[btc_mid]);
     unsigned_iv.accounts[0].is_signer = false;
     send_err(&mut e.svm, unsigned_iv, &e.payer, &[&e.payer], "Bounty 5 Atk 1c: PercolatorVault InitVault rejects unsigned vault");
@@ -6913,12 +6921,6 @@ pub fn test_39_bounty5_dumb_operator_isolation(
     send_err_custom(&mut e.svm, ix_set_pv_matcher(pv_prog, ammv, e.payer.pubkey(), ammv_pfl, ammv_pda, e.prog_id, Some(liq_ctx), None), &e.payer, &[&e.payer, &ammv_kp], 102, "Bounty 5 Atk 4c: One-shot SetVaultMatcher blocks swap (102)");
 
     // Create dedicated Liquidation Vault (`liq_ctx.paused == 1`) with $500 equity (20% IM cap = $100!)
-    let liqv_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_SIZE);
-    let liqv = liqv_kp.pubkey();
-    let (liqv_pda, liqv_bump) = Address::find_program_address(&[b"pvlt", liqv.as_ref()], &pv_prog);
-    let liqv_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
-    e.portfolios.push(liqv_pfl);
-    let liqv_fee = create_tok_acc(&mut e.svm, &e.mint, &liqv_pda, 0);
     send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, liqv, e.payer.pubkey(), e.dex, liqv_pfl, liqv_pda, liqv_fee, e.prog_id, amm_prog, liqv_bump, 0, 0, POS_SCALE, &[btc_mid]), &e.payer, &[&e.payer, &liqv_kp]);
     send_ok(&mut e.svm, ix_set_pv_matcher(pv_prog, liqv, e.payer.pubkey(), liqv_pfl, liqv_pda, e.prog_id, Some(liq_ctx), None), &e.payer, &[&e.payer, &liqv_kp]);
     let lp_v = Keypair::new();
@@ -7214,14 +7216,14 @@ pub fn test_40_issue13_and_full_audit_regressions(
             AccountMeta::new_readonly(pyth_feed, false),
         ], data: bad_a_ix,
     }, &e.payer, &[&e.payer, &bad_adp_kp]);
-    let spoof_amm_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
-    let spoof_amm = spoof_amm_kp.pubkey();
-    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, spoof_amm, e.payer.pubkey(), fake_perc, pyth_feed, fake_m, bad_adp, 0, 1, m_ewma_mid, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid)), &e.payer, &[&e.payer, &spoof_amm_kp]);
     let v_a2_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_SIZE);
     let v_a2 = v_a2_kp.pubkey();
     let (v_a2_pda, v_a2_bump) = Address::find_program_address(&[b"pvlt", v_a2.as_ref()], &pv_prog);
     let v_a2_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
     let v_a2_fee = create_tok_acc(&mut e.svm, &e.mint, &v_a2_pda, 0);
+    let spoof_amm_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    let spoof_amm = spoof_amm_kp.pubkey();
+    send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, spoof_amm, v_a2_pfl, fake_perc, pyth_feed, fake_m, bad_adp, 0, 1, m_ewma_mid, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid)), &e.payer, &[&e.payer, &spoof_amm_kp]);
     send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, v_a2, e.payer.pubkey(), e.dex, v_a2_pfl, v_a2_pda, v_a2_fee, e.prog_id, amm_prog, v_a2_bump, 0, 0, POS_SCALE, &[m_ewma_mid]), &e.payer, &[&e.payer, &v_a2_kp]);
     e.portfolios.push(v_a2_pfl);
     send_err_custom(
@@ -7237,7 +7239,7 @@ pub fn test_40_issue13_and_full_audit_regressions(
     let amm4 = amm4_kp.pubkey();
     let lp4 = e.create_trader(5_000 * POS_SCALE, 5_000 * POS_SCALE);
     let tk4 = e.create_trader(5_000 * POS_SCALE, 5_000 * POS_SCALE);
-    let mut init_a4 = ix_init_oracle_amm(amm_prog, amm4, e.payer.pubkey(), e.prog_id, pyth_feed, m_ewma, adp, 0, 1, m_ewma_mid, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid));
+    let mut init_a4 = ix_init_oracle_amm(amm_prog, amm4, lp4.pfl, e.prog_id, pyth_feed, m_ewma, adp, 0, 1, m_ewma_mid, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid));
     // Set volMultBps (u16 @ 60) = 10_000 and ewmaDecaySlots (u16 @ 62) = 500 so `prevVol < decaySlots` triggers floor-vs-ceil!
     init_a4.data[60..62].copy_from_slice(&10_000u16.to_le_bytes());
     init_a4.data[62..64].copy_from_slice(&500u16.to_le_bytes());
@@ -7943,7 +7945,7 @@ pub fn test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, lp.kp.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+            amm_prog, amm_ctx, lp.pfl, e.prog_id, feed_acc, mkt, adp_acc,
             0, 0, mid, 20, 5, 20, 10, 20_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
         ),
         &e.payer, &[&e.payer, &amm_ctx_kp],
@@ -7987,7 +7989,7 @@ pub fn test_42_issue14_oracle_amm_non_reducing_clamp_fail_closed(
         send_ok(
             &mut e.svm,
             ix_init_oracle_amm(
-                amm_prog, amm_hi, lp_hi.kp.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+                amm_prog, amm_hi, lp_hi.pfl, e.prog_id, feed_acc, mkt, adp_acc,
                 0, 0, mid, 5_000, 5, 0, 5_000, 10_000, 10 * POS_SCALE, 10 * POS_SCALE, 10_000, 20, 500, None,
             ),
             &e.payer, &[&e.payer, &amm_hi_kp],
@@ -8433,9 +8435,10 @@ pub fn test_43_clean_room_defensive_audit_regressions(
             ], data: ix_d }, &e.payer, &[&e.payer, &adp_b_kp]);
         }
 
+        let cross_lp = e.create_trader(2_000 * POS_SCALE, 1_000 * POS_SCALE);
         let amm_b_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
         let amm_b = amm_b_kp.pubkey();
-        send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, amm_b, e.payer.pubkey(), e.prog_id, feed_b, mkt_b, adp_b, 1, 1, mid_a, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid_b)), &e.payer, &[&e.payer, &amm_b_kp]);
+        send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, amm_b, cross_lp.pfl, e.prog_id, feed_b, mkt_b, adp_b, 1, 1, mid_a, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid_b)), &e.payer, &[&e.payer, &amm_b_kp]);
 
         let pv_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_SIZE);
         let pv = pv_kp.pubkey();
@@ -8451,7 +8454,6 @@ pub fn test_43_clean_room_defensive_audit_regressions(
             &e.payer, &[&e.payer, &pv_kp], 127,
             "PercolatorVault::SetVaultMatcher MUST reject cross-DEX colliding marketId ammCtx (127)!",
         );
-        let cross_lp = e.create_trader(2_000 * POS_SCALE, 1_000 * POS_SCALE);
         send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, cross_lp.pfl, cross_lp.kp.pubkey(), Some(amm_b)), &e.payer, &[&e.payer, &cross_lp.kp]);
         send_err_custom(
             &mut e.svm,
@@ -8462,7 +8464,7 @@ pub fn test_43_clean_room_defensive_audit_regressions(
 
         let amm_a_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
         let amm_a = amm_a_kp.pubkey();
-        send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, amm_a, e.payer.pubkey(), e.prog_id, feed_a, mkt_a, adp_a, 1, 1, mid_a, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid_a)), &e.payer, &[&e.payer, &amm_a_kp]);
+        send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, amm_a, pv_pfl, e.prog_id, feed_a, mkt_a, adp_a, 1, 1, mid_a, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid_a)), &e.payer, &[&e.payer, &amm_a_kp]);
         send_ok(&mut e.svm, ix_set_pv_matcher(pv_prog, pv, e.payer.pubkey(), pv_pfl, pv_pda, e.prog_id, Some(amm_a), None), &e.payer, &[&e.payer, &pv_kp]);
 
         send_err_custom(
@@ -8474,7 +8476,10 @@ pub fn test_43_clean_room_defensive_audit_regressions(
 
         let lp_adl = e.create_trader(5_000 * POS_SCALE, 2_000 * POS_SCALE);
         let tk_adl = e.create_trader(5_000 * POS_SCALE, 2_000 * POS_SCALE);
-        send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, lp_adl.pfl, lp_adl.kp.pubkey(), Some(amm_a)), &e.payer, &[&e.payer, &lp_adl.kp]);
+        let amm_a_adl_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+        let amm_a_adl = amm_a_adl_kp.pubkey();
+        send_ok(&mut e.svm, ix_init_oracle_amm(amm_prog, amm_a_adl, lp_adl.pfl, e.prog_id, feed_a, mkt_a, adp_a, 1, 1, mid_a, 20, 5, 25, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 100, Some(fid_a)), &e.payer, &[&e.payer, &amm_a_adl_kp]);
+        send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, lp_adl.pfl, lp_adl.kp.pubkey(), Some(amm_a_adl)), &e.payer, &[&e.payer, &lp_adl.kp]);
         e.trade(mkt_a, &lp_adl, &tk_adl, 0, 5 * POS_SCALE);
         let clk_now: Clock = e.svm.get_sysvar();
         e.svm.set_account(feed_a, Account { lamports: 10_000_000, data: make_pyth(fid_a, 100 * POS_SCALE as i64, 50_000, clk_now.unix_timestamp, clk_now.slot), owner: pyth_prog_id, executable: false, rent_epoch: 0 }).unwrap();
@@ -8493,7 +8498,7 @@ pub fn test_43_clean_room_defensive_audit_regressions(
             Instruction {
                 program_id: amm_prog,
                 accounts: vec![
-                    AccountMeta::new(amm_a, false),
+                    AccountMeta::new(amm_a_adl, false),
                     AccountMeta::new_readonly(feed_a, false),
                     AccountMeta::new_readonly(lp_adl.pfl, false),
                 ],
@@ -8508,7 +8513,7 @@ pub fn test_43_clean_room_defensive_audit_regressions(
             Instruction {
                 program_id: amm_prog,
                 accounts: vec![
-                    AccountMeta::new(amm_a, false),
+                    AccountMeta::new(amm_a_adl, false),
                     AccountMeta::new_readonly(feed_a, false),
                     AccountMeta::new_readonly(lp_adl.pfl, false),
                 ],
@@ -9354,7 +9359,7 @@ pub fn test_47_change2_buffer_absorbs_bad_debt_and_keeps_trading(
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, e.payer.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+            amm_prog, amm_ctx, amm_lp.pfl, e.prog_id, feed_acc, mkt, adp_acc,
             0, 1, mid, 15, 3, 18, 10, 10_000, 50 * POS_SCALE, 20 * POS_SCALE, 10_000, 60, 500, Some(pyth_fid),
         ),
         &e.payer, &[&e.payer, &amm_ctx_kp],
@@ -10235,7 +10240,7 @@ pub fn test_54_amm_open_cap_decoupled_and_unbanded_reduce_only(
     send_ok(
         &mut e.svm,
         ix_init_oracle_amm(
-            amm_prog, amm_ctx, lp.kp.pubkey(), e.prog_id, feed_acc, mkt, adp_acc,
+            amm_prog, amm_ctx, lp.pfl, e.prog_id, feed_acc, mkt, adp_acc,
             0, 0, mid, 10, 5, 10, 5, 10_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
         ),
         &e.payer, &[&e.payer, &amm_ctx_kp],
@@ -10366,6 +10371,388 @@ pub fn test_55_issue24_resolve_market_zeroes_ins_fronted_with_nonzero_pos_pnl(el
     println!("       [t55] Issue #24 PASSED: handleResolveMarket zeroes MktOff.insFronted even with totalPosPnl > 0!");
 }
 
+/// Issue #25.1 regression: `OracleAdapter::Crank` MUST keep `(fundSign, fundE6) = (0, 0)` when
+/// `MktOff.fundingCfg == 0` even if `AdpOff.fundingBpsPerStep > 0`, AND when `fundingCfg != 0`
+/// MUST actively apply funding clamped to `min(remBudget, maxFundDelta)` without `Custom(104)`.
+pub fn test_56_issue25_oracle_adapter_funding_gate_and_clamp(
+    elf: &[u8],
+    oracle_adapter_elf: &[u8],
+) {
+    let mut e = BoringEnv::new(elf);
+    let adp_prog = Address::new_unique();
+    e.svm.add_program(adp_prog, oracle_adapter_elf).expect("load oracle_adapter.so");
+
+    let feed_owner = Address::new_unique();
+    let feed1 = create_prog_acc(&mut e.svm, &feed_owner, 32);
+    let feed2 = create_prog_acc(&mut e.svm, &feed_owner, 32);
+    let write_feed = |svm: &mut LiteSVM, feed: Address, price: u64, slot: u64| {
+        let mut acc = svm.get_account(&feed).unwrap();
+        acc.data[0..4].copy_from_slice(&0x44454546u32.to_le_bytes()); // "FEED"
+        acc.data[8..16].copy_from_slice(&price.to_le_bytes());
+        acc.data[16..24].copy_from_slice(&0u64.to_le_bytes());
+        acc.data[24..32].copy_from_slice(&slot.to_le_bytes());
+        svm.set_account(feed, acc).unwrap();
+    };
+    let mut clk = e.svm.get_sysvar::<Clock>();
+    if clk.slot < 1000 {
+        clk.slot = 1000;
+        clk.unix_timestamp = 1_750_000_000;
+        e.svm.set_sysvar(&clk);
+        e.slot = clk.slot;
+    }
+
+    // 1. Market 1: `fundingCfg == 0`, `fundingBpsPerStep == 25 > 0`, `maxMoveBps == 100` (1%).
+    //    Old inverted logic emitted `fundE6 > 0` when `fundingCfg == 0` and reverted `Custom(104)`!
+    let adp1_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_SIZE);
+    let adp1 = adp1_kp.pubkey();
+    let (orac1_pda, orac1_bump) = Address::find_program_address(&[b"orac", adp1.as_ref()], &adp_prog);
+    let mkt1 = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_create_market_full(
+            e.prog_id, e.dex, mkt1, e.mint, orac1_pda, e.admin.pubkey(),
+            100 * POS_SCALE, 1000, 600, 50, 0, 100, 1_000_000 * POS_SCALE, 10, 9_000, 1, None, 0,
+        ),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+    e.markets.push(mkt1);
+    write_feed(&mut e.svm, feed1, 100 * POS_SCALE, clk.slot);
+    let mut init1 = vec![0u8; 28];
+    init1[0] = 0; init1[1] = orac1_bump; init1[2] = 0;
+    init1[4..12].copy_from_slice(&3600u64.to_le_bytes());
+    init1[12..20].copy_from_slice(&500u64.to_le_bytes());
+    init1[20..28].copy_from_slice(&25u64.to_le_bytes()); // fundingBpsPerStep = 25 > 0
+    send_ok(&mut e.svm, Instruction {
+        program_id: adp_prog,
+        accounts: vec![
+            AccountMeta::new(adp1, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+            AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(mkt1, false),
+            AccountMeta::new_readonly(feed1, false),
+        ],
+        data: init1,
+    }, &e.payer, &[&e.payer, &adp1_kp]);
+
+    let alice = e.create_trader(2_000 * POS_SCALE, 500 * POS_SCALE);
+    let bob   = e.create_trader(2_000 * POS_SCALE, 500 * POS_SCALE);
+    e.trade(mkt1, &alice, &bob, 0, POS_SCALE); // 1.0 contract @ $100
+    let a1_0 = e.capital(&alice);
+    let b1_0 = e.capital(&bob);
+
+    clk.slot += 10; clk.unix_timestamp += 4; e.svm.set_sysvar(&clk); e.slot = clk.slot;
+    // Move price +10 bps ($100.00 -> $100.10): remBudget = $0.90 > 0, feedPrice != oldP, fundBps = 25 > 0.
+    // Because mkt1.fundingCfg == 0, OracleAdapter MUST pass (0, 0) and charge exact $0 funding!
+    write_feed(&mut e.svm, feed1, 100_100_000, clk.slot);
+    send_ok(&mut e.svm, Instruction {
+        program_id: adp_prog,
+        accounts: vec![
+            AccountMeta::new_readonly(adp1, false), AccountMeta::new(mkt1, false),
+            AccountMeta::new_readonly(feed1, false), AccountMeta::new_readonly(orac1_pda, false),
+            AccountMeta::new_readonly(e.prog_id, false),
+        ],
+        data: vec![1],
+    }, &e.payer, &[&e.payer]);
+    e.refresh(mkt1, &bob);
+    e.refresh(mkt1, &alice);
+    assert_eq!(read_u64(&e.svm, &mkt1, MKT_MARK_PRICE), 100_100_000);
+    assert_eq!(e.capital(&alice) - a1_0, 100_000, "fundingCfg == 0 MUST pass (0, 0): alice gains exact +$0.10 price move, $0 funding");
+    assert_eq!(b1_0 - e.capital(&bob),   100_000, "fundingCfg == 0 MUST pass (0, 0): bob loses exact -$0.10 price move, $0 funding");
+
+    // 2. Market 2: `fundingCfg != 0` (`maxFund8hBps = 100` -> 1%/8h), `fundingBpsPerStep = 500` (5%), `maxMoveBps = 200` (2%).
+    let good_cfg = pack_funding_cfg(0, 0, 100, 0);
+    let adp2_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_SIZE);
+    let adp2 = adp2_kp.pubkey();
+    let (orac2_pda, orac2_bump) = Address::find_program_address(&[b"orac", adp2.as_ref()], &adp_prog);
+    let mkt2 = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    let init_p2 = 100_000 * POS_SCALE; // $100,000.00
+    send_ok(
+        &mut e.svm,
+        ix_create_market_full(
+            e.prog_id, e.dex, mkt2, e.mint, orac2_pda, e.admin.pubkey(),
+            init_p2, 2500, 1500, 50, 0, 200, 10_000 * POS_SCALE, 10, 9_000, 1, None, good_cfg,
+        ),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+    e.markets.push(mkt2);
+    write_feed(&mut e.svm, feed2, init_p2, clk.slot);
+    let mut init2 = vec![0u8; 28];
+    init2[0] = 0; init2[1] = orac2_bump; init2[2] = 0;
+    init2[4..12].copy_from_slice(&1_000_000u64.to_le_bytes());
+    init2[12..20].copy_from_slice(&500u64.to_le_bytes());
+    init2[20..28].copy_from_slice(&500u64.to_le_bytes()); // fundingBpsPerStep = 500 (5% -> exceeds both remBudget & maxFundDelta!)
+    send_ok(&mut e.svm, Instruction {
+        program_id: adp_prog,
+        accounts: vec![
+            AccountMeta::new(adp2, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+            AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(mkt2, false),
+            AccountMeta::new_readonly(feed2, false),
+        ],
+        data: init2,
+    }, &e.payer, &[&e.payer, &adp2_kp]);
+
+    let carol = e.create_trader(200_000 * POS_SCALE, 50_000 * POS_SCALE);
+    let dave  = e.create_trader(200_000 * POS_SCALE, 50_000 * POS_SCALE);
+    e.trade(mkt2, &carol, &dave, 0, POS_SCALE); // 1.0 @ $100,000
+
+    // 2a. maxFundDelta < remBudget:
+    //     dt = 720 (0.01 * 8h): maxFundDelta = floor(100_000e6 * 10_000 * 720 / (1e6 * 72_000)) = 10_000_000 ($10).
+    //     Feed moves $100,000 -> $100,100 (diff = $100, maxAllowed = $2,000, remBudget = $1,900).
+    //     rawF = $5,000 -> clamped to min($10, $1,900) = $10, sign = 1 (mark < feed => Shorts pay Longs $10)!
+    let c0 = e.capital(&carol);
+    let d0 = e.capital(&dave);
+    clk.slot += 720; clk.unix_timestamp += 288; e.svm.set_sysvar(&clk); e.slot = clk.slot;
+    write_feed(&mut e.svm, feed2, 100_100 * POS_SCALE, clk.slot);
+    send_ok(&mut e.svm, Instruction {
+        program_id: adp_prog,
+        accounts: vec![
+            AccountMeta::new_readonly(adp2, false), AccountMeta::new(mkt2, false),
+            AccountMeta::new_readonly(feed2, false), AccountMeta::new_readonly(orac2_pda, false),
+            AccountMeta::new_readonly(e.prog_id, false),
+        ],
+        data: vec![1],
+    }, &e.payer, &[&e.payer]);
+    e.refresh(mkt2, &dave);
+    e.refresh(mkt2, &carol);
+    assert_eq!(read_u64(&e.svm, &mkt2, MKT_MARK_PRICE), 100_100 * POS_SCALE);
+    assert_eq!(e.capital(&carol) - c0, 110 * POS_SCALE, "fundingCfg != 0 MUST clamp to maxFundDelta ($10): carol +$100 + $10 = +$110");
+    assert_eq!(d0 - e.capital(&dave),  110 * POS_SCALE, "fundingCfg != 0 MUST clamp to maxFundDelta ($10): dave -$100 - $10 = -$110");
+
+    // 2b. remBudget < maxFundDelta:
+    //     dt = 72_000 (8h): maxFundDelta = $1,001.
+    //     Feed moves $100,100 -> $102,100 (diff = $2,000, maxAllowed = $2,002, remBudget = $2).
+    //     rawF = $5,005 -> clamped to min($1,001, $2) = $2, sign = 1 (Shorts pay Longs $2)!
+    let c1 = e.capital(&carol);
+    let d1 = e.capital(&dave);
+    clk.slot += 72_000; clk.unix_timestamp += 28_800; e.svm.set_sysvar(&clk); e.slot = clk.slot;
+    write_feed(&mut e.svm, feed2, 102_100 * POS_SCALE, clk.slot);
+    send_ok(&mut e.svm, Instruction {
+        program_id: adp_prog,
+        accounts: vec![
+            AccountMeta::new_readonly(adp2, false), AccountMeta::new(mkt2, false),
+            AccountMeta::new_readonly(feed2, false), AccountMeta::new_readonly(orac2_pda, false),
+            AccountMeta::new_readonly(e.prog_id, false),
+        ],
+        data: vec![1],
+    }, &e.payer, &[&e.payer]);
+    e.refresh(mkt2, &dave);
+    e.refresh(mkt2, &carol);
+    assert_eq!(read_u64(&e.svm, &mkt2, MKT_MARK_PRICE), 102_100 * POS_SCALE);
+    assert_eq!(e.capital(&carol) - c1, 2_002 * POS_SCALE, "fundingCfg != 0 MUST clamp to remBudget ($2): carol +$2,000 + $2 = +$2,002");
+    assert_eq!(d1 - e.capital(&dave),  2_002 * POS_SCALE, "fundingCfg != 0 MUST clamp to remBudget ($2): dave -$2,000 - $2 = -$2,002");
+
+    e.check("t56-issue25-oracle-adapter-funding-gate-and-clamp");
+    println!("       [t56] Issue #25.1 PASSED: OracleAdapter gates funding on fundingCfg != 0 and clamps to min(remBudget, maxFundDelta)!");
+}
+
+/// Issue #25.2 regression: When `ClearDeadLeg` (`Op 13`) triggers a write-off (`sf > 0`), it MUST enforce
+/// `checkAllLegsFreshLoop` (`Custom(107)` `PErr.stalePortfolioLeg` if any sibling active leg is missing or stale),
+/// blocking selective bankruptcy with an unrefreshed profitable leg on active Market A!
+pub fn test_57_issue25_clear_dead_leg_blocks_selective_bankruptcy(elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    // max_staleness = 50 slots on both markets via e.create_market; im=1000 (10%), mm=500 (5%), liqFee=50
+    let mkt_a = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 80);
+    let mkt_b = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 80);
+
+    // Trader starts with $250 cap: opens Long 10 @ $100 on A (mm=$50, im=$100) and Long 10 @ $100 on B (mm=$50, im=$100).
+    let trader = e.create_trader(2_000 * POS_SCALE, 250 * POS_SCALE);
+    let cp_a   = e.create_trader(10_000 * POS_SCALE, 2_000 * POS_SCALE);
+    let cp_b   = e.create_trader(10_000 * POS_SCALE, 2_000 * POS_SCALE);
+    e.trade(mkt_a, &trader, &cp_a, 0, 10 * POS_SCALE);
+    e.trade(mkt_b, &trader, &cp_b, 0, 10 * POS_SCALE);
+
+    // Crash Market B from $100 -> $60 (loss = $400 > trader's $200 available!).
+    e.update_oracle(mkt_b, 60 * POS_SCALE, 0, 0);
+    // Advance 60 slots (> max_staleness = 50) to enter Market B wind-down, then move Market A up to $108 (+$80 profit!).
+    e.advance_slot(60);
+    send_ok(&mut e.svm, ix_start_wind_down(e.prog_id, mkt_b, e.admin.pubkey()), &e.payer, &[&e.payer, &e.admin]);
+    assert_eq!(read_u8(&e.svm, &mkt_b, MKT_STATUS), 1, "Market B entered STATUS_WINDDOWN");
+
+    e.update_oracle(mkt_a, 108 * POS_SCALE, 0, 0);
+    // `trader`'s Market A leg is now unrefreshed with +$80 unrealized profit!
+
+    // 1. 3-account ClearDeadLeg (omitting mkt_a) while B is bankrupt (sf > 0) MUST reject Custom(122) (PErr.stalePortfolioLeg)!
+    send_err_custom(
+        &mut e.svm,
+        ix_clear_dead_leg(e.prog_id, e.dex, mkt_b, trader.pfl),
+        &e.payer, &[&e.payer], 122,
+        "Issue #25.2: 3-account ClearDeadLeg with unrefreshed Market A sibling MUST fail Custom(122)!",
+    );
+
+    // 2. Passing trailing mkt_a while A is still unrefreshed MUST ALSO reject Custom(122)!
+    send_err_custom(
+        &mut e.svm,
+        with_trailing_markets(ix_clear_dead_leg(e.prog_id, e.dex, mkt_b, trader.pfl), &[mkt_a]),
+        &e.payer, &[&e.payer], 122,
+        "Issue #25.2: ClearDeadLeg with stale trailing mkt_a MUST fail Custom(122)!",
+    );
+
+    // 3. Refresh Market A counterparty + trader in current slot (realizing +$80 profit from A into trader's capital -> mm_A = $54, free+lockedB = $276).
+    e.refresh(mkt_a, &cp_a);
+    e.refresh(mkt_a, &trader);
+
+    //    Even after refreshing A, omitting trailing mkt_a while sf = $124 > 0 MUST STILL reject Custom(122)!
+    send_err_custom(
+        &mut e.svm,
+        ix_clear_dead_leg(e.prog_id, e.dex, mkt_b, trader.pfl),
+        &e.payer, &[&e.payer], 122,
+        "Issue #25.2: ClearDeadLeg omitting refreshed trailing mkt_a on sf > 0 MUST fail Custom(122)!",
+    );
+
+    // 4. ClearDeadLeg with refreshed trailing [mkt_a] SUCCEEDS, recovering the +$76 net profit from A instead of writing it off!
+    let dex_cap_before = read_u64(&e.svm, &e.dex, DEX_TOTAL_CAPITAL);
+    send_ok(
+        &mut e.svm,
+        with_trailing_markets(ix_clear_dead_leg(e.prog_id, e.dex, mkt_b, trader.pfl), &[mkt_a]),
+        &e.payer, &[&e.payer],
+    );
+    assert_eq!(find_leg(&e, trader.pfl, mkt_b), (0, 0), "Market B dead leg cleared cleanly");
+    assert_eq!(read_u64(&e.svm, &mkt_b, MKT_REALIZED_POOL), 276 * POS_SCALE, "B realizedPool recovered $276 ($200 orig + $76 A profit), not $200!");
+    let dex_cap_after = read_u64(&e.svm, &e.dex, DEX_TOTAL_CAPITAL);
+    assert_eq!(dex_cap_before - dex_cap_after, 276 * POS_SCALE, "Capital debited from trader to B realizedPool == $276");
+
+    // Finish clearing cp_b on mkt_b cleanly (`sf == 0` winner succeeds even with 3 accounts!)
+    send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, mkt_b, cp_b.pfl), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &mkt_b, MKT_ACTIVE_LEGS), 0);
+
+    e.check("t57-issue25-clear-dead-leg-cross-margin-fresh");
+    println!("       [t57] Issue #25.2 PASSED: ClearDeadLeg blocks selective bankruptcy (Custom 107) until all sibling legs are refreshed & trailing!");
+}
+
+/// Issue #30 regression: Attacker binds their own portfolio to victim `OracleAmmCtx` via `Op 22 SetPortfolioMatcher`,
+/// then invokes both direct `OracleAmmMatcher::Op 2` and `Percolator::Op 23 TradeWithMatcher`. Both MUST REJECT
+/// with `Custom(605)` (`AErr.badPortfolio`), leaving `OracleAmmCtx` quote/vol/VPIN/inventory state untouched!
+pub fn test_58_issue30_oracle_amm_rejects_attacker_portfolio_op22(
+    elf: &[u8],
+    oracle_adapter_elf: &[u8],
+    oracle_amm_elf: &[u8],
+) {
+    let mut e = BoringEnv::new(elf);
+    let adp_prog = Address::new_unique();
+    let amm_prog = Address::new_unique();
+    e.svm.add_program(adp_prog, oracle_adapter_elf).expect("load oracle_adapter.so");
+    e.svm.add_program(amm_prog, oracle_amm_elf).expect("load oracle_amm_matcher.so");
+
+    let feed_owner = Address::new_unique();
+    let feed_acc = create_prog_acc(&mut e.svm, &feed_owner, 32);
+    let mut acc = e.svm.get_account(&feed_acc).unwrap();
+    acc.data[0..4].copy_from_slice(&0x44454546u32.to_le_bytes()); // "FEED"
+    acc.data[8..16].copy_from_slice(&(100 * POS_SCALE).to_le_bytes());
+    acc.data[16..24].copy_from_slice(&50_000u64.to_le_bytes());
+    acc.data[24..32].copy_from_slice(&e.slot.to_le_bytes());
+    e.svm.set_account(feed_acc, acc).unwrap();
+
+    let adp_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_SIZE);
+    let adp_acc = adp_kp.pubkey();
+    let (orac_pda, orac_bump) = Address::find_program_address(&[b"orac", adp_acc.as_ref()], &adp_prog);
+    let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_create_market(e.prog_id, e.dex, mkt, e.mint, orac_pda, e.admin.pubkey(), 100 * POS_SCALE, 10, 500, 1000, 500, 50, 5, 20, 1_000_000 * POS_SCALE),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+    e.markets.push(mkt);
+    let mid = read_u64(&e.svm, &mkt, 8);
+    let mut adp_ix = vec![0u8; 28];
+    adp_ix[0] = 0; adp_ix[1] = orac_bump; adp_ix[2] = 0;
+    adp_ix[4..12].copy_from_slice(&60u64.to_le_bytes());
+    adp_ix[12..20].copy_from_slice(&500u64.to_le_bytes());
+    send_ok(&mut e.svm, Instruction {
+        program_id: adp_prog,
+        accounts: vec![
+            AccountMeta::new(adp_acc, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+            AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(mkt, false),
+            AccountMeta::new_readonly(feed_acc, false),
+        ],
+        data: adp_ix,
+    }, &e.payer, &[&e.payer, &adp_kp]);
+
+    let lp       = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let taker    = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+    let attacker = e.create_trader(20_000 * POS_SCALE, 10_000 * POS_SCALE);
+
+    // Zero `lpPfl` pubkey in Op 0 InitOracleAmm MUST reject PErr.invalidParams (103).
+    let bad_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    send_err_custom(
+        &mut e.svm,
+        ix_init_oracle_amm(
+            amm_prog, bad_ctx_kp.pubkey(), Address::new_from_array([0u8; 32]), e.prog_id, feed_acc, mkt, adp_acc,
+            0, 0, mid, 10, 5, 10, 5, 10_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
+        ),
+        &e.payer, &[&e.payer, &bad_ctx_kp], 103,
+        "Issue #30: Op 0 InitOracleAmm MUST reject zero lpPfl (103)!",
+    );
+
+    // Initialize victim AMM context pinned to `lp.pfl`.
+    let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+    let amm_ctx = amm_ctx_kp.pubkey();
+    send_ok(
+        &mut e.svm,
+        ix_init_oracle_amm(
+            amm_prog, amm_ctx, lp.pfl, e.prog_id, feed_acc, mkt, adp_acc,
+            0, 0, mid, 10, 5, 10, 5, 10_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
+        ),
+        &e.payer, &[&e.payer, &amm_ctx_kp],
+    );
+    send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, lp.pfl, lp.kp.pubkey(), Some(amm_ctx)), &e.payer, &[&e.payer, &lp.kp]);
+
+    // Execute a legitimate trade via LP portfolio so vol/VPIN/inventory state becomes nonzero.
+    send_ok(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), lp.pfl, amm_prog, amm_ctx, Some(feed_acc), 0, true, 2 * POS_SCALE, 101 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp],
+    );
+    assert_eq!(find_leg(&e, lp.pfl, mkt), (2, 2 * POS_SCALE));
+
+    e.advance_slot(1);
+    let clk = e.svm.get_sysvar::<Clock>();
+    let mut acc2 = e.svm.get_account(&feed_acc).unwrap();
+    acc2.data[24..32].copy_from_slice(&clk.slot.to_le_bytes());
+    e.svm.set_account(feed_acc, acc2).unwrap();
+    let amm_bytes_before = e.svm.get_account(&amm_ctx).unwrap().data.clone();
+
+    // Attacker permissionlessly binds `attacker.pfl` to victim `amm_ctx` via Op 22 SetPortfolioMatcher.
+    send_ok(&mut e.svm, ix_set_portfolio_matcher(e.prog_id, attacker.pfl, attacker.kp.pubkey(), Some(amm_ctx)), &e.payer, &[&e.payer, &attacker.kp]);
+
+    // 1. Direct OracleAmmMatcher::Op 2 with `attacker.pfl` MUST fail `Custom(605)` (AErr.badPortfolio)!
+    let mut op2_ix = vec![0u8; 80];
+    op2_ix[0] = 2; op2_ix[1] = 1;
+    op2_ix[24..32].copy_from_slice(&999u64.to_le_bytes());
+    op2_ix[32] = 0; // mode = 0
+    op2_ix[33] = 1; // takerIsLong
+    op2_ix[40..48].copy_from_slice(&mid.to_le_bytes());
+    op2_ix[48..56].copy_from_slice(&(10 * POS_SCALE).to_le_bytes());
+    op2_ix[64..72].copy_from_slice(&(100 * POS_SCALE).to_le_bytes());
+    op2_ix[72..80].copy_from_slice(&5u64.to_le_bytes());
+    send_err_custom(
+        &mut e.svm,
+        Instruction {
+            program_id: amm_prog,
+            accounts: vec![
+                AccountMeta::new(amm_ctx, false),
+                AccountMeta::new_readonly(feed_acc, false),
+                AccountMeta::new_readonly(attacker.pfl, false),
+            ],
+            data: op2_ix,
+        },
+        &e.payer, &[&e.payer], 605,
+        "Issue #30: Direct OracleAmmMatcher::Op 2 MUST reject attacker.pfl != ctx.lpPfl with Custom(605)!",
+    );
+
+    // 2. CPI via Percolator::Op 23 TradeWithMatcher with `attacker.pfl` MUST ALSO fail `Custom(605)`!
+    send_err_custom(
+        &mut e.svm,
+        ix_trade_with_matcher(e.prog_id, e.dex, mkt, taker.pfl, taker.kp.pubkey(), attacker.pfl, amm_prog, amm_ctx, Some(feed_acc), 0, true, 5 * POS_SCALE, 105 * POS_SCALE),
+        &e.payer, &[&e.payer, &taker.kp], 605,
+        "Issue #30: Percolator::Op 23 TradeWithMatcher MUST reject attacker.pfl != ctx.lpPfl with Custom(605)!",
+    );
+
+    // Verify victim `amm_ctx` bytes (quote, vol/VPIN, lastQuoteSlot, lastAmmInv, lastAmmSide) are bit-for-bit untouched!
+    let amm_bytes_after = e.svm.get_account(&amm_ctx).unwrap().data;
+    assert_eq!(amm_bytes_before, amm_bytes_after, "Issue #30: Rejected attacker calls MUST leave entire OracleAmmCtx bit-for-bit untouched!");
+
+    e.check("t58-issue30-oracle-amm-lp-pfl-pinned");
+    println!("       [t58] Issue #30 PASSED: OracleAmmMatcher pins lpPfl and rejects Op 22 attacker portfolio (Custom 605) without mutating state!");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10448,4 +10835,7 @@ mod tests {
     #[test] fn boring_53_issue20_k200_spread_decoupling() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_53_issue20_k200_spread_decoupling(&e); }
     #[test] fn boring_54_amm_open_cap_decoupled_and_unbanded_reduce_only() { let (e, _, _, adp, _, _, oamm, _, _) = load_elfs(); test_54_amm_open_cap_decoupled_and_unbanded_reduce_only(&e, &adp, &oamm); }
     #[test] fn boring_55_issue24_resolve_market_zeroes_ins_fronted_with_nonzero_pos_pnl() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_55_issue24_resolve_market_zeroes_ins_fronted_with_nonzero_pos_pnl(&e); }
+    #[test] fn boring_56_issue25_oracle_adapter_funding_gate_and_clamp() { let (e, _, _, adp, _, _, _, _, _) = load_elfs(); test_56_issue25_oracle_adapter_funding_gate_and_clamp(&e, &adp); }
+    #[test] fn boring_57_issue25_clear_dead_leg_blocks_selective_bankruptcy() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_57_issue25_clear_dead_leg_blocks_selective_bankruptcy(&e); }
+    #[test] fn boring_58_issue30_oracle_amm_rejects_attacker_portfolio_op22() { let (e, _, _, adp, _, _, oamm, _, _) = load_elfs(); test_58_issue30_oracle_amm_rejects_attacker_portfolio_op22(&e, &adp, &oamm); }
 }
