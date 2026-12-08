@@ -20,6 +20,7 @@ import Percolator.Verify.T10Rounding
 import Percolator.Verify.T11InsuranceModule
 import Percolator.Verify.T11InsLateFloor
 import Percolator.Verify.T12LimitMatcher
+import Percolator.Verify.T12TriggerPrice
 import Percolator.Verify.Liveness
 import Percolator.Verify.HandlerFramesA
 import Percolator.Verify.HandlerFramesB
@@ -44,6 +45,9 @@ import Percolator.Verify.ProofA_ExactRules
 import Percolator.Verify.ProofB_MarketIsolation
 import Percolator.Verify.ProofC_WindDownLiveness
 import Percolator.Verify.ProofC_Op12Liquidate
+import Percolator.Verify.Op23LegCoherent
 import Percolator.Verify.CrossMarginWindDown
+import Percolator.Verify.ConstructiveOutageExit
 import Percolator.Verify.ProofD_CalleeLinkedModules
+import Percolator.Verify.ProofDChainTrace
 import Percolator.Verify.HygieneCheck

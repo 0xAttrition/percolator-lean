@@ -19,8 +19,12 @@ import Percolator.Verify.ChainPnlSolventRefreshed
 import Percolator.Verify.PnlSolventDispatch
 import Percolator.Verify.KeeperCadenceBridge
 import Percolator.Verify.ResolveToWithdrawBridge
+import Percolator.Verify.Op23LegCoherent
 import Percolator.Verify.CrossMarginWindDown
+import Percolator.Verify.ConstructiveOutageExit
 import Percolator.Verify.T11InsLateFloor
+import Percolator.Verify.T12TriggerPrice
+import Percolator.Verify.ProofDChainTrace
 
 namespace Percolator.Verify.Composition
 
@@ -267,6 +271,32 @@ export _root_.Percolator.Verify.T11LateFloor (
   late_depositor_unconditional_cash_floor
   compiled_handleDeposit_rejects_nonActive_and_overCap
   compiled_initPool_binds_cooldown_seed
+)
+
+export _root_.Percolator.Verify.Op23LegCoherent (
+  op23_tradeWithMatcher_preserves_sideRawSumInv_and_legCoherent
+  dispatch_preserves_sideRawSumInv_and_legCoherent
+  agaveTrace_preserves_sideRawSumInv_and_legCoherent
+  agaveTrace_discharges_pflLegsClean
+  op0_initDex_agaveTrace_discharges_pflLegsClean
+)
+
+export _root_.Percolator.Verify.ConstructiveOutageExit (
+  op14_startWindDown_chain_step
+  constructive_stale_market_exit_single_market
+  constructive_stale_market_exit_cross_margin
+)
+
+export _root_.Percolator.Verify.T12TriggerPrice (
+  computeTriggerExecPrice_spec
+  computeTriggerExecPrice_zero_slippage_exact_mark
+  computeTriggerExecPrice_band_clamped
+)
+
+export _root_.Percolator.Verify.ProofDChainTrace (
+  proofD_chainTrace_unconditional_cash_floor
+  proofD_chainTrace_ins5000_any_state_floor
+  proofD_chainTrace_ins5000_zero_loss_per_share_when_refreshed
 )
 
 end Percolator.Verify.Composition
