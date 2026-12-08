@@ -1452,26 +1452,26 @@ private theorem cpiDepositInsurance_transport {percProg : AccountView} {accs7 am
     hCat hr10 <| hCat hr11 <| hCat hr12 <| hCat hr13 <| hCat hr14 <| hCat hr15 <| hCat hr16 <| hCat hr17 <|
     (bind_ok_iff ..).mpr ⟨0, _, hInv2, (require_ok_iff ..).mpr ⟨rfl, rfl⟩⟩
 
-private theorem cpiWithdrawInsurance_transport {percProg : AccountView} {accs7 amount mktKeyPtr : UInt64} {bump : UInt8}
+private theorem cpiWithdrawInsurance_transport {percProg : AccountView} {accs7 amount mktKeyPtr cooldownPtr : UInt64} {bump : UInt8}
     {a0 a1 a2 a3 a4 a5 a6 : AccountView} {s0 s1 : SvmState} {percProgId : Pubkey}
-    (hSpLo : 640 < s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSpLo : 656 < s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hCpi : s0.cpiHandler = coreLinkedCpiHandler percProgId)
     (hReads : s0.readU64 (accs7 + 0) = a0 ∧ s0.readU64 (accs7 + 8) = a1 ∧ s0.readU64 (accs7 + 16) = a2 ∧
       s0.readU64 (accs7 + 24) = a3 ∧ s0.readU64 (accs7 + 32) = a4 ∧ s0.readU64 (accs7 + 40) = a5 ∧ s0.readU64 (accs7 + 48) = a6)
     (hAccs : ∀ a ∈ [a0, a1, a2, a3, a4, a5, a6], ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 ≤ 2 ^ 64)
     (hMktNW : a1.toNat + 88 + (s0.readU64 (a1 + ABI.accDataLenOffset)).toNat < 2 ^ 64)
     (hDisj : ∀ a ∈ [a2, a3, a4, a5, a6], accSlotDisjointFrom s0 a (AccountView.dataPtr a1) (s0.readU64 (a1 + ABI.accDataLenOffset)).toNat)
-    (hOk : InsuranceModule.cpiWithdrawInsurance percProg accs7 amount mktKeyPtr bump s0 = .ok () s1) :
-    InsuranceModule.cpiWithdrawInsurance percProg accs7 amount mktKeyPtr bump { s0 with cpiHandler := agaveGuardedCpiHandler percProgId } =
+    (hOk : InsuranceModule.cpiWithdrawInsurance percProg accs7 amount mktKeyPtr cooldownPtr bump s0 = .ok () s1) :
+    InsuranceModule.cpiWithdrawInsurance percProg accs7 amount mktKeyPtr cooldownPtr bump { s0 with cpiHandler := agaveGuardedCpiHandler percProgId } =
       .ok () { s1 with cpiHandler := agaveGuardedCpiHandler percProgId } := by
   unfold InsuranceModule.cpiWithdrawInsurance at hOk ⊢
   replace hOk := peel_loadU64 hOk; replace hOk := peel_loadU64 hOk; replace hOk := peel_loadU64 hOk
   replace hOk := peel_loadU64 hOk; replace hOk := peel_loadU64 hOk; replace hOk := peel_loadU64 hOk; replace hOk := peel_loadU64 hOk
   rw [hReads.1, hReads.2.1, hReads.2.2.1, hReads.2.2.2.1, hReads.2.2.2.2.1, hReads.2.2.2.2.2.1, hReads.2.2.2.2.2.2] at hOk
-  rcases (bind_ok_iff ..).mp hOk with ⟨buf, sA, hAl, hOk⟩; rcases (stackAlloc_ok_iff 640 buf s0 sA).mp hAl with ⟨hBEq, hsA⟩
-  have h640 : ((640 : UInt64) + 7) &&& 0xFFFFFFFFFFFFFFF8 = 640 := by decide
-  rw [h640] at hBEq; subst hsA
-  have hBNat : buf.toNat = s0.stackSp.toNat - 640 := by rw [hBEq, u64_sub_toNat_noWrap (by have : (640 : UInt64).toNat = 640 := rfl; omega)]; rfl
+  rcases (bind_ok_iff ..).mp hOk with ⟨buf, sA, hAl, hOk⟩; rcases (stackAlloc_ok_iff 656 buf s0 sA).mp hAl with ⟨hBEq, hsA⟩
+  have h656 : ((656 : UInt64) + 7) &&& 0xFFFFFFFFFFFFFFF8 = 656 := by decide
+  rw [h656] at hBEq; subst hsA
+  have hBNat : buf.toNat = s0.stackSp.toNat - 656 := by rw [hBEq, u64_sub_toNat_noWrap (by have : (656 : UInt64).toNat = 656 := rfl; omega)]; rfl
   have hHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have h560 : (buf + 560).toNat = buf.toNat + 560 := u64_add_toNat_noWrap (by have : (560 : UInt64).toNat = 560 := rfl; omega)
   rcases (bind_ok_iff ..).mp hOk with ⟨_, q1, hq1, hOk⟩; rcases (bind_ok_iff ..).mp hOk with ⟨_, q2, hq2, hOk⟩
@@ -1501,12 +1501,12 @@ private theorem cpiWithdrawInsurance_transport {percProg : AccountView} {accs7 a
       (bind_ok_iff ..).mpr ⟨(), q13, hq13, (bind_ok_iff ..).mpr ⟨(), q14, hq14, (bind_ok_iff ..).mpr ⟨(), q15, hq15,
       (bind_ok_iff ..).mpr ⟨(), q16, hq16, hq17⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩
   have ⟨hSetup2, hCpPre, hSpPre, hInfos⟩ := cpi7_setup_safe_and_infos (h2 := agaveGuardedCpiHandler percProgId) (by omega) (by show buf.toNat ≤ STACK_MEM_HI.toNat; omega) (by show 0 < buf.toNat; omega) hAccs hSetup
-  have hSeedSafe : SafeStep (inSpanNat (buf + 560) 80) 0 (writeInsPoolPdaSeeds (buf + 560) mktKeyPtr bump) := by
+  have hSeedSafe : SafeStep (inSpanNat (buf + 560) 96) 0 (writeInsPoolPdaSeeds (buf + 560) mktKeyPtr cooldownPtr bump) := by
     unfold writeInsPoolPdaSeeds
     have hA16 : (buf + 560 + 16).toNat = buf.toNat + 576 := by rw [u64_add_toNat_noWrap (by have : (16 : UInt64).toNat = 16 := rfl; omega), h560]; rfl
-    have hA64 : (buf + 560 + 64).toNat = buf.toNat + 624 := by rw [u64_add_toNat_noWrap (by have : (64 : UInt64).toNat = 64 := rfl; omega), h560]; rfl
-    have hI16 : ∀ x, inSpanNat (buf + 560 + 16) 48 x → inSpanNat (buf + 560) 80 x := fun x hx => by unfold inSpanNat at hx ⊢; omega
-    have hI64 : ∀ x, inSpanNat (buf + 560 + 64) 16 x → inSpanNat (buf + 560) 80 x := fun x hx => by unfold inSpanNat at hx ⊢; omega
+    have hA80 : (buf + 560 + 80).toNat = buf.toNat + 640 := by rw [u64_add_toNat_noWrap (by have : (80 : UInt64).toNat = 80 := rfl; omega), h560]; rfl
+    have hI16 : ∀ x, inSpanNat (buf + 560 + 16) 64 x → inSpanNat (buf + 560) 96 x := fun x hx => by unfold inSpanNat at hx ⊢; omega
+    have hI80 : ∀ x, inSpanNat (buf + 560 + 80) 16 x → inSpanNat (buf + 560) 96 x := fun x hx => by unfold inSpanNat at hx ⊢; omega
     apply safe_bind0 (safe_store64_span (by omega) (by decide) (fun _ h => h)); intro _
     apply safe_bind0 (safe_store8_span (by omega) (by decide) (fun _ h => h)); intro _
     apply safe_bind0 (safe_store64_span (by omega) (by decide) hI16); intro _
@@ -1515,8 +1515,10 @@ private theorem cpiWithdrawInsurance_transport {percProg : AccountView} {accs7 a
     apply safe_bind0 (safe_store64_span (by omega) (by decide) hI16); intro _
     apply safe_bind0 (safe_store64_span (by omega) (by decide) hI16); intro _
     apply safe_bind0 (safe_store64_span (by omega) (by decide) hI16); intro _
-    apply safe_bind0 (safe_store64_span (by omega) (by decide) hI64); intro _
-    apply safe_bind0 (safe_store64_span (by omega) (by decide) hI64); intro _
+    apply safe_bind0 (safe_store64_span (by omega) (by decide) hI16); intro _
+    apply safe_bind0 (safe_store64_span (by omega) (by decide) hI16); intro _
+    apply safe_bind0 (safe_store64_span (by omega) (by decide) hI80); intro _
+    apply safe_bind0 (safe_store64_span (by omega) (by decide) hI80); intro _
     exact (safe_prims _).1 _
   have ⟨hSeeds2, hCpSeed, _, _, hSeedMem⟩ := hSeedSafe sPre sArr sSeed (agaveGuardedCpiHandler percProgId) (by rw [hSpPre]; show 0 < buf.toNat; omega) (by rw [hSpPre]; show buf.toNat ≤ STACK_MEM_HI.toNat; omega) hSeeds
   have h152 : (buf + 152).toNat = buf.toNat + 152 := u64_add_toNat_noWrap (by have : (152 : UInt64).toNat = 152 := rfl; omega)
@@ -1534,7 +1536,7 @@ private theorem cpiWithdrawInsurance_transport {percProg : AccountView} {accs7 a
     (bind_ok_iff ..).mpr ⟨a4, _, (loadU64_ok_iff ..).mpr ⟨hReads.2.2.2.2.1.symm, rfl⟩,
     (bind_ok_iff ..).mpr ⟨a5, _, (loadU64_ok_iff ..).mpr ⟨hReads.2.2.2.2.2.1.symm, rfl⟩,
     (bind_ok_iff ..).mpr ⟨a6, _, (loadU64_ok_iff ..).mpr ⟨hReads.2.2.2.2.2.2.symm, rfl⟩,
-    (bind_ok_iff ..).mpr ⟨buf, _, (stackAlloc_ok_iff 640 buf { s0 with cpiHandler := agaveGuardedCpiHandler percProgId } { s0 with stackSp := buf, cpiHandler := agaveGuardedCpiHandler percProgId }).mpr ⟨by rw [h640]; exact hBEq, rfl⟩, ?_⟩⟩⟩⟩⟩⟩⟩⟩
+    (bind_ok_iff ..).mpr ⟨buf, _, (stackAlloc_ok_iff 656 buf { s0 with cpiHandler := agaveGuardedCpiHandler percProgId } { s0 with stackSp := buf, cpiHandler := agaveGuardedCpiHandler percProgId }).mpr ⟨by rw [h656]; exact hBEq, rfl⟩, ?_⟩⟩⟩⟩⟩⟩⟩⟩
   rcases (bind_ok_iff ..).mp hSetup2 with ⟨_, r1, hr1, hSetup2⟩; rcases (bind_ok_iff ..).mp hSetup2 with ⟨_, r2, hr2, hSetup2⟩
   rcases (bind_ok_iff ..).mp hSetup2 with ⟨_, r3, hr3, hSetup2⟩; rcases (bind_ok_iff ..).mp hSetup2 with ⟨_, r4, hr4, hSetup2⟩
   rcases (bind_ok_iff ..).mp hSetup2 with ⟨_, r5, hr5, hSetup2⟩; rcases (bind_ok_iff ..).mp hSetup2 with ⟨_, r6, hr6, hSetup2⟩
@@ -1576,7 +1578,7 @@ private theorem log64_withCpi (a b c d e : UInt64) {s s' : SvmState} {h2 : Verif
 private theorem handleDeposit_transport {input : Ptr} {s s' : SvmState}
     {n : UInt64} {pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg : AccountView}
     {ix : LeanSVM.ByteSlice} {progId : Ptr}
-    (hSpLo : 664 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSpLo : 672 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
     (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
     (hC3 : AccountView.nextCursor owner s = .ok dex s) (hC4 : AccountView.nextCursor dex s = .ok mkt s)
@@ -1671,9 +1673,18 @@ private theorem handleDeposit_transport {input : Ptr} {s s' : SvmState}
   apply hStep (hL64 _ _) hCp hSp hMem hOk; intro ins _ hCp hSp hMem hOk
   apply hStep (hL64 _ _) hCp hSp hMem hOk; intro fronted _ hCp hSp hMem hOk
   apply hStep (hAdd _ _) hCp hSp hMem hOk; intro nav _ hCp hSp hMem hOk
-  apply hStep (hPkEq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk; apply hStep (hRq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-  apply hStep (hDL _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk; apply hStep (hRq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-  apply hStep (hL32 _ _) hCp hSp hMem hOk; intro rMagic stR hCp hSp hMem hOk
+  have hL16 : ∀ p o, SafeStep W 0 (loadU16 p o) := fun p o =>
+    safe_of_pure (fun _ _ _ h => ((loadU16_ok_iff ..).mp h).2)
+      (fun _ _ _ _ h => by rcases (loadU16_ok_iff ..).mp h with ⟨rfl, rfl⟩; rfl)
+  apply hStep (hL16 _ _) hCp hSp hMem hOk; intro maxFrontBps _ hCp hSp hMem hOk
+  apply hDrop (safe_mulDiv64 hStkW _ _ _) (lo := 672) (by rw [hSp]; omega) (by decide) (by rw [hSp]; omega) hCp hMem hOk
+  intro maxF _ _ hCp hLo hHi hMem hOk
+  apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+  apply hDrop (hPkEq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+  apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+  apply hDrop (hDL _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+  apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+  apply hDrop (hL32 _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro rMagic stR _ hCp hLo hHi hMem hOk
   let kAfterRec : SolanaM Unit := do
     let totSh ← loadU64 (AccountView.dataPtr pool) InsPoolOff.totalShares
     let (minted, newTotSh) ←
@@ -1693,7 +1704,7 @@ private theorem handleDeposit_transport {input : Ptr} {s s' : SvmState}
     storeU64 accs7 32 mint; storeU64 accs7 40 vaultPda; storeU64 accs7 48 tokProg
     InsuranceModule.cpiDepositInsurance percProg accs7 amount
     log64 EVT_INS_DEPOSIT amount minted newTotSh nav
-  suffices hAfterRec : ∀ st : SvmState, st.cpiHandler = s.cpiHandler → st.stackSp = s.stackSp → (∀ x, ¬ W x → st.mem x = s.mem x) →
+  suffices hAfterRec : ∀ st : SvmState, st.cpiHandler = s.cpiHandler → 664 < st.stackSp.toNat → st.stackSp.toNat ≤ STACK_MEM_HI.toNat → (∀ x, ¬ W x → st.mem x = s.mem x) →
       kAfterRec st = .ok () s' → kAfterRec { st with cpiHandler := h2 } = .ok () { s' with cpiHandler := h2 } by
     dsimp only at hOk ⊢
     by_cases hrm : (rMagic == 0) = true
@@ -1702,18 +1713,22 @@ private theorem handleDeposit_transport {input : Ptr} {s s' : SvmState}
       have hNW11 : (InsRecOff.size >>> 3).toNat = 11 := by decide
       have hP16 : (AccountView.dataPtr receipt + InsRecOff.pool).toNat = (AccountView.dataPtr receipt).toNat + 16 := by rw [u64_add_toNat_noWrap (by have : InsRecOff.pool.toNat = 16 := rfl; omega)]; rfl
       have hO48 : (AccountView.dataPtr receipt + InsRecOff.owner).toNat = (AccountView.dataPtr receipt).toNat + 48 := by rw [u64_add_toNat_noWrap (by have : InsRecOff.owner.toNat = 48 := rfl; omega)]; rfl
-      apply hStep (safe_zeroWords_in (by rw [h0, hNW11]; omega) (by rw [hNW11]; decide) fun x hx => hInRec x (by unfold inSpanNat at hx ⊢; rw [h0, hNW11] at hx; omega)) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-      apply hStep (safe_store32_span hRecNW (by decide) hInRec) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-      apply hStep (safe_pubkeyCopy_in (by omega) fun x hx => hInRec x (by unfold inSpanNat at hx ⊢; omega)) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-      apply hStep (safe_pubkeyCopy_in (by omega) fun x hx => hInRec x (by unfold inSpanNat at hx ⊢; omega)) hCp hSp hMem hOk; intro _ stJ hCp hSp hMem hOk
-      exact hAfterRec stJ hCp hSp hMem hOk
+      apply hDrop (hIsS _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (safe_zeroWords_in (by rw [h0, hNW11]; omega) (by rw [hNW11]; decide) fun x hx => hInRec x (by unfold inSpanNat at hx ⊢; rw [h0, hNW11] at hx; omega)) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (safe_store32_span hRecNW (by decide) hInRec) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (safe_pubkeyCopy_in (by omega) fun x hx => hInRec x (by unfold inSpanNat at hx ⊢; omega)) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (safe_pubkeyCopy_in (by omega) fun x hx => hInRec x (by unfold inSpanNat at hx ⊢; omega)) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ stJ _ hCp hLo hHi hMem hOk
+      exact hAfterRec stJ hCp hLo hHi hMem hOk
     · simp only [hrm, Bool.false_eq_true, ↓reduceIte] at hOk ⊢
-      apply hStep (hRq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-      apply hStep (hPkEq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk; apply hStep (hRq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-      apply hStep (hPkEq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk; apply hStep (hRq _ _) hCp hSp hMem hOk; intro _ stJ hCp hSp hMem hOk
-      exact hAfterRec stJ hCp hSp hMem hOk
-  intro st hCp hSp hMem hOk; dsimp only [kAfterRec] at hOk ⊢
-  apply hStep (hL64 _ _) hCp hSp hMem hOk; intro totSh stM hCp hSp hMem hOk
+      apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (hPkEq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (hPkEq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ stJ _ hCp hLo hHi hMem hOk
+      exact hAfterRec stJ hCp hLo hHi hMem hOk
+  intro st hCp hLo hHi hMem hOk; dsimp only [kAfterRec] at hOk ⊢
+  apply hDrop (hL64 _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro totSh stM _ hCp hLo hHi hMem hOk
   let kAfterMint (minted newTotSh : UInt64) : SolanaM Unit := do
     let newRecSh ← checkedAdd64 (← loadU64 (AccountView.dataPtr receipt) InsRecOff.shares) minted
     let curSlot ← InsuranceModule.getClockSlot
@@ -1732,12 +1747,12 @@ private theorem handleDeposit_transport {input : Ptr} {s s' : SvmState}
       kAfterMint minted newTotSh st1 = .ok () s' → kAfterMint minted newTotSh { st1 with cpiHandler := h2 } = .ok () { s' with cpiHandler := h2 } by
     by_cases hts0 : (totSh == 0) = true
     · simp only [hts0, ↓reduceIte] at hOk ⊢
-      apply hStep (hRq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-      apply hStep (hAdd _ _) hCp hSp hMem hOk; intro nTot st1 hCp hSp hMem hOk
-      exact hAfterMint (amount - DEAD_INS_SHARES) nTot st1 hCp (by rw [hSp]; omega) (by rw [hSp]; omega) hMem hOk
+      apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (hAdd _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro nTot st1 _ hCp hLo hHi hMem hOk
+      exact hAfterMint (amount - DEAD_INS_SHARES) nTot st1 hCp (by omega) hHi hMem hOk
     · simp only [hts0, Bool.false_eq_true, ↓reduceIte] at hOk ⊢
-      apply hStep (hRq _ _) hCp hSp hMem hOk; intro _ _ hCp hSp hMem hOk
-      apply hDrop (safe_mulDiv64 hStkW _ _ _) (lo := 664) (by rw [hSp]; omega) (by decide) (by rw [hSp]; omega) hCp hMem hOk
+      apply hDrop (hRq _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk; intro _ _ _ hCp hLo hHi hMem hOk
+      apply hDrop (safe_mulDiv64 hStkW _ _ _) (lo := 664) hLo (by decide) hHi hCp hMem hOk
       intro m st1 _ hCp hLo1 hHi1 hMem hOk
       apply hDrop (hRq _ _) (lo := 656) hLo1 (by decide) hHi1 hCp hMem hOk; intro _ st1' _ hCp hLo1 hHi1 hMem hOk
       apply hDrop (hAdd _ _) (lo := 656) hLo1 (by decide) hHi1 hCp hMem hOk; intro nTot st1'' _ hCp hLo1 hHi1 hMem hOk
@@ -1804,7 +1819,7 @@ private theorem handleDeposit_transport {input : Ptr} {s s' : SvmState}
 private theorem handleWithdraw_transport {input : Ptr} {s s' : SvmState}
     {n : UInt64} {pool receipt owner dex mkt destTok mint vaultPda tokProg percProg : AccountView}
     {ix : LeanSVM.ByteSlice} {progId : Ptr}
-    (hSpLo : 744 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSpLo : 760 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
     (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
     (hC3 : AccountView.nextCursor owner s = .ok dex s) (hC4 : AccountView.nextCursor dex s = .ok mkt s)
@@ -1914,26 +1929,26 @@ private theorem handleWithdraw_transport {input : Ptr} {s s' : SvmState}
       storeU64 accs7 0 dex; storeU64 accs7 8 mkt; storeU64 accs7 16 pool; storeU64 accs7 24 destTok
       storeU64 accs7 32 mint; storeU64 accs7 40 vaultPda; storeU64 accs7 48 tokProg
       let bump ← loadU8 (AccountView.dataPtr pool) InsPoolOff.bump
-      InsuranceModule.cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) bump
+      InsuranceModule.cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) (AccountView.dataPtr pool + InsPoolOff.cooldownSlots) bump
     log64 EVT_INS_WITHDRAW burnShares payout (totSh - burnShares) ins
-  suffices hAfterCd : ∀ st1 : SvmState, st1.cpiHandler = s.cpiHandler → 704 < st1.stackSp.toNat → st1.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+  suffices hAfterCd : ∀ st1 : SvmState, st1.cpiHandler = s.cpiHandler → 720 < st1.stackSp.toNat → st1.stackSp.toNat ≤ STACK_MEM_HI.toNat →
       (∀ x, ¬ W x → st1.mem x = s.mem x) →
       kAfterCd st1 = .ok () s' → kAfterCd { st1 with cpiHandler := h2 } = .ok () { s' with cpiHandler := h2 } by
     dsimp only at hOk ⊢
     by_cases hcd : cd > 0
     · simp only [hcd, ↓reduceIte] at hOk ⊢
-      apply hDrop (safe_getClockSlot hStkW) (lo := 744) (by rw [hSp]; omega) (by decide) (by rw [hSp]; omega) hCp hMem hOk
+      apply hDrop (safe_getClockSlot hStkW) (lo := 760) (by rw [hSp]; omega) (by decide) (by rw [hSp]; omega) hCp hMem hOk
       intro curSlot st1 _ hCp hLo1 hHi1 hMem hOk
-      apply hDrop (hL32 _ _) (lo := 704) hLo1 (by decide) hHi1 hCp hMem hOk; intro _ st1' _ hCp hLo1 hHi1 hMem hOk
-      apply hDrop (hAdd _ _) (lo := 704) hLo1 (by decide) hHi1 hCp hMem hOk; intro _ st1'' _ hCp hLo1 hHi1 hMem hOk
-      apply hDrop (hRq _ _) (lo := 704) hLo1 (by decide) hHi1 hCp hMem hOk; intro _ st1''' _ hCp hLo1 hHi1 hMem hOk
+      apply hDrop (hL32 _ _) (lo := 720) hLo1 (by decide) hHi1 hCp hMem hOk; intro _ st1' _ hCp hLo1 hHi1 hMem hOk
+      apply hDrop (hAdd _ _) (lo := 720) hLo1 (by decide) hHi1 hCp hMem hOk; intro _ st1'' _ hCp hLo1 hHi1 hMem hOk
+      apply hDrop (hRq _ _) (lo := 720) hLo1 (by decide) hHi1 hCp hMem hOk; intro _ st1''' _ hCp hLo1 hHi1 hMem hOk
       exact hAfterCd st1''' hCp hLo1 hHi1 hMem hOk
     · simp only [hcd, ↓reduceIte] at hOk ⊢
       exact hAfterCd stCd hCp (by rw [hSp]; omega) (by rw [hSp]; omega) hMem hOk
   intro st1 hCp hLo1 hHi1 hMem hOk; dsimp only [kAfterCd] at hOk ⊢
-  apply hDrop (hPkEq _ _) (lo := 704) hLo1 (by decide) hHi1 hCp hMem hOk; intro c1 st1a _ hCp hLo1 hHi1 hMem hOk
-  apply hDrop (hDL _) (lo := 704) hLo1 (by decide) hHi1 hCp hMem hOk; intro c2 st1b _ hCp hLo1 hHi1 hMem hOk
-  apply hDrop (hL32 _ _) (lo := 704) hLo1 (by decide) hHi1 hCp hMem hOk; intro c3 st1c _ hCp hLo1 hHi1 hMem hOk
+  apply hDrop (hPkEq _ _) (lo := 720) hLo1 (by decide) hHi1 hCp hMem hOk; intro c1 st1a _ hCp hLo1 hHi1 hMem hOk
+  apply hDrop (hDL _) (lo := 720) hLo1 (by decide) hHi1 hCp hMem hOk; intro c2 st1b _ hCp hLo1 hHi1 hMem hOk
+  apply hDrop (hL32 _ _) (lo := 720) hLo1 (by decide) hHi1 hCp hMem hOk; intro c3 st1c _ hCp hLo1 hHi1 hMem hOk
   let kAfterIns (ins : UInt64) : SolanaM Unit := do
     let payout ← Math.mulDiv64 burnShares ins totSh
     storeU64 (AccountView.dataPtr receipt) InsRecOff.shares (curSh - burnShares)
@@ -1948,19 +1963,19 @@ private theorem handleWithdraw_transport {input : Ptr} {s s' : SvmState}
       storeU64 accs7 0 dex; storeU64 accs7 8 mkt; storeU64 accs7 16 pool; storeU64 accs7 24 destTok
       storeU64 accs7 32 mint; storeU64 accs7 40 vaultPda; storeU64 accs7 48 tokProg
       let bump ← loadU8 (AccountView.dataPtr pool) InsPoolOff.bump
-      InsuranceModule.cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) bump
+      InsuranceModule.cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) (AccountView.dataPtr pool + InsPoolOff.cooldownSlots) bump
     log64 EVT_INS_WITHDRAW burnShares payout (totSh - burnShares) ins
-  suffices hAfterIns : ∀ (ins : UInt64) (st2 : SvmState), st2.cpiHandler = s.cpiHandler → 704 < st2.stackSp.toNat → st2.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+  suffices hAfterIns : ∀ (ins : UInt64) (st2 : SvmState), st2.cpiHandler = s.cpiHandler → 720 < st2.stackSp.toNat → st2.stackSp.toNat ≤ STACK_MEM_HI.toNat →
       (∀ x, ¬ W x → st2.mem x = s.mem x) →
       kAfterIns ins st2 = .ok () s' → kAfterIns ins { st2 with cpiHandler := h2 } = .ok () { s' with cpiHandler := h2 } by
     by_cases hLive : ((c1 && decide (c2 ≥ MktOff.size)) && (c3 == MAGIC_MARKET)) = true
     · simp only [hLive, ↓reduceIte] at hOk ⊢
-      apply hDrop (hL64 _ _) (lo := 704) hLo1 (by decide) hHi1 hCp hMem hOk; intro ins st2 _ hCp hLo2 hHi2 hMem hOk
+      apply hDrop (hL64 _ _) (lo := 720) hLo1 (by decide) hHi1 hCp hMem hOk; intro ins st2 _ hCp hLo2 hHi2 hMem hOk
       exact hAfterIns ins st2 hCp hLo2 hHi2 hMem hOk
     · simp only [hLive, Bool.false_eq_true, ↓reduceIte] at hOk ⊢
       exact hAfterIns 0 st1c hCp hLo1 hHi1 hMem hOk
   intro ins st2 hCp hLo2 hHi2 hMem hOk; dsimp only [kAfterIns] at hOk ⊢
-  apply hDrop (safe_mulDiv64 hStkW _ _ _) (lo := 704) hLo2 (by decide) hHi2 hCp hMem hOk
+  apply hDrop (safe_mulDiv64 hStkW _ _ _) (lo := 720) hLo2 (by decide) hHi2 hCp hMem hOk
   intro payout st3 _ hCp hLo3 hHi3 hMem hOk
   have hS_RS : SafeStep W 0 (storeU64 (AccountView.dataPtr receipt) InsRecOff.shares (curSh - burnShares)) := fun st _ st' _ _ _ ho => by
     rw [storeU64_ok_iff] at ho; subst ho
@@ -1970,23 +1985,23 @@ private theorem handleWithdraw_transport {input : Ptr} {s s' : SvmState}
     rw [storeU64_ok_iff] at ho; subst ho
     exact ⟨by rw [storeU64_ok_iff, writeU64_withCpi], rfl, by change st.stackSp.toNat - 0 ≤ st.stackSp.toNat; omega, Nat.le_refl _,
       fun x hW => mem_writeU64_outside_span _ _ x _ hPoolTotNW fun hin => hW (Or.inr (Or.inl ⟨hin.1, by have := hin.2; have : (8 : UInt64).toNat = 8 := rfl; omega⟩))⟩
-  apply hDrop hS_RS (lo := 696) hLo3 (by decide) hHi3 hCp hMem hOk; intro _ st4 _ hCp hLo4 hHi4 hMem hOk
-  apply hDrop hS_PT (lo := 696) hLo4 (by decide) hHi4 hCp hMem hOk; intro _ st5 _ hCp hLo5 hHi5 hMem hOk
+  apply hDrop hS_RS (lo := 712) hLo3 (by decide) hHi3 hCp hMem hOk; intro _ st4 _ hCp hLo4 hHi4 hMem hOk
+  apply hDrop hS_PT (lo := 712) hLo4 (by decide) hHi4 hCp hMem hOk; intro _ st5 _ hCp hLo5 hHi5 hMem hOk
   by_cases hPos : payout > 0
   · simp only [hPos, ↓reduceIte] at hOk ⊢
-    apply hDrop (hIsW _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
-    apply hDrop (hRq _ _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
-    apply hDrop (hIsW _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
-    apply hDrop (hRq _ _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
-    apply hDrop (hIsW _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
-    apply hDrop (hRq _ _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
-    apply hDrop (hIsW _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
-    apply hDrop (hRq _ _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
-    apply hDrop (hChkT _) (lo := 696) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ st6 _ hCp hLo6 hHi6 hMem hOk
+    apply hDrop (hIsW _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
+    apply hDrop (hRq _ _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
+    apply hDrop (hIsW _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
+    apply hDrop (hRq _ _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
+    apply hDrop (hIsW _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
+    apply hDrop (hRq _ _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
+    apply hDrop (hIsW _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
+    apply hDrop (hRq _ _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ _ _ hCp hLo5 hHi5 hMem hOk
+    apply hDrop (hChkT _) (lo := 712) hLo5 (by decide) hHi5 hCp hMem hOk; intro _ st6 _ hCp hLo6 hHi6 hMem hOk
     have ⟨hAccs7Safe, hAccs7Read⟩ := accs7_build_safe hStkW dex mkt pool destTok mint vaultPda tokProg
     have hSplitA : ((do let a ← stackAlloc 56; storeU64 a 0 dex; storeU64 a 8 mkt; storeU64 a 16 pool; storeU64 a 24 destTok; storeU64 a 32 mint; storeU64 a 40 vaultPda; storeU64 a 48 tokProg; pure a) >>= fun accs7 => do
         let bump ← loadU8 (AccountView.dataPtr pool) InsPoolOff.bump
-        InsuranceModule.cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) bump
+        InsuranceModule.cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) (AccountView.dataPtr pool + InsPoolOff.cooldownSlots) bump
         log64 EVT_INS_WITHDRAW burnShares payout (totSh - burnShares) ins) st6 = .ok () s' := by
       rcases (bind_ok_iff ..).mp hOk with ⟨a, t0, hAl, hB⟩; rcases (bind_ok_iff ..).mp hB with ⟨_, t1, h1, hB⟩
       rcases (bind_ok_iff ..).mp hB with ⟨_, t2, h2', hB⟩; rcases (bind_ok_iff ..).mp hB with ⟨_, t3, h3, hB⟩
@@ -1997,12 +2012,12 @@ private theorem handleWithdraw_transport {input : Ptr} {s s' : SvmState}
         (bind_ok_iff ..).mpr ⟨(), t7, h7, rfl⟩⟩⟩⟩⟩⟩⟩⟩, hTail⟩
     have hGoalA : ((do let a ← stackAlloc 56; storeU64 a 0 dex; storeU64 a 8 mkt; storeU64 a 16 pool; storeU64 a 24 destTok; storeU64 a 32 mint; storeU64 a 40 vaultPda; storeU64 a 48 tokProg; pure a) >>= fun accs7 => do
         let bump ← loadU8 (AccountView.dataPtr pool) InsPoolOff.bump
-        InsuranceModule.cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) bump
+        InsuranceModule.cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) (AccountView.dataPtr pool + InsPoolOff.cooldownSlots) bump
         log64 EVT_INS_WITHDRAW burnShares payout (totSh - burnShares) ins) { st6 with cpiHandler := h2 } = .ok () { s' with cpiHandler := h2 } := by
-      apply hDrop hAccs7Safe (lo := 696) hLo6 (by decide) hHi6 hCp hMem hSplitA
+      apply hDrop hAccs7Safe (lo := 712) hLo6 (by decide) hHi6 hCp hMem hSplitA
       intro accs7 st7 hBuild hCp7 hLo7 hHi7 hMem7 hTail
       have hReads := hAccs7Read st6 accs7 st7 (by omega) hHi6 hBuild
-      apply hDrop (hL8 _ _) (lo := 640) hLo7 (by decide) hHi7 hCp7 hMem7 hTail
+      apply hDrop (hL8 _ _) (lo := 656) hLo7 (by decide) hHi7 hCp7 hMem7 hTail
       intro bump st8 hL8Ok hCp8 hLo8 hHi8 hMem8 hCpiLog
       rcases (loadU8_ok_iff ..).mp hL8Ok with ⟨_, hst8⟩; rw [hst8] at hCpiLog ⊢
       rcases (bind_ok_iff ..).mp hCpiLog with ⟨⟨⟩, st9, hCpiCall, hLogOk⟩
@@ -2052,7 +2067,7 @@ private theorem handleWithdraw_transport {input : Ptr} {s s' : SvmState}
     `coreLinkedCpiHandler (accKey s percProg)` (= compiled `Percolator.Program.dispatch`), with
     **ZERO assumed `CoreInsDepositCpiContract` hypothesis**! -/
 theorem proofD_calleeLinked_insDeposit_exact {input : Ptr} {s s' : SvmState}
-    (hSpLo : 664 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSpLo : 672 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : InsuranceModule.handleDeposit input s = .ok () s') :
     ∃ (n : UInt64) (pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg : AccountView)
       (ix : LeanSVM.ByteSlice) (progId : Ptr),
@@ -2132,7 +2147,7 @@ theorem proofD_calleeLinked_insDeposit_exact {input : Ptr} {s s' : SvmState}
     `coreLinkedCpiHandler (accKey s percProg)` (= compiled `Percolator.Program.dispatch`), with
     **ZERO assumed `CoreInsWithdrawCpiContract` hypothesis**! -/
 theorem proofD_calleeLinked_insWithdraw_exact {input : Ptr} {s s' : SvmState}
-    (hSpLo : 744 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSpLo : 760 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : InsuranceModule.handleWithdraw input s = .ok () s') :
     ∃ (n : UInt64) (pool receipt owner dex mkt destTok mint vaultPda tokProg percProg : AccountView)
       (ix : LeanSVM.ByteSlice) (progId : Ptr),
@@ -2182,6 +2197,7 @@ theorem proofD_calleeLinked_insWithdraw_exact {input : Ptr} {s s' : SvmState}
              decodeSignerSeedGroup sCpi.mem (memReadU64 sCpi.mem inv.seedsPtr)
                (memReadU64 sCpi.mem (inv.seedsPtr + 8)).toNat =
                some (u64ToLeBytes TAG_INS_POOL ++ pubkeyToBytes (accKey s mkt) ++
+                 u64ToLeBytes (s.readU64 (AccountView.dataPtr pool + InsPoolOff.cooldownSlots)) ++
                  [s.readU8 (AccountView.dataPtr pool + InsPoolOff.bump)])) ∧
          (burn < S →
            (∀ maxFrontBps : Nat, InsPoolStep maxFrontBps (I, F, S, res) (I', F', S', res')) ∧
@@ -2247,7 +2263,7 @@ inductive LinkedModStep (percProgId poolKey : Pubkey) :
   | deposit {input : Ptr} {s s' : SvmState}
       {n : UInt64} {pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg : AccountView}
       {ix : LeanSVM.ByteSlice} {progId : Ptr}
-      (hSpLo : 664 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+      (hSpLo : 672 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
       (hExec : InsuranceModule.handleDeposit input s = .ok () s')
       (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
       (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
@@ -2271,7 +2287,7 @@ inductive LinkedModStep (percProgId poolKey : Pubkey) :
   | withdraw {input : Ptr} {s s' : SvmState}
       {n : UInt64} {pool receipt owner dex mkt destTok mint vaultPda tokProg percProg : AccountView}
       {ix : LeanSVM.ByteSlice} {progId : Ptr}
-      (hSpLo : 744 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+      (hSpLo : 760 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
       (hExec : InsuranceModule.handleWithdraw input s = .ok () s')
       (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
       (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
@@ -2434,7 +2450,7 @@ inductive RealChainCalleeLinkedStep (df : DeploymentFacts) (mktKey poolKey : Pub
   | modDeposit {input : Ptr} {s s' : SvmState}
       {n : UInt64} {pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg : AccountView}
       {ix : LeanSVM.ByteSlice} {progId : Ptr}
-      (hSpLo : 664 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+      (hSpLo : 672 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
       (hExec : InsuranceModule.handleDeposit input s = .ok () s')
       (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
       (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
@@ -2458,7 +2474,7 @@ inductive RealChainCalleeLinkedStep (df : DeploymentFacts) (mktKey poolKey : Pub
   | modWithdraw {input : Ptr} {s s' : SvmState}
       {n : UInt64} {pool receipt owner dex mkt destTok mint vaultPda tokProg percProg : AccountView}
       {ix : LeanSVM.ByteSlice} {progId : Ptr}
-      (hSpLo : 744 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+      (hSpLo : 760 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
       (hExec : InsuranceModule.handleWithdraw input s = .ok () s')
       (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
       (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
@@ -2534,7 +2550,7 @@ private theorem linkedModDeposit_non_dilution
     {percProgId : Pubkey} {input : Ptr} {s s' : SvmState}
     {n : UInt64} {pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg : AccountView}
     {ix : LeanSVM.ByteSlice} {progId : Ptr}
-    (hSpLo : 664 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSpLo : 672 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hExec : InsuranceModule.handleDeposit input s = .ok () s')
     (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
     (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)
@@ -2574,7 +2590,7 @@ private theorem linkedModWithdraw_non_dilution
     {percProgId : Pubkey} {input : Ptr} {s s' : SvmState}
     {n : UInt64} {pool receipt owner dex mkt destTok mint vaultPda tokProg percProg : AccountView}
     {ix : LeanSVM.ByteSlice} {progId : Ptr}
-    (hSpLo : 744 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSpLo : 760 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hExec : InsuranceModule.handleWithdraw input s = .ok () s')
     (hP0 : parseIxOnly input s = .ok (n, pool, ix, progId) s)
     (hC1 : AccountView.nextCursor pool s = .ok receipt s) (hC2 : AccountView.nextCursor receipt s = .ok owner s)

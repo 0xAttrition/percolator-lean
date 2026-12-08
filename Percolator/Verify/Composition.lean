@@ -20,6 +20,7 @@ import Percolator.Verify.PnlSolventDispatch
 import Percolator.Verify.KeeperCadenceBridge
 import Percolator.Verify.ResolveToWithdrawBridge
 import Percolator.Verify.CrossMarginWindDown
+import Percolator.Verify.T11InsLateFloor
 
 namespace Percolator.Verify.Composition
 
@@ -258,6 +259,14 @@ export _root_.Percolator.Verify.CrossMarginWindDown (
   op13_clearDeadLeg_crossMargin_trailing_succeeds
   op10_probeBankrupt_succeeds
   crossMargin_winddown_joined_progress_and_termination
+)
+
+export _root_.Percolator.Verify.T11LateFloor (
+  ins35_guarded_deposit_preserves_cap
+  ins35_guarded_deposit_nav_nondec
+  late_depositor_unconditional_cash_floor
+  compiled_handleDeposit_rejects_nonActive_and_overCap
+  compiled_initPool_binds_cooldown_seed
 )
 
 end Percolator.Verify.Composition

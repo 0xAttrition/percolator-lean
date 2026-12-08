@@ -18,6 +18,7 @@ import Percolator.Verify.T7BlackoutAndT8AmmEdge
 import Percolator.Verify.T9RewardModule
 import Percolator.Verify.T10Rounding
 import Percolator.Verify.T11InsuranceModule
+import Percolator.Verify.T11InsLateFloor
 import Percolator.Verify.T12LimitMatcher
 import Percolator.Verify.Liveness
 import Percolator.Verify.HandlerFramesA

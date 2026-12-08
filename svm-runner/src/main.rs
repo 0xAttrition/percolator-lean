@@ -516,6 +516,12 @@ fn create_prog_acc(svm: &mut LiteSVM, prog_id: &Address, size: usize) -> Address
     addr
 }
 
+fn create_prog_acc_10m_kp(svm: &mut LiteSVM, prog_id: &Address, size: usize) -> Keypair {
+    let kp = Keypair::new();
+    create_prog_acc_at(svm, kp.pubkey(), prog_id, size);
+    kp
+}
+
 fn create_prog_acc_at(svm: &mut LiteSVM, addr: Address, prog_id: &Address, size: usize) {
     svm.set_account(
         addr,
@@ -578,8 +584,8 @@ fn derive_rew_auth(rew_prog: &Address, cfg: &Address) -> (Address, u8) {
     Address::find_program_address(&[b"rewm", cfg.as_ref()], rew_prog)
 }
 
-fn derive_ins_pool(ins_prog: &Address, mkt: &Address) -> (Address, u8) {
-    Address::find_program_address(&[b"ins_pool", mkt.as_ref()], ins_prog)
+fn derive_ins_pool(ins_prog: &Address, mkt: &Address, cooldown_slots: u64) -> (Address, u8) {
+    Address::find_program_address(&[b"ins_pool", mkt.as_ref(), &cooldown_slots.to_le_bytes()], ins_prog)
 }
 
 /// Pure PDA derivation ONLY — does NOT mock or create the account!
@@ -1621,6 +1627,19 @@ fn ix_ins_deposit(
         ],
         data,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ix_ins_deposit_signed(
+    ins_prog: Address, pool: Address, receipt: Address, owner: Address,
+    dex: Address, mkt: Address, src_tok: Address, mint: Address, vault_pda: Address,
+    tok_prog: Address, perc_prog: Address, amount: u64,
+) -> Instruction {
+    let mut ix = ix_ins_deposit(
+        ins_prog, pool, receipt, owner, dex, mkt, src_tok, mint, vault_pda, tok_prog, perc_prog, amount,
+    );
+    ix.accounts[1] = AccountMeta::new(receipt, true);
+    ix
 }
 
 #[allow(clippy::too_many_arguments)]

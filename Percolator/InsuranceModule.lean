@@ -5,11 +5,11 @@
 
   Design:
   1. `CreateMarket` in Core `Percolator.Program` immutably pins `Mkt.insuranceAuth = poolPda`,
-     where `poolPda = PDA(["ins_pool", mkt.key], insModuleProg)`.
+     where `poolPda = PDA(["ins_pool", mkt.key, cooldownSlots_le], insModuleProg)`.
   2. `InitPool` (Op 0): One-shot immutable setup verifying `pool` is the exact off-curve PDA
-     `SHA-256("ins_pool" || mkt.key || bump || selfProg || "ProgramDerivedAddress")`, owned by
-     this program, fresh (`magic == 0`), and bound to genuine Core `(dex, mkt, quoteMint)` with
-     `mkt.insuranceAuth == pool.key`.
+     `SHA-256("ins_pool" || mkt.key || cooldownSlots_le || bump || selfProg || "ProgramDerivedAddress")`,
+     owned by this program, fresh (`magic == 0`), and bound to genuine Core `(dex, mkt, quoteMint)`
+     with `mkt.insuranceAuth == pool.key`.
   3. `Deposit` (Op 1): Permissionless LP deposit at ANY time — EVEN when `mkt.insFronted > 0`!
      - Reads live combined NAV `I + F` (`mkt.insurance + mkt.insFronted`) BEFORE CPI.
      - First deposit locks `DEAD_INS_SHARES = 1_000` (plus any pre-existing donated `I + F`),
@@ -69,7 +69,7 @@ end IErr
 namespace InsPoolOff
   def size           : UInt64 := 152
   def magic          : UInt64 := 0   -- u32 ("INSP")
-  def bump           : UInt64 := 4   -- u8  (PDA bump for ["ins_pool", mkt.key])
+  def bump           : UInt64 := 4   -- u8  (PDA bump for ["ins_pool", mkt.key, cooldownSlots_le])
   -- bytes 5..7: zero padding
   def cooldownSlots  : UInt64 := 8   -- u64 (anti-JIT withdraw cooldown in slots; 0 = disabled)
   def totalShares    : UInt64 := 16  -- u64 (includes DEAD_INS_SHARES once initialized!)
@@ -191,24 +191,25 @@ def checkInsPool (pool : AccountView) (progId : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen pool) >= InsPoolOff.size) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr pool) InsPoolOff.magic) == MAGIC_INS_POOL) PErr.invalidMagic
 
-/-- Write PDA signer seeds `["ins_pool"(8B), mktKey(32B), bump(1B)]` into `sbuf` (80B). -/
-def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM Ptr := do
+/-- Write PDA signer seeds `["ins_pool"(8B), mktKey(32B), cooldownSlots(8B), bump(1B)]` into `sbuf` (96B). -/
+def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (cooldownPtr : Ptr) (bump : UInt8) : SolanaM Ptr := do
   let seedsArr   := sbuf + 16
-  let signersArr := sbuf + 64
+  let signersArr := sbuf + 80
   storeU64 sbuf 0 TAG_INS_POOL
   storeU8  sbuf 8 bump
-  storeU64 seedsArr 0  sbuf;       storeU64 seedsArr 8  8
-  storeU64 seedsArr 16 mktKeyPtr;  storeU64 seedsArr 24 32
-  storeU64 seedsArr 32 (sbuf + 8); storeU64 seedsArr 40 1
+  storeU64 seedsArr 0  sbuf;        storeU64 seedsArr 8  8
+  storeU64 seedsArr 16 mktKeyPtr;   storeU64 seedsArr 24 32
+  storeU64 seedsArr 32 cooldownPtr; storeU64 seedsArr 40 8
+  storeU64 seedsArr 48 (sbuf + 8);  storeU64 seedsArr 56 1
   storeU64 signersArr 0 seedsArr
-  storeU64 signersArr 8 3
+  storeU64 signersArr 8 4
   return signersArr
 
-/-- Invoke Solana `SystemProgram::Allocate` (opcode 8u32) with 3-seed PDA signer
-    `["ins_pool"(8B), mktKey(32B), bump(1B)]` to allocate `space` bytes for `pool`. -/
+/-- Invoke Solana `SystemProgram::Allocate` (opcode 8u32) with 4-seed PDA signer
+    `["ins_pool"(8B), mktKey(32B), cooldownSlots(8B), bump(1B)]` to allocate `space` bytes for `pool`. -/
 @[noinline] def systemAllocateInsPoolSigned (sysProg pool : AccountView) (space : UInt64)
-    (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
-  let buf ← stackAlloc 208
+    (mktKeyPtr : Ptr) (cooldownPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
+  let buf ← stackAlloc 224
   let metas := buf + 40
   let infos := buf + 56
   let data  := buf + 112
@@ -218,15 +219,15 @@ def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM
   writeMeta metas pool 1 1
   writeAccountInfo infos pool
   writeInstruction buf (AccountView.keyPtr sysProg) metas 1 data 12
-  let signersArr ← writeInsPoolPdaSeeds sbuf mktKeyPtr bump
+  let signersArr ← writeInsPoolPdaSeeds sbuf mktKeyPtr cooldownPtr bump
   let rc ← sysInvokeSignedC buf infos 1 signersArr 1
   SolanaM.require (rc == 0) rc
 
-/-- Invoke Solana `SystemProgram::Assign` (opcode 1u32) with 3-seed PDA signer
-    `["ins_pool"(8B), mktKey(32B), bump(1B)]` to assign ownership of `pool` to `newOwnerKeyPtr`. -/
+/-- Invoke Solana `SystemProgram::Assign` (opcode 1u32) with 4-seed PDA signer
+    `["ins_pool"(8B), mktKey(32B), cooldownSlots(8B), bump(1B)]` to assign ownership of `pool` to `newOwnerKeyPtr`. -/
 @[noinline] def systemAssignInsPoolSigned (sysProg pool : AccountView) (newOwnerKeyPtr : Ptr)
-    (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
-  let buf ← stackAlloc 232
+    (mktKeyPtr : Ptr) (cooldownPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
+  let buf ← stackAlloc 248
   let metas := buf + 40
   let infos := buf + 56
   let data  := buf + 112
@@ -236,7 +237,7 @@ def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM
   writeMeta metas pool 1 1
   writeAccountInfo infos pool
   writeInstruction buf (AccountView.keyPtr sysProg) metas 1 data 36
-  let signersArr ← writeInsPoolPdaSeeds sbuf mktKeyPtr bump
+  let signersArr ← writeInsPoolPdaSeeds sbuf mktKeyPtr cooldownPtr bump
   let rc ← sysInvokeSignedC buf infos 1 signersArr 1
   SolanaM.require (rc == 0) rc
 
@@ -276,10 +277,10 @@ def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM
   SolanaM.require (rc == 0) rc
 
 /-- Outlined 7-account PDA-signed CPI into Core `Percolator::WithdrawInsurance` (Op 9),
-    signed by `pool` PDA `["ins_pool", mkt.key, bump]`:
+    signed by `pool` PDA `["ins_pool", mkt.key, cooldownSlots, bump]`:
     `[dex(w), mkt(w), pool(s), destTok(w), mint, vaultPda(w), tokProg]`. -/
 @[noinline] def cpiWithdrawInsurance (percProg : AccountView) (accs7Ptr : Ptr)
-    (amount : UInt64) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
+    (amount : UInt64) (mktKeyPtr : Ptr) (cooldownPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
   let dex      ← loadU64 accs7Ptr 0
   let mkt      ← loadU64 accs7Ptr 8
   let pool     ← loadU64 accs7Ptr 16
@@ -287,7 +288,7 @@ def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM
   let mint     ← loadU64 accs7Ptr 32
   let vaultPda ← loadU64 accs7Ptr 40
   let tokProg  ← loadU64 accs7Ptr 48
-  let buf ← stackAlloc 640
+  let buf ← stackAlloc 656
   let metas := buf + 40
   let infos := buf + 152
   let data  := buf + 544
@@ -309,14 +310,14 @@ def writeInsPoolPdaSeeds (sbuf : Ptr) (mktKeyPtr : Ptr) (bump : UInt8) : SolanaM
   writeAccountInfo (infos + 280) vaultPda
   writeAccountInfo (infos + 336) tokProg
   writeInstruction buf (AccountView.keyPtr percProg) metas 7 data 9
-  let signersArr ← writeInsPoolPdaSeeds sbuf mktKeyPtr bump
+  let signersArr ← writeInsPoolPdaSeeds sbuf mktKeyPtr cooldownPtr bump
   let rc ← sysInvokeSignedC buf infos 7 signersArr 1
   SolanaM.require (rc == 0) rc
 
 /-! ### 4 Zero-Admin-Key Instructions -/
 
 /-- Op 0 (`InitPool`): One-shot immutable on-chain PDA creation & setup binding `InsPool` PDA
-    `["ins_pool", mkt.key, bump]` to a Core `Market` whose `Mkt.insuranceAuth == pool.key`.
+    `["ins_pool", mkt.key, cooldownSlots_le, bump]` to a Core `Market` whose `Mkt.insuranceAuth == pool.key`.
     Accounts (7): `0. pool (W)`, `1. payer (S, W)`, `2. mkt`, `3. dex`, `4. quoteMint`, `5. percProg`, `6. sysProg`.
     Ix data (`>= 18` bytes): `[0, bump:u8, cooldownSlots:u64, rentLamports:u64]`. -/
 def handleInitPool (input : Ptr) : SolanaM Unit := do
@@ -355,12 +356,12 @@ def handleInitPool (input : Ptr) : SolanaM Unit := do
 
   -- Create `pool` PDA on-chain via SystemProgram Transfer + PDA-signed Allocate + Assign!
   -- Combined with `!(isSigner pool)`, Agave runtime enforces exact off-curve PDA derivation
-  -- `["ins_pool", mkt.key, bump]`, making hand-rolled `sysSha256` redundant.
+  -- `["ins_pool", mkt.key, cooldownSlots_le, bump]`, making hand-rolled `sysSha256` redundant.
   let curLam ← AccountView.lamports pool
   if curLam < rentLamports then
     systemTransfer sysProg payer pool (rentLamports - curLam)
-  systemAllocateInsPoolSigned sysProg pool InsPoolOff.size (AccountView.keyPtr mkt) bump
-  systemAssignInsPoolSigned   sysProg pool progId (AccountView.keyPtr mkt) bump
+  systemAllocateInsPoolSigned sysProg pool InsPoolOff.size (AccountView.keyPtr mkt) (ix.ptr + 2) bump
+  systemAssignInsPoolSigned   sysProg pool progId (AccountView.keyPtr mkt) (ix.ptr + 2) bump
 
   let pData := AccountView.dataPtr pool
   zeroWords pData 0 (InsPoolOff.size >>> 3)
@@ -418,12 +419,15 @@ def handleDeposit (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen mkt) >= MktOff.size) Err.invalidAccountData
   let mData := AccountView.dataPtr mkt
   SolanaM.require ((← loadU32 mData MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
-  SolanaM.require ((← loadU8 mData MktOff.status) != STATUS_TOMBSTONED) PErr.invalidStatus
+  SolanaM.require ((← loadU8 mData MktOff.status) == STATUS_ACTIVE) PErr.invalidStatus
 
-  -- Read live combined NAV `I + F` BEFORE CPI!
+  -- Read live combined NAV `I + F` BEFORE CPI and enforce Core `maxFrontBps` cash-floor invariant!
   let ins     ← loadU64 mData MktOff.insurance
   let fronted ← loadU64 mData MktOff.insFronted
   let nav     ← checkedAdd64 ins fronted
+  let maxFrontBps ← loadU16 mData MktOff.maxFrontBps
+  let maxF ← mulDiv64 nav maxFrontBps.toUInt64 BPS_DEN
+  SolanaM.require (fronted <= maxF) PErr.invalidParams
 
   -- Validate or fresh-initialize `InsReceipt` (zero-init on first use; dirty-buffer safe!)
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr receipt) progId) Err.illegalOwner
@@ -431,6 +435,7 @@ def handleDeposit (input : Ptr) : SolanaM Unit := do
   let rData := AccountView.dataPtr receipt
   let rMagic ← loadU32 rData InsRecOff.magic
   if rMagic == 0 then
+    SolanaM.require (← AccountView.isSigner receipt) Err.missingRequiredSignature
     zeroWords rData 0 (InsRecOff.size >>> 3)
     storeU32 rData InsRecOff.magic MAGIC_INS_RECPT
     pubkeyCopy (rData + InsRecOff.pool)  (AccountView.keyPtr pool)
@@ -565,7 +570,7 @@ def handleWithdraw (input : Ptr) : SolanaM Unit := do
     storeU64 accs7 40 vaultPda
     storeU64 accs7 48 tokProg
     let bump ← loadU8 pData InsPoolOff.bump
-    cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) bump
+    cpiWithdrawInsurance percProg accs7 payout (AccountView.keyPtr mkt) (pData + InsPoolOff.cooldownSlots) bump
   log64 EVT_INS_WITHDRAW burnShares payout newTotSh ins
 
 /-- Op 3 (`CloseReceipt`): Permanently close an empty (`shares == 0`) `InsReceipt`,
