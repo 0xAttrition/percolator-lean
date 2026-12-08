@@ -18,6 +18,7 @@ import Percolator.Verify.Promises
 import Percolator.Verify.Composition
 import Percolator.Verify.KeeperTraceAlgebra
 import Percolator.Verify.ChainPnlSolvent
+import Percolator.Verify.PnlSolventDispatch
 
 namespace Percolator.Verify.ProofB_MarketIsolation
 
@@ -1064,5 +1065,172 @@ theorem frozen_keeperGuardedLoaderLinkedTrace_to_keeperGuardedAgaveTrace
     (percolatorKeeperGuardedLoaderLinkedTrace_to_loaderLinkedTrace hTr)
     hPd0 hFrozen0 hHolds0 hExactSize hBindEp hExecElf).1
   exact ⟨hFrzN, hKAg⟩
+
+/-! ### Section 6: Gaps A + B + C Closed — From Compiled `Op 2 CreateMarket` Through Any
+    Honest-Keeper Trace (Zero Assumed `ChainMktCreationRules` or `ChainMktPnlSolventInv`,
+    Plus Non-Flat Refreshed-Snapshot Zero-Loss at Arbitrary `OI > 0` & Unrefreshed Backing) -/
+
+/-- Keeper-guarded Agave step with non-saturating loss-settlement bound (`ChainMktNoSatLoss`,
+    discharged automatically from bounded rawBasis/k-drift via
+    `PnlSolventKernels.chainMktNoSatLoss_of_bounded_drift`). -/
+def PercolatorKeeperSolventAgaveStep (df : DeploymentFacts) {vaultBump : UInt8}
+    (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
+    (allowedSigners allowedInboundPdas : Pubkey → Prop) (mktG : Pubkey)
+    (c1 c2 : Chain) (signers : List Pubkey) : Prop :=
+  PercolatorAgaveStep df tcb allowedSigners allowedInboundPdas c1 c2 signers ∧
+  KeeperGuardedStep df mktG c1 c2 signers ∧
+  PnlSolventKernels.ChainMktNoSatLoss df c1 mktG
+
+abbrev PercolatorKeeperSolventAgaveTrace (df : DeploymentFacts) {vaultBump : UInt8}
+    (tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump)
+    (allowedSigners allowedInboundPdas : Pubkey → Prop) (mktG : Pubkey) :
+    Chain → Chain → Prop :=
+  RelTrace (PercolatorKeeperSolventAgaveStep df tcb allowedSigners allowedInboundPdas mktG)
+
+private theorem keeperSolventTrace_to_keeperGuardedAgaveTrace
+    {df : DeploymentFacts} {vaultBump : UInt8}
+    {tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump}
+    {allowedSigners allowedInboundPdas : Pubkey → Prop} {mktG : Pubkey} {c0 cN : Chain}
+    (hTr : PercolatorKeeperSolventAgaveTrace df tcb allowedSigners allowedInboundPdas mktG c0 cN) :
+    PercolatorKeeperGuardedAgaveTrace df tcb allowedSigners allowedInboundPdas mktG c0 cN := by
+  induction hTr with
+  | nil => exact RelTrace.nil _
+  | snoc _ hS ih => exact RelTrace.snoc ih ⟨hS.1, hS.2.1⟩
+
+private theorem keeperSolventTrace_preserves_pnlSolvent
+    {df : DeploymentFacts} {vaultBump : UInt8}
+    {tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump}
+    {allowedSigners allowedInboundPdas : Pubkey → Prop} {mktG : Pubkey}
+    {c0 cN : Chain} {pflKeys0 : List Pubkey}
+    (hTr : PercolatorKeeperSolventAgaveTrace df tcb allowedSigners allowedInboundPdas mktG c0 cN)
+    (hInv0 : ChainGlobalInv df c0)
+    (hRules0 : ChainMktCreationRules df c0 mktG)
+    (hSt0 : chainMktStatus c0 mktG = STATUS_ACTIVE)
+    (hDex0 : chainMktDex c0 mktG = df.dexKey)
+    (hPnl0 : ChainMktPnlSolventInv df c0 mktG pflKeys0)
+    (hCoh0 : ProofC_WindDownLiveness.ChainMktLegCoherent df c0 mktG) :
+    ∃ pflKeysN,
+      ChainMktPnlSolventInv df cN mktG pflKeysN ∧
+      ProofC_WindDownLiveness.ChainMktLegCoherent df cN mktG := by
+  have hPnlTr : RelTrace (PnlSolventDispatch.PnlSolventAgaveStep df tcb allowedSigners allowedInboundPdas mktG) c0 cN := by
+    induction hTr with
+    | nil => exact RelTrace.nil _
+    | @snoc c1 c2 signers hTr1 hS ih =>
+      have hKAg1 := keeperSolventTrace_to_keeperGuardedAgaveTrace hTr1
+      have hK1 := percolatorKeeperGuardedAgaveTrace_to_keeperRelTrace hKAg1
+      have hAdl0 : ∀ m0, c0.accts mktG = some m0 → ChainMktAdlProRataInv df.percProgId m0 :=
+        fun m0 hm0 => (hInv0.2 mktG m0 hm0).1
+      have hMaxFr0 : ∀ m0, c0.accts mktG = some m0 → ChainMktMaxFrontValid df.percProgId m0 :=
+        fun m0 hm0 => (hInv0.2 mktG m0 hm0).2.1
+      have hRules1 := (keeper_real_trace_zero_shortfall_buffer_ins_equity hK1 hRules0 hSt0 hDex0 hAdl0 hMaxFr0).1
+      rcases hRules1 with ⟨m1, hm1, hLive1, _, _, _⟩
+      exact RelTrace.snoc ih ⟨hS.1, ⟨m1, hm1, hLive1⟩, hS.2.2⟩
+  exact PnlSolventDispatch.agaveTrace_preserves_pnlSolvent hPnlTr hPnl0 hCoh0
+
+/-- **END-TO-END GAPS A + B + C THEOREM (`realTrace_from_createMarket_honestKeeper_ins5000_noloss`)**:
+    Starts directly from a compiled `Op 2 CreateMarket` transaction (`cPre → c0`) followed by ANY
+    honest-keeper `PercolatorKeeperSolventAgaveTrace` (`c0 → cN`):
+    - **ZERO assumed `ChainMktCreationRules`** (derived directly from compiled `Op 2 CreateMarket` — Gap B!),
+    - **ZERO assumed `ChainMktPnlSolventInv df cN`** (inductively preserved across ALL 21 compiled opcodes — Gap A!),
+    - **Non-flat refreshed-snapshot zero-loss at arbitrary standing `OI > 0`** (Gap C: NO flat required!),
+    - **Unrefreshed mid-flight backing bound**: whenever `insFronted > 0`, `realizedPool = 0` and
+      `(totalPosPnl + insFronted) * D_PNL ≤ unrealLong + unrealShort`! -/
+theorem realTrace_from_createMarket_honestKeeper_ins5000_noloss
+    {df : DeploymentFacts} {vaultBump : UInt8}
+    {tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump}
+    {allowedSigners allowedInboundPdas : Pubkey → Prop}
+    (hDisp : PercolatorDispatchStepSummary df tcb)
+    (hAvoid : InboundPdasAvoidVault df allowedInboundPdas)
+    {cPre cN : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {mktG : Pubkey} {pflKeys0 : List Pubkey} {sPost : SvmState}
+    {aG0 aGN : ChainAcct}
+    (hNd0 : pflKeys0.Nodup)
+    (hCover0 : ∀ pKey p, cPre.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey → pKey ∈ pflKeys0)
+    (hNoLegsPre : ∀ pKey p, cPre.accts pKey = some p → isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey →
+      ∀ i < MAX_LEGS.toNat, acctLegActive p i ≠ 0 → acctLegMarket p i ≠ mktG)
+    (hNewKey : ∀ h1 : 1 < metas.length, (metas[1]'h1).key = mktG)
+    (hBCreate : AgaveTxBounds cPre metas signers ix)
+    (hOkCreate : Program.handleCreateMarket ACC_MEM_LO
+      (serializeTxWithCpi cPre metas signers ix df.percProgId defaultCpiHandler) = .ok () sPost)
+    (hInv0 : ChainGlobalInv df (commitTx cPre metas signers sPost))
+    (hG0 : (commitTx cPre metas signers sPost).accts mktG = some aG0)
+    (hDexG0 : acctMktDex aG0 = df.dexKey)
+    (hAct0 : acctMktStatus aG0 = STATUS_ACTIVE)
+    (hF0 : acctMktInsFronted aG0 = 0)
+    (hTr : PercolatorKeeperSolventAgaveTrace df tcb allowedSigners allowedInboundPdas mktG
+      (commitTx cPre metas signers sPost) cN)
+    (hGN : cN.accts mktG = some aGN) :
+    ChainGlobalInv df cN ∧
+    ChainMktCreationRules df cN mktG ∧
+    acctMktStatus aGN = STATUS_ACTIVE ∧
+    (acctMktBuffer aG0).toNat ≤ (acctMktBuffer aGN).toNat ∧
+    ((acctMktAdlLong aG0).toNat ≤ (acctMktAdlLong aGN).toNat ∧
+     (acctMktAdlShort aG0).toNat ≤ (acctMktAdlShort aGN).toNat ∧
+     (acctMktAdlLong aG0 = ADL_ONE → acctMktAdlLong aGN = ADL_ONE) ∧
+     (acctMktAdlShort aG0 = ADL_ONE → acctMktAdlShort aGN = ADL_ONE)) ∧
+    (acctMktInsurance aG0).toNat + (acctMktInsFronted aG0).toNat ≤
+      (acctMktInsurance aGN).toNat + (acctMktInsFronted aGN).toNat ∧
+    (∃ pflKeysN,
+      ChainMktPnlSolventInv df cN mktG pflKeysN ∧
+      ProofC_WindDownLiveness.ChainMktLegCoherent df cN mktG ∧
+      -- 1. Unrefreshed mid-flight backing at ANY state (`OI > 0`, `F_N > 0`):
+      (0 < (acctMktInsFronted aGN).toNat →
+        acctMktRealizedPool aGN = 0 ∧
+        (((acctMktTotalPosPnl aGN).toNat : Int) + (acctMktInsFronted aGN).toNat) * D_PNL ≤
+          sumChainLegsInt (legSideUnrealInt df cN mktG SIDE_LONG (acctMktKLong aGN).toNat) MAX_LEGS.toNat pflKeysN +
+          sumChainLegsInt (legSideUnrealInt df cN mktG SIDE_SHORT (acctMktKShort aGN).toNat) MAX_LEGS.toNat pflKeysN) ∧
+      -- 2. Non-flat refreshed-snapshot zero-loss at ARBITRARY standing `OI > 0` (Gap C):
+      ((∀ pKey ∈ pflKeysN, ∀ p, cN.accts pKey = some p →
+          isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey →
+          ∀ i < MAX_LEGS.toNat,
+            acctLegActive p i ≠ 0 → acctLegMarket p i = mktG → acctLegSide p i = SIDE_LONG →
+            (acctLegEntryK p i).toNat = (acctMktKLong aGN).toNat) →
+       (∀ pKey ∈ pflKeysN, ∀ p, cN.accts pKey = some p →
+          isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey →
+          ∀ i < MAX_LEGS.toNat,
+            acctLegActive p i ≠ 0 → acctLegMarket p i = mktG → acctLegSide p i = SIDE_SHORT →
+            (acctLegEntryK p i).toNat = (acctMktKShort aGN).toNat) →
+        acctMktInsFronted aGN = 0 ∧
+        (acctMktTotalPosPnl aGN).toNat ≤ (acctMktRealizedPool aGN).toNat ∧
+        acctMktCumRepaid aGN = acctMktCumFronted aGN ∧
+        (acctMktInsurance aG0).toNat ≤ (acctMktInsurance aGN).toNat) ∧
+      -- 3. Flat-market zero-loss corollary:
+      (acctMktRawBasisLong aGN = 0 → acctMktRawBasisShort aGN = 0 →
+        acctMktInsFronted aGN = 0 ∧
+        (acctMktTotalPosPnl aGN).toNat ≤ (acctMktRealizedPool aGN).toNat ∧
+        acctMktCumRepaid aGN = acctMktCumFronted aGN ∧
+        (acctMktInsurance aG0).toNat ≤ (acctMktInsurance aGN).toNat)) := by
+  let c0 := commitTx cPre metas signers sPost
+  have ⟨hRules0, hPnl0, hCoh0⟩ :=
+    PnlSolventDispatchA.op2_createMarket_establishes_pnlSolvent_and_creationRules
+      hNd0 hCover0 hNoLegsPre hNewKey hBCreate hOkCreate
+  have hKAgTr := keeperSolventTrace_to_keeperGuardedAgaveTrace hTr
+  have ⟨hInvN, hRulesN, hStN, hBufN, hAdlN, hInsEqN, hFlatFn⟩ :=
+    realTrace_honestKeeper_zero_bad_debt_zero_buffer_charge_ins5000_noloss
+      hDisp hAvoid hKAgTr hInv0 hRules0 hG0 hDexG0 hAct0 hF0 hGN
+  have e0 : c0.acctOrEmpty mktG = aG0 := by unfold Chain.acctOrEmpty; rw [hG0]
+  have hSt0 : chainMktStatus c0 mktG = STATUS_ACTIVE := by unfold chainMktStatus; rw [e0]; exact hAct0
+  have hDex0 : chainMktDex c0 mktG = df.dexKey := by unfold chainMktDex; rw [e0]; exact hDexG0
+  obtain ⟨pflKeysN, hPnlN, hCohN⟩ :=
+    keeperSolventTrace_preserves_pnlSolvent hTr hInv0 hRules0 hSt0 hDex0 hPnl0 hCoh0
+  have hLiveGN : isLiveMktAcct df.percProgId aGN := by
+    rcases hRulesN with ⟨mN, hmN, hLN, _⟩; rw [hGN] at hmN; cases hmN; exact hLN
+  have hDexGN : acctMktDex aGN = df.dexKey := by
+    have hKTr := percolatorKeeperGuardedAgaveTrace_to_keeperRelTrace hKAgTr
+    have hD := keeperRelTrace_preserves_dex hKTr hRules0 hSt0 hDex0
+      (fun m0 hm0 => (hInv0.2 mktG m0 hm0).1) (fun m0 hm0 => (hInv0.2 mktG m0 hm0).2.1)
+    unfold chainMktDex Chain.acctOrEmpty at hD; rw [hGN] at hD; exact hD
+  obtain ⟨_, _, hMutexN, hCounterN⟩ := hInvN.2 mktG aGN hGN
+  refine ⟨hInvN, hRulesN, hStN, hBufN, hAdlN, hInsEqN,
+    ⟨pflKeysN, hPnlN, hCohN, ?_, ?_, fun hFL hFS => hFlatFn hPnlN hFL hFS⟩⟩
+  · intro hFPos
+    exact active_unrefreshed_fronted_backed_by_unrealized_losses hPnlN hGN hLiveGN hDexGN hStN hMutexN hFPos
+  · intro hRefL hRefS
+    have hF0Nat : (acctMktInsFronted aG0).toNat = 0 := by rw [hF0]; rfl
+    have hCon : (acctMktInsurance aGN).toNat + (acctMktInsFronted aGN).toNat + 0 ≥
+        (acctMktInsurance aG0).toNat + 0 + 0 := by omega
+    exact active_refreshed_market_zero_fronted_full_pot_and_ins_noloss
+      hPnlN hGN hLiveGN hDexGN hStN hRefL hRefS hMutexN hCounterN
+      (acctMktInsurance aG0).toNat 0 0 0 hCon rfl rfl
 
 end Percolator.Verify.ProofB_MarketIsolation

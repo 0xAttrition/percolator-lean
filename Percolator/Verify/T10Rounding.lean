@@ -15,6 +15,7 @@
 import Percolator.Verify.Assumptions
 import Percolator.Verify.T9RewardModule
 import Percolator.Verify.Spec
+import Percolator.Verify.KernelSpecs
 
 namespace Percolator.Verify.T10
 
@@ -2377,5 +2378,259 @@ theorem compiled_writeOffShortfall_buffer_charge_exact
               by change _ = s'.readU64 (mData + MktOff.cumBadDebtPaid) + cU; rw [hZ0]; simp,
               by simp [hMin0], by simp [hMin0], by simp [hMin0], by simp [hMin0], by simp [hMin0],
               fun h => by simp [hMin0] at h, rfl, fun hM => hM, fun hFC => hFC, rfl⟩
+
+/-! ===========================================================================
+    SECTION 7: EXACT REDUCED-SIDE ROUND-TRIP ROUNDING BOUND FOR COMPILED
+    `Program.applySidePay` (ISSUE #29)
+    =========================================================================== -/
+
+/-- **Pure-Nat Reduced-Side Round-Trip Bleed Bound (`change3_k_scale_reduced_roundtrip_bleed_bound`)**:
+    For any side with `0 < rawBasis` and derived ADL ratio `adl = ⌊oi * ADL_ONE / rawBasis⌋`
+    (as computed by `Program.deriveAdlU64`), a price move `delta` (`deltaK = delta * K_SCALE`)
+    charges `dkL = ⌈oi * deltaK / rawBasis⌉` on the losing direction and credits
+    `dkW = ⌊adl * deltaK / ADL_ONE⌋` on the winning direction:
+    1. **Zero-sum solvency**: `dkW ≤ dkL` (never manufactures k-units);
+    2. **Exact strict bound**: `(dkL - dkW) * ADL_ONE < deltaK + 2 * ADL_ONE`;
+    3. **Closed-form upper bound**: `dkL - dkW ≤ deltaK / ADL_ONE + 2`
+       (and `dkL - dkW = 0` whenever the side is unreduced `oi = rawBasis`). -/
+theorem change3_k_scale_reduced_roundtrip_bleed_bound
+    (oi rawBasis delta : Nat) (hRawPos : 0 < rawBasis) :
+    let A := ADL_ONE.toNat
+    let deltaK := delta * K_SCALE.toNat
+    let adl := (oi * A) / rawBasis
+    let dkW := floorMulDiv adl deltaK A
+    let dkL := ceilMulDiv oi deltaK rawBasis
+    dkW ≤ dkL ∧
+    (dkL - dkW) * A < deltaK + 2 * A ∧
+    dkL - dkW ≤ deltaK / A + 2 ∧
+    (oi = rawBasis → dkL = deltaK ∧ dkW = deltaK) := by
+  intro A deltaK adl dkW dkL
+  have hAPos : 0 < A := by decide
+  have hAdlMulLe : adl * rawBasis ≤ oi * A := by
+    dsimp only [adl]
+    rw [Nat.mul_comm]
+    exact Nat.mul_div_le (oi * A) rawBasis
+  have hAdlLt : oi * A < (adl + 1) * rawBasis := by
+    have hmod := Nat.div_add_mod (oi * A) rawBasis
+    have hrem : (oi * A) % rawBasis < rawBasis := Nat.mod_lt _ hRawPos
+    have hEq1 : rawBasis * adl + rawBasis = (adl + 1) * rawBasis := by
+      rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm]
+    dsimp only [adl] at hEq1 ⊢
+    omega
+  have hDkWSand := MathSpecs.floorMulDiv_exact_sandwich adl deltaK A hAPos
+  have hDkLSand := MathSpecs.ceilMulDiv_exact_sandwich oi deltaK rawBasis hRawPos
+  -- 1. Solvency: dkW ≤ dkL
+  have hLe : dkW ≤ dkL := by
+    apply Nat.le_of_mul_le_mul_right _ (Nat.mul_pos hRawPos hAPos)
+    calc dkW * (rawBasis * A)
+        = (dkW * A) * rawBasis := by rw [Nat.mul_comm rawBasis A, Nat.mul_assoc]
+      _ ≤ (adl * deltaK) * rawBasis := Nat.mul_le_mul_right rawBasis hDkWSand.1
+      _ = (adl * rawBasis) * deltaK := by rw [Nat.mul_assoc, Nat.mul_comm deltaK rawBasis, ← Nat.mul_assoc]
+      _ ≤ (oi * A) * deltaK := Nat.mul_le_mul_right deltaK hAdlMulLe
+      _ = (oi * deltaK) * A := by rw [Nat.mul_assoc, Nat.mul_comm A deltaK, ← Nat.mul_assoc]
+      _ ≤ (dkL * rawBasis) * A := Nat.mul_le_mul_right A hDkLSand.1
+      _ = dkL * (rawBasis * A) := Nat.mul_assoc _ _ _
+  -- 2. Strict bound: (dkL - dkW) * A < deltaK + 2 * A
+  have hStrict : (dkL - dkW) * A < deltaK + 2 * A := by
+    -- Multiply by rawBasis > 0:
+    have h1 : dkL * rawBasis * A < (oi * deltaK + rawBasis) * A :=
+      Nat.mul_lt_mul_of_pos_right hDkLSand.2 hAPos
+    have h2 : (oi * deltaK) * A = (oi * A) * deltaK := by
+      rw [Nat.mul_assoc, Nat.mul_comm deltaK A, ← Nat.mul_assoc]
+    have h3 : (oi * A) * deltaK ≤ ((adl + 1) * rawBasis) * deltaK :=
+      Nat.mul_le_mul_right deltaK (Nat.le_of_lt hAdlLt)
+    have h4 : ((adl + 1) * rawBasis) * deltaK = (adl * deltaK) * rawBasis + deltaK * rawBasis := by
+      rw [Nat.add_mul, Nat.one_mul, Nat.add_mul, Nat.mul_assoc adl rawBasis deltaK,
+          Nat.mul_comm rawBasis deltaK, ← Nat.mul_assoc]
+    have h5 : (adl * deltaK) * rawBasis ≤ ((dkW + 1) * A) * rawBasis :=
+      Nat.mul_le_mul_right rawBasis (Nat.le_of_lt hDkWSand.2)
+    have hBig : dkL * rawBasis * A < (dkW * A + deltaK + 2 * A) * rawBasis := by
+      have hLHS : (oi * deltaK + rawBasis) * A = (oi * deltaK) * A + rawBasis * A := Nat.add_mul _ _ _
+      have hRHS : (dkW * A + deltaK + 2 * A) * rawBasis =
+          ((dkW + 1) * A) * rawBasis + deltaK * rawBasis + rawBasis * A := by
+        have h1a : (dkW + 1) * A = dkW * A + A := by rw [Nat.add_mul, Nat.one_mul]
+        have h2a : (dkW * A + deltaK + 2 * A) * rawBasis =
+            (dkW * A + deltaK) * rawBasis + (2 * A) * rawBasis := Nat.add_mul _ _ _
+        have h2b : (dkW * A + deltaK) * rawBasis = (dkW * A) * rawBasis + deltaK * rawBasis := Nat.add_mul _ _ _
+        have h2c : (2 * A) * rawBasis = A * rawBasis + A * rawBasis := by
+          rw [show 2 * A = A + A by omega, Nat.add_mul]
+        have h2d : (dkW * A + A) * rawBasis = (dkW * A) * rawBasis + A * rawBasis := Nat.add_mul _ _ _
+        have h2e : A * rawBasis = rawBasis * A := Nat.mul_comm A rawBasis
+        rw [h1a, h2a, h2b, h2c, h2d, h2e]
+        omega
+      omega
+    have hMul : (dkL - dkW) * A * rawBasis < (deltaK + 2 * A) * rawBasis := by
+      have hSub : (dkL - dkW) * A * rawBasis + dkW * A * rawBasis = dkL * rawBasis * A := by
+        rw [← Nat.add_mul, ← Nat.add_mul, Nat.sub_add_cancel hLe,
+            Nat.mul_assoc dkL A rawBasis, Nat.mul_comm A rawBasis, ← Nat.mul_assoc]
+      have hR : (deltaK + 2 * A) * rawBasis + dkW * A * rawBasis = (dkW * A + deltaK + 2 * A) * rawBasis := by
+        rw [← Nat.add_mul (deltaK + 2 * A) (dkW * A) rawBasis,
+            show deltaK + 2 * A + dkW * A = dkW * A + deltaK + 2 * A by omega]
+      omega
+    exact Nat.lt_of_mul_lt_mul_right hMul
+  -- 3. Closed-form bound: dkL - dkW ≤ deltaK / A + 2
+  have hBound : dkL - dkW ≤ deltaK / A + 2 := by
+    have hDivMod := Nat.div_add_mod deltaK A
+    have hModLt : deltaK % A < A := Nat.mod_lt deltaK hAPos
+    have hLtMul : (dkL - dkW) * A < (deltaK / A + 3) * A := by
+      have : (deltaK / A + 3) * A = A * (deltaK / A) + 3 * A := by
+        rw [Nat.add_mul, Nat.mul_comm (deltaK / A) A]
+      omega
+    have hLt : dkL - dkW < deltaK / A + 3 := Nat.lt_of_mul_lt_mul_right hLtMul
+    omega
+  -- 4. Unreduced exactness: oi = rawBasis → dkL = deltaK ∧ dkW = deltaK
+  have hUnred : oi = rawBasis → dkL = deltaK ∧ dkW = deltaK := by
+    intro hEq; subst hEq
+    have hAdlEq : adl = A := by
+      dsimp only [adl]
+      exact Nat.mul_div_cancel_left A hRawPos
+    have hW : dkW = deltaK := by
+      dsimp only [dkW, floorMulDiv, MathSpecs.floorMulDiv]
+      rw [hAdlEq]
+      exact Nat.mul_div_cancel_left deltaK hAPos
+    have hL : dkL = deltaK := by
+      dsimp only [dkL, ceilMulDiv, MathSpecs.ceilMulDiv, MathSpecs.ceilDiv]
+      have h1 : deltaK * oi ≤ oi * deltaK + oi - 1 := by rw [Nat.mul_comm]; omega
+      have h2 : oi * deltaK + oi - 1 < (deltaK + 1) * oi := by
+        rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm deltaK oi]; omega
+      exact Nat.div_eq_of_lt_le h1 h2
+    exact ⟨hL, hW⟩
+  exact ⟨hLe, hStrict, hBound, hUnred⟩
+
+/-- **Compiled `Program.applySidePay` Reduced-Side Round-Trip Bleed Bound (Issue #29)**:
+    Directly over two consecutive calls to the compiled `Program.applySidePay`
+    (one losing call followed by one equal-magnitude winning call, or vice versa) on ANY
+    market state where the tracked side (`trackLong`) has `0 < rawBasis` and derived ADL ratio
+    `adl = ⌊oi * ADL_ONE / rawBasis⌋`:
+    1. **Zero-sum solvency**: `kSide(s2) ≤ kSide(s0)` (never over-credits k-units);
+    2. **Exact strict bound**: `(kSide(s0) - kSide(s2)) * ADL_ONE < delta * K_SCALE + 2 * ADL_ONE`;
+    3. **Closed-form bound**: `kSide(s0) - kSide(s2) ≤ (delta * K_SCALE) / ADL_ONE + 2`
+       (and `kSide(s2) = kSide(s0)` when unreduced `oi = rawBasis`). -/
+theorem compiled_applySidePay_roundtrip_bleed_bound
+    (mData : Ptr) (trackLong firstWin : Bool) (delta : UInt64) (s0 s1 s2 : SvmState)
+    (hm : KernelSpecs.MktPtrValid mData) (hSp0 : MathSpecs.StackRoom s0 32)
+    (h1 : Program.applySidePay mData (if firstWin then trackLong else !trackLong) delta s0 = .ok () s1)
+    (h2 : Program.applySidePay mData (if firstWin then !trackLong else trackLong) delta s1 = .ok () s2)
+    (hRawPos : 0 < (s0.readU64 (mData + if trackLong then MktOff.rawBasisLong else MktOff.rawBasisShort)).toNat)
+    (hAdlEq : (s0.readU64 (mData + if trackLong then MktOff.adlLong else MktOff.adlShort)).toNat =
+              ((s0.readU64 (mData + if trackLong then MktOff.oiLong else MktOff.oiShort)).toNat * ADL_ONE.toNat) /
+              (s0.readU64 (mData + if trackLong then MktOff.rawBasisLong else MktOff.rawBasisShort)).toNat) :
+    let kOff := if trackLong then MktOff.kLong else MktOff.kShort
+    let k0 := (s0.readU64 (mData + kOff)).toNat
+    let k2 := (s2.readU64 (mData + kOff)).toNat
+    let deltaK := delta.toNat * K_SCALE.toNat
+    k2 ≤ k0 ∧
+    (k0 - k2) * ADL_ONE.toNat < deltaK + 2 * ADL_ONE.toNat ∧
+    k0 - k2 ≤ deltaK / ADL_ONE.toNat + 2 ∧
+    ((s0.readU64 (mData + if trackLong then MktOff.oiLong else MktOff.oiShort)).toNat =
+     (s0.readU64 (mData + if trackLong then MktOff.rawBasisLong else MktOff.rawBasisShort)).toNat →
+     k2 = k0) := by
+  have ⟨hMem1, hSt1, h1T, h1F, _⟩ :=
+    KernelSpecs.kernel_applySidePay_spec mData _ delta s0 s1 hm (hSp0.mono (by omega)) h1
+  have hSp1 : MathSpecs.StackRoom s1 16 := ⟨by have := hSp0.1; have := hSt1.1; omega, Nat.le_trans hSt1.2 hSp0.2⟩
+  have ⟨_, _, h2T, h2F, _⟩ := KernelSpecs.kernel_applySidePay_spec mData _ delta s1 s2 hm hSp1 h2
+  -- Step 1 only writes kLong (256..263) and kShort (264..271); oi/rawBasis/adl are unchanged in s1!
+  have hPres : ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
+      (off.toNat + 8 ≤ MktOff.kLong.toNat ∨ MktOff.kShort.toNat + 8 ≤ off.toNat) →
+      s1.readU64 (mData + off) = s0.readU64 (mData + off) := by
+    intro off hFit hDisj
+    have hNWOff := (hm.off_noWrap hFit (by decide)).2.1
+    have hAddOff : (mData + off).toNat = mData.toNat + off.toNat := (hm.off_noWrap hFit (by decide)).1
+    apply DoStep.readU64_eq_of_mem_eq_outside hNWOff hMem1
+    intro x hx hIn
+    rcases hx with ⟨hXLo, hXHi⟩
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    rcases hIn with hStk | hFp
+    · have hStkHi : x.toNat < STACK_MEM_HI.toNat := hStk
+      have hMktGe : STACK_MEM_HI.toNat ≤ mData.toNat := hm.1
+      omega
+    · unfold KernelSpecs.ApplySidePayFootprint at hFp
+      have hAddL : (mData + MktOff.kLong).toNat = mData.toNat + MktOff.kLong.toNat :=
+        (hm.off_noWrap (off := MktOff.kLong) (w := 8) (by decide) (by decide)).1
+      have hAddS : (mData + MktOff.kShort).toNat = mData.toNat + MktOff.kShort.toNat :=
+        (hm.off_noWrap (off := MktOff.kShort) (w := 8) (by decide) (by decide)).1
+      have hKL : MktOff.kLong.toNat = 256 := rfl
+      have hKS : MktOff.kShort.toNat = 264 := rfl
+      rcases hFp with ⟨hLo, hHi⟩ | ⟨hLo, hHi⟩ <;> omega
+  have hOiL1 : s1.readU64 (mData + MktOff.oiLong) = s0.readU64 (mData + MktOff.oiLong) :=
+    hPres MktOff.oiLong (by decide) (Or.inl (by decide))
+  have hOiS1 : s1.readU64 (mData + MktOff.oiShort) = s0.readU64 (mData + MktOff.oiShort) :=
+    hPres MktOff.oiShort (by decide) (Or.inl (by decide))
+  have hRL1 : s1.readU64 (mData + MktOff.rawBasisLong) = s0.readU64 (mData + MktOff.rawBasisLong) :=
+    hPres MktOff.rawBasisLong (by decide) (Or.inl (by decide))
+  have hRS1 : s1.readU64 (mData + MktOff.rawBasisShort) = s0.readU64 (mData + MktOff.rawBasisShort) :=
+    hPres MktOff.rawBasisShort (by decide) (Or.inl (by decide))
+  have hAdlL1 : s1.readU64 (mData + MktOff.adlLong) = s0.readU64 (mData + MktOff.adlLong) :=
+    hPres MktOff.adlLong (by decide) (Or.inl (by decide))
+  have hAdlS1 : s1.readU64 (mData + MktOff.adlShort) = s0.readU64 (mData + MktOff.adlShort) :=
+    hPres MktOff.adlShort (by decide) (Or.inl (by decide))
+  have hPure := change3_k_scale_reduced_roundtrip_bleed_bound
+    (s0.readU64 (mData + if trackLong then MktOff.oiLong else MktOff.oiShort)).toNat
+    (s0.readU64 (mData + if trackLong then MktOff.rawBasisLong else MktOff.rawBasisShort)).toNat
+    delta.toNat hRawPos
+  by_cases hd0 : delta = 0
+  · subst hd0
+    have hKeq : (s2.readU64 (mData + if trackLong then MktOff.kLong else MktOff.kShort)).toNat =
+        (s0.readU64 (mData + if trackLong then MktOff.kLong else MktOff.kShort)).toNat := by
+      cases trackLong <;> cases firstWin <;> simp_all
+    dsimp only
+    rw [hKeq, Nat.sub_self, Nat.zero_mul]
+    have hAPos : 0 < ADL_ONE.toNat := by decide
+    exact ⟨Nat.le_refl _, by omega, by omega, fun _ => rfl⟩
+  · have hRawNe0 : s0.readU64 (mData + if trackLong then MktOff.rawBasisLong else MktOff.rawBasisShort) ≠ 0 := by
+      intro h0; rw [h0] at hRawPos; simp at hRawPos
+    have hMulDivEq : ∀ a b d, mulDivNat a b d = floorMulDiv a b d := fun _ _ _ => rfl
+    have hCeilEq : ∀ a b d, mulDivCeilNat a b d = ceilMulDiv a b d := fun a b d => by
+      by_cases hd : d = 0
+      · subst hd; simp [mulDivCeilNat, ceilMulDiv, MathSpecs.ceilMulDiv, MathSpecs.ceilDiv]
+      · simp only [mulDivCeilNat, ceilMulDiv, MathSpecs.ceilMulDiv, MathSpecs.ceilDiv]
+        congr 1; omega
+    have hDiff : (s2.readU64 (mData + if trackLong then MktOff.kLong else MktOff.kShort)).toNat +
+        ceilMulDiv
+          (s0.readU64 (mData + if trackLong then MktOff.oiLong else MktOff.oiShort)).toNat
+          (delta.toNat * K_SCALE.toNat)
+          (s0.readU64 (mData + if trackLong then MktOff.rawBasisLong else MktOff.rawBasisShort)).toNat =
+        (s0.readU64 (mData + if trackLong then MktOff.kLong else MktOff.kShort)).toNat +
+        floorMulDiv
+          (s0.readU64 (mData + if trackLong then MktOff.adlLong else MktOff.adlShort)).toNat
+          (delta.toNat * K_SCALE.toNat)
+          ADL_ONE.toNat := by
+      cases trackLong <;> cases firstWin
+      · simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_false] at h1T h2F hRawNe0 ⊢
+        have ⟨_, h1L⟩ := h1T trivial; have ⟨h2W, _⟩ := h2F trivial
+        simp only [hd0, hRawNe0, ↓reduceIte, hAdlS1, hMulDivEq, hCeilEq] at h1L h2W
+        omega
+      · simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_false] at h1F h2T hRawNe0 ⊢
+        have ⟨h1W, _⟩ := h1F trivial; have ⟨_, h2L⟩ := h2T trivial
+        simp only [hd0, hRawNe0, ↓reduceIte, hOiS1, hRS1, hMulDivEq, hCeilEq] at h1W h2L
+        omega
+      · simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true] at h1F h2T hRawNe0 ⊢
+        have ⟨_, h1L⟩ := h1F trivial; have ⟨h2W, _⟩ := h2T trivial
+        simp only [hd0, hRawNe0, ↓reduceIte, hAdlL1, hMulDivEq, hCeilEq] at h1L h2W
+        omega
+      · simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true] at h1T h2F hRawNe0 ⊢
+        have ⟨h1W, _⟩ := h1T trivial; have ⟨_, h2L⟩ := h2F trivial
+        simp only [hd0, hRawNe0, ↓reduceIte, hOiL1, hRL1, hMulDivEq, hCeilEq] at h1W h2L
+        omega
+    dsimp only at hPure ⊢
+    rw [hAdlEq] at hDiff
+    rcases hPure with ⟨hLe, hStrict, hBound, hUnred⟩
+    have hSubEq :
+        (s0.readU64 (mData + if trackLong then MktOff.kLong else MktOff.kShort)).toNat -
+        (s2.readU64 (mData + if trackLong then MktOff.kLong else MktOff.kShort)).toNat =
+        ceilMulDiv
+          (s0.readU64 (mData + if trackLong then MktOff.oiLong else MktOff.oiShort)).toNat
+          (delta.toNat * K_SCALE.toNat)
+          (s0.readU64 (mData + if trackLong then MktOff.rawBasisLong else MktOff.rawBasisShort)).toNat -
+        floorMulDiv
+          ((s0.readU64 (mData + if trackLong then MktOff.oiLong else MktOff.oiShort)).toNat * ADL_ONE.toNat /
+           (s0.readU64 (mData + if trackLong then MktOff.rawBasisLong else MktOff.rawBasisShort)).toNat)
+          (delta.toNat * K_SCALE.toNat)
+          ADL_ONE.toNat := by omega
+    refine ⟨by omega, ?_, ?_, fun hEq => ?_⟩
+    · rw [hSubEq]; exact hStrict
+    · rw [hSubEq]; exact hBound
+    · have ⟨hL, hW⟩ := hUnred hEq
+      omega
 
 end Percolator.Verify.T10

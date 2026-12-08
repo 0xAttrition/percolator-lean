@@ -17,6 +17,8 @@ import LeanSVM.Verify.ProgramTrace
 import Percolator.Program
 import Percolator.Verify.T11InsuranceModule
 import Percolator.Verify.ChainPnlSolvent
+import Percolator.Verify.ChainPnlSolventRefreshed
+import Percolator.Verify.PnlSolventDispatch
 import Percolator.Verify.KeeperTraceAlgebra
 
 namespace Percolator.Verify.ProofD
@@ -2828,6 +2830,68 @@ theorem keeper_relTrace_to_realChainCalleeLinkedTrace
         hFrzMaxFr.trans hMaxFrBps1,
         hFrzInsAuth.trans hInsAuth1⟩
   exact hInv.2.2.2
+
+/-- **Gap C Non-Flat Multi-LP Zero-Loss-Per-Share at Arbitrary Standing `OI > 0`
+    (`proofD_realChain_calleeLinked_ins5000_zero_loss_per_share_when_refreshed`)**:
+    NO flat (`oi = 0`) hypothesis needed! Whenever all live legs on `mktKey` are refreshed
+    (`entryK = kSide`) at `cN`, `insFronted = 0`, `totalPosPnl ≤ realizedPool`, and every LP share
+    has non-decreasing redemption value `(sh * I0) / S0 ≤ (sh * IN) / SN`! -/
+theorem proofD_realChain_calleeLinked_ins5000_zero_loss_per_share_when_refreshed
+    {df : DeploymentFacts} {mktKey poolKey : Pubkey} {cN : Chain} {pflKeys : List Pubkey} {mN : ChainAcct}
+    {maxFrontBps I0 S0 SN : Nat}
+    (hBps : maxFrontBps ≤ 10_000) (hS0 : 0 < S0)
+    (hMN : cN.accts mktKey = some mN)
+    (hLN : isLiveMktAcct df.percProgId mN)
+    (hDexN : acctMktDex mN = df.dexKey)
+    (hActN : acctMktStatus mN = STATUS_ACTIVE)
+    (hPnlSolvN : ChainMktPnlSolventInv df cN mktKey pflKeys)
+    (hRefL : ∀ pKey ∈ pflKeys, ∀ p, cN.accts pKey = some p →
+      isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey →
+      ∀ i < MAX_LEGS.toNat,
+        acctLegActive p i ≠ 0 → acctLegMarket p i = mktKey → acctLegSide p i = SIDE_LONG →
+        (acctLegEntryK p i).toNat = (acctMktKLong mN).toNat)
+    (hRefS : ∀ pKey ∈ pflKeys, ∀ p, cN.accts pKey = some p →
+      isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey →
+      ∀ i < MAX_LEGS.toNat,
+        acctLegActive p i ≠ 0 → acctLegMarket p i = mktKey → acctLegSide p i = SIDE_SHORT →
+        (acctLegEntryK p i).toNat = (acctMktKShort mN).toNat)
+    (hMutexN : ChainMktPotMutex df.percProgId mN)
+    (hTr : RealChainCalleeLinkedTrace df mktKey poolKey maxFrontBps
+      (I0, 0, S0, false) ((acctMktInsurance mN).toNat, (acctMktInsFronted mN).toNat, SN, false)) :
+    0 < SN ∧
+    acctMktInsFronted mN = 0 ∧
+    (acctMktTotalPosPnl mN).toNat ≤ (acctMktRealizedPool mN).toNat ∧
+    I0 * SN ≤ (acctMktInsurance mN).toNat * S0 ∧
+    ∀ sh : Nat, (sh * I0) / S0 ≤ (sh * (acctMktInsurance mN).toNat) / SN := by
+  obtain ⟨hSN, hNonRes, _⟩ :=
+    proofD_realChain_calleeLinked_unconditional_cash_floor hBps hS0 (by simp) hTr
+  have hNav : I0 * SN ≤ ((acctMktInsurance mN).toNat + (acctMktInsFronted mN).toNat) * S0 := hNonRes rfl
+  obtain ⟨hF0, hPot, hKey, hSh⟩ :=
+    active_refreshed_multi_lp_zero_loss_per_share hS0 hSN hPnlSolvN hMN hLN hDexN hActN
+      hRefL hRefS hMutexN hNav
+  exact ⟨hSN, hF0, hPot, hKey, hSh⟩
+
+/-- **Gap C Universal Any-State `maxFrontBps ≤ 5000` Cash Floor & Repaid Zero-Loss**:
+    Holds at ANY active state (even unrefreshed with `OI > 0` and `F_N > 0`):
+    1. `0 < SN`,
+    2. `I0 * SN ≤ (IN + FN) * S0` (exact NAV per share non-decreasing),
+    3. `I0 * SN ≤ 2 * IN * S0` (at least 50% liquid per-share cash floor when `F_N` within cap),
+    4. `FN = 0 → I0 * SN ≤ IN * S0 ∧ ∀ sh, (sh * I0) / S0 ≤ (sh * IN) / SN`. -/
+theorem proofD_realChain_calleeLinked_ins5000_any_state_floor
+    {df : DeploymentFacts} {mktKey poolKey : Pubkey}
+    {maxFrontBps I0 S0 IN FN SN : Nat}
+    (hBps : maxFrontBps ≤ 5000) (hS0 : 0 < S0)
+    (hCapN : FN * 10_000 ≤ (IN + FN) * maxFrontBps)
+    (hTr : RealChainCalleeLinkedTrace df mktKey poolKey maxFrontBps (I0, 0, S0, false) (IN, FN, SN, false)) :
+    0 < SN ∧
+    I0 * SN ≤ (IN + FN) * S0 ∧
+    I0 * SN ≤ 2 * IN * S0 ∧
+    (FN = 0 → I0 * SN ≤ IN * S0 ∧ ∀ sh : Nat, (sh * I0) / S0 ≤ (sh * IN) / SN) := by
+  obtain ⟨hSN, hNonRes, _⟩ :=
+    proofD_realChain_calleeLinked_unconditional_cash_floor (by omega) hS0 (by simp) hTr
+  have hNav : I0 * SN ≤ (IN + FN) * S0 := hNonRes rfl
+  obtain ⟨hFloor50, hRepaid⟩ := maxFront5000_bounty_not_claimable_arith hBps hS0 hSN hNav hCapN
+  exact ⟨hSN, hNav, hFloor50, hRepaid⟩
 
 end RealChainBridge
 

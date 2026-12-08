@@ -15,6 +15,11 @@
 -/
 import Percolator.Verify.HandlerFrames
 import Percolator.Verify.Promises
+import Percolator.Verify.ChainPnlSolventRefreshed
+import Percolator.Verify.PnlSolventDispatch
+import Percolator.Verify.KeeperCadenceBridge
+import Percolator.Verify.ResolveToWithdrawBridge
+import Percolator.Verify.CrossMarginWindDown
 
 namespace Percolator.Verify.Composition
 
@@ -116,6 +121,54 @@ theorem bounty_not_claimable
     hIdle bountyOwner loosePfl p3_0
       hNever hP3 hLiveP3 hDexP3 hOwnP3 hNoMatcherP3 hIdleP3⟩
 
+/-- **Generic `maxFrontBps ≤ 5000` Instantaneous 50% Floor, Unrefreshed Backing & Refreshed
+    Zero-Loss Corollary (`bounty_not_claimable_maxFront5000`)**:
+    Parameterized by arbitrary `DeploymentFacts` (no deployment-specific constants):
+    for any active market with `maxFrontBps ≤ 5000`, `ChainMktPnlSolventInv`, `ChainMktPotMutex`,
+    and non-decreasing NAV per share `I0 * SN ≤ (IN + FN) * S0` (`FN` within cap):
+    1. Instantaneous 50% liquid cash floor at ANY state (`I0 * SN ≤ 2 * IN * S0`);
+    2. Whenever `0 < FN` (unrefreshed, `OI > 0`), `realizedPool = 0` and every fronted dollar
+       is backed by live unrealized loser debts `(totalPosPnl + FN) * D_PNL ≤ unrealLong + unrealShort`;
+    3. At ANY refreshed snapshot (`entryK = kSide`, arbitrary standing `OI > 0` — NO flat required!),
+       `FN = 0`, `totalPosPnl ≤ realizedPool`, `I0 * SN ≤ IN * S0`, and every LP share `sh` has
+       `(sh * I0) / S0 ≤ (sh * IN) / SN`. -/
+theorem bounty_not_claimable_maxFront5000
+    {df : DeploymentFacts} {cN : Chain} {mktKey : Pubkey} {pflKeys : List Pubkey} {mN : ChainAcct}
+    {maxFrontBps I0 S0 SN : Nat}
+    (hBps : maxFrontBps ≤ 5000) (hS0 : 0 < S0) (hSN : 0 < SN)
+    (hMN : cN.accts mktKey = some mN) (hLN : isLiveMktAcct df.percProgId mN)
+    (hDexN : acctMktDex mN = df.dexKey) (hActN : acctMktStatus mN = STATUS_ACTIVE)
+    (hPnlSolv : ChainPnlSolvent.ChainMktPnlSolventInv df cN mktKey pflKeys)
+    (hMutex : ChainMktPotMutex df.percProgId mN)
+    (hNav : I0 * SN ≤ ((acctMktInsurance mN).toNat + (acctMktInsFronted mN).toNat) * S0)
+    (hCap : (acctMktInsFronted mN).toNat * 10_000 ≤
+      ((acctMktInsurance mN).toNat + (acctMktInsFronted mN).toNat) * maxFrontBps) :
+    I0 * SN ≤ 2 * (acctMktInsurance mN).toNat * S0 ∧
+    (0 < (acctMktInsFronted mN).toNat →
+      acctMktRealizedPool mN = 0 ∧
+      (((acctMktTotalPosPnl mN).toNat : Int) + (acctMktInsFronted mN).toNat) * ChainPnlSolvent.D_PNL ≤
+        ChainPnlSolvent.sumChainLegsInt (ChainPnlSolvent.legSideUnrealInt df cN mktKey SIDE_LONG (acctMktKLong mN).toNat) MAX_LEGS.toNat pflKeys +
+        ChainPnlSolvent.sumChainLegsInt (ChainPnlSolvent.legSideUnrealInt df cN mktKey SIDE_SHORT (acctMktKShort mN).toNat) MAX_LEGS.toNat pflKeys) ∧
+    ((∀ pKey ∈ pflKeys, ∀ p, cN.accts pKey = some p →
+        isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey →
+        ∀ i < MAX_LEGS.toNat,
+          acctLegActive p i ≠ 0 → acctLegMarket p i = mktKey → acctLegSide p i = SIDE_LONG →
+          (acctLegEntryK p i).toNat = (acctMktKLong mN).toNat) →
+     (∀ pKey ∈ pflKeys, ∀ p, cN.accts pKey = some p →
+        isLivePflAcct df.percProgId p → acctPflDex p = df.dexKey →
+        ∀ i < MAX_LEGS.toNat,
+          acctLegActive p i ≠ 0 → acctLegMarket p i = mktKey → acctLegSide p i = SIDE_SHORT →
+          (acctLegEntryK p i).toNat = (acctMktKShort mN).toNat) →
+      acctMktInsFronted mN = 0 ∧
+      (acctMktTotalPosPnl mN).toNat ≤ (acctMktRealizedPool mN).toNat ∧
+      I0 * SN ≤ (acctMktInsurance mN).toNat * S0 ∧
+      ∀ sh : Nat, (sh * I0) / S0 ≤ (sh * (acctMktInsurance mN).toNat) / SN) := by
+  refine ⟨(ChainPnlSolvent.maxFront5000_bounty_not_claimable_arith hBps hS0 hSN hNav hCap).1,
+    fun hFPos => ChainPnlSolvent.active_unrefreshed_fronted_backed_by_unrealized_losses
+      hPnlSolv hMN hLN hDexN hActN hMutex hFPos,
+    fun hRefL hRefS => ChainPnlSolvent.active_refreshed_multi_lp_zero_loss_per_share
+      hS0 hSN hPnlSolv hMN hLN hDexN hActN hRefL hRefS hMutex hNav⟩
+
 /-! ===========================================================================
     SECTION 3: NON-VACUITY `CpiPolicyAgave` EXTERNAL MATCHER WITNESS
     =========================================================================== -/
@@ -172,6 +225,39 @@ export _root_.Percolator.Verify.Promises (
   nextReserveRateU64_dust_bid_decays
   limitMatcher_fillOrders_authenticates_lpPfl_and_caller
   limitMatcher_cross_owner_grief_impossible
+)
+
+export _root_.Percolator.Verify.T10 (
+  change3_k_scale_reduced_roundtrip_bleed_bound
+  compiled_applySidePay_roundtrip_bleed_bound
+)
+
+export _root_.Percolator.Verify.PnlSolventDispatch (
+  dispatch_preserves_pnlSolvent
+  agaveStep_preserves_pnlSolvent
+  agaveTrace_preserves_pnlSolvent
+  from_createMarket_agaveTrace_establishes_and_preserves_pnlSolvent
+)
+
+export _root_.Percolator.Verify.KeeperCadenceBridge (
+  k5_compound_move_bound
+  adverse_loss_le_lockedMm_unreduced
+  adverse_loss_le_lockedMm_reduced_adl
+  compiled_settleAndRefreshLeg_zero_shortfall_of_keeper_cadence
+  stepHonestKeeper_of_keeper_cadence
+  keeperGuardedStep_of_keeper_cadence
+)
+
+export _root_.Percolator.Verify.ResolveToWithdrawBridge (
+  op17_claimResolved_exact_credit_and_withdrawReady
+  resolved_claim_then_withdraw_exact_token_delta
+  winddown_to_resolve_claim_withdraw_full_exit
+)
+
+export _root_.Percolator.Verify.CrossMarginWindDown (
+  op13_clearDeadLeg_crossMargin_trailing_succeeds
+  op10_probeBankrupt_succeeds
+  crossMargin_winddown_joined_progress_and_termination
 )
 
 end Percolator.Verify.Composition
