@@ -6,6 +6,7 @@
   0 `sorry`, 0 `axiom`, 0 warnings (`-DwarningAsError=true`), 0 heartbeat bumps.
 -/
 import Percolator.Verify.ProofC_WindDownLiveness
+import Percolator.Verify.CoreKernelClose
 
 namespace Percolator.Verify.ProofC_WindDownLiveness
 
@@ -433,140 +434,6 @@ private theorem tokenTransferCheckedSigned_perc_frame
   · rw [hGF.2.2 x h1 h2 h3 h4]; exact hMidOutAcc x hx
   · exact hMidOutAcc x hx
 
-private theorem closeSingleLegSide_winddown_spec
-    {mData oiOff rawOff adlOff rawB : UInt64} {s s' : SvmState}
-    (hm : MktPtrValid mData)
-    (hOiFit : oiOff.toNat + 8 ≤ MktOff.size.toNat)
-    (hRawFit : rawOff.toNat + 8 ≤ MktOff.size.toNat)
-    (hAdlFit : adlOff.toNat + 8 ≤ MktOff.size.toNat)
-    (hDisjOR : oiOff.toNat + 8 ≤ rawOff.toNat ∨ rawOff.toNat + 8 ≤ oiOff.toNat)
-    (hDisjOA : oiOff.toNat + 8 ≤ adlOff.toNat ∨ adlOff.toNat + 8 ≤ oiOff.toNat)
-    (hDisjRA : rawOff.toNat + 8 ≤ adlOff.toNat ∨ adlOff.toNat + 8 ≤ rawOff.toNat)
-    (hSp : StackRoom s 16)
-    (hok : Program.closeSingleLegSide mData oiOff rawOff adlOff rawB true s = .ok () s') :
-    memEqOutside s'.mem s.mem (MemStackOr (fun x =>
-      inSpan (mData + oiOff) 8 x ∨ inSpan (mData + rawOff) 8 x ∨ inSpan (mData + adlOff) 8 x)) ∧
-    StackStep s s' 16 ∧
-    rawB.toNat ≤ (s.readU64 (mData + rawOff)).toNat ∧
-    s'.readU64 (mData + rawOff) = s.readU64 (mData + rawOff) - rawB ∧
-    (0 < rawB.toNat → (s.readU64 (mData + oiOff)).toNat ≤ (s.readU64 (mData + rawOff)).toNat →
-      (s'.readU64 (mData + oiOff)).toNat ≤ (s'.readU64 (mData + rawOff)).toNat) := by
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hNW_O := (hm.off_noWrap hOiFit (by decide)).2.1
-  have hNW_R := (hm.off_noWrap hRawFit (by decide)).2.1
-  have hNW_A := (hm.off_noWrap hAdlFit (by decide)).2.1
-  have hDisjO_R : ∀ x, inSpan (mData + oiOff) 8 x → ¬ inSpan (mData + rawOff) 8 x := fun x hx =>
-    spanValid_field_disj hm hOiFit hRawFit (by simp only [FieldSpan.disjoint, Bool.or_eq_true, decide_eq_true_eq, h8]; exact hDisjOR) hx
-  have hDisjO_A : ∀ x, inSpan (mData + oiOff) 8 x → ¬ inSpan (mData + adlOff) 8 x := fun x hx =>
-    spanValid_field_disj hm hOiFit hAdlFit (by simp only [FieldSpan.disjoint, Bool.or_eq_true, decide_eq_true_eq, h8]; exact hDisjOA) hx
-  have hDisjR_A : ∀ x, inSpan (mData + rawOff) 8 x → ¬ inSpan (mData + adlOff) 8 x := fun x hx =>
-    spanValid_field_disj hm hRawFit hAdlFit (by simp only [FieldSpan.disjoint, Bool.or_eq_true, decide_eq_true_eq, h8]; exact hDisjRA) hx
-  unfold Program.closeSingleLegSide at hok
-  have hok := bind_loadU64_ok hok
-  have hok := bind_loadU64_ok hok
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hok
-  rcases bind_pureM_ok (PureM.checkedSub64 _ _) hok with ⟨r', hSubR, hok⟩
-  rcases (checkedSub64_ok_iff _ _ _ _ _ _).mp hSubR with ⟨hLeR, hR'Eq, hR'Nat, _⟩
-  let oi := s.readU64 (mData + oiOff)
-  let r := s.readU64 (mData + rawOff)
-  have hOiRed : ∃ oiRed s1,
-      (if oi == 0 || r == 0 then pure (0 : UInt64)
-       else if rawB == r then pure oi
-       else Math.mulDiv64 rawB oi r) s = .ok oiRed s1 ∧
-      AccMemUnchanged s s1 ∧ StackStep s s1 8 ∧
-      (0 < rawB.toNat → oi.toNat ≤ r.toNat →
-        oiRed.toNat = if oi.toNat = 0 ∨ r.toNat = 0 then 0
-                      else if rawB.toNat = r.toNat then oi.toNat
-                      else (rawB.toNat * oi.toNat) / r.toNat) ∧
-      (checkedSub64 oi oiRed >>= fun oi' => do
-        storeU64 mData oiOff oi'; storeU64 mData rawOff r'
-        storeU64 mData adlOff (← Program.deriveAdlU64 oi' r')) s1 = .ok () s' := by
-    by_cases hZ : (oi == 0 || r == 0) = true
-    · have hZ0 : (s.readU64 (mData + oiOff) == 0 || s.readU64 (mData + rawOff) == 0) = true := hZ
-      simp only [hZ0, ↓reduceIte] at hok
-      rw [bind_ok_iff] at hok; rcases hok with ⟨oiRed, s1, hP, hR⟩
-      rw [pure_ok_iff] at hP; rcases hP with ⟨hV, hS1⟩
-      have hOR0 : oi.toNat = 0 ∨ r.toNat = 0 := by
-        rcases (Bool.or_eq_true _ _).mp hZ with h | h
-        · left; exact congrArg UInt64.toNat (beq_iff_eq.mp h)
-        · right; exact congrArg UInt64.toNat (beq_iff_eq.mp h)
-      refine ⟨0, s, ?_, AccMemUnchanged.refl s, StackStep.refl s 8,
-        fun _ _ => by simp only [hOR0, ↓reduceIte]; rfl, by rw [← hV, ← hS1]; exact hR⟩
-      show (if oi == 0 || r == 0 then pure (0 : UInt64)
-            else if rawB == r then pure oi else Math.mulDiv64 rawB oi r) s = .ok 0 s
-      simp only [show (oi == 0 || r == 0) = true from hZ, ↓reduceIte]; rfl
-    · have hZF : (oi == 0 || r == 0) = false := Bool.eq_false_iff.mpr hZ
-      have hZF0 : (s.readU64 (mData + oiOff) == 0 || s.readU64 (mData + rawOff) == 0) = false := hZF
-      have hOiNe : oi ≠ 0 := fun h => hZ (by simp [h])
-      have hRNe : r ≠ 0 := fun h => hZ (by simp [h])
-      have hNotOR : ¬ (oi.toNat = 0 ∨ r.toNat = 0) := fun h => h.elim (fun h0 => hOiNe (UInt64.toNat_inj.mp h0)) (fun h0 => hRNe (UInt64.toNat_inj.mp h0))
-      by_cases hEq : (rawB == r) = true
-      · have hEq0 : (rawB == s.readU64 (mData + rawOff)) = true := hEq
-        simp only [hZF0, Bool.false_eq_true, ↓reduceIte, hEq0] at hok
-        rw [bind_ok_iff] at hok; rcases hok with ⟨oiRed, s1, hP, hR⟩
-        rw [pure_ok_iff] at hP; rcases hP with ⟨hV, hS1⟩
-        refine ⟨oi, s, ?_, AccMemUnchanged.refl s, StackStep.refl s 8,
-          fun _ _ => by
-            simp only [hNotOR, ↓reduceIte,
-              show rawB.toNat = r.toNat from congrArg UInt64.toNat (beq_iff_eq.mp hEq)],
-          by subst s1; dsimp only [oi]; have hR' := hR; rw [hV] at hR'; exact hR'⟩
-        show (if oi == 0 || r == 0 then pure (0 : UInt64)
-              else if rawB == r then pure oi else Math.mulDiv64 rawB oi r) s = .ok oi s
-        simp only [show (oi == 0 || r == 0) = false from hZF, Bool.false_eq_true, ↓reduceIte,
-          show (rawB == r) = true from hEq]; rfl
-      · have hEqF : (rawB == r) = false := Bool.eq_false_iff.mpr hEq
-        have hEqF0 : (rawB == s.readU64 (mData + rawOff)) = false := hEqF
-        have hNeN : rawB.toNat ≠ r.toNat := fun h => hEq (beq_iff_eq.mpr (UInt64.toNat_inj.mp h))
-        simp only [hZF0, hEqF0, Bool.false_eq_true, ↓reduceIte] at hok
-        rw [bind_ok_iff] at hok; rcases hok with ⟨oiRed, s1, hMd, hR⟩
-        have ⟨_, hMdNat, _, _, hSt1, hAcc1, _, _⟩ := MathSpecs.mulDiv64_full_spec rawB oi r oiRed s s1 (hSp.mono (by decide)) hMd
-        refine ⟨oiRed, s1, ?_, hAcc1, hSt1,
-          fun _ _ => by simp only [hNotOR, hNeN, ↓reduceIte]; exact hMdNat, hR⟩
-        show (if oi == 0 || r == 0 then pure (0 : UInt64)
-              else if rawB == r then pure oi else Math.mulDiv64 rawB oi r) s = .ok oiRed s1
-        simp only [show (oi == 0 || r == 0) = false from hZF, Bool.false_eq_true, ↓reduceIte,
-          show (rawB == r) = false from hEqF]; exact hMd
-  rcases hOiRed with ⟨oiRed, s1, _, hAcc1, hSt1, hRedVal, hTail⟩
-  rcases bind_pureM_ok (PureM.checkedSub64 _ _) hTail with ⟨oi', hSubO, hTail⟩
-  rcases (checkedSub64_ok_iff _ _ _ _ _ _).mp hSubO with ⟨_, hOi'Eq, hOi'Nat, _⟩
-  rw [bind_ok_iff] at hTail; rcases hTail with ⟨_, s2, hW1, hTail⟩; rw [storeU64_ok_iff] at hW1; subst s2
-  rw [bind_ok_iff] at hTail; rcases hTail with ⟨_, s3, hW2, hTail⟩; rw [storeU64_ok_iff] at hW2; subst s3
-  rw [bind_ok_iff] at hTail; rcases hTail with ⟨adl', s4, hAdl, hW3⟩; rw [storeU64_ok_iff] at hW3; subst s'
-  have hSp1 : StackRoom ((s1.writeU64 (mData + oiOff) oi').writeU64 (mData + rawOff) r') 8 := by
-    have := hSt1.room_after (need := 8) hSp
-    exact ⟨by simp only [writeU64_stackSp]; exact this.1, by simp only [writeU64_stackSp]; exact this.2⟩
-  have ⟨_, hAccAdl, hStAdl⟩ := deriveAdlU64_spec oi' r' adl' _ s4 hSp1 hAdl
-  have hStep : StackStep s (s4.writeU64 (mData + adlOff) adl') 16 := by
-    have hSA1 := hStAdl.1; have hSA2 := hStAdl.2
-    simp only [writeU64_stackSp] at hSA1 hSA2
-    exact ⟨by simp only [writeU64_stackSp]; have := hSt1.1; have := hSt1.2; omega,
-           by simp only [writeU64_stackSp]; have := hSt1.1; have := hSt1.2; omega⟩
-  have hOut : memEqOutside (s4.writeU64 (mData + adlOff) adl').mem s.mem (MemStackOr (fun x =>
-      inSpan (mData + oiOff) 8 x ∨ inSpan (mData + rawOff) 8 x ∨ inSpan (mData + adlOff) 8 x)) := fun x hx => by
-    rw [mem_writeU64_outside_span _ _ x _ hNW_A (fun h => hx (Or.inr (Or.inr (Or.inr h)))),
-        hAccAdl x (fun h => hx (Or.inl h)),
-        mem_writeU64_outside_span _ _ x _ hNW_R (fun h => hx (Or.inr (Or.inr (Or.inl h)))),
-        mem_writeU64_outside_span _ _ x _ hNW_O (fun h => hx (Or.inr (Or.inl h))),
-        hAcc1 x (fun h => hx (Or.inl h))]
-  have hRPost : (s4.writeU64 (mData + adlOff) adl').readU64 (mData + rawOff) = r' := by
-    rw [readU64_eq_of_memEqRange hNW_R (fun x hx => mem_writeU64_outside_span _ _ x _ hNW_A (hDisjR_A x hx)),
-        hm.memEqOutside_readU64 hRawFit hAccAdl.to_memStackOr (fun _ _ h => h),
-        SvmState.readU64_writeU64_same]
-  have hOPost : (s4.writeU64 (mData + adlOff) adl').readU64 (mData + oiOff) = oi' := by
-    rw [readU64_eq_of_memEqRange hNW_O (fun x hx => mem_writeU64_outside_span _ _ x _ hNW_A (hDisjO_A x hx)),
-        hm.memEqOutside_readU64 hOiFit hAccAdl.to_memStackOr (fun _ _ h => h),
-        readU64_eq_of_memEqRange hNW_O (fun x hx => mem_writeU64_outside_span _ _ x _ hNW_R (hDisjO_R x hx)),
-        SvmState.readU64_writeU64_same]
-  refine ⟨hOut, hStep, hLeR, by rw [hRPost, hR'Eq], fun hPos hOiLe => ?_⟩
-  rw [hOPost, hRPost, hOi'Nat, hR'Nat, hRedVal hPos hOiLe]
-  by_cases hZero : oi.toNat = 0 ∨ r.toNat = 0
-  · simp only [hZero, ↓reduceIte]; rcases hZero with h0 | h0
-    · dsimp only [oi] at h0; rw [h0]; omega
-    · dsimp only [r] at *; omega
-  · simp only [hZero, ↓reduceIte]; by_cases hEq : rawB.toNat = r.toNat
-    · simp only [hEq, ↓reduceIte]; omega
-    · simp only [hEq, ↓reduceIte]; exact singleLegClose_oi_le_raw oi.toNat rawB.toNat r.toNat hPos hLeR hOiLe
-
 private theorem loadOptU8_pure (ptr len off : UInt64) : PureM (Program.loadOptU8 ptr len off) := by
   intro s v s' hok
   unfold Program.loadOptU8 at hok
@@ -588,67 +455,15 @@ private theorem checkOracleFresh_pure (mData curSlot : UInt64) : PureM (Program.
   have hok := bind_loadU64_ok hok
   rw [require_ok_iff] at hok; exact hok.2
 
-private theorem proportionalOiForRawU64_frame (rawClose oiSide rawSide r : UInt64) (s s' : SvmState)
-    (hSp : StackRoom s 8) (hok : Program.proportionalOiForRawU64 rawClose oiSide rawSide s = .ok r s') :
-    AccMemUnchanged s s' ∧ StackStep s s' 8 := by
-  unfold Program.proportionalOiForRawU64 at hok
-  by_cases h0 : (oiSide == 0 || rawSide == 0) = true
-  · simp only [h0, ↓reduceIte, pure_ok_iff] at hok; rcases hok with ⟨_, hEq⟩; rw [hEq]
-    exact ⟨AccMemUnchanged.refl s, StackStep.refl s 8⟩
-  · simp only [h0, Bool.false_eq_true, ↓reduceIte] at hok
-    by_cases hEq : (oiSide == rawSide) = true
-    · simp only [hEq, ↓reduceIte, pure_ok_iff] at hok; rcases hok with ⟨_, hEq2⟩; rw [hEq2]
-      exact ⟨AccMemUnchanged.refl s, StackStep.refl s 8⟩
-    · simp only [hEq, Bool.false_eq_true, ↓reduceIte] at hok
-      rw [bind_ok_iff] at hok; rcases hok with ⟨c, s1, hCeil, hRet⟩
-      rw [pure_ok_iff] at hRet; rcases hRet with ⟨_, hS1⟩; subst s'
-      have ⟨_, _, _, _, _, hSt, hAcc, _, _⟩ := MathSpecs.mulDiv64Ceil_full_spec rawClose oiSide rawSide c s s1 hSp hCeil
-      exact ⟨hAcc, hSt⟩
-
 private theorem pureM_checkDexVaultAndMint (dexData : Ptr) (mint vaultPda tokProg : AccountView) :
     PureM (Program.checkDexVaultAndMint dexData mint vaultPda tokProg) := fun s _ s' h =>
   ((prog_checkDexVaultAndMint_ok_iff dexData mint vaultPda tokProg s s').mp h).2.2.2.2.2.2
-
-private theorem handleLiquidate_trail_pure (mode : UInt8) (n tokProg : UInt64) :
-    PureM (if mode == 1 then do
-        SolanaM.require (n >= 9) Err.notEnoughAccountKeys
-        let lpTmp ← AccountView.nextCursor tokProg
-        let loTmp ← AccountView.nextCursor lpTmp
-        let tc := if n > 9 then n - 9 else 0
-        let ts ← if tc > 0 then AccountView.nextCursor loTmp else pure 0
-        pure (ts, tc)
-      else do
-        let tc := if n > 7 then n - 7 else 0
-        let ts ← if tc > 0 then AccountView.nextCursor tokProg else pure 0
-        pure (ts, tc)) := by
-  intro s ⟨ts, tc⟩ s' hok
-  by_cases hM : (mode == 1) = true
-  · simp only [hM, ↓reduceIte] at hok
-    have hok := (bind_require_ok hok).2
-    rcases bind_pureM_ok (PureM.nextCursor _) hok with ⟨lpTmp, _, hok⟩
-    rcases bind_pureM_ok (PureM.nextCursor _) hok with ⟨loTmp, _, hok⟩
-    by_cases hTc : (if n > 9 then n - 9 else 0) > 0
-    · simp only [hTc, ↓reduceIte] at hok
-      rcases bind_pureM_ok (PureM.nextCursor _) hok with ⟨_, _, hR⟩
-      rw [pure_ok_iff] at hR; exact hR.2
-    · simp only [hTc, ↓reduceIte] at hok
-      rw [bind_ok_iff] at hok; rcases hok with ⟨_, _, hP, hR⟩
-      rw [pure_ok_iff] at hP hR; exact hR.2.trans hP.2
-  · simp only [hM, Bool.false_eq_true, ↓reduceIte] at hok
-    by_cases hTc : (if n > 7 then n - 7 else 0) > 0
-    · simp only [hTc, ↓reduceIte] at hok
-      rcases bind_pureM_ok (PureM.nextCursor _) hok with ⟨_, _, hR⟩
-      rw [pure_ok_iff] at hR; exact hR.2
-    · simp only [hTc, ↓reduceIte] at hok
-      rw [bind_ok_iff] at hok; rcases hok with ⟨_, _, hP, hR⟩
-      rw [pure_ok_iff] at hP hR; exact hR.2.trans hP.2
 
 private def SvmCpiPres {α : Type} (m : SolanaM α) : Prop := ∀ s r s', m s = .ok r s' → s'.cpiHandler = s.cpiHandler
 
 private theorem SvmCpiPres.of_pm {α} {m : SolanaM α} (hp : PreservesMeta m) : SvmCpiPres m :=
   fun s r s' h => (hp s r s' h).2.2.2.2.2.2.2
 private theorem SvmCpiPres.pure {α} (a : α) : SvmCpiPres (Pure.pure a) := fun _ _ _ h => by cases h; rfl
-private theorem SvmCpiPres.fail {α} (e : UInt64) : SvmCpiPres (SolanaM.fail (α := α) e) := fun _ _ _ h => by cases h
 private theorem SvmCpiPres.of_pureM {α} {m : SolanaM α} (hp : PureM m) : SvmCpiPres m :=
   fun s r s' h => by rw [hp s r s' h]
 private theorem SvmCpiPres.bind {α β} {m : SolanaM α} {f : α → SolanaM β}
@@ -2779,7 +2594,7 @@ private theorem op12_mode0_delta
         have hSideEq : side = SIDE_LONG := beq_iff_eq.mp hs
         subst hSideEq
         rw [bind_ok_iff] at hWd; rcases hWd with ⟨_, s1, hCls, hDeb⟩
-        have hC := closeSingleLegSide_winddown_spec hm (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (hSp.mono (by decide)) hCls
+        have hC := CoreKernelClose.kernel_closeSingleLegSide_spec _ _ _ _ _ true _ _ hm (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (hSp.mono (by decide)) hCls
         have hRLNat : (s1.readU64 (mData + MktOff.rawBasisLong)).toNat + rawClose.toNat = (sFee.readU64 (mData + MktOff.rawBasisLong)).toNat := by
           have := hC.2.2.1; have hEq := hC.2.2.2.1
           rw [hEq, u64_sub_toNat_noWrap this]; omega
@@ -2790,7 +2605,7 @@ private theorem op12_mode0_delta
           rcases hin with h | h | h <;> rcases hO with rfl | rfl <;>
             exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
         refine ⟨s1, memEqOutside_weaken hC.1 (fun x hm2 => hm2.elim Or.inl fun hf => Or.inr (hf.elim (h48_sub (by decide) (by decide) x) (fun hf2 => hf2.elim (h48_sub (by decide) (by decide) x) (h48_sub (by decide) (by decide) x)))),
-          stackStep_mono hC.2.1 (by decide), ?_, ?_, hC.2.2.2.2 hRawClosePos hPreOi.1, ?_, hDeb⟩
+          stackStep_mono hC.2.1 (by decide), ?_, ?_, (hC.2.2.2.2.2.2 rfl).2.1 hRawClosePos hPreOi.1, ?_, hDeb⟩
         · simp only [beq_self_eq_true, ↓reduceIte]; exact hRLNat
         · have hF : (SIDE_LONG == SIDE_SHORT) = false := rfl
           simp only [hF, Bool.false_eq_true, ↓reduceIte, hNotS MktOff.rawBasisShort (by decide) (Or.inr rfl)]; omega
@@ -2804,7 +2619,7 @@ private theorem op12_mode0_delta
           · rfl
         subst hSideEq
         rw [bind_ok_iff] at hWd; rcases hWd with ⟨_, s1, hCls, hDeb⟩
-        have hC := closeSingleLegSide_winddown_spec hm (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (hSp.mono (by decide)) hCls
+        have hC := CoreKernelClose.kernel_closeSingleLegSide_spec _ _ _ _ _ true _ _ hm (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (hSp.mono (by decide)) hCls
         have hRSNat : (s1.readU64 (mData + MktOff.rawBasisShort)).toNat + rawClose.toNat = (sFee.readU64 (mData + MktOff.rawBasisShort)).toNat := by
           have := hC.2.2.1; have hEq := hC.2.2.2.1
           rw [hEq, u64_sub_toNat_noWrap this]; omega
@@ -2815,7 +2630,7 @@ private theorem op12_mode0_delta
           rcases hin with h | h | h <;> rcases hO with rfl | rfl <;>
             exact spanValid_field_disj hm (by decide) (by decide) (by decide) hx h
         refine ⟨s1, memEqOutside_weaken hC.1 (fun x hm2 => hm2.elim Or.inl fun hf => Or.inr (hf.elim (h48_sub (by decide) (by decide) x) (fun hf2 => hf2.elim (h48_sub (by decide) (by decide) x) (h48_sub (by decide) (by decide) x)))),
-          stackStep_mono hC.2.1 (by decide), ?_, ?_, ?_, hC.2.2.2.2 hRawClosePos hPreOi.2, hDeb⟩
+          stackStep_mono hC.2.1 (by decide), ?_, ?_, ?_, (hC.2.2.2.2.2.2 rfl).2.1 hRawClosePos hPreOi.2, hDeb⟩
         · have hF : (SIDE_SHORT == SIDE_LONG) = false := rfl
           simp only [hF, Bool.false_eq_true, ↓reduceIte, hNotL MktOff.rawBasisLong (by decide) (Or.inr rfl)]; omega
         · simp only [beq_self_eq_true, ↓reduceIte]; exact hRSNat
@@ -2824,7 +2639,7 @@ private theorem op12_mode0_delta
     · have hAct := bind_loadU64_ok hAct; have hAct := bind_loadU64_ok hAct
       have hAct := bind_loadU64_ok hAct; have hAct := bind_loadU64_ok hAct
       rw [bind_ok_iff] at hAct; rcases hAct with ⟨effProp, sp1, hProp, hAct⟩
-      have ⟨hAccP, hStP⟩ := proportionalOiForRawU64_frame _ _ _ effProp sFee sp1 (hSp.mono (by decide)) hProp
+      have ⟨hAccP, hStP, _⟩ := CoreKernelClose.kernel_proportionalOiForRawU64_spec _ _ _ effProp sFee sp1 (hSp.mono (by decide)) hProp
       rcases bind_pureM_ok (PureM.checkedSub64 _ _) hAct with ⟨rL', hSubL, hAct⟩
       rcases (checkedSub64_ok_iff _ _ _ _ _ _).mp hSubL with ⟨hLeL, _, hRL'Nat, _⟩
       rcases bind_pureM_ok (PureM.checkedSub64 _ _) hAct with ⟨rS', hSubS, hAct⟩
@@ -3171,7 +2986,7 @@ private theorem op12_wrong_dex_tail_hdrs
       rcases ite_sol_cases hok with hWd | hAct
       · rcases ite_sol_cases hWd with hL | hS
         · rw [bind_ok_iff] at hL; rcases hL with ⟨_, s1, hCls, hDF⟩
-          have hC := closeSingleLegSide_winddown_spec hm (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (hSp.mono (by decide)) hCls
+          have hC := CoreKernelClose.kernel_closeSingleLegSide_spec _ _ _ _ _ true _ _ hm (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (hSp.mono (by decide)) hCls
           have hOut : memEqOutside s1.mem sFee.mem (MemStackOr (inSpan mData MktOff.size)) := fun x hx =>
             hC.1 x fun hm2 => hm2.elim (fun h => hx (Or.inl h))
               fun hf => hf.elim (fun h => hx (Or.inr (hm.inSpan_sub (by decide) h)))
@@ -3185,7 +3000,7 @@ private theorem op12_wrong_dex_tail_hdrs
                 fun h => h.elim (fun h1 => (mkt_hdr_disj_span hm (by decide) h1).2 hx) (fun h => h.elim (fun h2 => (mkt_hdr_disj_span hm (by decide) h2).2 hx) (fun h3 => (mkt_hdr_disj_span hm (by decide) h3).2 hx))),
             hDF⟩
         · rw [bind_ok_iff] at hS; rcases hS with ⟨_, s1, hCls, hDF⟩
-          have hC := closeSingleLegSide_winddown_spec hm (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (hSp.mono (by decide)) hCls
+          have hC := CoreKernelClose.kernel_closeSingleLegSide_spec _ _ _ _ _ true _ _ hm (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (hSp.mono (by decide)) hCls
           have hOut : memEqOutside s1.mem sFee.mem (MemStackOr (inSpan mData MktOff.size)) := fun x hx =>
             hC.1 x fun hm2 => hm2.elim (fun h => hx (Or.inl h))
               fun hf => hf.elim (fun h => hx (Or.inr (hm.inSpan_sub (by decide) h)))
@@ -3201,7 +3016,7 @@ private theorem op12_wrong_dex_tail_hdrs
       · have hAct := bind_loadU64_ok hAct; have hAct := bind_loadU64_ok hAct
         have hAct := bind_loadU64_ok hAct; have hAct := bind_loadU64_ok hAct
         rw [bind_ok_iff] at hAct; rcases hAct with ⟨effProp, sp1, hProp, hAct⟩
-        have ⟨hAccP, hStP⟩ := proportionalOiForRawU64_frame _ _ _ effProp sFee sp1 (hSp.mono (by decide)) hProp
+        have ⟨hAccP, hStP, _⟩ := CoreKernelClose.kernel_proportionalOiForRawU64_spec _ _ _ effProp sFee sp1 (hSp.mono (by decide)) hProp
         rcases bind_pureM_ok (PureM.checkedSub64 _ _) hAct with ⟨rL', _, hAct⟩
         rcases bind_pureM_ok (PureM.checkedSub64 _ _) hAct with ⟨rS', _, hAct⟩
         have hSp1 := hStP.room_after (need := 112) (hSp.mono (by decide))

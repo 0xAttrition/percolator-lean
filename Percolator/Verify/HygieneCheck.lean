@@ -8,6 +8,7 @@
     - any axiom outside `[propext, Classical.choice, Quot.sound]`.
 -/
 import Percolator.Verify.Composition
+import Percolator.Verify.CoreKernelClose
 import Percolator.Verify.ProofA_ExactRules
 import Percolator.Verify.ProofB_MarketIsolation
 import Percolator.Verify.ProofC_WindDownLiveness

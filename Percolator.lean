@@ -11,6 +11,7 @@ import Percolator.EwmaOracle
 import Percolator.Verify.Assumptions
 import Percolator.Verify.Spec
 import Percolator.Verify.KernelSpecs
+import Percolator.Verify.CoreKernelClose
 import Percolator.Verify.T2OutflowAuth
 import Percolator.Verify.T5OracleAuth
 import Percolator.Verify.T6ShareMath

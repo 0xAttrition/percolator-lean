@@ -23,6 +23,7 @@ import Percolator.Verify.Spec
 import Percolator.Verify.KernelSpecs
 import Percolator.Verify.Liveness
 import Percolator.Verify.ProofC_WindDownLiveness
+import Percolator.Verify.CoreKernelClose
 
 namespace Percolator.Verify.CrossMarginWindDown
 
@@ -115,10 +116,6 @@ private theorem step_st64 {β : Type} {p o v : UInt64} {f : Unit → SolanaM β}
 private theorem step_ite_unit {β : Type} {c : Prop} [Decidable c] {a : SolanaM Unit} {next : SolanaM β} {s s1 s2 : SvmState} {b : β}
     (ha : (if c then a else pure ()) s = .ok () s1) (hk : next s1 = .ok b s2) : (if c then (a >>= fun _ => next) else next) s = .ok b s2 := by
   by_cases hc : c <;> simp only [hc, ↓reduceIte] at ha ⊢; exact step_ok ha hk; rcases (pure_ok_iff ..).mp ha with ⟨_, rfl⟩; exact hk
-private theorem step_ite_pair {β : Type} {c : Prop} [Decidable c] {a1 a2 : SolanaM Unit} {next : SolanaM β} {s s1 s2 : SvmState} {b : β}
-    (ha : (if c then (do a1; a2) else pure ()) s = .ok () s1) (hk : next s1 = .ok b s2) :
-    (if c then (a1 >>= fun _ => a2 >>= fun _ => next) else next) s = .ok b s2 := by
-  by_cases hc : c <;> simp only [hc, ↓reduceIte] at ha ⊢; rcases (bind_ok_iff ..).mp ha with ⟨_, _, h1, h2⟩; exact step_ok h1 (step_ok h2 hk); rcases (pure_ok_iff ..).mp ha with ⟨_, rfl⟩; exact hk
 
 private theorem readU64_of_eqHi {s1 s2 : SvmState} {lo p : UInt64}
     (heq : ∀ x : UInt64, lo.toNat ≤ x.toNat → s1.mem x = s2.mem x) (hlo : lo.toNat ≤ p.toNat) (hnw : p.toNat + 8 ≤ 2 ^ 64) :
@@ -1725,157 +1722,6 @@ private theorem freeLegIfEmpty_total_cm {fData slotIdx : UInt64} {s : SvmState}
       have hP0 := hEmp.1.2; rw [hP0]; rfl
     · simp only [pure_ok_iff] at hOk'; rcases hOk' with ⟨_, rfl⟩; exact absurd h0 hActNZ
 
-private theorem deriveAdlU64_cm (oi rawB : UInt64) (s : SvmState)
-    (hSp : StackRoom s 8) :
-    ∃ adl s', Program.deriveAdlU64 oi rawB s = .ok adl s' ∧
-      adl.toNat ≤ ADL_ONE.toNat ∧ StackStep s s' 8 ∧
-      (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → s'.mem x = s.mem x) := by
-  unfold Program.deriveAdlU64
-  by_cases hC : (rawB == 0 || decide (oi ≥ rawB)) = true
-  · refine ⟨ADL_ONE, s, by simp only [hC, ↓reduceIte]; rfl, Nat.le_refl _, StackStep.refl s 8, fun _ _ => rfl⟩
-  · have hCF := Bool.eq_false_iff.mpr hC
-    have hRawNe : rawB ≠ 0 := fun h => by rw [h] at hCF; simp at hCF
-    have hLt : oi.toNat < rawB.toNat := by
-      have hNotGe : ¬ (oi ≥ rawB) := fun hge => by have : decide (oi ≥ rawB) = true := decide_eq_true hge; rw [this] at hCF; simp at hCF
-      exact Nat.lt_of_not_ge fun h => hNotGe (UInt64.le_iff_toNat_le.mpr h)
-    have hLeOne : ADL_ONE.toNat * oi.toNat / rawB.toNat ≤ ADL_ONE.toNat :=
-      MathSpecs.floorMulDiv_le_left ADL_ONE.toNat oi.toNat rawB.toNat (Nat.le_of_lt hLt)
-    obtain ⟨adl, s', hMd, hAdlN, hSp', hMem⟩ :=
-      Math.mulDiv64_succeeds ADL_ONE oi rawB s hRawNe (Nat.lt_of_le_of_lt hLeOne ADL_ONE.toNat_lt) hSp.1
-    exact ⟨adl, s', by simp only [hCF, Bool.false_eq_true, ↓reduceIte]; exact hMd,
-      by rw [hAdlN]; exact hLeOne, StackStep.of_mulDiv hSp hSp',
-      fun x hx => hMem x (Or.inr (UInt64.le_iff_toNat_le.mpr (by have := hSp.2; omega)))⟩
-
-private theorem closeSingleLegSide_winddown_cm
-    {mData oiOff rawOff adlOff rawB : UInt64} {s : SvmState}
-    (hSp : StackRoom s 16) (hm : MktPtrValid mData)
-    (hOiOff : 208 ≤ oiOff.toNat ∧ oiOff.toNat + 8 ≤ 256)
-    (hROff : 208 ≤ rawOff.toNat ∧ rawOff.toNat + 8 ≤ 256)
-    (hAdlOff : 208 ≤ adlOff.toNat ∧ adlOff.toNat + 8 ≤ 256)
-    (hDisjOR : oiOff.toNat + 8 ≤ rawOff.toNat ∨ rawOff.toNat + 8 ≤ oiOff.toNat)
-    (hDisjOA : oiOff.toNat + 8 ≤ adlOff.toNat ∨ adlOff.toNat + 8 ≤ oiOff.toNat)
-    (hDisjRA : rawOff.toNat + 8 ≤ adlOff.toNat ∨ adlOff.toNat + 8 ≤ rawOff.toNat)
-    (hRawPos : 0 < rawB.toNat)
-    (hRawLe : rawB.toNat ≤ (s.readU64 (mData + rawOff)).toNat)
-    (hOiLe : (s.readU64 (mData + oiOff)).toNat ≤ (s.readU64 (mData + rawOff)).toNat) :
-    let oi0 := s.readU64 (mData + oiOff)
-    let r0 := s.readU64 (mData + rawOff)
-    let oiRedNat := if oi0.toNat = 0 ∨ r0.toNat = 0 then 0
-                    else if rawB.toNat = r0.toNat then oi0.toNat
-                    else mulDivNat rawB.toNat oi0.toNat r0.toNat
-    ∃ s', Program.closeSingleLegSide mData oiOff rawOff adlOff rawB true s = .ok () s' ∧
-      StackStep s s' 16 ∧
-      (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → ¬ CrossClearMktW mData x → s'.mem x = s.mem x) ∧
-      (∀ o : UInt64, o.toNat + 8 ≤ 464 →
-        (o.toNat + 8 ≤ oiOff.toNat ∨ oiOff.toNat + 8 ≤ o.toNat) →
-        (o.toNat + 8 ≤ rawOff.toNat ∨ rawOff.toNat + 8 ≤ o.toNat) →
-        (o.toNat + 8 ≤ adlOff.toNat ∨ adlOff.toNat + 8 ≤ o.toNat) →
-        s'.readU64 (mData + o) = s.readU64 (mData + o)) ∧
-      s'.readU64 (mData + rawOff) = r0 - rawB ∧
-      (s'.readU64 (mData + oiOff)).toNat = oi0.toNat - oiRedNat ∧
-      (s'.readU64 (mData + oiOff)).toNat ≤ (s'.readU64 (mData + rawOff)).toNat ∧
-      (s'.readU64 (mData + adlOff)).toNat ≤ ADL_ONE.toNat ∧
-      (rawB = r0 → (s'.readU64 (mData + oiOff)).toNat = 0 ∧ (s'.readU64 (mData + rawOff)).toNat = 0) := by
-  intro oi0 r0 oiRedNat
-  have hMSz : MktOff.size.toNat = 464 := rfl; have c8 : (8 : UInt64).toNat = 8 := rfl
-  have hRPos : 0 < r0.toNat := Nat.lt_of_lt_of_le hRawPos hRawLe
-  have hOiRedEqDiv : oiRedNat = (rawB.toNat * oi0.toNat) / r0.toNat := by
-    dsimp only [oiRedNat]
-    by_cases hZero : oi0.toNat = 0 ∨ r0.toNat = 0
-    · simp only [hZero, ↓reduceIte]; rcases hZero with h0 | h0; rw [h0, Nat.mul_zero, Nat.zero_div]; omega
-    · simp only [hZero, ↓reduceIte]; by_cases hEq : rawB.toNat = r0.toNat
-      · simp only [hEq, ↓reduceIte]; rw [Nat.mul_comm, Nat.mul_div_cancel _ hRPos]
-      · simp only [hEq, ↓reduceIte]; rfl
-  have hOiRedLe : oiRedNat ≤ oi0.toNat := by rw [hOiRedEqDiv]; exact singleLegClose_cap_le_oi oi0.toNat rawB.toNat r0.toNat hRawLe
-  have hOiRedStep : ∃ oiRed s1,
-      (if oi0 == 0 || r0 == 0 then pure (0 : UInt64)
-       else if rawB == r0 then pure oi0
-       else Math.mulDiv64 rawB oi0 r0) s = .ok oiRed s1 ∧
-      oiRed.toNat = oiRedNat ∧ StackStep s s1 8 ∧
-      (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → s1.mem x = s.mem x) := by
-    by_cases hZ : (oi0 == 0 || r0 == 0) = true
-    · have hOi0 : oi0.toNat = 0 := by
-        rcases (Bool.or_eq_true _ _).mp hZ with h | h
-        · rw [beq_iff_eq.mp h]; rfl
-        · have : r0.toNat = 0 := by rw [beq_iff_eq.mp h]; rfl
-          omega
-      exact ⟨0, s, by simp only [hZ, ↓reduceIte]; rfl, by dsimp only [oiRedNat]; simp [hOi0], StackStep.refl s 8, fun _ _ => rfl⟩
-    · have hZF := Bool.eq_false_iff.mpr hZ
-      have hRNe : r0 ≠ 0 := fun h => hZ (by simp [h])
-      have hNotZ : ¬ (oi0.toNat = 0 ∨ r0.toNat = 0) := fun h => hZ (by
-        rcases h with h0 | h0
-        · rw [UInt64.toNat_inj.mp (by rw [h0]; rfl : oi0.toNat = (0 : UInt64).toNat)]; simp
-        · rw [UInt64.toNat_inj.mp (by rw [h0]; rfl : r0.toNat = (0 : UInt64).toNat)]; simp)
-      by_cases hEq : (rawB == r0) = true
-      · exact ⟨oi0, s, by simp only [hZF, Bool.false_eq_true, ↓reduceIte, hEq]; rfl,
-          by dsimp only [oiRedNat]; simp [hNotZ, congrArg UInt64.toNat (beq_iff_eq.mp hEq)], StackStep.refl s 8, fun _ _ => rfl⟩
-      · have hMdLe : (rawB.toNat * oi0.toNat) / r0.toNat ≤ oi0.toNat := singleLegClose_cap_le_oi oi0.toNat rawB.toNat r0.toNat hRawLe
-        obtain ⟨oiRed, s1, hMd, hRedN, hSp1, hMem1⟩ := Math.mulDiv64_succeeds rawB oi0 r0 s hRNe (Nat.lt_of_le_of_lt hMdLe oi0.toNat_lt) (hSp.mono (by omega)).1
-        exact ⟨oiRed, s1, by simp only [hZF, Bool.false_eq_true, ↓reduceIte, Bool.eq_false_iff.mpr hEq]; exact hMd,
-          by rw [hRedN]; exact hOiRedEqDiv.symm, StackStep.of_mulDiv (hSp.mono (by omega)) hSp1,
-          fun x hx => hMem1 x (Or.inr (UInt64.le_iff_toNat_le.mpr (by have := hSp.2; omega)))⟩
-  obtain ⟨oiRed, s1, hOiOk, hOiRedN, hSt1, hAbv1⟩ := hOiRedStep
-  let r' := r0 - rawB; let oi' := oi0 - oiRed
-  have hR'Nat : r'.toNat = r0.toNat - rawB.toNat := u64_sub_toNat_noWrap hRawLe
-  have hOi'Nat : oi'.toNat = oi0.toNat - oiRedNat := by rw [← hOiRedN]; exact u64_sub_toNat_noWrap (by omega)
-  have hOiLeR' : oi'.toNat ≤ r'.toNat := by
-    rw [hOi'Nat, hR'Nat, hOiRedEqDiv]; exact singleLegClose_oi_le_raw oi0.toNat rawB.toNat r0.toNat hRawPos hRawLe hOiLe
-  have hOiRedLeN : oiRed.toNat ≤ oi0.toNat := by omega
-  let s3 := s1.writeU64 (mData + oiOff) oi'
-  let s4 := s3.writeU64 (mData + rawOff) r'
-  obtain ⟨adl, sAd, hAdlOk, hAdlLe, hSt2, hAbv2⟩ := deriveAdlU64_cm oi' r' s4 (hSt1.room_after (need := 8) hSp)
-  let s5 := sAd.writeU64 (mData + adlOff) adl
-  have hm2 : mData.toNat + 464 < 2 ^ 64 := by have := hm.2; rw [hMSz] at this; exact this
-  have hSubR : (checkedSub64 r0 rawB) s = .ok r' s := (checkedSub64_ok_iff ..).mpr ⟨hRawLe, rfl, hR'Nat, rfl⟩
-  have hSubOi : (checkedSub64 oi0 oiRed) s1 = .ok oi' s1 := (checkedSub64_ok_iff ..).mpr ⟨hOiRedLeN, rfl, u64_sub_toNat_noWrap hOiRedLeN, rfl⟩
-  have hOk : Program.closeSingleLegSide mData oiOff rawOff adlOff rawB true s = .ok () s5 := by
-    have hTail : (do storeU64 mData oiOff oi'; storeU64 mData rawOff r'; storeU64 mData adlOff (← Program.deriveAdlU64 oi' r')) s1 = .ok () s5 :=
-      step_st64 (step_st64 (step_ok hAdlOk rfl))
-    unfold Program.closeSingleLegSide; refine step_ld64 (step_ld64 ?_); simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    refine step_ok hSubR ?_
-    dsimp only [oi0, r0] at hOiOk hSubOi ⊢
-    by_cases hZ : (s.readU64 (mData + oiOff) == 0 || s.readU64 (mData + rawOff) == 0) = true
-    · simp only [hZ, ↓reduceIte] at hOiOk ⊢; exact step_ok hOiOk (step_ok hSubOi hTail)
-    · have hZF := Bool.eq_false_iff.mpr hZ; simp only [hZF, Bool.false_eq_true, ↓reduceIte] at hOiOk ⊢
-      by_cases hEq : (rawB == s.readU64 (mData + rawOff)) = true
-      · simp only [hEq, ↓reduceIte] at hOiOk ⊢; exact step_ok hOiOk (step_ok hSubOi hTail)
-      · have hEqF := Bool.eq_false_iff.mpr hEq; simp only [hEqF, Bool.false_eq_true, ↓reduceIte] at hOiOk ⊢; exact step_ok hOiOk (step_ok hSubOi hTail)
-  have hAbvAdl : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sAd.mem x = s4.mem x := fun x hx => hAbv2 x hx
-  have hKeep : ∀ o : UInt64, o.toNat + 8 ≤ 464 → (o.toNat + 8 ≤ oiOff.toNat ∨ oiOff.toNat + 8 ≤ o.toNat) →
-      (o.toNat + 8 ≤ rawOff.toNat ∨ rawOff.toNat + 8 ≤ o.toNat) → (o.toNat + 8 ≤ adlOff.toNat ∨ adlOff.toNat + 8 ≤ o.toNat) →
-      s5.readU64 (mData + o) = s.readU64 (mData + o) := fun o ho h1 h2 h3 => by
-    rw [wr64_disj hm (by omega) ho h3.symm,
-        readU64_of_eqHi hAbvAdl (by rw [u64_add_toNat_noWrap (by omega)]; have := hm.1; omega) (hm.off_noWrap ho (by decide)).2.1,
-        wr64_disj hm (by omega) ho h2.symm, wr64_disj hm (by omega) ho h1.symm]
-    exact readU64_of_eqHi hAbv1 (by rw [u64_add_toNat_noWrap (by omega)]; have := hm.1; omega) (hm.off_noWrap ho (by decide)).2.1
-  have h5R : s5.readU64 (mData + rawOff) = r' := by
-    rw [wr64_disj hm (by omega) (by omega) hDisjRA.symm,
-        readU64_of_eqHi hAbvAdl (by rw [u64_add_toNat_noWrap (by omega)]; have := hm.1; omega) (hm.off_noWrap (by omega) (by decide)).2.1]
-    exact SvmState.readU64_writeU64_same s3 _ _
-  have h5Oi : s5.readU64 (mData + oiOff) = oi' := by
-    rw [wr64_disj hm (by omega) (by omega) hDisjOA.symm,
-        readU64_of_eqHi hAbvAdl (by rw [u64_add_toNat_noWrap (by omega)]; have := hm.1; omega) (hm.off_noWrap (by omega) (by decide)).2.1,
-        wr64_disj hm (by omega) (by omega) hDisjOR.symm]
-    exact SvmState.readU64_writeU64_same s1 _ _
-  have h5Adl : s5.readU64 (mData + adlOff) = adl := SvmState.readU64_writeU64_same sAd _ _
-  have hOut : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → ¬ CrossClearMktW mData x → s5.mem x = s.mem x := fun x hx hnm => by
-    have h208 : (208 : UInt64).toNat = 208 := rfl; have h48 : (48 : UInt64).toNat = 48 := rfl
-    have hIn : ∀ off : UInt64, 208 ≤ off.toNat → off.toNat + 8 ≤ 256 → ¬ inSpan (mData + off) 8 x := fun off h1 h2 hi => by
-      have ha := hi.1; have hb := hi.2; rw [u64_add_toNat_noWrap (by omega)] at ha hb
-      exact hnm (Or.inr (Or.inr (Or.inl ⟨by rw [u64_add_toNat_noWrap (by omega), h208]; omega,
-        by rw [u64_add_toNat_noWrap (by omega), h208, h48]; omega⟩)))
-    exact (mem_writeU64_outside_span _ _ x _ (hm.off_noWrap (by omega) (by decide)).2.1 (hIn adlOff hAdlOff.1 hAdlOff.2)).trans
-      ((hAbvAdl x hx).trans
-      ((mem_writeU64_outside_span _ _ x _ (hm.off_noWrap (by omega) (by decide)).2.1 (hIn rawOff hROff.1 hROff.2)).trans
-      ((mem_writeU64_outside_span _ _ x _ (hm.off_noWrap (by omega) (by decide)).2.1 (hIn oiOff hOiOff.1 hOiOff.2)).trans (hAbv1 x hx))))
-  exact ⟨s5, hOk, hSt1.trans ⟨by have := hSt2.1; change (s1.writeU64 (mData + oiOff) oi').stackSp.toNat - 8 ≤ sAd.stackSp.toNat at this; exact this, by have := hSt2.2; exact this⟩,
-    hOut, hKeep, h5R, by rw [h5Oi, hOi'Nat], by rw [h5Oi, h5R]; exact hOiLeR', by rw [h5Adl]; exact hAdlLe,
-    fun hEq => by
-      have h0 : r'.toNat = 0 := by rw [hR'Nat, hEq, Nat.sub_self]
-      have hOi0' : (s5.readU64 (mData + oiOff)).toNat = 0 :=
-        Nat.eq_zero_of_le_zero (by have := hOiLeR'; rw [← h5Oi, ← h5R] at this; rw [h5R, h0] at this; exact this)
-      exact ⟨hOi0', by rw [h5R]; exact h0⟩⟩
-
 private theorem trailAccChain_of_disj_cm {s1 s2 : SvmState} {start : Ptr} {accs : List AccountView}
     (hChain : Liveness.TrailAccChain s1 start accs)
     (hB : ∀ m ∈ accs, STACK_MEM_HI.toNat ≤ m.toNat ∧ m.toNat + 88 + MktOff.size.toNat ≤ 2 ^ 64)
@@ -2734,11 +2580,36 @@ private theorem op13_cm_close_to_t3 {dData mData fData slotIdx : Ptr} {s sSet sF
   have hDisjOR : oiOff.toNat + 8 ≤ rOff.toNat ∨ rOff.toNat + 8 ≤ oiOff.toNat := by dsimp only [oiOff, rOff, isL]; split <;> decide
   have hDisjOA : oiOff.toNat + 8 ≤ (if isL then MktOff.adlLong else MktOff.adlShort).toNat ∨ (if isL then MktOff.adlLong else MktOff.adlShort).toNat + 8 ≤ oiOff.toNat := by dsimp only [oiOff, isL]; split <;> decide
   have hDisjRA : rOff.toNat + 8 ≤ (if isL then MktOff.adlLong else MktOff.adlShort).toNat ∨ (if isL then MktOff.adlLong else MktOff.adlShort).toNat + 8 ≤ rOff.toNat := by dsimp only [rOff, isL]; split <;> decide
-  obtain ⟨sCls, hClsOk, hClsSt, hClsOutM, hClsKeepM, hClsRSub, hClsOiSub, _, hClsAdl, _⟩ :=
-    closeSingleLegSide_winddown_cm ⟨by omega, hFrHi⟩ hm hOiOffB hROffB hAdlOffB hDisjOR hDisjOA hDisjRA hRawPos
+  have hMSz : MktOff.size.toNat = 464 := rfl
+  obtain ⟨sCls, hClsOk, hClsOutRaw, hClsSt, hClsRSub, hClsOiSub, _, hClsAdl, _⟩ :=
+    CoreKernelClose.kernel_closeSingleLegSide_winddown_succeeds mData oiOff rOff (if isL then MktOff.adlLong else MktOff.adlShort) rawB sFr
+      hm (by omega) (by omega) (by omega) hDisjOR hDisjOA hDisjRA ⟨by omega, hFrHi⟩ hRawPos
       (by rw [hFrM64 rOff (by omega), hSetMKeepS rOff (by omega) (by dsimp only [rOff, isL]; split <;> decide)]; exact hRawLeSide)
       (by rw [hFrM64 oiOff (by omega), hFrM64 rOff (by omega), hSetMKeepS oiOff (by omega) (by dsimp only [oiOff, isL]; split <;> decide),
               hSetMKeepS rOff (by omega) (by dsimp only [rOff, isL]; split <;> decide)]; exact hOiLeSide)
+  have h208 : (208 : UInt64).toNat = 208 := rfl; have h48 : (48 : UInt64).toNat = 48 := rfl; have h8n : (8 : UInt64).toNat = 8 := rfl
+  have hIn208 : ∀ (off x : UInt64), 208 ≤ off.toNat → off.toNat + 8 ≤ 256 → inSpan (mData + off) 8 x → CrossClearMktW mData x := fun off x h1 h2 hi => by
+    have ha := hi.1; have hb := hi.2
+    rw [u64_add_toNat_noWrap (by have := hm.2; have : MktOff.size.toNat = 464 := rfl; omega)] at ha hb; rw [h8n] at hb
+    exact Or.inr (Or.inr (Or.inl ⟨by rw [u64_add_toNat_noWrap (by have := hm.2; have : MktOff.size.toNat = 464 := rfl; omega), h208]; omega,
+      by rw [u64_add_toNat_noWrap (by have := hm.2; have : MktOff.size.toNat = 464 := rfl; omega), h208, h48]; omega⟩))
+  have hClsOutM : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → ¬ CrossClearMktW mData x → sCls.mem x = sFr.mem x := fun x hx hnm =>
+    hClsOutRaw x (by rintro (h | h | h | h); exact absurd h (by omega); exact hnm (hIn208 oiOff x hOiOffB.1 hOiOffB.2 h); exact hnm (hIn208 rOff x hROffB.1 hROffB.2 h); exact hnm (hIn208 _ x hAdlOffB.1 hAdlOffB.2 h))
+  have hClsKeepM : ∀ o : UInt64, o.toNat + 8 ≤ 464 → (o.toNat + 8 ≤ oiOff.toNat ∨ oiOff.toNat + 8 ≤ o.toNat) →
+      (o.toNat + 8 ≤ rOff.toNat ∨ rOff.toNat + 8 ≤ o.toNat) →
+      (o.toNat + 8 ≤ (if isL then MktOff.adlLong else MktOff.adlShort).toNat ∨ (if isL then MktOff.adlLong else MktOff.adlShort).toNat + 8 ≤ o.toNat) →
+      sCls.readU64 (mData + o) = sFr.readU64 (mData + o) := fun o ho h1 h2 h3 =>
+    hm.memEqOutside_readU64 ho hClsOutRaw fun x hx hr => by
+      have dj (f : UInt64) (hf : f.toNat + 8 ≤ 464) (hsep : o.toNat + 8 ≤ f.toNat ∨ f.toNat + 8 ≤ o.toNat)
+          (hin : inSpan (mData + f) 8 x) : False := by
+        have n1 := u64_add_toNat_noWrap (a := mData) (b := o) (by have := hm.2; have : MktOff.size.toNat = 464 := rfl; omega)
+        have n2 := u64_add_toNat_noWrap (a := mData) (b := f) (by have := hm.2; have : MktOff.size.toNat = 464 := rfl; omega)
+        have a1 := hx.1; have b1 := hx.2; have a2 := hin.1; have b2 := hin.2
+        rw [n1] at a1 b1; rw [h8n] at b1; rw [n2] at a2 b2; rw [h8n] at b2; omega
+      rcases hr with h | h | h
+      · exact dj oiOff (by omega) h1 h
+      · exact dj rOff (by omega) h2 h
+      · exact dj (if isL then MktOff.adlLong else MktOff.adlShort) (by omega) h3 h
   have hFrActEq : sFr.readU64 (mData + MktOff.activeLegs) = act0 := (hFrM64 MktOff.activeLegs (by decide)).trans (hSetMKeepS MktOff.activeLegs (by decide) (by decide))
   have hClsAct : sCls.readU64 (mData + MktOff.activeLegs) = act0 := by
     rw [hClsKeepM MktOff.activeLegs (by decide) (by dsimp only [oiOff, isL]; split <;> decide)
@@ -2779,7 +2650,7 @@ private theorem op13_cm_close_to_t3 {dData mData fData slotIdx : Ptr} {s sSet sF
   refine ⟨sCls, sT3, hClsOk, hStep4Ok, by rw [hT3SpEq]; have hC1 := hClsSt.1; omega, Nat.le_trans (by rw [hT3SpEq]; exact hClsSt.2) hFrHi,
     hT3Out, hT3D, hT3MKeep, hT3F, hT3Lp, hT3Act, hT3Side, hT3Raw0, hT3Mkt, hT3ActEq, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hT3_of_clsM rOff (by dsimp only [rOff, isL]; split <;> decide) (by dsimp only [rOff, isL]; split <;> decide), hClsRSub, hFrM64 rOff (by omega), hSetMKeepS rOff (by omega) (by dsimp only [rOff, isL]; split <;> decide)]
-  · rw [hT3_of_clsM oiOff (by dsimp only [oiOff, isL]; split <;> decide) (by dsimp only [oiOff, isL]; split <;> decide), hClsOiSub, hFrM64 oiOff (by omega), hFrM64 rOff (by omega), hSetMKeepS oiOff (by omega) (by dsimp only [oiOff, isL]; split <;> decide), hSetMKeepS rOff (by omega) (by dsimp only [rOff, isL]; split <;> decide)]
+  · rw [hT3_of_clsM oiOff (by dsimp only [oiOff, isL]; split <;> decide) (by dsimp only [oiOff, isL]; split <;> decide), hClsOiSub, hFrM64 oiOff (by omega), hFrM64 rOff (by omega), hSetMKeepS oiOff (by omega) (by dsimp only [oiOff, isL]; split <;> decide), hSetMKeepS rOff (by omega) (by dsimp only [rOff, isL]; split <;> decide)]; rfl
   · rw [hT3_of_clsM otherOiOff (by dsimp only [otherOiOff, isL]; split <;> decide) (by dsimp only [otherOiOff, isL]; split <;> decide),
         hClsKeepM otherOiOff (by dsimp only [otherOiOff, isL]; split <;> decide) (by dsimp only [otherOiOff, oiOff, isL]; split <;> decide)
           (by dsimp only [otherOiOff, rOff, isL]; split <;> decide) (by dsimp only [otherOiOff, isL]; split <;> decide),
