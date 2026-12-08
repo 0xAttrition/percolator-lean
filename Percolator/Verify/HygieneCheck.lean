@@ -10,6 +10,7 @@
 import Percolator.Verify.Composition
 import Percolator.Verify.CoreKernelClose
 import Percolator.Verify.SvmProofKit
+import Percolator.Verify.Op23SetupKit
 import Percolator.Verify.ProofA_ExactRules
 import Percolator.Verify.ProofB_MarketIsolation
 import Percolator.Verify.ProofC_WindDownLiveness
