@@ -22,6 +22,7 @@ import Percolator.Verify.KeeperCadenceBridge
 import Percolator.Verify.ResolveToWithdrawBridge
 import Percolator.Verify.T11InsLateFloor
 import Percolator.Verify.T12TriggerPrice
+import Percolator.Verify.CoreAuditIndex
 import LeanSVM.Verify.Hygiene
 
 namespace Percolator.Verify.HygieneCheck
