@@ -26,6 +26,8 @@ open Lean Elab Command in
   LeanSVM.Verify.Hygiene.auditNamespace "Percolator.Verify."
   LeanSVM.Verify.Hygiene.auditRecordLinkageMulti ``Percolator.Verify.Spec.SettleRecord
     [``Percolator.Verify.Spec.SettleRecord.valid, ``Percolator.Verify.Spec.SettleRecord.linkedToChain]
+  LeanSVM.Verify.Hygiene.auditRecordLinkageMulti ``Percolator.Verify.Spec.CompiledLiqTriggerAndFee
+    [``Percolator.Verify.Spec.CompiledLiqTriggerAndFee.valid, ``Percolator.Verify.Spec.CompiledLiqTriggerAndFee.linkedToChain]
   LeanSVM.Verify.Hygiene.auditRecordLinkage ``Percolator.Verify.Spec.MktValueEvent
     ``Percolator.Verify.Spec.MktValueEvent.valid [`mktKey, `effRemoved]
   LeanSVM.Verify.Hygiene.auditRecordLinkage ``Percolator.Verify.Spec.MatcherTradeLeg

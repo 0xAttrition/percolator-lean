@@ -172,14 +172,21 @@ def ChainGlobalInv (df : DeploymentFacts) (c : Chain) : Prop :=
     ChainMktAdlProRataInv df.percProgId a ∧
     ChainMktMaxFrontValid df.percProgId a ∧
     ChainMktPotMutex df.percProgId a ∧
-    ChainMktFrontCounterInv df.percProgId a)
+    ChainMktFrontCounterInv df.percProgId a) ∧
+  (∀ pKey a, c.accts pKey = some a → isLivePflAcct df.percProgId a → PflTotalLockedMmExact a)
 
 /-- Direct `AdlScaleBound` extraction from `ChainGlobalInv` for any live market. -/
 theorem ChainGlobalInv.mktAdlScaleBound {df : DeploymentFacts} {c : Chain} {m : Pubkey} {a : ChainAcct}
     (hInv : ChainGlobalInv df c) (hGet : c.accts m = some a) (hLive : isLiveMktAcct df.percProgId a) :
     AdlScaleBound a :=
-  let ⟨hAdl, _, _, _⟩ := hInv.2 m a hGet
+  let ⟨hAdl, _, _, _⟩ := hInv.2.1 m a hGet
   adlScaleBound_of_inv hLive hAdl
+
+/-- Direct `PflTotalLockedMmExact` extraction from `ChainGlobalInv` for any live portfolio. -/
+theorem ChainGlobalInv.pflTotalLockedMmExact {df : DeploymentFacts} {c : Chain} {pKey : Pubkey} {a : ChainAcct}
+    (hInv : ChainGlobalInv df c) (hGet : c.accts pKey = some a) (hLive : isLivePflAcct df.percProgId a) :
+    PflTotalLockedMmExact a :=
+  hInv.2.2 pKey a hGet hLive
 
 /-- **Percolator Agave Chain Step (`PercolatorAgaveStep`)**:
     Direct instantiation of `LeanSVM.Verify.ProgramAgaveStep` covering all 5 Solana runtime
@@ -218,6 +225,8 @@ private theorem acctMagic_zero_of_allZero {a : ChainAcct}
   decide
 
 private theorem magic_market_ne_zero : MAGIC_MARKET ≠ 0 := by decide
+
+private theorem magic_pfl_ne_zero : MAGIC_PORTFOLIO ≠ 0 := by decide
 
 private theorem ext_live_backtrack
     {df : DeploymentFacts} {vaultBump : UInt8}
@@ -315,10 +324,13 @@ noncomputable def PercolatorStepSummary.ofAgaveExternalIxStep
     settleRecords := []
     settleRecordsValid := fun _ h => by cases h
     settleCrossMktIso := fun _ h => by cases h
-    mktBufferStep := fun _ a1 a2 h1 h2 hLive1 hLive2 => by
+    mktBufferStep := fun _ a1 a2 h1 h2 hLive1 _ => by
       obtain ⟨lam', _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt h1 hLive1.1
       rw [hPost] at h2; cases h2
-      exact mktBufferStepLaw_of_unchanged rfl rfl hLive1 hLive2
+      constructor; · rfl
+      constructor
+      · intro _ h; cases h
+      · intro hLt; exact absurd hLt (Nat.lt_irrefl _)
     mktActiveTransition := fun _ m1 h1 hLive1 hSt1 => by
       obtain ⟨lam', _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt h1 hLive1.1
       exact ⟨{ m1 with lamports := lam' }, hPost, hLive1, Or.inl hSt1⟩
@@ -334,12 +346,17 @@ noncomputable def PercolatorStepSummary.ofAgaveExternalIxStep
     mktValueConserved := fun mKey a1 a2 h1 h2 hLive1 _ _ _ _ => by
       obtain ⟨lam', _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt h1 hLive1.1
       rw [hPost] at h2; cases h2
-      exact ⟨MktValueEvent.zero mKey, Or.inr rfl, rfl, MktValueEvent.zero_valid mKey a1⟩
+      exact ⟨MktValueEvent.zero mKey, Or.inr rfl, rfl, MktValueEvent.zero_valid mKey a1,
+        fun _ => rfl, fun hSf => absurd hSf (Nat.not_lt_zero _)⟩
     pflBoundedEvent := fun _ _ hOk => by
       rcases hOk with ⟨a1, h1, hLive1, hDex1, hOwn1⟩
       obtain ⟨lam', _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt h1 hLive1.1
       exact ⟨.noop, ⟨a1, { a1 with lamports := lam' }, h1, hPost, hLive1, hLive1,
         hDex1, hOwn1, rfl, rfl, allLegsBytesEq_refl a1⟩⟩
+    pflTotalLockedMmPres := fun _ a2 h2 hLive2 hPre => by
+      obtain ⟨a1, _, h1, _, _, rfl⟩ :=
+        ext_live_backtrack hNe hExt h2 hLive2.1 (by rw [hLive2.2.2]; exact magic_pfl_ne_zero)
+      exact pflTotalLockedMmExact_of_data_eq rfl (hPre a1 h1 hLive2)
   }
   noNoneToLiveMkt := fun m a2 h1 h2 hLive2 => by
     have hZ := hExt.assignZeroInit df.percProgId m a2 hNe.symm (Or.inl h1) h2 hLive2.1
@@ -382,8 +399,9 @@ theorem PercolatorStepSummary.preserves_globalInv
     (w : PercolatorStepSummary df c1 c2 signers)
     (hInv : ChainGlobalInv df c1) :
     ChainGlobalInv df c2 := by
-  rcases hInv with ⟨hCons, hMkts⟩
-  refine ⟨w.core.dexConservedPres hCons, fun m a2 h2 => ?_⟩
+  rcases hInv with ⟨hCons, hMkts, hPfls⟩
+  refine ⟨w.core.dexConservedPres hCons, fun m a2 h2 => ?_, fun pKey a2 h2 hL2 =>
+    w.core.pflTotalLockedMmPres pKey a2 h2 hL2 (fun a1 h1 hL1 => hPfls pKey a1 h1 hL1)⟩
   cases h1 : c1.accts m with
   | none =>
     have hNotLive := w.noNoneToLiveMkt m a2 h1 h2
@@ -649,12 +667,26 @@ theorem exists_chainGlobalInv_genesis (df : DeploymentFacts)
         have hSz : v0.data.size = 165 := readByteArray_size _ _ _
         exact fun h => by have := h.2.1; rw [hSz] at this; exact absurd this (by decide)
       · cases hk
+  have hNoPfl : ∀ k a, (genesisChain df vaultBump decimals allowFreeze).accts k = some a →
+      ¬ isLivePflAcct df.percProgId a := by
+    intro k a hk
+    unfold genesisChain at hk; dsimp only at hk
+    split at hk
+    · cases hk
+      have hSz : d0.data.size = 136 := readByteArray_size _ _ _
+      exact fun h => by have := h.2.1; rw [hSz] at this; exact absurd this (by decide)
+    · split at hk
+      · cases hk
+        have hSz : v0.data.size = 165 := readByteArray_size _ _ _
+        exact fun h => by have := h.2.1; rw [hSz] at this; exact absurd this (by decide)
+      · cases hk
   refine ⟨⟨⟨hVt, d0, v0, hdGet, hdLive, hdMint, hdVp, by rw [hd5, hdVB]; rfl,
             hvGet, hvInit, hvMint, hvOwn, hvDel, by rw [hdVB, hvAmt]; exact Nat.le_refl _⟩,
           fun m a hGet =>
             let hNm := hNoMkt m a hGet
             ⟨fun hL => absurd hL hNm, fun hL => absurd hL hNm,
-             fun hL => absurd hL hNm, fun hL => absurd hL hNm⟩⟩,
+             fun hL => absurd hL hNm, fun hL => absurd hL hNm⟩,
+          fun pKey a hGet hLive => absurd hLive (hNoPfl pKey a hGet)⟩,
           ⟨d0, hdGet, hdLive, hdVB, hd5⟩, ⟨v0, hvGet, hvInit, hvAmt⟩⟩
 
 /-! #### Compiled `Program.dispatch` Op 0 (`InitDex`) Establishes `ChainGlobalInv` (Item 4) -/
@@ -990,6 +1022,7 @@ theorem initDex_establishes_chainGlobalInv
     (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (sPost : SvmState)
     (hVt : df.vaultTokKey = df.vaultPdaKey)
     (hCleanPre : ∀ k a, cPre.accts k = some a → ¬ isLiveMktAcct df.percProgId a)
+    (hCleanPflPre : ∀ k a, cPre.accts k = some a → isLivePflAcct df.percProgId a → PflTotalLockedMmExact a)
     (hB : AgaveTxBounds cPre metas signers ix)
     (hOp0 : 12 ≤ ix.size ∧ byteArrayRead ix 0 = IxOp.initDex)
     (hPreFunded : byteArrayReadU64 ix 4 ≤ (cPre.acctOrEmpty df.vaultPdaKey).lamports)
@@ -1362,6 +1395,22 @@ theorem initDex_establishes_chainGlobalInv
       | none =>
         have hSz0' := commitTx_noNoneToLive_of_not_dirtyKey cPre metas signers ix df.percProgId sPost DirtyKeys hB hMem hDirty hPre ha
         exact fun h => by have := h.2.1; rw [hSz0'.1] at this; exact absurd this (by decide)
+  have hPostPflExact : ∀ k a, (commitTx cPre metas signers sPost).accts k = some a →
+      isLivePflAcct df.percProgId a → PflTotalLockedMmExact a := by
+    intro k a ha hLive
+    by_cases hDirty : DirtyKeys k
+    · rcases hDirty with rfl | rfl
+      · rw [hCommit0] at ha; cases ha
+        have := hLive.2.1; rw [hdSzPost] at this; exact absurd this (by decide)
+      · rw [hCommit3] at ha; cases ha
+        have := hLive.2.1; rw [hvSzPost] at this; exact absurd this (by decide)
+    · cases hPre : cPre.accts k with
+      | some a0 =>
+        have hUnch := commitTx_unchanged_of_not_dirtyKey_some cPre metas signers ix df.percProgId sPost DirtyKeys hB hMem hDirty hPre
+        rw [hUnch] at ha; cases ha; exact hCleanPflPre k a hPre hLive
+      | none =>
+        have hSz0' := commitTx_noNoneToLive_of_not_dirtyKey cPre metas signers ix df.percProgId sPost DirtyKeys hB hMem hDirty hPre ha
+        have := hLive.2.1; rw [hSz0'.1] at this; exact absurd this (by decide)
   have hdLive : isLiveDexAcct df.percProgId dPost := ⟨hdOwnPost, hdSzPost, hdMagPost⟩
   have hvInit : vPost.isInitSplTokenV1 := ⟨hvOwnProg, hvSzPost, hvState⟩
   refine ⟨⟨⟨hVt, dPost, vPost, hdGet, hdLive, hdMintPost, hdVpPost, by rw [hd5, hdVB]; rfl,
@@ -1369,7 +1418,8 @@ theorem initDex_establishes_chainGlobalInv
           fun m a hGet =>
             let hNm := hPostNoMkt m a hGet
             ⟨fun hL => absurd hL hNm, fun hL => absurd hL hNm,
-             fun hL => absurd hL hNm, fun hL => absurd hL hNm⟩⟩,
+             fun hL => absurd hL hNm, fun hL => absurd hL hNm⟩,
+          hPostPflExact⟩,
           ⟨dPost, hdGet, hdLive, hdMintPost, hdVpPost, hdVB, hd5, hdNM, hdNP⟩,
           ⟨vPost, hvGet, hvInit, hvMint, hvSplOwn, hvAmt, hvDel⟩⟩
 
@@ -1528,8 +1578,20 @@ theorem trace_oracleMarkClamped
 structure MktTraceLedger (df : DeploymentFacts) (mKey : Pubkey) (c0 cN : Chain) where
   linkedRecords : List (Chain × SettleRecord)
   events        : List MktValueEvent
+  stepEvents    : List (Chain × Chain × MktValueEvent)
+  stepEventsMap : stepEvents.map (fun x => x.2.2) = events
   linkedOk      : ∀ p ∈ linkedRecords, p.2.mktKey = mKey ∧ p.2.valid ∧ p.2.linkedToChain df.percProgId p.1
   eventsOk      : ∀ e ∈ events, e.mktKey = mKey ∧ (e.adlTriggered = true → 0 < e.shortfall)
+  stepEventsLaw : ∀ x ∈ stepEvents, ∀ a1 a2,
+    x.1.accts mKey = some a1 → x.2.1.accts mKey = some a2 →
+    isLiveMktAcct df.percProgId a1 → isLiveMktAcct df.percProgId a2 →
+    let e := x.2.2
+    e.mktKey = mKey ∧
+    (acctMktStatus a2 = STATUS_WINDDOWN → e.adlTriggered = false) ∧
+    (0 < e.shortfall →
+      e.bufCharge = (acctMktBuffer a1).toNat - (acctMktBuffer a2).toNat ∧
+      e.bufCharge = min e.shortfall (acctMktBuffer a1).toNat ∧
+      (acctMktBuffer a2 = 0 → acctMktStatus a2 = STATUS_WINDDOWN ∧ e.adlTriggered = false))
   shortfallLe   : listSum (events.map (·.shortfall)) ≤ listSum ((linkedRecords.map Prod.snd).map (·.shortfall))
   bufChargeLe   : listSum (events.map (·.bufCharge)) ≤ listSum (events.map (·.shortfall))
   valueIdentity :
@@ -1571,7 +1633,7 @@ theorem MktTraceLedger.adlNoDilute {df : DeploymentFacts} {mKey : Pubkey} {c0 cN
   have hCv := (L.composedValid a0 aN h0 hN).2.2.2.2.2
   have hCompSf : (L.events.foldl MktValueEvent.compose (MktValueEvent.zero mKey)).shortfall = 0 := by
     rw [foldl_compose_shortfall_eq, hSf0]; rfl
-  exact hCv hCompSf hScale0
+  exact hCv.1 hCompSf hScale0
 
 theorem MktTraceLedger.recordsOk {df : DeploymentFacts} {mKey : Pubkey} {c0 cN : Chain}
     (L : MktTraceLedger df mKey c0 cN) :
@@ -1604,8 +1666,11 @@ theorem fold_mktTraceLedger_or_closed
     refine ⟨a0, h0, hLive0, hDex0, ⟨{
       linkedRecords := []
       events := []
+      stepEvents := []
+      stepEventsMap := rfl
       linkedOk := fun _ h => by cases h
       eventsOk := fun _ h => by cases h
+      stepEventsLaw := fun _ h => by cases h
       shortfallLe := Nat.le_refl 0
       bufChargeLe := Nat.le_refl 0
       valueIdentity := fun a0' aN' h1 h2 => by
@@ -1623,8 +1688,8 @@ theorem fold_mktTraceLedger_or_closed
         have hFrz12 := w.core.mktBirthFrozen mKey a1 a2 h1 h2 hLive1 hLive2
         have hDex2 : acctMktDex a2 = df.dexKey :=
           (mktBirthFrozen_preserves_fields hFrz12).2.2.1.trans hDex1
-        have ⟨hAdl1, hMaxFr1, _, _⟩ := hInv1.2 mKey a1 h1
-        obtain ⟨e, heSrc, heMkt, heValid⟩ :=
+        have ⟨hAdl1, hMaxFr1, _, _⟩ := hInv1.2.1 mKey a1 h1
+        obtain ⟨e, heSrc, heMkt, heValid, heWd, heSf⟩ :=
           w.core.mktValueConserved mKey a1 a2 h1 h2 hLive1 hLive2 hDex1 hAdl1 hMaxFr1
         let stepRecs := w.core.settleRecords.filter (fun r => r.mktKey == mKey)
         let stepPairs := stepRecs.map (fun r => (c1, r))
@@ -1648,6 +1713,8 @@ theorem fold_mktTraceLedger_or_closed
         refine ⟨a2, h2, hLive2, hDex2, ⟨{
           linkedRecords := L1.linkedRecords ++ stepPairs
           events := L1.events ++ [e]
+          stepEvents := L1.stepEvents ++ [(c1, c2, e)]
+          stepEventsMap := by simp [L1.stepEventsMap]
           linkedOk := fun p hp => by
             rcases List.mem_append.mp hp with hL | hR
             · exact L1.linkedOk p hL
@@ -1657,6 +1724,12 @@ theorem fold_mktTraceLedger_or_closed
             · exact L1.eventsOk ev hL
             · have hEq : ev = e := List.mem_singleton.mp hR
               subst hEq; exact ⟨heMkt, heValid.1⟩
+          stepEventsLaw := fun x hx a1' a2' ha1 ha2 hL1 hL2 => by
+            rcases List.mem_append.mp hx with hL | hR
+            · exact L1.stepEventsLaw x hL a1' a2' ha1 ha2 hL1 hL2
+            · have hEq := List.mem_singleton.mp hR; subst hEq
+              rw [h1] at ha1; cases ha1; rw [h2] at ha2; cases ha2
+              exact ⟨heMkt, heWd, heSf⟩
           shortfallLe := by
             simp only [List.map_append, hStepPairsMap, listSum_append, List.map_cons, List.map_nil, listSum, Nat.add_zero]
             exact Nat.add_le_add L1.shortfallLe heShortLe
@@ -1757,8 +1830,8 @@ theorem boundedEventValid_preserves_active
   | withdraw _ => rcases hValid with ⟨_, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
   | refreshLeg _ _ _ _ => rcases hValid with ⟨_, _, _, _, _, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
   | signedTrade _ _ _ _ _ _ _ _ => rcases hValid with ⟨_, _, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
-  | matcherTrade _ _ => rcases hValid with ⟨_, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
-  | liquidation _ _ _ _ => rcases hValid with ⟨_, _, _, _, _, _, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
+  | matcherTrade _ _ _ _ => rcases hValid with ⟨_, _, _, _, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
+  | liquidation _ _ _ _ => rcases hValid with ⟨_, _, _, _, _, _, _, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
   | clearDeadLeg _ _ _ _ => rcases hValid with ⟨_, _, _, _, _, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
   | claimResolved _ _ _ _ _ _ => rcases hValid with ⟨_, _, _, _, _, _, _, _, _, a2, _, h2, _, hL2, hD2, hO2, _⟩; exact ⟨a2, h2, hL2, hD2, hO2⟩
   | closedFlat => exact absurd rfl hNotClosed
@@ -1937,7 +2010,7 @@ theorem fold_mkt_ins_floor_or_closed
           ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hMax12, hAuth12, _⟩
         have hMax2 : acctMktMaxFrontBps m2 = acctMktMaxFrontBps m0 := hMax12.trans hMax1
         have hAuth2 : acctMktInsuranceAuth m2 = acctMktInsuranceAuth m0 := hAuth12.trans hAuth1
-        have hMaxFr1 := (hInv1.2 mKey m1 hM1).2.1
+        have hMaxFr1 := (hInv1.2.1 mKey m1 hM1).2.1
         have hLaw12 := w.core.mktInsStep mKey m1 m2 hM1 hM2 hMaxFr1
         have hNotSig1 : acctMktInsuranceAuth m1 ∉ signers := by rw [hAuth1]; exact hS.signer_not_mem hNoInsSig
         have hZero2 : acctMktMaxFrontBps m0 = 0 → acctMktInsuranceAuth m0 ≠ Pubkey.zero →
@@ -2022,7 +2095,7 @@ theorem mkt_ins_cash_mono_on_resolvedTrace
     · obtain ⟨m3, hM3, hLiveM3 | hCl3⟩ := w.liveMktStayOrClose mKey m2 hM2 hLiveM2
       · rcases mktBirthFrozen_preserves_fields (w.core.mktBirthFrozen mKey m2 m3 hM2 hM3 hLiveM2 hLiveM3) with
           ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hMax23, hAuth23, _⟩
-        have hLaw23 := w.core.mktInsStep mKey m2 m3 hM2 hM3 (hInv2.2 mKey m2 hM2).2.1
+        have hLaw23 := w.core.mktInsStep mKey m2 m3 hM2 hM3 (hInv2.2.1 mKey m2 hM2).2.1
         have hNotSig2 : acctMktInsuranceAuth m2 ∉ signers := by rw [hAuth2]; exact hS.signer_not_mem hNoInsSig
         rcases hLaw23 hLiveM2 hLiveM3 with ⟨_, _, ⟨_, hSig2, _, _⟩ | ⟨_, hResLaw⟩⟩
         · exact absurd hSig2 hNotSig2
@@ -2309,23 +2382,68 @@ def NonSignerStepAllowed (df : DeploymentFacts) (pKey : Pubkey) (e : PortfolioLe
   match e.event with
   | .noop => True
   | .deposit _ => True
-  | .matcherTrade legs isTaker =>
+  | .matcherTrade matcherCtx matcherProg legs isTaker =>
       isTaker = false ∧ legs ≠ [] ∧ legs.length ≤ MAX_LEGS.toNat ∧
-      chainPflMatcherCtx e.cBefore pKey ≠ Pubkey.zero ∧
+      matcherCtx = chainPflMatcherCtx e.cBefore pKey ∧
+      matcherCtx ≠ Pubkey.zero ∧
+      matcherProg ≠ df.percProgId ∧
+      (∃ mp, e.cBefore.accts matcherProg = some mp ∧ mp.executable = true) ∧
+      (∃ mc, e.cBefore.accts matcherCtx = some mc ∧ mc.owner = matcherProg) ∧
       ∃ a1 a2, e.cBefore.accts pKey = some a1 ∧ e.cAfter.accts pKey = some a2 ∧
-        (∀ l ∈ legs, l.valid df e.cBefore a1) ∧
+        (∀ l ∈ legs, l.valid df e.cBefore a1 a2) ∧
+        (∀ lLast, legs.getLast? = some lLast → ∀ mLast, e.cBefore.accts lLast.mktKey = some mLast →
+          (lLast.mode = 0 ∨ ((lLast.mode = 2 ∨ lLast.mode = 3 ∨ lLast.mode = 4) ∧ MktTradeNetOpened mLast a1 a2)) →
+          (acctPflTotalIm a2).toNat ≤ acctPflTotalCap a2) ∧
         acctPflTotalCap a1 ≤ acctPflTotalCap a2 +
           listSum (legs.map (·.settleLoss)) +
           listSum (legs.map (·.fee)) +
           listSum (legs.map (·.spreadPaid))
-  | .liquidation mktKey _ rec liq =>
-      rec.mktKey = mktKey ∧ rec.valid ∧ rec.linkedToChain df.percProgId e.cBefore ∧ liq.valid
-  | .refreshLeg mktKey _ rec _ =>
-      rec.mktKey = mktKey ∧ rec.valid ∧ rec.linkedToChain df.percProgId e.cBefore
-  | .clearDeadLeg mktKey _ rec _ =>
-      rec.mktKey = mktKey ∧ rec.valid ∧ rec.linkedToChain df.percProgId e.cBefore
-  | .claimResolved _ _ posPnl resNum resDen payout =>
-      payout = (if resDen = 0 ∨ posPnl = 0 then 0 else mulDivNat posPnl resNum resDen)
+  | .liquidation mktKey slotIdx rec liq =>
+      rec.mktKey = mktKey ∧ rec.valid ∧ rec.linkedToChain df.percProgId e.cBefore ∧
+      liq.valid ∧ liq.linkedToChain df.percProgId e.cBefore pKey mktKey slotIdx rec
+  | .refreshLeg mktKey slotIdx rec _ =>
+      slotIdx < MAX_LEGS.toNat ∧
+      rec.mktKey = mktKey ∧ rec.valid ∧ rec.linkedToChain df.percProgId e.cBefore ∧
+      ∃ a1 a2, e.cBefore.accts pKey = some a1 ∧ e.cAfter.accts pKey = some a2 ∧
+        ((acctLegActive a2 slotIdx = 0 ∧
+          acctLegSide a1 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a1 slotIdx = 0 ∧
+          acctLegSide a2 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a2 slotIdx = 0 ∧
+          acctLegPosPnl a2 slotIdx = 0 ∧ acctLegLockedMm a2 slotIdx = 0) ∨
+         (acctLegActive a2 slotIdx ≠ 0 ∧
+          acctLegMarket a2 slotIdx = mktKey ∧
+          acctLegSide a2 slotIdx = acctLegSide a1 slotIdx ∧
+          acctLegRawBasis a2 slotIdx = acctLegRawBasis a1 slotIdx ∧
+          (acctLegEntryK a2 slotIdx = acctLegEntryK a1 slotIdx ∨
+           (acctLegSide a1 slotIdx ≠ SIDE_FLAT ∧ 0 < (acctLegRawBasis a1 slotIdx).toNat ∧
+            (acctLegEntryK a2 slotIdx).toNat = rec.kSide))))
+  | .clearDeadLeg mktKey slotIdx rec _ =>
+      slotIdx < MAX_LEGS.toNat ∧
+      rec.mktKey = mktKey ∧ rec.valid ∧ rec.linkedToChain df.percProgId e.cBefore ∧
+      ∃ m1 a1 a2,
+        e.cBefore.accts mktKey = some m1 ∧ isLiveMktAcct df.percProgId m1 ∧ acctMktDex m1 = df.dexKey ∧
+        e.cBefore.accts pKey = some a1 ∧ e.cAfter.accts pKey = some a2 ∧
+        (acctMktStatus m1 = STATUS_WINDDOWN ∨
+         (acctMktStatus m1 = STATUS_ACTIVE ∧
+          (if acctLegSide a1 slotIdx = SIDE_LONG then acctMktOiLong m1 else acctMktOiShort m1) = 0)) ∧
+        acctLegSide a2 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a2 slotIdx = 0 ∧
+        acctLegLockedMm a2 slotIdx = 0 ∧
+        (acctLegActive a2 slotIdx ≠ 0 → acctLegMarket a2 slotIdx = mktKey)
+  | .claimResolved mktKey slotIdx posPnl resNum resDen payout =>
+      slotIdx < MAX_LEGS.toNat ∧
+      payout = (if resDen = 0 ∨ posPnl = 0 then 0 else mulDivNat posPnl resNum resDen) ∧
+      ∃ m1 a1 a2,
+        e.cBefore.accts mktKey = some m1 ∧ isLiveMktAcct df.percProgId m1 ∧
+        acctMktStatus m1 = STATUS_RESOLVED ∧
+        (acctMktResolvedNum m1).toNat = resNum ∧
+        (acctMktResolvedDen m1).toNat = resDen ∧
+        e.cBefore.accts pKey = some a1 ∧ e.cAfter.accts pKey = some a2 ∧
+        acctLegSide a1 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a1 slotIdx = 0 ∧
+        (acctLegPosPnl a1 slotIdx).toNat = posPnl ∧
+        acctLegPosPnl a2 slotIdx = 0 ∧ acctLegSide a2 slotIdx = SIDE_FLAT ∧
+        acctLegRawBasis a2 slotIdx = 0 ∧
+        ((acctLegActive a2 slotIdx = 0 ∧ acctLegLockedMm a1 slotIdx = 0 ∧ acctLegLockedMm a2 slotIdx = 0) ∨
+         (acctLegActive a2 slotIdx = acctLegActive a1 slotIdx ∧ acctLegMarket a2 slotIdx = mktKey ∧
+          acctLegLockedMm a2 slotIdx ≠ 0))
   | .withdraw _ => False
   | .signedTrade _ _ _ _ _ _ _ _ => False
   | .closedFlat => False
@@ -2368,26 +2486,33 @@ theorem only_you_or_your_opted_in_matcher_can_trade
   | withdraw _ => rw [hEv] at hVal; exact absurd hVal.1 hNoSig
   | refreshLeg _ _ _ _ =>
     rw [hEv] at hVal
-    rcases hVal with ⟨_, _, hMktEq, _, hRecV, hLink, _⟩
-    exact ⟨hMktEq, hRecV, hLink⟩
+    rcases hVal with ⟨hSlot, _, hMktEq, _, hRecV, hLink, a1, a2, h1, h2, _, _, _, _, _, _, _, _, _, hLegPost, _⟩
+    exact ⟨hSlot, hMktEq, hRecV, hLink, a1, a2, h1, h2, hLegPost⟩
   | signedTrade _ _ _ _ _ _ _ _ => rw [hEv] at hVal; exact absurd hVal.1 hNoSig
-  | matcherTrade legs isTaker =>
+  | matcherTrade matcherCtx matcherProg legs isTaker =>
     rw [hEv] at hVal
-    rcases hVal with ⟨hNe, hLen, a1, a2, h1, h2, _, _, _, _, hTak, hLp, hLegsV, hCapLo, _⟩
+    rcases hVal with ⟨hNe, hLen, hMpNe, hMpEx, hMcOwn, a1, a2, h1, h2, _, _, _, _, hTak, hLp, hLegsV, hLastIm, hCapLo, _⟩
     cases isTaker
-    · refine ⟨rfl, hNe, hLen, ?_, a1, a2, h1, h2, hLegsV, hCapLo⟩
-      unfold chainPflMatcherCtx Chain.acctOrEmpty; rw [h1]; exact hLp rfl
+    · obtain ⟨hMcEq, hMcNz⟩ := hLp rfl
+      have hCtxEq : matcherCtx = chainPflMatcherCtx e.cBefore pKey := by
+        unfold chainPflMatcherCtx Chain.acctOrEmpty; rw [h1]; exact hMcEq
+      exact ⟨rfl, hNe, hLen, hCtxEq, by rw [hCtxEq]; unfold chainPflMatcherCtx Chain.acctOrEmpty; rw [h1]; exact hMcNz,
+        hMpNe, hMpEx, hMcOwn, a1, a2, h1, h2, hLegsV, hLastIm, hCapLo⟩
     · exact absurd (hTak rfl) hNoSig
   | liquidation _ _ _ _ =>
     rw [hEv] at hVal
-    rcases hVal with ⟨_, _, hMktEq, _, hRecV, hLink, hLiqV, _⟩
-    exact ⟨hMktEq, hRecV, hLink, hLiqV⟩
+    rcases hVal with ⟨_, _, hMktEq, _, hRecV, hLink, hLiqV, hLiqLink, _⟩
+    exact ⟨hMktEq, hRecV, hLink, hLiqV, hLiqLink⟩
   | clearDeadLeg _ _ _ _ =>
     rw [hEv] at hVal
-    rcases hVal with ⟨_, _, hMktEq, _, hRecV, hLink, _⟩
-    exact ⟨hMktEq, hRecV, hLink⟩
+    rcases hVal with ⟨hSlot, _, hMktEq, _, hRecV, hLink, a1, a2, h1, h2, _, _, _, _, _, _, _, _, _,
+      ⟨m1, hm1, hLiveM1, hDexM1, hMktCond⟩, hSide2, hRaw2, hLock2, hActMkt2, _⟩
+    exact ⟨hSlot, hMktEq, hRecV, hLink, m1, a1, a2, hm1, hLiveM1, hDexM1, h1, h2, hMktCond, hSide2, hRaw2, hLock2, hActMkt2⟩
   | claimResolved _ _ _ _ _ _ =>
-    rw [hEv] at hVal; exact hVal.2.1
+    rw [hEv] at hVal
+    rcases hVal with ⟨hSlot, hPay, m1, hm1, hLiveM1, hSt1, hNum1, hDen1, a1, a2, h1, h2, _, _, _, _,
+      _, _, hSide1, hRaw1, hPnl1, _, _, _, hPnl2, hSide2, hRaw2, hLegPost, _⟩
+    exact ⟨hSlot, hPay, m1, a1, a2, hm1, hLiveM1, hSt1, hNum1, hDen1, h1, h2, hSide1, hRaw1, hPnl1, hPnl2, hSide2, hRaw2, hLegPost⟩
   | closedFlat => exact absurd hEv hNC
 
 /-! #### 4. Trade Fees & Built-In Funding Bounds (P5 / S2) -/
@@ -2638,7 +2763,7 @@ theorem cross_market_rug_isolation
     have hFwBound : listSum (L.settleRecords.map (·.shortfall)) ≤
         listSum (L.settleRecords.map (fun r => r.loss - r.posPnl - r.lockedMm)) :=
       listSum_map_le L.settleRecords (·.shortfall) (fun r => r.loss - r.posPnl - r.lockedMm)
-        (fun r hr => (L.recordsOk r hr).2.1.2.2)
+        (fun r hr => SettleRecord.shortfall_le_lockedMm (L.recordsOk r hr).2.1)
     refine ⟨L, Nat.le_trans L.shortfallLe hFwBound, ?_, ?_⟩
     · intro hAllSafe
       have hFwZero : listSum (L.settleRecords.map (fun r => r.loss - r.posPnl - r.lockedMm)) = 0 := by
@@ -2652,7 +2777,7 @@ theorem cross_market_rug_isolation
       have hEvBufZero : listSum (L.events.map (·.bufCharge)) = 0 := by
         have := L.bufChargeLe; omega
       have ⟨hAdlLGe, hAdlSGe⟩ := L.adlNoDilute h0 hN (hInv0.mktAdlScaleBound h0 hLive0) hEvShZero
-      have hAdlInvN := (hInvN.2 B aN hN).1
+      have hAdlInvN := (hInvN.2.1 B aN hN).1
       have hAdlN := hAdlInvN hLiveN
       refine ⟨hEvShZero, fun e he => ?_, hAdlLGe, hAdlSGe, fun ⟨hL0, hS0⟩ => ?_⟩
       · have heSh0 : e.shortfall = 0 :=
@@ -2690,7 +2815,8 @@ theorem liquidation_only_below_mm_with_capped_fee
       ∀ e ∈ entries, ∀ mktKey slotIdx rec liq,
         e.event = .liquidation mktKey slotIdx rec liq →
         slotIdx < MAX_LEGS.toNat ∧
-        rec.mktKey = mktKey ∧ rec.valid ∧ rec.linkedToChain df.percProgId e.cBefore ∧ liq.valid ∧
+        rec.mktKey = mktKey ∧ rec.valid ∧ rec.linkedToChain df.percProgId e.cBefore ∧
+        liq.valid ∧ liq.linkedToChain df.percProgId e.cBefore pKey mktKey slotIdx rec ∧
         (liq.mode = 0 → 0 < liq.shortfall) ∧
         (liq.mode = 1 → liq.shortfall = 0) ∧
         (∃ a1 a2, e.cBefore.accts pKey = some a1 ∧ e.cAfter.accts pKey = some a2 ∧
@@ -2722,12 +2848,12 @@ theorem liquidation_only_below_mm_with_capped_fee
   refine ⟨⟨entries, hChain, fun e he mktKey slotIdx rec liq hEv => ?_⟩, ?_⟩
   · have ⟨hVal, _⟩ := hChain.all_valid e he
     rw [hEv] at hVal
-    rcases hVal with ⟨hSlot, _, hMktEq, _, hRecV, hLink, hLiqV, a1, a2, h1, h2, _, _, _, _, _, _, hOther, hCap⟩
+    rcases hVal with ⟨hSlot, _, hMktEq, _, hRecV, hLink, hLiqV, hLiqLink, a1, a2, h1, h2, _, _, _, _, _, _, hOther, hCap, _⟩
     have hMode0 : liq.mode = 0 → 0 < liq.shortfall := fun hm0 => by
       rcases hLiqV.2.2.1 with hm1 | hPos
       · rw [hm0] at hm1; cases hm1
       · exact hPos
-    exact ⟨hSlot, hMktEq, hRecV, hLink, hLiqV, hMode0, hLiqV.2.2.2.1, a1, a2, h1, h2, hOther, hCap⟩
+    exact ⟨hSlot, hMktEq, hRecV, hLink, hLiqV, hLiqLink, hMode0, hLiqV.2.2.2.1, a1, a2, h1, h2, hOther, hCap⟩
   · intro input s s' hSpLo hSpHi hOk
     obtain ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, slotIdx, mode, curSlot,
       shortfall, sClk, sSettle, hP, _, _, _, _, _, _, hMode, hClk, hSet, hLe1, hM0, hM1,
@@ -2799,7 +2925,7 @@ theorem adl_only_on_own_market_bankruptcy_and_value_bounded
        sumHaircutB + sumFrontWriteOffB + (acctMktInsFronted aN).toNat + sumBufChargeB ≤
          (acctMktRealizedPool aN).toNat + sumDustB + sumFirewallB) := by
   have hInvN := hTr.preserves_globalInv hDisp hAvoid hInv0
-  have ⟨hAdlN, hMaxFrN, _, hFcN⟩ := hInvN.2 B aN hN
+  have ⟨hAdlN, hMaxFrN, _, hFcN⟩ := hInvN.2.1 B aN hN
   have hScaleN : AdlScaleBound aN := adlScaleBound_of_inv hLiveN hAdlN
   rcases fold_mktTraceLedger_or_closed hDisp hAvoid hTr hInv0 h0 hLive0 hDex0 with
     ⟨aN', hN', _, _, ⟨L⟩⟩ | ⟨aN', hN', hCl⟩
@@ -2810,7 +2936,7 @@ theorem adl_only_on_own_market_bankruptcy_and_value_bounded
         listSum (L.settleRecords.map (fun r => r.loss - r.posPnl - r.lockedMm)) :=
       Nat.le_trans L.shortfallLe
         (listSum_map_le L.settleRecords (·.shortfall) (fun r => r.loss - r.posPnl - r.lockedMm)
-          (fun r hr => (L.recordsOk r hr).2.1.2.2))
+          (fun r hr => SettleRecord.shortfall_le_lockedMm (L.recordsOk r hr).2.1))
     refine ⟨hAdlN, hMaxFrN, hFcN, hScaleN, fun rawB => perUser_adl_chain_bounds hScaleN rawB,
       L, fun e he => (L.eventsOk e he).2, hBufLe, hId, fun hP0 hR0 hF0 hGL => ⟨by omega, by omega⟩⟩
   · rw [hN] at hN'; cases hN'
@@ -2855,7 +2981,7 @@ theorem no_non_bankruptcy_adl_dilution_trace
         listSum (L.settleRecords.map (fun r => r.loss - r.posPnl - r.lockedMm)) :=
       Nat.le_trans L.shortfallLe
         (listSum_map_le L.settleRecords (·.shortfall) (fun r => r.loss - r.posPnl - r.lockedMm)
-          (fun r hr => (L.recordsOk r hr).2.1.2.2))
+          (fun r hr => SettleRecord.shortfall_le_lockedMm (L.recordsOk r hr).2.1))
     refine ⟨L, L.composedValid a0 aN h0 hN,
       fun hSf0 => L.adlNoDilute h0 hN hScale0 hSf0, fun hAllSafe => ?_⟩
     have hFwZero : listSum (L.settleRecords.map (fun r => r.loss - r.posPnl - r.lockedMm)) = 0 := by
@@ -2899,8 +3025,22 @@ theorem winnings_paid_prorata_no_queue_jumping
     (∃ entries, BoundedLedgerChain df u pKey c0 cN entries ∧
       ∀ e ∈ entries, ∀ mktKey slotIdx posPnl resNum resDen payout,
         e.event = .claimResolved mktKey slotIdx posPnl resNum resDen payout →
+        slotIdx < MAX_LEGS.toNat ∧
         payout = (if resDen = 0 ∨ posPnl = 0 then 0 else mulDivNat posPnl resNum resDen) ∧
-        (resNum ≤ resDen → payout ≤ posPnl)) := by
+        (resNum ≤ resDen → payout ≤ posPnl) ∧
+        ∃ m1 a1 a2,
+          e.cBefore.accts mktKey = some m1 ∧ isLiveMktAcct df.percProgId m1 ∧
+          acctMktStatus m1 = STATUS_RESOLVED ∧
+          (acctMktResolvedNum m1).toNat = resNum ∧
+          (acctMktResolvedDen m1).toNat = resDen ∧
+          e.cBefore.accts pKey = some a1 ∧ e.cAfter.accts pKey = some a2 ∧
+          acctLegSide a1 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a1 slotIdx = 0 ∧
+          (acctLegPosPnl a1 slotIdx).toNat = posPnl ∧
+          acctLegPosPnl a2 slotIdx = 0 ∧ acctLegSide a2 slotIdx = SIDE_FLAT ∧
+          acctLegRawBasis a2 slotIdx = 0 ∧
+          ((acctLegActive a2 slotIdx = 0 ∧ acctLegLockedMm a1 slotIdx = 0 ∧ acctLegLockedMm a2 slotIdx = 0) ∨
+           (acctLegActive a2 slotIdx = acctLegActive a1 slotIdx ∧ acctLegMarket a2 slotIdx = mktKey ∧
+            acctLegLockedMm a2 slotIdx ≠ 0))) := by
   obtain ⟨entries, hChain, _⟩ := fold_boundedLedgerChain_of_active hDisp hAvoid hTr hAct0 hActN
   refine ⟨?_, fun p p2 R T hp => proRata_later_claimer_non_decreasing p p2 R T hp,
           fun ps R T hT hSum => proRata_sum_le_pool ps R T hT hSum,
@@ -2912,8 +3052,10 @@ theorem winnings_paid_prorata_no_queue_jumping
     exact ⟨hEsc.1, hEsc.2.1⟩
   · have ⟨hVal, _⟩ := hChain.all_valid e he
     rw [hEv] at hVal
-    have hPayEq := hVal.2.1
-    refine ⟨hPayEq, fun hLe => ?_⟩
+    rcases hVal with ⟨hSlot, hPayEq, m1, hm1, hLiveM1, hSt1, hNum1, hDen1, a1, a2, h1, h2, _, _, _, _,
+      _, _, hSide1, hRaw1, hPnl1, _, _, _, hPnl2, hSide2, hRaw2, hLegPost, _⟩
+    refine ⟨hSlot, hPayEq, fun hLe => ?_, m1, a1, a2, hm1, hLiveM1, hSt1, hNum1, hDen1, h1, h2,
+      hSide1, hRaw1, hPnl1, hPnl2, hSide2, hRaw2, hLegPost⟩
     rw [hPayEq]
     split
     · exact Nat.zero_le _
@@ -3043,7 +3185,7 @@ theorem lp_no_dilution_or_self_trade_drain
         RewardModule.epochQuotePaidNat Q bids.sum Bvirt ∧
       RewardModule.batchPayoutNat Q b bids.sum Bvirt * Bvirt ≤ Q * b) := by
   have hInvN := hTr.preserves_globalInv hDisp hAvoid hInv0
-  have hMaxFrN := (hInvN.2 mKey mN hMN).2.1
+  have hMaxFrN := (hInvN.2.1 mKey mN hMN).2.1
   rcases fold_mkt_ins_floor_or_closed hDisp hAvoid hTr hInv0 hNoInsSig hM0 hLiveM0 with
     ⟨mN', hMN', _, hMaxEq, hAuthEq, hZero0N, hNonRes0N⟩ | ⟨mN', hMN', hCl⟩
   · rw [hMN] at hMN'; cases hMN'
@@ -3156,12 +3298,26 @@ theorem account_balance_ledger_exact_and_bounded
           e.cBefore.accts mktKey = some m1 ∧ isLiveMktAcct df.percProgId m1 ∧
           fee ≤ maxTradeFeeNat mode qty (acctMktMarkPrice m1).toNat (acctMktTradeFeeBps m1).toNat ∧
           spreadPaid ≤ maxTradeSpreadNat mode qty execPrice (acctMktMarkPrice m1).toNat ∧
+          ((mode = 0 ∨ mode = 2 ∨ mode = 3 ∨ (mode = 4 ∧ MktTradeNetOpened m1 a1 a2)) →
+            execPrice ≠ 0 →
+            natAbsDiff execPrice (acctMktMarkPrice m1).toNat ≤
+              mulDivNat (acctMktMarkPrice m1).toNat (acctMktOpenSpreadCapBps m1).toNat BPS_DEN.toNat) ∧
+          ((mode = 0 ∨ ((mode = 2 ∨ mode = 3 ∨ mode = 4) ∧ MktTradeNetOpened m1 a1 a2)) →
+            (acctPflTotalIm a2).toNat ≤ acctPflTotalCap a2) ∧
           acctPflTotalCap a1 ≤ acctPflTotalCap a2 + settleLoss + fee + spreadPaid ∧
           ((mode ≠ 4 ∨ PflLegsClean a1) → settleLoss ≤ acctPflMktLossSum m1 a1)) ∧
-      (∀ e ∈ entries, ∀ legs isTaker,
-        e.event = .matcherTrade legs isTaker →
+      (∀ e ∈ entries, ∀ matcherCtx matcherProg legs isTaker,
+        e.event = .matcherTrade matcherCtx matcherProg legs isTaker →
+        matcherProg ≠ df.percProgId ∧
+        (∃ mp, e.cBefore.accts matcherProg = some mp ∧ mp.executable = true) ∧
+        (∃ mc, e.cBefore.accts matcherCtx = some mc ∧ mc.owner = matcherProg) ∧
         ∃ a1 a2, e.cBefore.accts pKey = some a1 ∧ e.cAfter.accts pKey = some a2 ∧
-          (∀ l ∈ legs, l.valid df e.cBefore a1) ∧
+          (isTaker = true → u ∈ e.signers) ∧
+          (isTaker = false → matcherCtx = acctPflMatcherCtx a1 ∧ acctPflMatcherCtx a1 ≠ Pubkey.zero) ∧
+          (∀ l ∈ legs, l.valid df e.cBefore a1 a2) ∧
+          (∀ lLast, legs.getLast? = some lLast → ∀ mLast, e.cBefore.accts lLast.mktKey = some mLast →
+            (lLast.mode = 0 ∨ ((lLast.mode = 2 ∨ lLast.mode = 3 ∨ lLast.mode = 4) ∧ MktTradeNetOpened mLast a1 a2)) →
+            (acctPflTotalIm a2).toNat ≤ acctPflTotalCap a2) ∧
           acctPflTotalCap a1 ≤ acctPflTotalCap a2 +
             listSum (legs.map (·.settleLoss)) +
             listSum (legs.map (·.fee)) +
@@ -3171,13 +3327,13 @@ theorem account_balance_ledger_exact_and_bounded
   · intro e he mktKey mode qty execPrice settleLoss fee spreadPaid spreadRecv hEv
     have ⟨hVal, _⟩ := hChain.all_valid e he
     rw [hEv] at hVal
-    rcases hVal with ⟨hSig, _, _, a1, a2, h1, h2, _, _, _, _, m1, hm1, hLiveM1, _, hFee, hSpP, _, _, hCap, hLoss, _⟩
-    exact ⟨hSig, a1, a2, m1, h1, h2, hm1, hLiveM1, hFee, hSpP, hCap, hLoss⟩
-  · intro e he legs isTaker hEv
+    rcases hVal with ⟨hSig, _, _, a1, a2, h1, h2, _, _, _, _, m1, hm1, hLiveM1, _, hFee, hSpP, _, hClamp, hIm, hCap, hLoss, _⟩
+    exact ⟨hSig, a1, a2, m1, h1, h2, hm1, hLiveM1, hFee, hSpP, hClamp, hIm, hCap, hLoss⟩
+  · intro e he matcherCtx matcherProg legs isTaker hEv
     have ⟨hVal, _⟩ := hChain.all_valid e he
     rw [hEv] at hVal
-    rcases hVal with ⟨_, _, a1, a2, h1, h2, _, _, _, _, _, _, hLegsV, hCap, _⟩
-    exact ⟨a1, a2, h1, h2, hLegsV, hCap⟩
+    rcases hVal with ⟨_, _, hMpNe, hMpEx, hMcOwn, a1, a2, h1, h2, _, _, _, _, hTak, hLp, hLegsV, hLastIm, hCap, _⟩
+    exact ⟨hMpNe, hMpEx, hMcOwn, a1, a2, h1, h2, hTak, hLp, hLegsV, hLastIm, hCap⟩
 
 /-! ===========================================================================
     SECTION 5: TWO NEW HEADLINE CROSS-MARGIN + BOUNDED-FRONTING SCENARIO PROMISES
@@ -3274,7 +3430,7 @@ theorem good_market_users_and_insurance_immune_to_bad_market_blowup
       (∀ sh : Nat, (sh * (I₀ + F₀) * (10_000 - maxFrontBps)) / (10_000 * S₀) ≤ (sh * Iₙ) / Sₙ) ∧
       (maxFrontBps = 0 → I₀ * Sₙ ≤ Iₙ * S₀ ∧ ∀ sh : Nat, (sh * I₀) / S₀ ≤ (sh * Iₙ) / Sₙ)) := by
   have hInvN := hTr.preserves_globalInv hDisp hAvoid hInv0
-  have hMaxFrGN := (hInvN.2 mG aGN hGN).2.1
+  have hMaxFrGN := (hInvN.2.1 mG aGN hGN).2.1
   obtain ⟨L, _, hIso, _⟩ := cross_market_rug_isolation hDisp hAvoid hTr hInv0 hG0 hLiveG0 hDexG0 hGN hLiveGN
   refine ⟨hInvN.1, hMaxFrGN, ⟨L, fun hSafeG => ?_⟩, ?_,
     fun hBps hS0 hInit hT => T11.insurance_lp_unconditional_cash_floor hBps hS0 hInit hT⟩
@@ -3529,7 +3685,7 @@ theorem pot_mutex_insurance_waits_for_losers_trace
       isLiveMktAcct df.percProgId aN →
       acctMktRealizedPool aN = 0 ∨ acctMktInsFronted aN = 0 := by
   intro mKey aN hGet hLive
-  exact (hTr.preserves_globalInv hDisp hAvoid hInv0).2 mKey aN hGet |>.2.2.1 hLive
+  exact (hTr.preserves_globalInv hDisp hAvoid hInv0).2.1 mKey aN hGet |>.2.2.1 hLive
 
 /-! ===========================================================================
     SECTION 5B: CHANGE 2 — THREE HEADLINE BANKRUPTCY WATERFALL THEOREMS
@@ -3618,7 +3774,7 @@ theorem front_counter_exact_until_resolution_trace
       acctMktInsFronted aN + acctMktCumRepaid aN = acctMktCumFronted aN ∧
       acctMktInsFronted aN = acctMktCumFronted aN - acctMktCumRepaid aN := by
   intro mKey aN hGet hLive hSt
-  have hFc := (hTr.preserves_globalInv hDisp hAvoid hInv0).2 mKey aN hGet |>.2.2.2 hLive hSt
+  have hFc := (hTr.preserves_globalInv hDisp hAvoid hInv0).2.1 mKey aN hGet |>.2.2.2 hLive hSt
   exact ⟨hFc, u64_front_counter_eq_sub hFc⟩
 
 /-- **CHANGE 2 HEADLINE 3 — Unified End-to-End Bankruptcy Waterfall Promise
@@ -3758,7 +3914,7 @@ theorem bankruptcy_waterfall_end_to_end_promise
   refine ⟨hInvN.1, ?_, ⟨steps, hLed, fun e he => ⟨(hStepLaw e he).1, (hStepLaw e he).2.1⟩, hBufTrace⟩,
     ?_, ?_, ?_⟩
   · intro mKey aN hGet hLive
-    have ⟨hAdl, hMaxFr, hPot, hFc⟩ := hInvN.2 mKey aN hGet
+    have ⟨hAdl, hMaxFr, hPot, hFc⟩ := hInvN.2.1 mKey aN hGet
     exact ⟨hAdl, adlScaleBound_of_inv hLive hAdl, hMaxFr, hPot hLive, hFc hLive⟩
   · intro mKey m0 mN h0 hLive0 hN hLiveN hNoInsSig
     have hLp := (lp_no_dilution_or_self_trade_drain hDisp hAvoid hTr hInv0 hNoInsSig h0 hLive0 hN hLiveN).1
@@ -3770,7 +3926,7 @@ theorem bankruptcy_waterfall_end_to_end_promise
         listSum (L.settleRecords.map (fun r => r.loss - r.posPnl - r.lockedMm)) :=
       Nat.le_trans L.shortfallLe
         (listSum_map_le L.settleRecords (·.shortfall) (fun r => r.loss - r.posPnl - r.lockedMm)
-          (fun r hr => (L.recordsOk r hr).2.1.2.2))
+          (fun r hr => SettleRecord.shortfall_le_lockedMm (L.recordsOk r hr).2.1))
     exact ⟨L, hBufLe, hFw, hAdlEv, hValId⟩
   · intro dData mData sf ret s s' hD hM hDisj hOk
     have hW := T10.compiled_writeOffShortfall_buffer_charge_exact dData mData sf ret s s' hD hM hDisj hOk

@@ -9005,7 +9005,7 @@ private theorem op23_settleLoop_rule4_spec
               fun hC => hCl (by
                 rcases hC with h | h
                 · rw [hM4Eq] at h; exact absurd h (by decide)
-                · exact Or.inr ⟨Or.inr rfl, h.2⟩), hRest⟩
+                · exact Or.inr (Or.inl ⟨Or.inr rfl, h.2⟩)), hRest⟩
           · simp only [hTLg, Bool.false_eq_true, ↓reduceIte] at hNet
             have hE := kernel_tradeNettedCore_spec dData mD lpData takerData argsBuf sa5 s1
               hd hMI hfL hfT hDMI hDL hDT hMLI hMTI (spansDisjoint_symm hTL) hSpA hNet
@@ -9014,7 +9014,7 @@ private theorem op23_settleLoop_rule4_spec
               fun hC => hCl (by
                 rcases hC with h | h
                 · rw [hM4Eq] at h; exact absurd h (by decide)
-                · exact Or.inr ⟨Or.inr rfl, h.2⟩), hRest⟩
+                · exact Or.inr (Or.inl ⟨Or.inr rfl, h.2⟩)), hRest⟩
         · simp only [show (s.readU8 (ixPtr + (2 + i * 18)) == 4) = false from Bool.eq_false_iff.mpr hM4, Bool.false_eq_true, ↓reduceIte] at hok
           rw [bind_ok_iff] at hok; rcases hok with ⟨_, s1, hCore, hRest⟩
           by_cases hTLg : (s.readU8 (ixPtr + (2 + i * 18 + 1)) != 0) = true
@@ -9022,12 +9022,14 @@ private theorem op23_settleLoop_rule4_spec
             have hE := (kernel_tradeCore_spec dData mD takerData lpData argsBuf sa5 s1
               hd hMI hfT hfL hDMI hDT hDL hMTI hMLI hTL (hSpA.mono (by omega)) hCore).mono (n2 := 2232) (by omega)
             have hCl := hE.cap.2.2.1; rw [hSa5_mode, hSa5_ep, hSa5_aw, hMktEqSa MktOff.markPrice (by decide), hCapEqSa] at hCl
-            exact ⟨s1, liftMem (Or.inl ⟨rfl, rfl⟩) hE.core.memOut, hE.cf, hCl, hRest⟩
+            exact ⟨s1, liftMem (Or.inl ⟨rfl, rfl⟩) hE.core.memOut, hE.cf,
+              fun h => hCl (h.elim Or.inl (fun h2 => Or.inr (Or.inl h2))), hRest⟩
           · simp only [hTLg, Bool.false_eq_true, ↓reduceIte] at hCore
             have hE := ((kernel_tradeCore_spec dData mD lpData takerData argsBuf sa5 s1
               hd hMI hfL hfT hDMI hDL hDT hMLI hMTI (spansDisjoint_symm hTL) (hSpA.mono (by omega)) hCore).mono (n2 := 2232) (by omega))
             have hCl := hE.cap.2.2.1; rw [hSa5_mode, hSa5_ep, hSa5_aw, hMktEqSa MktOff.markPrice (by decide), hCapEqSa] at hCl
-            exact ⟨s1, liftMem (Or.inr ⟨rfl, rfl⟩) hE.core.memOut, hE.cf, hCl, hRest⟩
+            exact ⟨s1, liftMem (Or.inr ⟨rfl, rfl⟩) hE.core.memOut, hE.cf,
+              fun h => hCl (h.elim Or.inl (fun h2 => Or.inr (Or.inl h2))), hRest⟩
       rcases hCoreStep with ⟨s1, hS1Mem, hS1Cf, hClampI, hRest⟩
       have hMktVi1 : ∀ j, j < i.toNat + 1 → MktPtrValid (AccountView.dataPtr (mktAt j)) := fun j hj => hMktV j (by omega)
       have hStep1Mem : memEqOutside s1.mem s.mem (MemStackOr (fun x => inSpan dData DexOff.size x ∨ inSpan takerData PflOff.size x ∨ inSpan lpData PflOff.size x ∨ op23_rule4_mktFootprint mktAt i.toNat (i.toNat + 1) x)) := by

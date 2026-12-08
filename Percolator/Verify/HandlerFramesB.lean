@@ -398,6 +398,7 @@ private theorem settleRecord_linkedToChain_of_slot
         (if s.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) jP)) slotIdx + LegOff.side) == SIDE_LONG
          then MktOff.kLong else MktOff.kShort))).toNat)
     (hPosPnl : r.posPnl = (s.readU64 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) jP)) slotIdx + LegOff.posPnl)).toNat)
+    (hFreeCap : r.freeCap = (acctPflCapital pAcct).toNat)
     (hLocked : r.lockedMm = (s.readU64 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) jP)) slotIdx + LegOff.lockedMm)).toNat) :
     r.linkedToChain progId c := by
   let sPre := serializeTx c metas signers ix progId
@@ -452,6 +453,7 @@ private theorem settleRecord_linkedToChain_of_slot
     by rw [hIdxEq, hRawB, hReadLegU64 LegOff.rawBasis (by decide)]; rfl,
     by rw [hIdxEq, hEntryK, hReadLegU64 LegOff.entryK (by decide)]; rfl,
     by rw [hIdxEq, hPosPnl, hReadLegU64 LegOff.posPnl (by decide)]; rfl,
+    hFreeCap,
     by rw [hIdxEq, hLocked, hReadLegU64 LegOff.lockedMm (by decide)]; rfl, ?_⟩
   rw [hKSide]
   by_cases hL : r.side = SIDE_LONG
@@ -1617,6 +1619,7 @@ private theorem mkSummary_Generic
     (hMktInsStep : ChainMktMaxFrontValid df.percProgId mAcct1 → MktInsStepLaw df.percProgId signers mAcct1 mAcct2)
     (settleRecords : List SettleRecord)
     (hSettleValid : ∀ r ∈ settleRecords, r.valid ∧ r.linkedToChain df.percProgId c1)
+    (hSettleZero : ∀ k, ¬ WKey k → ∀ r ∈ settleRecords, r.mktKey = k → r.shortfall = 0)
     (hMktBufStep : MktBufferStepLaw df.percProgId signers settleRecords mKey mAcct1 mAcct2)
     (hMktActive : MktActiveTransitionLaw df.percProgId c1.slot settleRecords mKey mAcct1 c2)
     (mktEvents : List MktValueEvent)
@@ -1632,10 +1635,23 @@ private theorem mkSummary_Generic
             (acctMktInsFronted mAcct1).toNat + e.dust + e.gain + e.shortfall) ∧
         (e.shortfall = 0 → AdlScaleBound mAcct1 →
           (acctMktAdlLong mAcct1).toNat ≤ (acctMktAdlLong mAcct2).toNat ∧
-          (acctMktAdlShort mAcct1).toNat ≤ (acctMktAdlShort mAcct2).toNat))
+          (acctMktAdlShort mAcct1).toNat ≤ (acctMktAdlShort mAcct2).toNat) ∧
+        (acctMktStatus mAcct1 = STATUS_WINDDOWN →
+          (acctMktStatus mAcct2 = STATUS_WINDDOWN ∨ acctMktStatus mAcct2 = STATUS_RESOLVED) ∧
+          e.adlTriggered = false) ∧
+        (acctMktStatus mAcct1 = STATUS_RESOLVED →
+          acctMktStatus mAcct2 = STATUS_RESOLVED ∧ e.adlTriggered = false) ∧
+        (acctMktStatus mAcct2 = STATUS_WINDDOWN → e.adlTriggered = false) ∧
+        (0 < e.shortfall →
+          e.bufCharge = (acctMktBuffer mAcct1).toNat - (acctMktBuffer mAcct2).toNat ∧
+          e.bufCharge = min e.shortfall (acctMktBuffer mAcct1).toNat ∧
+          (acctMktBuffer mAcct2 = 0 → acctMktStatus mAcct2 = STATUS_WINDDOWN ∧ e.adlTriggered = false)))
     (hWPflEv : ∀ u pk a1, WKey pk → c1.accts pk = some a1 → isLivePflAcct df.percProgId a1 →
       acctPflDex a1 = df.dexKey → acctPflOwner a1 = u →
-      ∃ ev : BoundedStepEvent, BoundedEventValid df u pk c1 c2 signers ev) :
+      ∃ ev : BoundedStepEvent, BoundedEventValid df u pk c1 c2 signers ev)
+    (hWPflLocked : ∀ pKey a2, WKey pKey → c2.accts pKey = some a2 → isLivePflAcct df.percProgId a2 →
+      (∀ a1, c1.accts pKey = some a1 → isLivePflAcct df.percProgId a1 → PflTotalLockedMmExact a1) →
+      PflTotalLockedMmExact a2) :
     StepSummaryPost df c1 c2 signers := by
   refine ⟨{
     dexConservedPres := hDexCon
@@ -1686,7 +1702,8 @@ private theorem mkSummary_Generic
       · by_cases hkm : k = mKey
         · subst hkm; rw [hM1] at h1'; rw [hM2] at h2'; cases h1'; cases h2'; exact hMktBufStep
         · intro hlm1 _; exact absurd hlm1 (hWNotMkt k a1 hk hkm (Or.inl h1'))
-      · rw [hExist k a1 h1' hk] at h2'; cases h2'; exact mktBufferStepLaw_of_unchanged rfl rfl
+      · rw [hExist k a1 h1' hk] at h2'; cases h2'
+        exact mktBufferStepLaw_of_unchanged rfl rfl (hSettleZero k hk)
     mktActiveTransition := fun k m1 h1' => by
       by_cases hk : WKey k
       · by_cases hkm : k = mKey
@@ -1711,17 +1728,23 @@ private theorem mkSummary_Generic
       by_cases hk : WKey k
       · by_cases hkm : k = mKey
         · subst hkm; rw [hM1] at h1'; rw [hM2] at h2'; cases h1'; cases h2'
-          obtain ⟨e, hMemE, hKeyE, hS1a, hBufLe, hP4, hAdlMono⟩ := hMktVal hAdl1 hMf1
+          obtain ⟨e, hMemE, hKeyE, hS1a, hBufLe, hP4, hAdlMono, hWd1, hRes1, hWd2, hSf⟩ := hMktVal hAdl1 hMf1
           have hBnd2 : AdlScaleBound mAcct2 :=
             adlScaleBound_of_inv hLiveM2 (hMktAdl hAdl1)
-          exact ⟨e, hMemE, hKeyE, hS1a, hBufLe, hP4, fun _ => hBnd2, fun _ => hBnd2, hAdlMono⟩
+          exact ⟨e, hMemE, hKeyE, ⟨hS1a, hBufLe, hP4, fun _ => hBnd2, fun _ => hBnd2, hAdlMono, hWd1, hRes1⟩, hWd2, hSf⟩
         · exact absurd hlm1 (hWNotMkt k a1 hk hkm (Or.inl h1'))
       · rw [hExist k a1 h1' hk] at h2'; cases h2'
-        exact ⟨MktValueEvent.zero k, Or.inr rfl, rfl, MktValueEvent.zero_valid k a1⟩
+        exact ⟨MktValueEvent.zero k, Or.inr rfl, rfl, MktValueEvent.zero_valid k a1, fun _ => rfl, fun hSf => absurd hSf (Nat.lt_irrefl 0)⟩
     pflBoundedEvent := fun u pk ⟨a1, h1', hlp, hdex, hown⟩ => by
       by_cases hk : WKey pk
       · exact hWPflEv u pk a1 hk h1' hlp hdex hown
       · exact ⟨.noop, ⟨a1, a1, h1', hExist pk a1 h1' hk, hlp, hlp, hdex, hown, rfl, rfl, allLegsBytesEq_refl a1⟩⟩
+    pflTotalLockedMmPres := fun pKey a2 h2' hlp2 hPre => by
+      by_cases hk : WKey pKey
+      · exact hWPflLocked pKey a2 hk h2' hlp2 hPre
+      · rcases hOpt : c1.accts pKey with _ | a1
+        · rw [hNoNew pKey a2 h2' hk (by rw [hlp2.2.1]; decide)] at hOpt; cases hOpt
+        · rw [hExist pKey a1 hOpt hk] at h2'; cases h2'; exact hPre a2 hOpt hlp2
   }, ?_, ?_⟩
   · intro m a1 h1' hlm1
     by_cases hm : WKey m
@@ -1789,6 +1812,7 @@ private theorem mkSummary_DMP3
     (hMktInsStep : ChainMktMaxFrontValid df.percProgId mAcct1 → MktInsStepLaw df.percProgId signers mAcct1 mAcct2)
     (settleRecords : List SettleRecord)
     (hSettleValid : ∀ r ∈ settleRecords, r.valid ∧ r.linkedToChain df.percProgId c1)
+    (hSettleZero : ∀ r ∈ settleRecords, r.mktKey ≠ mKey → r.shortfall = 0)
     (hMktBufStep : MktBufferStepLaw df.percProgId signers settleRecords mKey mAcct1 mAcct2)
     (hMktActive : MktActiveTransitionLaw df.percProgId c1.slot settleRecords mKey mAcct1 c2)
     (mktEvents : List MktValueEvent)
@@ -1804,9 +1828,20 @@ private theorem mkSummary_DMP3
             (acctMktInsFronted mAcct1).toNat + e.dust + e.gain + e.shortfall) ∧
         (e.shortfall = 0 → AdlScaleBound mAcct1 →
           (acctMktAdlLong mAcct1).toNat ≤ (acctMktAdlLong mAcct2).toNat ∧
-          (acctMktAdlShort mAcct1).toNat ≤ (acctMktAdlShort mAcct2).toNat))
+          (acctMktAdlShort mAcct1).toNat ≤ (acctMktAdlShort mAcct2).toNat) ∧
+        (acctMktStatus mAcct1 = STATUS_WINDDOWN →
+          (acctMktStatus mAcct2 = STATUS_WINDDOWN ∨ acctMktStatus mAcct2 = STATUS_RESOLVED) ∧
+          e.adlTriggered = false) ∧
+        (acctMktStatus mAcct1 = STATUS_RESOLVED →
+          acctMktStatus mAcct2 = STATUS_RESOLVED ∧ e.adlTriggered = false) ∧
+        (acctMktStatus mAcct2 = STATUS_WINDDOWN → e.adlTriggered = false) ∧
+        (0 < e.shortfall →
+          e.bufCharge = (acctMktBuffer mAcct1).toNat - (acctMktBuffer mAcct2).toNat ∧
+          e.bufCharge = min e.shortfall (acctMktBuffer mAcct1).toNat ∧
+          (acctMktBuffer mAcct2 = 0 → acctMktStatus mAcct2 = STATUS_WINDDOWN ∧ e.adlTriggered = false)))
     (hPflEv : ∀ u, acctPflDex pAcct1 = df.dexKey → acctPflOwner pAcct1 = u →
-      ∃ ev : BoundedStepEvent, BoundedEventValid df u pKey c1 c2 signers ev) :
+      ∃ ev : BoundedStepEvent, BoundedEventValid df u pKey c1 c2 signers ev)
+    (hPflLocked : PflTotalLockedMmExact pAcct1 → PflTotalLockedMmExact pAcct2) :
     StepSummaryPost df c1 c2 signers := by
   have ⟨hDC, hDB⟩ := dexConserved_and_birth_noSpl (WKey := fun k => k = dKey ∨ k = mKey ∨ k = pKey)
     hD1 hD2 hLiveD2 hDFrozen hValEq hFiveEq hExist
@@ -1840,13 +1875,20 @@ private theorem mkSummary_DMP3
                               · rw [hD1] at h1; cases h1; exact absurd hlp (isLiveDexAcct_not_pfl hLiveD1)
                               · rw [hM1] at h1; cases h1; exact absurd hlp (isLiveMktAcct_not_pfl hLiveM1)
                               · rw [hP1] at h1; cases h1; exact ⟨pAcct2, hP2, hLiveP2, hPOwn2, hPDex2, hPMatch2⟩)
-    hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep settleRecords hSettleValid hMktBufStep hMktActive
+    hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep settleRecords hSettleValid
+    (fun k hk r hr hmk => hSettleZero r hr (fun hEq => hk (Or.inr (Or.inl (hmk.symm.trans hEq)))))
+    hMktBufStep hMktActive
     mktEvents hSfFromSettle hMktAdl hMktVal
     (fun u pk a1 hk h1 hlp hdex hown => by
       rcases hk with rfl | rfl | rfl
       · rw [hD1] at h1; cases h1; exact absurd hlp (isLiveDexAcct_not_pfl hLiveD1)
       · rw [hM1] at h1; cases h1; exact absurd hlp (isLiveMktAcct_not_pfl hLiveM1)
       · rw [hP1] at h1; cases h1; exact hPflEv u hdex hown)
+    (fun pk a2 hk h2 hlp2 hPre => by
+      rcases hk with rfl | rfl | rfl
+      · rw [hD2] at h2; cases h2; exact absurd hlp2 (isLiveDexAcct_not_pfl hLiveD2)
+      · rw [hM2] at h2; cases h2; exact absurd hlp2 (isLiveMktAcct_not_pfl hLiveM2)
+      · rw [hP2] at h2; cases h2; exact hPflLocked (hPre pAcct1 hP1 hLiveP1))
 
 /-- Specialized `ChainStepSummary` + 2-conjunct builder for `WKey k := k = dKey ∨ k = mKey ∨ k = pLKey ∨ k = pSKey` (Op 11). -/
 private theorem mkSummary_DMP4
@@ -1881,6 +1923,7 @@ private theorem mkSummary_DMP4
     (hMktInsStep : ChainMktMaxFrontValid df.percProgId mAcct1 → MktInsStepLaw df.percProgId signers mAcct1 mAcct2)
     (settleRecords : List SettleRecord)
     (hSettleValid : ∀ r ∈ settleRecords, r.valid ∧ r.linkedToChain df.percProgId c1)
+    (hSettleZero : ∀ r ∈ settleRecords, r.mktKey ≠ mKey → r.shortfall = 0)
     (hMktBufStep : MktBufferStepLaw df.percProgId signers settleRecords mKey mAcct1 mAcct2)
     (hMktActive : MktActiveTransitionLaw df.percProgId c1.slot settleRecords mKey mAcct1 c2)
     (mktEvents : List MktValueEvent)
@@ -1896,11 +1939,23 @@ private theorem mkSummary_DMP4
             (acctMktInsFronted mAcct1).toNat + e.dust + e.gain + e.shortfall) ∧
         (e.shortfall = 0 → AdlScaleBound mAcct1 →
           (acctMktAdlLong mAcct1).toNat ≤ (acctMktAdlLong mAcct2).toNat ∧
-          (acctMktAdlShort mAcct1).toNat ≤ (acctMktAdlShort mAcct2).toNat))
+          (acctMktAdlShort mAcct1).toNat ≤ (acctMktAdlShort mAcct2).toNat) ∧
+        (acctMktStatus mAcct1 = STATUS_WINDDOWN →
+          (acctMktStatus mAcct2 = STATUS_WINDDOWN ∨ acctMktStatus mAcct2 = STATUS_RESOLVED) ∧
+          e.adlTriggered = false) ∧
+        (acctMktStatus mAcct1 = STATUS_RESOLVED →
+          acctMktStatus mAcct2 = STATUS_RESOLVED ∧ e.adlTriggered = false) ∧
+        (acctMktStatus mAcct2 = STATUS_WINDDOWN → e.adlTriggered = false) ∧
+        (0 < e.shortfall →
+          e.bufCharge = (acctMktBuffer mAcct1).toNat - (acctMktBuffer mAcct2).toNat ∧
+          e.bufCharge = min e.shortfall (acctMktBuffer mAcct1).toNat ∧
+          (acctMktBuffer mAcct2 = 0 → acctMktStatus mAcct2 = STATUS_WINDDOWN ∧ e.adlTriggered = false)))
     (hPflLEv : ∀ u, acctPflDex pLAcct1 = df.dexKey → acctPflOwner pLAcct1 = u →
       ∃ ev : BoundedStepEvent, BoundedEventValid df u pLKey c1 c2 signers ev)
     (hPflSEv : ∀ u, acctPflDex pSAcct1 = df.dexKey → acctPflOwner pSAcct1 = u →
-      ∃ ev : BoundedStepEvent, BoundedEventValid df u pSKey c1 c2 signers ev) :
+      ∃ ev : BoundedStepEvent, BoundedEventValid df u pSKey c1 c2 signers ev)
+    (hPflLLocked : PflTotalLockedMmExact pLAcct1 → PflTotalLockedMmExact pLAcct2)
+    (hPflSLocked : PflTotalLockedMmExact pSAcct1 → PflTotalLockedMmExact pSAcct2) :
     StepSummaryPost df c1 c2 signers := by
   have ⟨hDC, hDB⟩ := dexConserved_and_birth_noSpl (WKey := fun k => k = dKey ∨ k = mKey ∨ k = pLKey ∨ k = pSKey)
     hD1 hD2 hLiveD2 hDFrozen hValEq hFiveEq hExist
@@ -1941,7 +1996,9 @@ private theorem mkSummary_DMP4
                               · rw [hM1] at h1; cases h1; exact absurd hlp (isLiveMktAcct_not_pfl hLiveM1)
                               · rw [hPL1] at h1; cases h1; exact ⟨pLAcct2, hPL2, hLivePL2, hPLOwn2, hPLDex2, hPLMatch2⟩
                               · rw [hPS1] at h1; cases h1; exact ⟨pSAcct2, hPS2, hLivePS2, hPSOwn2, hPSDex2, hPSMatch2⟩)
-    hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep settleRecords hSettleValid hMktBufStep hMktActive
+    hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep settleRecords hSettleValid
+    (fun k hk r hr hmk => hSettleZero r hr (fun hEq => hk (Or.inr (Or.inl (hmk.symm.trans hEq)))))
+    hMktBufStep hMktActive
     mktEvents hSfFromSettle hMktAdl hMktVal
     (fun u pk a1 hk h1 hlp hdex hown => by
       rcases hk with rfl | rfl | rfl | rfl
@@ -1949,6 +2006,12 @@ private theorem mkSummary_DMP4
       · rw [hM1] at h1; cases h1; exact absurd hlp (isLiveMktAcct_not_pfl hLiveM1)
       · rw [hPL1] at h1; cases h1; exact hPflLEv u hdex hown
       · rw [hPS1] at h1; cases h1; exact hPflSEv u hdex hown)
+    (fun pk a2 hk h2 hlp2 hPre => by
+      rcases hk with rfl | rfl | rfl | rfl
+      · rw [hD2] at h2; cases h2; exact absurd hlp2 (isLiveDexAcct_not_pfl hLiveD2)
+      · rw [hM2] at h2; cases h2; exact absurd hlp2 (isLiveMktAcct_not_pfl hLiveM2)
+      · rw [hPL2] at h2; cases h2; exact hPflLLocked (hPre pLAcct1 hPL1 hLivePL1)
+      · rw [hPS2] at h2; cases h2; exact hPflSLocked (hPre pSAcct1 hPS1 hLivePS1))
 
 /-! ===========================================================================
     SECTION 2: OP 14 (`handleStartWindDown`)
@@ -2093,7 +2156,7 @@ theorem op14_startWindDown_summary
     (fun _ => mktInsStepLaw_of_unchanged hInsEq hFrEq
       ⟨fun h => False.elim (by rw [hMSt2] at h; exact absurd h (by decide)),
        fun h => False.elim (by rw [hMSt1] at h; exact absurd h (by decide))⟩)
-    [] (fun _ h => by cases h)
+    [] (fun _ h => by cases h) (fun _ _ _ h => by cases h)
     (mktBufferStepLaw_of_unchanged hBufAuthEq (hMFieldEq MktOff.buffer (by decide) (by decide) (by decide)))
     (mktActiveTransitionLaw_of_op14_stale_bound hM2 hLiveM2 hAge)
     [] (fun _ h => by cases h)
@@ -2113,8 +2176,12 @@ theorem op14_startWindDown_summary
           hMFieldEq MktOff.realizedPool (by decide) (by decide) (by decide), hFrEq,
           hMFieldEq MktOff.adlLong (by decide) (by decide) (by decide),
           hMFieldEq MktOff.adlShort (by decide) (by decide) (by decide)]
-      exact ⟨fun h => False.elim (by cases h), Nat.le_refl _, by omega, fun _ _ => ⟨Nat.le_refl _, Nat.le_refl _⟩⟩⟩)
+      exact ⟨fun h => False.elim (by cases h), Nat.le_refl _, by omega, fun _ _ => ⟨Nat.le_refl _, Nat.le_refl _⟩,
+             fun hW => False.elim (by rw [hW] at hMSt1; cases hMSt1),
+             fun hR => False.elim (by rw [hR] at hMSt1; cases hMSt1),
+             fun _ => rfl, fun hSf => absurd hSf (Nat.lt_irrefl 0)⟩⟩)
     (fun _ pk a1 hk h1 hlp _ _ => by subst hk; rw [hM1] at h1; cases h1; exact absurd hlp (isLiveMktAcct_not_pfl hLiveM1))
+    (fun _ a2 hk h2 hlp2 _ => by subst hk; rw [hM2] at h2; cases h2; exact absurd hlp2 (isLiveMktAcct_not_pfl hLiveM2))
 
 /-! ===========================================================================
     SECTION 3: OP 16 (`handleResolveMarket`)
@@ -2449,7 +2516,7 @@ theorem op16_resolveMarket_summary
       have hInsLe := hSwInsAuth (by rw [hAuth_s1]; exact hAuthNZ)
       rw [hS1M MktOff.insurance (by decide) (by decide) (by decide) (by decide), hPreM MktOff.insurance (by decide)] at hInsLe
       unfold acctMktInsurance; rw [hPostM MktOff.insurance (by decide)]; exact hInsLe)
-    [] (fun _ h => by cases h)
+    [] (fun _ h => by cases h) (fun _ _ _ h => by cases h)
     (mktBufferStepLaw_of_resolved_orphan hBufAuthEq hStRes2 fun hLt => by
       rw [hS1M MktOff.buffer (by decide) (by decide) (by decide) (by decide), hPreM MktOff.buffer (by decide)] at hSwBufOrph
       have hB2 : (acctMktBuffer mAcct2).toNat = (sPost.readU64 (mData + MktOff.buffer)).toNat := by
@@ -2478,10 +2545,22 @@ theorem op16_resolveMarket_summary
       unfold acctMktAdlLong acctMktAdlShort
       rw [hMFieldEq MktOff.adlLong (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
           hMFieldEq MktOff.adlShort (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]
-      exact ⟨Nat.le_refl _, Nat.le_refl _⟩⟩)
+      exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
+      fun _ => ⟨Or.inr hStRes2, rfl⟩,
+      fun hR => False.elim (by
+        have hW : acctMktStatus mAcct1 = STATUS_WINDDOWN := by
+          have hPreR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h1 hnd1 (off := MktOff.status.toNat) (by rw [hOrM]; decide)
+          unfold Chain.acctOrEmpty at hPreR; rw [hM1] at hPreR; unfold acctMktStatus; rw [← hPreR]; exact beq_iff_eq.mp hStWd
+        rw [hW] at hR; cases hR),
+      fun hW2 => False.elim (by rw [hStRes2] at hW2; cases hW2),
+      fun hSf => False.elim (by dsimp only [ev] at hSf; cases hSf)⟩)
     (fun _ pk a1 hk h1' hlp _ _ => by rcases hk with rfl | rfl
                                       · rw [hD1] at h1'; cases h1'; exact absurd hlp (isLiveDexAcct_not_pfl hLiveD1)
                                       · rw [hM1] at h1'; cases h1'; exact absurd hlp (isLiveMktAcct_not_pfl hLiveM1))
+    (fun pk a2 hk h2' hlp2 _ => by
+      rcases hk with rfl | rfl
+      · rw [hD2] at h2'; cases h2'; exact absurd hlp2 (isLiveDexAcct_not_pfl hLiveD2)
+      · rw [hM2] at h2'; cases h2'; exact absurd hlp2 (isLiveMktAcct_not_pfl hLiveM2))
 
 -- ══════════════════════════════════════════════════════════════════════════════
 -- Section 4: Op 17 — `handleClaimResolved`
@@ -2536,6 +2615,692 @@ private theorem slot_leg_active_and_market
       rw [u64_add_ofNat_toNat_noWrap (by omega), u64_add_toNat_noWrap (by rw [hLegPtrNat]; omega), hLegPtrNat]; omega
     unfold acctLegMarket; rw [← hR, hPtrEq]; exact hMktPre
 
+private theorem zeroWordsLoop_zero_bytes (base off nWords : UInt64) (s s' : SvmState)
+    (hNW : (base + off).toNat + nWords.toNat * 8 ≤ 2 ^ 64)
+    (hONW : off.toNat + nWords.toNat * 8 < 2 ^ 64)
+    (hok : Program.zeroWordsLoop base off nWords s = .ok () s') :
+    ∀ x : UInt64, inSpanNat (base + off) (nWords.toNat * 8) x → s'.mem x = 0 := by
+  suffices ∀ n : Nat, ∀ (o nw : UInt64) (st st' : SvmState), nw.toNat = n →
+      (base + o).toNat + nw.toNat * 8 ≤ 2 ^ 64 → o.toNat + nw.toNat * 8 < 2 ^ 64 →
+      Program.zeroWordsLoop base o nw st = .ok () st' →
+      ∀ x : UInt64, inSpanNat (base + o) (nw.toNat * 8) x → st'.mem x = 0 from
+    this nWords.toNat off nWords s s' rfl hNW hONW hok
+  intro n
+  induction n with
+  | zero =>
+    intro o nw st st' hnw _ _ _ x hx
+    unfold inSpanNat at hx; rw [hnw] at hx; omega
+  | succ k ih =>
+    intro o nw st st' hnw hNW hON hok x hx
+    have hne : (nw == 0) = false := Bool.eq_false_iff.mpr fun h => by have h0 := beq_iff_eq.mp h; subst h0; simp at hnw
+    unfold Program.zeroWordsLoop at hok; simp only [hne, Bool.false_eq_true, ↓reduceDIte] at hok
+    rcases (bind_ok_iff _ _ _ st st').mp hok with ⟨u1, s1, hst, hrec⟩
+    have hs1 := (storeU64_ok_iff base o 0 u1 st s1).mp hst
+    have h1 : (1 : UInt64).toNat = 1 := rfl; have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hSub : (nw - 1).toNat = k := by rw [u64_sub_toNat_noWrap (by omega), h1]; omega
+    have ho8 : (o + 8).toNat = o.toNat + 8 := by rw [u64_add_toNat_noWrap (by omega), h8]
+    unfold inSpanNat at hx
+    by_cases hLt8 : x.toNat < (base + o).toNat + 8
+    · have hMemRec : st'.mem x = s1.mem x := by
+        cases k with
+        | zero =>
+          have hnw1 : nw - 1 = 0 := UInt64.toNat_inj.mp hSub
+          rw [hnw1] at hrec; unfold Program.zeroWordsLoop at hrec
+          simp only [beq_self_eq_true, ↓reduceDIte, pure_ok_iff] at hrec; rcases hrec with ⟨_, hst1⟩; rw [hst1]
+        | succ k' =>
+          have hbo8 : (base + (o + 8)).toNat = (base + o).toNat + 8 := by
+            rw [← u64_add_assoc, u64_add_toNat_noWrap (by rw [h8]; omega), h8]
+          have hW := zeroWordsLoop_writesWithin base (o + 8) (nw - 1)
+            (by rw [hbo8, hSub]; omega) (by rw [ho8, hSub]; omega) s1 u1 st' hrec x
+            (fun hin => by unfold inSpanNat at hin; rw [hbo8, hSub] at hin; omega)
+          exact hW
+      rw [hMemRec, hs1]
+      have hOff : ∃ b < 8, x = (base + o) + UInt64.ofNat b := by
+        refine ⟨x.toNat - (base + o).toNat, by omega, UInt64.toNat_inj.mp ?_⟩
+        rw [u64_add_ofNat_toNat_noWrap (by omega)]; omega
+      rcases hOff with ⟨b, hb, rfl⟩
+      unfold SvmState.writeU64 SvmState.writeU32 SvmState.writeU16 SvmState.writeU8
+      simp only [u64_add_assoc]
+      rcases (show b = 0 ∨ b = 1 ∨ b = 2 ∨ b = 3 ∨ b = 4 ∨ b = 5 ∨ b = 6 ∨ b = 7 by omega) with
+        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+    · cases k with
+      | zero => omega
+      | succ k' =>
+        have hbo8 : (base + (o + 8)).toNat = (base + o).toNat + 8 := by
+          rw [← u64_add_assoc, u64_add_toNat_noWrap (by rw [h8]; omega), h8]
+        exact ih (o + 8) (nw - 1) s1 st' hSub (by rw [hbo8, hSub]; omega) (by rw [ho8, hSub]; omega)
+          hrec x ⟨by rw [hbo8]; omega, by rw [hbo8, hSub]; omega⟩
+
+private theorem freeLegIfEmpty_post_state (fData slotIdx : UInt64) (s s' : SvmState)
+    (hf : PflPtrValid fData) (hIdx : slotIdx.toNat < 8)
+    (hok : Program.freeLegIfEmpty fData slotIdx s = .ok () s') :
+    let lp := Program.legPtrAt fData slotIdx
+    (s' = s ∧ (s.readU8 (lp + LegOff.active) = 0 ∨ s.readU8 (lp + LegOff.side) ≠ SIDE_FLAT ∨
+      s.readU64 (lp + LegOff.rawBasis) ≠ 0 ∨ s.readU64 (lp + LegOff.posPnl) ≠ 0 ∨
+      s.readU64 (lp + LegOff.lockedMm) ≠ 0)) ∨
+    (s.readU8 (lp + LegOff.active) ≠ 0 ∧ s.readU8 (lp + LegOff.side) = SIDE_FLAT ∧
+      s.readU64 (lp + LegOff.rawBasis) = 0 ∧ s.readU64 (lp + LegOff.posPnl) = 0 ∧
+      s.readU64 (lp + LegOff.lockedMm) = 0 ∧
+      (∀ x : UInt64, inSpan lp PflOff.legStride x → s'.mem x = 0) ∧
+      s'.readU8 (lp + LegOff.active) = 0 ∧ s'.readU8 (lp + LegOff.side) = SIDE_FLAT ∧
+      s'.readU64 (lp + LegOff.rawBasis) = 0 ∧ s'.readU64 (lp + LegOff.posPnl) = 0 ∧
+      s'.readU64 (lp + LegOff.lockedMm) = 0) := by
+  let lp := Program.legPtrAt fData slotIdx
+  have hLpV : SpanValid lp PflOff.legStride := legPtrAt_spanValid hf hIdx
+  unfold Program.freeLegIfEmpty at hok
+  have hok := bind_loadU8_ok hok
+  by_cases hAct : (s.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) != 0) = true
+  · simp only [hAct, ↓reduceIte] at hok
+    have hActNe : s.readU8 (lp + LegOff.active) ≠ 0 := bne_iff_ne.mp hAct
+    have hok := bind_loadU8_ok hok; have hok := bind_loadU64_ok hok
+    have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
+    by_cases hEmp : (s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) == SIDE_FLAT &&
+        s.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) == 0 &&
+        s.readU64 (Program.legPtrAt fData slotIdx + LegOff.posPnl) == 0 &&
+        s.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) == 0) = true
+    · simp only [hEmp, ↓reduceIte] at hok
+      simp only [Bool.and_eq_true, beq_iff_eq] at hEmp
+      have hNWz : (lp + 0).toNat + (PflOff.legStride >>> 3).toNat * 8 ≤ 2 ^ 64 := by
+        rw [u64_add_0]; have : (PflOff.legStride >>> 3).toNat = 13 := by decide
+        have := hLpV.2; have : PflOff.legStride.toNat = 104 := rfl; omega
+      have hZero := zeroWordsLoop_zero_bytes lp 0 (PflOff.legStride >>> 3) s s' hNWz (by decide) hok
+      have hZeroSpan : ∀ x : UInt64, inSpan lp PflOff.legStride x → s'.mem x = 0 := fun x hx =>
+        hZero x (by unfold inSpanNat; rw [u64_add_0]; have : (PflOff.legStride >>> 3).toNat = 13 := by decide
+                    have : PflOff.legStride.toNat = 104 := rfl; unfold inSpan at hx; omega)
+      have hZ8 : ∀ o : UInt64, o.toNat < PflOff.legStride.toNat → s'.readU8 (lp + o) = 0 := fun o ho =>
+        hZeroSpan _ (hLpV.inSpan_sub (w := 1) (by have : (1 : UInt64).toNat = 1 := rfl; omega) (inSpan_self_one _))
+      have hZ64 : ∀ o : UInt64, o.toNat + 8 ≤ PflOff.legStride.toNat → s'.readU64 (lp + o) = 0 := fun o ho => by
+        have hZeroRead : ({ mem := fun _ => 0 } : SvmState).readU64 (lp + o) = 0 := by
+          unfold SvmState.readU64 SvmState.readU32; dsimp only; rfl
+        rw [← hZeroRead]
+        exact readU64_eq_of_memEqRange (hLpV.off_noWrap ho (by decide)).2.1 fun x hx =>
+          hZeroSpan x (hLpV.inSpan_sub ho hx)
+      right
+      refine ⟨hActNe, hEmp.1.1.1, hEmp.1.1.2, hEmp.1.2, hEmp.2, hZeroSpan,
+        hZ8 LegOff.active (by decide), hZ8 LegOff.side (by decide),
+        hZ64 LegOff.rawBasis (by decide), hZ64 LegOff.posPnl (by decide), hZ64 LegOff.lockedMm (by decide)⟩
+    · simp only [hEmp, Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hok; rcases hok with ⟨_, hs'⟩; subst s'
+      left; refine ⟨rfl, ?_⟩
+      simp only [Bool.and_eq_true, beq_iff_eq, not_and] at hEmp
+      by_cases hS : s.readU8 (lp + LegOff.side) = SIDE_FLAT
+      · by_cases hR : s.readU64 (lp + LegOff.rawBasis) = 0
+        · by_cases hP : s.readU64 (lp + LegOff.posPnl) = 0
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (hEmp ⟨⟨hS, hR⟩, hP⟩))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inl hP)))
+        · exact Or.inr (Or.inr (Or.inl hR))
+      · exact Or.inr (Or.inl hS)
+  · simp only [hAct, Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hok; rcases hok with ⟨_, hs'⟩; subst s'
+    left
+    have hZAct : s.readU8 (lp + LegOff.active) = 0 := by
+      by_cases hNe : s.readU8 (lp + LegOff.active) = 0
+      · exact hNe
+      · exact absurd (bne_iff_ne.mpr hNe) hAct
+    exact ⟨rfl, Or.inl hZAct⟩
+
+private theorem leg_chain_read_eq_svm
+    {fData : Ptr} {slotIdx : UInt64} {s : SvmState} {pAcct : ChainAcct}
+    (hfV : PflPtrValid fData) (hSlotLt : slotIdx.toNat < MAX_LEGS.toNat)
+    (_hPSz : pAcct.data.size = PflOff.size.toNat)
+    (hBytes : ∀ o : Nat, o < PflOff.size.toNat → byteArrayRead pAcct.data o = s.mem (fData + UInt64.ofNat o)) :
+    let lp := Program.legPtrAt fData slotIdx
+    acctLegActive pAcct slotIdx.toNat = s.readU8 (lp + LegOff.active) ∧
+    acctLegSide pAcct slotIdx.toNat = s.readU8 (lp + LegOff.side) ∧
+    acctLegMarket pAcct slotIdx.toNat = readPubkey s (lp + LegOff.market) ∧
+    acctLegRawBasis pAcct slotIdx.toNat = s.readU64 (lp + LegOff.rawBasis) ∧
+    acctLegEntryK pAcct slotIdx.toNat = s.readU64 (lp + LegOff.entryK) ∧
+    acctLegPosPnl pAcct slotIdx.toNat = s.readU64 (lp + LegOff.posPnl) ∧
+    acctLegLockedMm pAcct slotIdx.toNat = s.readU64 (lp + LegOff.lockedMm) := by
+  have hLegPtrNat : (Program.legPtrAt fData slotIdx).toNat = fData.toNat + legOffNat slotIdx.toNat := by
+    have hl := legPtrAt_toNat hfV hSlotLt
+    have hHdr : PflOff.headerSize.toNat = 144 := rfl; have hStr : PflOff.legStride.toNat = 104 := rfl
+    unfold legOffNat; rw [hHdr, hStr]; omega
+  have hLegBound : legOffNat slotIdx.toNat + PflOff.legStride.toNat ≤ PflOff.size.toNat := by
+    have hHdr : PflOff.headerSize.toNat = 144 := rfl; have hStr : PflOff.legStride.toNat = 104 := rfl
+    have hSz : PflOff.size.toNat = 976 := rfl; have hMax : MAX_LEGS.toNat = 8 := rfl
+    unfold legOffNat; rw [hHdr, hStr, hSz]; rw [hMax] at hSlotLt
+    have : slotIdx.toNat * 104 ≤ 7 * 104 := Nat.mul_le_mul_right 104 (by omega); omega
+  have hf2 : fData.toNat + PflOff.size.toNat < 2 ^ 64 := hfV.2
+  have hByteAt : ∀ (o : UInt64) (ho : o.toNat < PflOff.legStride.toNat),
+      byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat) = s.mem (Program.legPtrAt fData slotIdx + o) := fun o ho => by
+    have hFit : legOffNat slotIdx.toNat + o.toNat < PflOff.size.toNat := by
+      have : PflOff.legStride.toNat = 104 := rfl; omega
+    have hPtrEq : fData + UInt64.ofNat (legOffNat slotIdx.toNat + o.toNat) = Program.legPtrAt fData slotIdx + o := by
+      apply UInt64.toNat_inj.mp
+      rw [u64_add_ofNat_toNat_noWrap (by omega), u64_add_toNat_noWrap (by rw [hLegPtrNat]; omega), hLegPtrNat]; omega
+    rw [← hPtrEq]; exact hBytes _ hFit
+  have hU8At : ∀ (o : UInt64) (ho : o.toNat < PflOff.legStride.toNat),
+      byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat) = s.readU8 (Program.legPtrAt fData slotIdx + o) := fun o ho =>
+    hByteAt o ho
+  have hU64At : ∀ (o : UInt64) (ho : o.toNat + 8 ≤ PflOff.legStride.toNat),
+      byteArrayReadU64 pAcct.data (legOffNat slotIdx.toNat + o.toNat) = s.readU64 (Program.legPtrAt fData slotIdx + o) := fun o ho => by
+    have hnw := ((legPtrAt_spanValid hfV hSlotLt).off_noWrap (off := o) (w := 8) ho (by decide)).2.1
+    have hB : ∀ b < 8, byteArrayRead pAcct.data (legOffNat slotIdx.toNat + (o.toNat + b)) =
+        s.mem ((Program.legPtrAt fData slotIdx + o) + UInt64.ofNat b) := fun b hb => by
+      have hFit : legOffNat slotIdx.toNat + (o.toNat + b) < PflOff.size.toNat := by
+        have : PflOff.legStride.toNat = 104 := rfl; omega
+      have hPtrEq : fData + UInt64.ofNat (legOffNat slotIdx.toNat + (o.toNat + b)) = (Program.legPtrAt fData slotIdx + o) + UInt64.ofNat b := by
+        apply UInt64.toNat_inj.mp
+        rw [u64_add_ofNat_toNat_noWrap (by omega), u64_add_ofNat_toNat_noWrap (by omega), u64_add_toNat_noWrap (by rw [hLegPtrNat]; omega), hLegPtrNat]; omega
+      rw [← hPtrEq]; exact hBytes _ hFit
+    have hb0 : byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat) = s.mem (Program.legPtrAt fData slotIdx + o) := by
+      have h := hB 0 (by decide)
+      rw [show legOffNat slotIdx.toNat + (o.toNat + 0) = legOffNat slotIdx.toNat + o.toNat by omega] at h
+      rw [show (Program.legPtrAt fData slotIdx + o) + UInt64.ofNat 0 = Program.legPtrAt fData slotIdx + o from
+        UInt64.toNat_inj.mp (by rw [u64_add_ofNat_toNat_noWrap (by omega)]; omega)] at h
+      exact h
+    have hb1 : byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat + 1) = s.mem ((Program.legPtrAt fData slotIdx + o) + 1) := by
+      rw [Nat.add_assoc]; exact hB 1 (by decide)
+    have hb2 : byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat + 2) = s.mem ((Program.legPtrAt fData slotIdx + o) + 2) := by
+      rw [Nat.add_assoc]; exact hB 2 (by decide)
+    have hb3 : byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat + 3) = s.mem ((Program.legPtrAt fData slotIdx + o) + 3) := by
+      rw [Nat.add_assoc]; exact hB 3 (by decide)
+    have hb4 : byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat + 4) = s.mem ((Program.legPtrAt fData slotIdx + o) + 4) := by
+      rw [Nat.add_assoc]; exact hB 4 (by decide)
+    have hb5 : byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat + 4 + 1) = s.mem ((Program.legPtrAt fData slotIdx + o) + 4 + 1) := by
+      rw [u64_add_assoc, show (4 : UInt64) + 1 = UInt64.ofNat 5 from rfl, Nat.add_assoc, Nat.add_assoc]; exact hB 5 (by decide)
+    have hb6 : byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat + 4 + 2) = s.mem ((Program.legPtrAt fData slotIdx + o) + 4 + 2) := by
+      rw [u64_add_assoc, show (4 : UInt64) + 2 = UInt64.ofNat 6 from rfl, Nat.add_assoc, Nat.add_assoc]; exact hB 6 (by decide)
+    have hb7 : byteArrayRead pAcct.data (legOffNat slotIdx.toNat + o.toNat + 4 + 3) = s.mem ((Program.legPtrAt fData slotIdx + o) + 4 + 3) := by
+      rw [u64_add_assoc, show (4 : UInt64) + 3 = UInt64.ofNat 7 from rfl, Nat.add_assoc, Nat.add_assoc]; exact hB 7 (by decide)
+    unfold byteArrayReadU64 byteArrayReadU32 SvmState.readU64 SvmState.readU32
+    rw [hb0, hb1, hb2, hb3, hb4, hb5, hb6, hb7]
+  have hPkAt : readPubkey s (Program.legPtrAt fData slotIdx + LegOff.market) = acctLegMarket pAcct slotIdx.toNat := by
+    unfold acctLegMarket byteArrayReadPubkey readPubkey
+    have h0 := (hU64At 16 (by decide)).symm
+    have h8 := (hU64At 24 (by decide)).symm
+    have h16 := (hU64At 32 (by decide)).symm
+    have h24 := (hU64At 40 (by decide)).symm
+    have hMktOff : LegOff.market = (16 : UInt64) := rfl
+    rw [hMktOff]
+    simp only [u64_add_assoc]
+    rw [show (16 : UInt64) + 8 = 24 from rfl, show (16 : UInt64) + 16 = 32 from rfl, show (16 : UInt64) + 24 = 40 from rfl]
+    rw [h0, h8, h16, h24]
+    simp only [Nat.add_assoc]; rfl
+  exact ⟨hU8At LegOff.active (by decide), hU8At LegOff.side (by decide), hPkAt.symm,
+    hU64At LegOff.rawBasis (by decide), hU64At LegOff.entryK (by decide),
+    hU64At LegOff.posPnl (by decide), hU64At LegOff.lockedMm (by decide)⟩
+
+private theorem svmPflTotalLockedMmExact_iff_chain_bytes
+    {fData : Ptr} {s : SvmState} {pAcct : ChainAcct}
+    (hfV : PflPtrValid fData) (hPSz : pAcct.data.size = PflOff.size.toNat)
+    (hHdrL : s.readU64 (fData + PflOff.totalLockedMm) = acctPflTotalLockedMm pAcct)
+    (hBytes : ∀ o : Nat, o < PflOff.size.toNat → byteArrayRead pAcct.data o = s.mem (fData + UInt64.ofNat o)) :
+    SvmPflTotalLockedMmExact fData s ↔ PflTotalLockedMmExact pAcct := by
+  have hLeg : ∀ j : UInt64, j.toNat < 8 →
+      s.readU8 (Program.legPtrAt fData j + LegOff.active) = acctLegActive pAcct j.toNat ∧
+      s.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) = acctLegLockedMm pAcct j.toNat := fun j hj => by
+    have hL := leg_chain_read_eq_svm hfV hj hPSz hBytes
+    exact ⟨hL.1.symm, hL.2.2.2.2.2.2.symm⟩
+  exact svmPflTotalLockedMmExact_iff_chain hHdrL (fun j hj => (hLeg j hj).1) (fun j hj => (hLeg j hj).2)
+
+private theorem syncLegMargins_preserves_market (mData fData slotIdx curSlot : UInt64) (s s' : SvmState)
+    (hf : PflPtrValid fData) (hIdx : slotIdx.toNat < 8) (hSp : StackRoom s 40)
+    (hok : Program.syncLegMargins mData fData slotIdx curSlot s = .ok () s') :
+    let lp := Program.legPtrAt fData slotIdx
+    readPubkey s' (lp + LegOff.market) = readPubkey s (lp + LegOff.market) := by
+  let lp := Program.legPtrAt fData slotIdx
+  have hLpV := legPtrAt_spanValid hf hIdx
+  have hHdrV : SpanValid fData PflOff.headerSize :=
+    ⟨hf.1, by have := hf.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hDisjHdrLp := legPtrAt_disj_hdr hf hIdx
+  have hNW_F := fun o hf' => (hf.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
+  have hNW_L := fun o hf' => (hLpV.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
+  let W : UInt64 → Prop := fun x =>
+    x.toNat < STACK_MEM_HI.toNat ∨ inSpan fData PflOff.headerSize x ∨
+    inSpan (lp + LegOff.bankruptMark) 1 x ∨ inSpan (lp + LegOff.postOracle) 1 x ∨
+    inSpan (lp + LegOff.cachedMm) 8 x ∨ inSpan (lp + LegOff.cachedIm) 8 x ∨
+    inSpan (lp + LegOff.lastRefreshSlot) 8 x ∨ inSpan (lp + LegOff.lockedMm) 8 x
+  have hOutW : memEqOutside s'.mem s.mem W := by
+    unfold Program.syncLegMargins at hok
+    have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
+    have hok := bind_loadU8_ok hok; have hok := bind_loadU64_ok hok
+    rw [bind_ok_iff] at hok; rcases hok with ⟨eff, s1, hEff, hok⟩
+    have ⟨hAcc1, hSt1⟩ := legEffectiveQty_spec mData lp eff s s1 (hSp.mono (by omega)) hEff
+    have hSp1 := hSt1.room_after (need := 32) hSp
+    have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
+    rw [bind_ok_iff] at hok; rcases hok with ⟨newMm0, s2, hMm, hok⟩
+    have ⟨_, hAcc2, hSt2⟩ := computeMarginWithFloor_spec _ _ _ _ newMm0 s1 s2 (hSp1.mono (by omega)) hMm
+    have hSp2 := hSt2.room_after (need := 16) hSp1
+    have hok := bind_loadU64_ok hok
+    rw [bind_ok_iff] at hok; rcases hok with ⟨newIm0, s3, hIm, hok⟩
+    have ⟨_, hAcc3, _⟩ := computeMarginWithFloor_spec _ _ _ _ newIm0 s2 s3 hSp2 hIm
+    have hAcc03 : AccMemUnchanged s s3 := (hAcc1.trans hAcc2).trans hAcc3
+    let newMm : UInt64 :=
+      if (s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) != SIDE_FLAT &&
+          decide (s.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) > 0) &&
+          decide (newMm0 < s1.readU64 (mData + MktOff.minMm))) = true
+      then s1.readU64 (mData + MktOff.minMm) else newMm0
+    have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
+    rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hok with ⟨_, _, hok⟩
+    rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hok with ⟨_, _, hok⟩
+    rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3a, hW1, hok⟩; rw [storeU64_ok_iff] at hW1
+    rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3b, hW2, hok⟩; rw [storeU64_ok_iff] at hW2
+    rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3c, hW3, hok⟩; rw [storeU64_ok_iff] at hW3
+    rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3d, hW4, hok⟩; rw [storeU64_ok_iff] at hW4
+    rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3e, hW5, hok⟩; rw [storeU64_ok_iff] at hW5
+    rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3f, hW6, hok⟩; rw [storeU8_ok_iff] at hW6
+    have hok := bind_loadU64_ok hok
+    rw [bind_ok_iff] at hok; rcases hok with ⟨_, s4, hW7, hok⟩; rw [storeU8_ok_iff] at hW7
+    have hM04 : memEqOutside s4.mem s.mem W := fun x hx => by
+      rw [hW7, mem_writeU8_outside _ _ x _ (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inl h))))),
+          hW6, mem_writeU8_outside _ _ x _ (fun h => hx (Or.inr (Or.inr (Or.inl h)))),
+          hW5, mem_writeU64_outside_span _ _ x _ (hNW_L LegOff.lastRefreshSlot (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))),
+          hW4, mem_writeU64_outside_span _ _ x _ (hNW_L LegOff.cachedIm (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))),
+          hW3, mem_writeU64_outside_span _ _ x _ (hNW_L LegOff.cachedMm (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))),
+          hW2, mem_writeU64_outside_span _ _ x _ (hNW_F PflOff.totalIm (by decide)) (fun h => hx (Or.inr (Or.inl (hHdrV.inSpan_sub (by decide) h)))),
+          hW1, mem_writeU64_outside_span _ _ x _ (hNW_F PflOff.totalMm (by decide)) (fun h => hx (Or.inr (Or.inl (hHdrV.inSpan_sub (by decide) h)))),
+          hAcc03 x (fun h => hx (Or.inl h))]
+    have hok := bind_loadU64_ok hok
+    have hM4' : memEqOutside s'.mem s4.mem W := by
+      by_cases hGt : s4.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) > newMm
+      · have hGt' := hGt; dsimp only [newMm] at hGt'
+        simp only [hGt', ↓reduceIte] at hok
+        rw [bind_ok_iff] at hok; rcases hok with ⟨_, sa, hStL, hok⟩; rw [storeU64_ok_iff] at hStL; subst sa
+        rw [bind_ok_iff] at hok; rcases hok with ⟨_, sb, hSubL, hAddC⟩
+        have ⟨hML, _, _⟩ := subU64At_step hf (by decide) hSubL
+        have ⟨hMC, _, _⟩ := addU64At_step hf (by decide) hAddC
+        intro x hx
+        rw [hMC x (fun h => hx (Or.inr (Or.inl (hHdrV.inSpan_sub (by decide) h)))),
+            hML x (fun h => hx (Or.inr (Or.inl (hHdrV.inSpan_sub (by decide) h)))),
+            mem_writeU64_outside_span _ _ x _ (hNW_L LegOff.lockedMm (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))))]
+      · have hGt' := hGt; dsimp only [newMm] at hGt'
+        simp only [hGt', ↓reduceIte] at hok
+        by_cases hLt : newMm > s4.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm)
+        · have hLt' := hLt; dsimp only [newMm] at hLt'
+          simp only [hLt', ↓reduceIte] at hok
+          have hok := bind_loadU64_ok hok
+          by_cases hPos : (if newMm - s4.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) < s4.readU64 (fData + PflOff.capital)
+              then newMm - s4.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) else s4.readU64 (fData + PflOff.capital)) > 0
+          · have hPos' := hPos; dsimp only [newMm] at hPos'
+            simp only [hPos', ↓reduceIte] at hok
+            rw [bind_ok_iff] at hok; rcases hok with ⟨_, sa, hStC, hok⟩; rw [storeU64_ok_iff] at hStC; subst sa
+            rw [bind_ok_iff] at hok; rcases hok with ⟨_, sb, hAddL, hStL⟩; rw [storeU64_ok_iff] at hStL; subst s'
+            have ⟨hML, _, _⟩ := addU64At_step hf (by decide) hAddL
+            intro x hx
+            rw [mem_writeU64_outside_span _ _ x _ (hNW_L LegOff.lockedMm (by decide)) (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))))),
+                hML x (fun h => hx (Or.inr (Or.inl (hHdrV.inSpan_sub (by decide) h)))),
+                mem_writeU64_outside_span _ _ x _ (hNW_F PflOff.capital (by decide)) (fun h => hx (Or.inr (Or.inl (hHdrV.inSpan_sub (by decide) h))))]
+          · have hPos' := hPos; dsimp only [newMm] at hPos'
+            simp only [hPos', ↓reduceIte, pure_ok_iff] at hok; rcases hok with ⟨_, hs'⟩; subst s'; exact memEqOutside_refl _ _
+        · have hLt' := hLt; dsimp only [newMm] at hLt'
+          simp only [hLt', ↓reduceIte, pure_ok_iff] at hok; rcases hok with ⟨_, hs'⟩; subst s'; exact memEqOutside_refl _ _
+    exact memEqOutside_trans hM4' hM04
+  exact readPubkey_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.1
+    fun x hx => hOutW x (by
+      rintro (hSt | hH | h1 | h2 | h3 | h4 | h5 | h6)
+      · have := (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.2; unfold inSpan at hx; omega
+      · exact not_inSpan_of_spansDisjoint hDisjHdrLp (hLpV.inSpan_sub (by decide) hx) hH
+      · exact spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx h1
+      · exact spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx h2
+      · exact spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx h3
+      · exact spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx h4
+      · exact spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx h5
+      · exact spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx h6)
+
+private theorem ite_sol_cases {P : Prop} [Decidable P] {α : Type} {t e : SolanaM α}
+    {r : α} {s s' : SvmState} (h : (if P then t else e) s = .ok r s') :
+    t s = .ok r s' ∨ e s = .ok r s' := by
+  by_cases hp : P
+  · simp only [hp, ↓reduceIte] at h; exact Or.inl h
+  · simp only [hp, ↓reduceIte] at h; exact Or.inr h
+
+private theorem settleAndRefreshLeg_preserves_market
+    (dData mData fData slotIdx curSlot sf : UInt64) (allowBankrupt : Bool) (s s' : SvmState)
+    (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hf : PflPtrValid fData) (hIdx : slotIdx.toNat < 8)
+    (hDM : spansDisjoint dData DexOff.size mData MktOff.size)
+    (hDF : spansDisjoint dData DexOff.size fData PflOff.size)
+    (hMF : spansDisjoint mData MktOff.size fData PflOff.size)
+    (hSp : StackRoom s 56)
+    (hok : Program.settleAndRefreshLeg dData mData fData slotIdx curSlot allowBankrupt s = .ok sf s') :
+    let lp := Program.legPtrAt fData slotIdx
+    readPubkey s' (lp + LegOff.market) = readPubkey s (lp + LegOff.market) := by
+  let lp := Program.legPtrAt fData slotIdx
+  have hLpV := legPtrAt_spanValid hf hIdx
+  have hHdrV : SpanValid fData PflOff.headerSize :=
+    ⟨hf.1, by have := hf.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hDisjHdrLp := legPtrAt_disj_hdr hf hIdx
+  have hDisjDLp : spansDisjoint dData DexOff.size lp PflOff.legStride := by
+    have hLpN := legPtrAt_toNat hf hIdx; dsimp only [lp]; have := hf.2; have : PflOff.legStride.toNat = 104 := rfl; have : PflOff.size.toNat = 976 := rfl
+    unfold spansDisjoint at hDF ⊢; rcases hDF with h | h <;> omega
+  have hDisjMLp : spansDisjoint mData MktOff.size lp PflOff.legStride := by
+    have hLpN := legPtrAt_toNat hf hIdx; dsimp only [lp]; have := hf.2; have : PflOff.legStride.toNat = 104 := rfl; have : PflOff.size.toNat = 976 := rfl
+    unfold spansDisjoint at hMF ⊢; rcases hMF with h | h <;> omega
+  have hNW_Lp := (hLpV.off_noWrap (off := LegOff.posPnl) (w := 8) (by decide) (by decide)).2.1
+  have hNW_Ek := (hLpV.off_noWrap (off := LegOff.entryK) (w := 8) (by decide) (by decide)).2.1
+  have hNW_Mk := (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.1
+  have hRealMkt : ∀ pp pp' sa sb, StackRoom sa 16 → Program.realizeWinnerPnl dData mData fData pp sa = .ok pp' sb →
+      readPubkey sb (lp + LegOff.market) = readPubkey sa (lp + LegOff.market) := fun pp pp' sa sb hSpA hR => by
+    have hRs := kernel_realizeWinnerPnl_spec dData mData fData pp pp' sa sb hd hm hf hDM hDF hMF (hSpA.mono (by omega)) hR
+    exact readPubkey_eq_of_memEqRange hNW_Mk fun x hx =>
+      hRs.1 x (fun hor => by
+        rcases hor with hSt | hFt
+        · have := (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.2; dsimp only [lp] at hx; unfold inSpan at hx; omega
+        · rcases hFt with h | h | h | h | h | h | h | h | h
+          · exact not_inSpan_of_spansDisjoint hDisjDLp (hLpV.inSpan_sub (by decide) hx) (hd.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hDisjDLp (hLpV.inSpan_sub (by decide) hx) (hd.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hDisjDLp (hLpV.inSpan_sub (by decide) hx) (hd.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+          · exact not_inSpan_of_spansDisjoint hDisjHdrLp (hLpV.inSpan_sub (by decide) hx) (hHdrV.inSpan_sub (by decide) h))
+  have hPhase2 : ∀ pp sfV sa, StackRoom sa 48 → readPubkey sa (lp + LegOff.market) = readPubkey s (lp + LegOff.market) →
+      (do let pp' ← Program.realizeWinnerPnl dData mData fData pp
+          storeU64 lp LegOff.posPnl pp'
+          Program.syncLegMargins mData fData slotIdx curSlot
+          return sfV) sa = .ok sf s' →
+      readPubkey s' (lp + LegOff.market) = readPubkey s (lp + LegOff.market) := fun pp sfV sa hSpA hEqA hok2 => by
+    rw [bind_ok_iff] at hok2; rcases hok2 with ⟨pp2, s1, hReal, hok2⟩
+    have hRs := kernel_realizeWinnerPnl_spec dData mData fData pp pp2 sa s1 hd hm hf hDM hDF hMF (hSpA.mono (by omega)) hReal
+    have hMk1 := hRealMkt pp pp2 sa s1 (hSpA.mono (by omega)) hReal
+    rw [bind_ok_iff] at hok2; rcases hok2 with ⟨_, s2, hStP, hok2⟩; rw [storeU64_ok_iff] at hStP; subst s2
+    rw [bind_ok_iff] at hok2; rcases hok2 with ⟨_, s3, hSync, hRet⟩; rw [pure_ok_iff] at hRet; rcases hRet with ⟨_, hs'⟩; subst s'
+    have hSp2 : StackRoom (s1.writeU64 (lp + LegOff.posPnl) pp2) 40 := by
+      have h1 := hRs.2.1.room_after (need := 40) (hSpA.mono (by omega)); unfold StackRoom at h1 ⊢; exact h1
+    have hSy := syncLegMargins_preserves_market mData fData slotIdx curSlot _ s3 hf hIdx hSp2 hSync
+    have hW : readPubkey (s1.writeU64 (lp + LegOff.posPnl) pp2) (lp + LegOff.market) = readPubkey s1 (lp + LegOff.market) :=
+      readPubkey_eq_of_memEqRange hNW_Mk fun x hx =>
+        mem_writeU64_outside_span s1 _ x _ hNW_Lp (spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (o2 := LegOff.posPnl) (w2 := 8) (by decide) (by decide) (by decide) hx)
+    dsimp only [lp] at hSy hW ⊢
+    exact hSy.trans (hW.trans (hMk1.trans hEqA))
+  unfold Program.settleAndRefreshLeg at hok
+  have hok := bind_loadU8_ok hok; have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
+  by_cases hOpen : (s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) != SIDE_FLAT &&
+      decide (s.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) > 0)) = true
+  · simp only [hOpen, ↓reduceIte] at hok
+    have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
+    by_cases hWin : s.readU64 (mData + (if (s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) == SIDE_LONG) = true
+        then MktOff.kLong else MktOff.kShort)) > s.readU64 (Program.legPtrAt fData slotIdx + LegOff.entryK)
+    · simp only [hWin, ↓reduceIte] at hok
+      rw [bind_ok_iff] at hok; rcases hok with ⟨rawGain, s1, hMul, hok⟩
+      have hAcc1 := (mulDiv64Sat_spec _ _ _ rawGain s s1 (hSp.mono (by omega)) (by decide) hMul).2.1
+      have hSt1 := (mulDiv64Sat_spec _ _ _ rawGain s s1 (hSp.mono (by omega)) (by decide) hMul).2.2
+      rw [bind_ok_iff] at hok; rcases hok with ⟨pp1, s2, hCred, hok⟩
+      have hCredS := creditSatGain_spec mData _ _ pp1 s1 s2 hm hCred
+      rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3, hStK, hok⟩
+      rw [storeU64_ok_iff] at hStK
+      have hMk1 : readPubkey s1 (lp + LegOff.market) = readPubkey s (lp + LegOff.market) :=
+        readPubkey_eq_of_memEqRange hNW_Mk fun x hx => hAcc1 x (by
+          have := (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.2
+          dsimp only [lp] at hx; unfold inSpan at hx; omega)
+      have hMk2 : readPubkey s2 (lp + LegOff.market) = readPubkey s1 (lp + LegOff.market) :=
+        readPubkey_eq_of_memEqRange hNW_Mk fun x hx =>
+          hCredS.2.2.2.2 x (fun hM =>
+            not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) hM))
+      have hMk3 : readPubkey s3 (lp + LegOff.market) = readPubkey s2 (lp + LegOff.market) := by
+        rw [hStK]
+        exact readPubkey_eq_of_memEqRange hNW_Mk fun x hx =>
+          mem_writeU64_outside_span s2 _ x _ hNW_Ek (spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (o2 := LegOff.entryK) (w2 := 8) (by decide) (by decide) (by decide) hx)
+      have hSp2 : StackRoom s3 48 := by
+        have hS1 := hSt1.room_after (need := 48) (hSp.mono (by omega))
+        unfold StackRoom at hS1 ⊢
+        rw [hStK, writeU64_stackSp, hCredS.2.2.2.1]
+        exact hS1
+      exact hPhase2 _ 0 s3 hSp2 (hMk3.trans (hMk2.trans hMk1)) hok
+    · simp only [hWin, ↓reduceIte] at hok
+      by_cases hLoss : s.readU64 (Program.legPtrAt fData slotIdx + LegOff.entryK) >
+          s.readU64 (mData + (if (s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) == SIDE_LONG) = true
+            then MktOff.kLong else MktOff.kShort))
+      · simp only [hLoss, ↓reduceIte] at hok
+        rw [bind_ok_iff] at hok; rcases hok with ⟨loss, s1, hMul, hok⟩
+        have hAcc1 := (mulDiv64CeilSat_spec _ _ _ loss s s1 (hSp.mono (by omega)) (by decide) hMul).2.1
+        have hSt1 := (mulDiv64CeilSat_spec _ _ _ loss s s1 (hSp.mono (by omega)) (by decide) hMul).2.2
+        rw [bind_ok_iff] at hok; rcases hok with ⟨⟨pp1, sf1⟩, s2, hFw, hok⟩
+        have hFwS := kernel_settleFirewallLoss_spec dData mData fData lp _ loss pp1 sf1 allowBankrupt s1 s2 hd hm hf slotIdx hIdx rfl hDM hDF hMF hFw
+        have hSp2 : StackRoom s2 48 := by
+          have hS1 := hSt1.room_after (need := 48) (hSp.mono (by omega))
+          unfold StackRoom at hS1 ⊢; rw [hFwS.2.1]; exact hS1
+        let kSideVal := s.readU64 (mData + (if (s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) == SIDE_LONG) = true
+            then MktOff.kLong else MktOff.kShort))
+        have hWind : ∃ s2b, StackRoom s2b 48 ∧ readPubkey s2b (lp + LegOff.market) = readPubkey s2 (lp + LegOff.market) ∧
+            (do storeU64 lp LegOff.entryK kSideVal; let posPnl ← Program.realizeWinnerPnl dData mData fData pp1
+                storeU64 lp LegOff.posPnl posPnl; Program.syncLegMargins mData fData slotIdx curSlot; return sf1) s2b = .ok sf s' := by
+          dsimp only at hok
+          by_cases hp : sf1 > 0
+          · simp only [hp, ↓reduceIte] at hok
+            have hok := bind_loadU8_ok hok; have hok := bind_loadU64_ok hok
+            rcases ite_sol_cases hok with hWD | hNoWD
+            · rw [bind_ok_iff] at hWD; rcases hWD with ⟨_, s2b, hStW, hok⟩; rw [storeU8_ok_iff] at hStW; subst s2b
+              refine ⟨_, by unfold StackRoom at hSp2 ⊢; rw [writeU8_stackSp]; exact hSp2,
+                readPubkey_eq_of_memEqRange hNW_Mk fun x hx => mem_writeU8_outside _ _ x _ fun h =>
+                  not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (off := MktOff.status) (w := 1) (by decide) h), hok⟩
+            · exact ⟨s2, hSp2, rfl, hNoWD⟩
+          · simp only [hp, ↓reduceIte] at hok; exact ⟨s2, hSp2, rfl, hok⟩
+        rcases hWind with ⟨s2b, hSp2b, hMk2b, hok⟩
+        rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3, hStK, hok⟩; rw [storeU64_ok_iff] at hStK; subst s3
+        have hMk1 : readPubkey s1 (lp + LegOff.market) = readPubkey s (lp + LegOff.market) :=
+          readPubkey_eq_of_memEqRange hNW_Mk fun x hx => hAcc1 x (by
+            have := (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.2
+            dsimp only [lp] at hx; unfold inSpan at hx; omega)
+        have hMk2 : readPubkey s2 (lp + LegOff.market) = readPubkey s1 (lp + LegOff.market) :=
+          readPubkey_eq_of_memEqRange hNW_Mk fun x hx =>
+            hFwS.1 x (fun hor => by
+              rcases hor with h | h | h | h | h | h | h | h | h | h | h | ⟨_, h | h | h⟩
+              · exact not_inSpan_of_spansDisjoint hDisjDLp (hLpV.inSpan_sub (by decide) hx) (hd.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjHdrLp (hLpV.inSpan_sub (by decide) hx) (hHdrV.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjHdrLp (hLpV.inSpan_sub (by decide) hx) (hHdrV.inSpan_sub (by decide) h)
+              · exact spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx h
+              · exact not_inSpan_of_spansDisjoint hDisjDLp (hLpV.inSpan_sub (by decide) hx) (hd.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjDLp (hLpV.inSpan_sub (by decide) hx) (hd.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjDLp (hLpV.inSpan_sub (by decide) hx) (hd.inSpan_sub (by decide) h)
+              · exact not_inSpan_of_spansDisjoint hDisjMLp (hLpV.inSpan_sub (by decide) hx) (hm.inSpan_sub (by decide) h))
+        have hMk3 : readPubkey (s2b.writeU64 (lp + LegOff.entryK) kSideVal) (lp + LegOff.market) = readPubkey s2b (lp + LegOff.market) :=
+          readPubkey_eq_of_memEqRange hNW_Mk fun x hx =>
+            mem_writeU64_outside_span s2b _ x _ hNW_Ek (spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (o2 := LegOff.entryK) (w2 := 8) (by decide) (by decide) (by decide) hx)
+        exact hPhase2 _ sf1 _ (by unfold StackRoom at hSp2b ⊢; rw [writeU64_stackSp]; exact hSp2b) (hMk3.trans (hMk2b.trans (hMk2.trans hMk1))) hok
+      · simp only [hLoss, ↓reduceIte] at hok
+        rw [bind_ok_iff] at hok; rcases hok with ⟨_, s3, hStK, hok⟩; rw [storeU64_ok_iff] at hStK
+        have hMk3 : readPubkey s3 (lp + LegOff.market) = readPubkey s (lp + LegOff.market) := by
+          rw [hStK]
+          exact readPubkey_eq_of_memEqRange hNW_Mk fun x hx =>
+            mem_writeU64_outside_span s _ x _ hNW_Ek (spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (o2 := LegOff.entryK) (w2 := 8) (by decide) (by decide) (by decide) hx)
+        exact hPhase2 _ 0 s3 (by unfold StackRoom; rw [hStK, writeU64_stackSp]; exact hSp.mono (by omega)) hMk3 hok
+  · simp only [hOpen, Bool.false_eq_true, ↓reduceIte] at hok
+    exact hPhase2 _ 0 _ (hSp.mono (by omega)) rfl hok
+
+private theorem op17_pfl_lock_pres
+    (fData slotIdx : Ptr) (sPre sC sD sPost : SvmState)
+    (pAcct1 pAcct2 : ChainAcct)
+    (hfV : PflPtrValid fData) (hSlotLt : slotIdx.toNat < MAX_LEGS.toNat)
+    (hOtherLegs : otherLegsBytesEq pAcct1 pAcct2 slotIdx.toNat)
+    (hPLock2 : acctPflTotalLockedMm pAcct2 = acctPflTotalLockedMm pAcct1)
+    (hPreAct : acctLegActive pAcct1 slotIdx.toNat = sPre.readU8 (Program.legPtrAt fData slotIdx + LegOff.active))
+    (hPreLock : acctLegLockedMm pAcct1 slotIdx.toNat = sPre.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm))
+    (hPostAct : acctLegActive pAcct2 slotIdx.toNat = sPost.readU8 (Program.legPtrAt fData slotIdx + LegOff.active))
+    (hPostLock : acctLegLockedMm pAcct2 slotIdx.toNat = sPost.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm))
+    (hD_act : sPost.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) = sD.readU8 (Program.legPtrAt fData slotIdx + LegOff.active))
+    (hD_lock : sPost.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) = sD.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm))
+    (hC_act : sC.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) = sPre.readU8 (Program.legPtrAt fData slotIdx + LegOff.active))
+    (hC_lock : sC.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) = sPre.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm))
+    (hFree : Program.freeLegIfEmpty fData slotIdx sC = .ok () sD) :
+    PflTotalLockedMmExact pAcct1 → PflTotalLockedMmExact pAcct2 := fun hEx1 =>
+  pflTotalLockedMmExact_of_otherLegsBytesEq hSlotLt hOtherLegs (by
+    unfold Spec.pflLegLockedContribution
+    rw [hPLock2]
+    rcases freeLegIfEmpty_post_state fData slotIdx sC sD hfV hSlotLt hFree with ⟨hSame, _⟩ | hZ
+    · rw [hPostAct, hD_act, hSame, hC_act, ← hPreAct,
+          hPostLock, hD_lock, hSame, hC_lock, ← hPreLock]
+    · rw [hPreLock, ← hC_lock, hZ.2.2.2.2.1,
+          hPostAct, hD_act, hZ.2.2.2.2.2.2.1]; simp) hEx1
+
+private theorem op17_nonsigner_and_pfl
+    (df : DeploymentFacts) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
+    (sPay sA sB sC sD sPost : SvmState)
+    (dData mData fData slotIdx posPnl resNum resDen pay : Ptr) (mKey pKey : Pubkey)
+    (mAcct1 pAcct1 pAcct2 : ChainAcct)
+    (hB : AgaveTxBounds c metas signers ix) (h2 : 2 < metas.length)
+    (hnd2 : ((txAccSpecs c metas signers)[2]'(by rw [txAccSpecs_length]; exact h2)).isDup = false)
+    (hpKeyEq : pKey = (metas[2]'h2).key)
+    (hfDataEq : fData = AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2))
+    (hM1 : c.accts mKey = some mAcct1) (hLiveM1 : isLiveMktAcct df.percProgId mAcct1)
+    (hM1Status : acctMktStatus mAcct1 = STATUS_RESOLVED)
+    (hP1 : c.accts pKey = some pAcct1) (hP2 : (commitTx c metas signers sPost).accts pKey = some pAcct2)
+    (hLiveP1 : isLivePflAcct df.percProgId pAcct1) (hLiveP2 : isLivePflAcct df.percProgId pAcct2)
+    (hPDex2 : acctPflDex pAcct2 = acctPflDex pAcct1) (hPOwn2Pk : acctPflOwner pAcct2 = acctPflOwner pAcct1)
+    (hPSz1 : pAcct1.data.size = PflOff.size.toNat) (hPSz2 : pAcct2.data.size = pAcct1.data.size)
+    (hPByte2 : ∀ o, o < pAcct1.data.size → byteArrayRead pAcct2.data o = sPost.mem (fData + UInt64.ofNat o))
+    (hdV : DexPtrValid dData) (hmV : MktPtrValid mData) (hfV : PflPtrValid fData)
+    (hDisjDF : spansDisjoint dData DexOff.size fData PflOff.size)
+    (hDisjMF : spansDisjoint mData MktOff.size fData PflOff.size)
+    (hSlotLt : slotIdx.toNat < MAX_LEGS.toNat)
+    (hPosPnl : posPnl = (serializeTx c metas signers ix df.percProgId).readU64 (Program.legPtrAt fData slotIdx + LegOff.posPnl))
+    (hResNum : resNum = (serializeTx c metas signers ix df.percProgId).readU64 (mData + MktOff.resolvedNum))
+    (hResDen : resDen = (serializeTx c metas signers ix df.percProgId).readU64 (mData + MktOff.resolvedDen))
+    (hPreM : ∀ off : UInt64, off.toNat + 8 ≤ MktOff.size.toNat →
+      (serializeTx c metas signers ix df.percProgId).readU64 (mData + off) = byteArrayReadU64 mAcct1.data off.toNat)
+    (hPayNat : pay.toNat = (if resDen.toNat = 0 ∨ posPnl.toNat = 0 then 0 else mulDivNat posPnl.toNat resNum.toNat resDen.toNat))
+    (hLegAct1 : acctLegActive pAcct1 slotIdx.toNat ≠ 0) (hLegMkt1 : acctLegMarket pAcct1 slotIdx.toNat = mKey)
+    (hLegActPre : (serializeTx c metas signers ix df.percProgId).readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0)
+    (hLegMktPre : readPubkey (serializeTx c metas signers ix df.percProgId) (Program.legPtrAt fData slotIdx + LegOff.market) = mKey)
+    (hSideRaw : ((serializeTx c metas signers ix df.percProgId).readU8 (Program.legPtrAt fData slotIdx + LegOff.side) == SIDE_FLAT &&
+      (serializeTx c metas signers ix df.percProgId).readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) == 0) = true)
+    (hOtherLegs : otherLegsBytesEq pAcct1 pAcct2 slotIdx.toNat)
+    (hFC_post : (acctPflCapital pAcct2).toNat = (acctPflCapital pAcct1).toNat + pay.toNat)
+    (hPLock2 : acctPflTotalLockedMm pAcct2 = acctPflTotalLockedMm pAcct1)
+    (hSwMem : memEqOutside sPost.mem sD.mem (SweepDustFootprint dData mData))
+    (hFree : Program.freeLegIfEmpty fData slotIdx sC = .ok () sD)
+    (hStoreP : storeU64 (Program.legPtrAt fData slotIdx) LegOff.posPnl 0 sB = .ok () sC)
+    (hOutC : memEqOutside sC.mem sB.mem (fun x => inSpan (Program.legPtrAt fData slotIdx + LegOff.posPnl) 8 x))
+    (hOutB : memEqOutside sB.mem sA.mem (fun x => inSpan (mData + MktOff.totalPosPnl) 8 x))
+    (hOutA : memEqOutside sA.mem sPay.mem (fun x => inSpan (mData + MktOff.realizedPool) 8 x ∨
+      inSpan (dData + DexOff.totalResidual) 8 x ∨ inSpan (fData + PflOff.capital) 8 x ∨
+      inSpan (dData + DexOff.totalCapital) 8 x))
+    (hPayOut : memEqOutside sPay.mem (serializeTx c metas signers ix df.percProgId).mem (fun x => x.toNat < STACK_MEM_HI.toNat)) :
+    (∀ u, acctPflDex pAcct1 = df.dexKey → acctPflOwner pAcct1 = u →
+      ∃ ev : BoundedStepEvent, BoundedEventValid df u pKey c (commitTx c metas signers sPost) signers ev) ∧
+    (PflTotalLockedMmExact pAcct1 → PflTotalLockedMmExact pAcct2) := by
+  let sPre := serializeTx c metas signers ix df.percProgId
+  have hPreLeg := leg_chain_read_eq_svm hfV hSlotLt hPSz1 fun o ho => by
+    have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+      (by unfold Chain.acctOrEmpty; rw [← hpKeyEq, hP1, hPSz1]; exact ho)
+    unfold Chain.acctOrEmpty at hR; rw [← hpKeyEq, hP1, ← hfDataEq] at hR; exact hR.symm
+  have hPostLeg := leg_chain_read_eq_svm hfV hSlotLt (hPSz2.trans hPSz1) fun o ho =>
+    hPByte2 o (by rw [hPSz1]; exact ho)
+  have hSideRawP : sPre.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) = SIDE_FLAT ∧
+      sPre.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) = 0 := by
+    simp only [Bool.and_eq_true, beq_iff_eq] at hSideRaw; exact hSideRaw
+  have hHdrV : SpanValid fData PflOff.headerSize :=
+    ⟨hfV.1, by have := hfV.2; have h1' : PflOff.headerSize.toNat = 144 := rfl; have h2' : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hLpV : SpanValid (Program.legPtrAt fData slotIdx) PflOff.legStride := legPtrAt_spanValid hfV hSlotLt
+  have hNotSwF : ∀ x : UInt64, inSpan fData PflOff.size x → sPost.mem x = sD.mem x := fun x hx =>
+    hSwMem x (fun h => (sweepDustFootprint_sub hdV hmV h).elim
+      (not_inSpan_of_spansDisjoint hDisjDF hx) (not_inSpan_of_spansDisjoint hDisjMF hx))
+  have hD_leg_8 : ∀ o : UInt64, o.toNat < PflOff.legStride.toNat → sPost.readU8 (Program.legPtrAt fData slotIdx + o) = sD.readU8 (Program.legPtrAt fData slotIdx + o) := fun o ho =>
+    hNotSwF _ (legPtrAt_inSpan_pfl hfV hSlotLt (hLpV.inSpan_sub (w := 1) (by have : (1 : UInt64).toNat = 1 := rfl; omega) (inSpan_self_one _)))
+  have hD_leg_64 : ∀ o : UInt64, o.toNat + 8 ≤ PflOff.legStride.toNat → sPost.readU64 (Program.legPtrAt fData slotIdx + o) = sD.readU64 (Program.legPtrAt fData slotIdx + o) := fun o ho =>
+    readU64_eq_of_memEqRange (hLpV.off_noWrap (off := o) (w := 8) ho (by decide)).2.1 fun x hx =>
+      hNotSwF x (legPtrAt_inSpan_pfl hfV hSlotLt (hLpV.inSpan_sub ho hx))
+  have hD_leg_pk : readPubkey sPost (Program.legPtrAt fData slotIdx + LegOff.market) = readPubkey sD (Program.legPtrAt fData slotIdx + LegOff.market) :=
+    readPubkey_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.1 fun x hx =>
+      hNotSwF x (legPtrAt_inSpan_pfl hfV hSlotLt (hLpV.inSpan_sub (by decide) hx))
+  have hB_pre_leg : ∀ x : UInt64, inSpan (Program.legPtrAt fData slotIdx) PflOff.legStride x → sB.mem x = sPre.mem x := fun x hx => by
+    have hxF := legPtrAt_inSpan_pfl hfV hSlotLt hx
+    have hInHdr : ¬ inSpan (fData + PflOff.capital) 8 x := fun h =>
+      not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfV hSlotLt) hx
+        ⟨Nat.le_trans (by rw [(hfV.off_noWrap (off := PflOff.capital) (w := 8) (by decide) (by decide)).1]; omega) h.1,
+         Nat.lt_of_lt_of_le h.2 (by rw [(hfV.off_noWrap (off := PflOff.capital) (w := 8) (by decide) (by decide)).1]; have : (8 : UInt64).toNat = 8 := rfl; have : PflOff.capital.toNat = 88 := rfl; have : PflOff.headerSize.toNat = 144 := rfl; omega)⟩
+    rw [hOutB x (fun h => not_inSpan_of_spansDisjoint hDisjMF hxF (hmV.inSpan_sub (by decide) h)),
+        hOutA x (by rintro (h | h | h | h)
+                    · exact not_inSpan_of_spansDisjoint hDisjMF hxF (hmV.inSpan_sub (by decide) h)
+                    · exact not_inSpan_of_spansDisjoint hDisjDF hxF (hdV.inSpan_sub (by decide) h)
+                    · exact hInHdr h
+                    · exact not_inSpan_of_spansDisjoint hDisjDF hxF (hdV.inSpan_sub (by decide) h)),
+        hPayOut x (fun h => by have := hfV.1; unfold inSpan at hxF; have := stack_le_accLo; omega)]
+  have hC_byte : ∀ (o : UInt64), o.toNat < PflOff.legStride.toNat →
+      (o.toNat + 1 ≤ 64 ∨ 72 ≤ o.toNat) →
+      sC.mem (Program.legPtrAt fData slotIdx + o) = sPre.mem (Program.legPtrAt fData slotIdx + o) := fun o ho hNotPnl => by
+    have hStr : PflOff.legStride.toNat = 104 := rfl
+    have hO1 : o.toNat + (1 : UInt64).toNat ≤ PflOff.legStride.toNat := by
+      have : (1 : UInt64).toNat = 1 := rfl; omega
+    have hxIn : inSpan (Program.legPtrAt fData slotIdx) PflOff.legStride (Program.legPtrAt fData slotIdx + o) :=
+      hLpV.inSpan_sub hO1 (inSpan_self_one _)
+    rw [hOutC _ (fun h => by
+      have := (hLpV.off_noWrap (off := LegOff.posPnl) (w := 8) (by decide) (by decide)).1
+      have := (hLpV.off_noWrap (off := o) (w := 1) hO1 (by decide)).1
+      unfold inSpan at h; have : LegOff.posPnl.toNat = 64 := rfl; have : (8 : UInt64).toNat = 8 := rfl; omega)]
+    exact hB_pre_leg _ hxIn
+  have hC_mem_range : ∀ (o w : UInt64), o.toNat + w.toNat ≤ PflOff.legStride.toNat → 0 < w.toNat →
+      (o.toNat + w.toNat ≤ 64 ∨ 72 ≤ o.toNat) →
+      ∀ x : UInt64, inSpan (Program.legPtrAt fData slotIdx + o) w x → sC.mem x = sPre.mem x := fun o w how hwPos hDisj x hx => by
+    have hStr : PflOff.legStride.toNat = 104 := rfl
+    have hNw := (hLpV.off_noWrap how hwPos).1
+    have hNw2 := (hLpV.off_noWrap how hwPos).2.1
+    unfold inSpan at hx
+    have hkLt : x.toNat - (Program.legPtrAt fData slotIdx + o).toNat < w.toNat := by omega
+    have hEq : x = Program.legPtrAt fData slotIdx + (o + UInt64.ofNat (x.toNat - (Program.legPtrAt fData slotIdx + o).toNat)) := by
+      apply UInt64.toNat_inj.mp
+      rw [← u64_add_assoc, u64_add_ofNat_toNat_noWrap (by omega)]; omega
+    have hoNw : o.toNat + (x.toNat - (Program.legPtrAt fData slotIdx + o).toNat) < 2 ^ 64 := by
+      have := hLpV.2; omega
+    have hK : (o + UInt64.ofNat (x.toNat - (Program.legPtrAt fData slotIdx + o).toNat)).toNat < PflOff.legStride.toNat := by
+      rw [u64_add_ofNat_toNat_noWrap hoNw]; omega
+    rw [hEq]
+    exact hC_byte _ hK (by rw [u64_add_ofNat_toNat_noWrap hoNw]; omega)
+  have hC_act : sC.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) = sPre.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) :=
+    hC_byte LegOff.active (by decide) (by decide)
+  have hC_side : sC.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) = SIDE_FLAT := by
+    change sC.mem (Program.legPtrAt fData slotIdx + LegOff.side) = SIDE_FLAT
+    rw [hC_byte LegOff.side (by decide) (by decide)]; exact hSideRawP.1
+  have hC_raw : sC.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) = 0 :=
+    (readU64_eq_of_memEqRange (s1 := sC) (s2 := sPre) (hLpV.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
+      (hC_mem_range LegOff.rawBasis 8 (by decide) (by decide) (by decide))).trans hSideRawP.2
+  have hC_pnl : sC.readU64 (Program.legPtrAt fData slotIdx + LegOff.posPnl) = 0 := by
+    unfold storeU64 at hStoreP; cases hStoreP; exact SvmState.readU64_writeU64_same _ _ _
+  have hC_mkt : readPubkey sC (Program.legPtrAt fData slotIdx + LegOff.market) = mKey :=
+    (readPubkey_eq_of_memEqRange (s1 := sC) (s2 := sPre) (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.1
+      (hC_mem_range LegOff.market 32 (by decide) (by decide) (by decide))).trans hLegMktPre
+  have hC_lock : sC.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) = sPre.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) :=
+    readU64_eq_of_memEqRange (s1 := sC) (s2 := sPre) (hLpV.off_noWrap (off := LegOff.lockedMm) (w := 8) (by decide) (by decide)).2.1
+      (hC_mem_range LegOff.lockedMm 8 (by decide) (by decide) (by decide))
+  refine ⟨fun u hdex hown => ?_, op17_pfl_lock_pres fData slotIdx sPre sC sD sPost pAcct1 pAcct2 hfV hSlotLt
+    hOtherLegs hPLock2 hPreLeg.1 hPreLeg.2.2.2.2.2.2 hPostLeg.1 hPostLeg.2.2.2.2.2.2
+    (hD_leg_8 LegOff.active (by decide)) (hD_leg_64 LegOff.lockedMm (by decide)) hC_act hC_lock hFree⟩
+  refine ⟨.claimResolved mKey slotIdx.toNat posPnl.toNat resNum.toNat resDen.toNat pay.toNat,
+    hSlotLt, hPayNat, mAcct1, hM1, hLiveM1, hM1Status,
+    by unfold acctMktResolvedNum; rw [← hPreM MktOff.resolvedNum (by decide), hResNum],
+    by unfold acctMktResolvedDen; rw [← hPreM MktOff.resolvedDen (by decide), hResDen],
+    pAcct1, pAcct2, hP1, hP2, hLiveP1, hLiveP2,
+    hPDex2.trans hdex, hPOwn2Pk.trans hown, hLegAct1, hLegMkt1,
+    by rw [hPreLeg.2.1]; exact hSideRawP.1,
+    by rw [hPreLeg.2.2.2.1]; exact hSideRawP.2,
+    by rw [hPreLeg.2.2.2.2.2.1, hPosPnl],
+    hOtherLegs, hFC_post, hPLock2, ?_, ?_, ?_, ?_, ?_⟩
+  · rcases freeLegIfEmpty_post_state fData slotIdx sC sD hfV hSlotLt hFree with ⟨rfl, _⟩ | hZ
+    · rw [hPostLeg.2.2.2.2.2.1, hD_leg_64 LegOff.posPnl (by decide), hC_pnl]
+    · rw [hPostLeg.2.2.2.2.2.1, hD_leg_64 LegOff.posPnl (by decide), hZ.2.2.2.2.2.2.2.2.2.1]
+  · rcases freeLegIfEmpty_post_state fData slotIdx sC sD hfV hSlotLt hFree with ⟨rfl, _⟩ | hZ
+    · rw [hPostLeg.2.1, hD_leg_8 LegOff.side (by decide), hC_side]
+    · rw [hPostLeg.2.1, hD_leg_8 LegOff.side (by decide), hZ.2.2.2.2.2.2.2.1]
+  · rcases freeLegIfEmpty_post_state fData slotIdx sC sD hfV hSlotLt hFree with ⟨rfl, _⟩ | hZ
+    · rw [hPostLeg.2.2.2.1, hD_leg_64 LegOff.rawBasis (by decide), hC_raw]
+    · rw [hPostLeg.2.2.2.1, hD_leg_64 LegOff.rawBasis (by decide), hZ.2.2.2.2.2.2.2.2.1]
+  · rcases freeLegIfEmpty_post_state fData slotIdx sC sD hfV hSlotLt hFree with ⟨hSame, hCond⟩ | hZ
+    · right
+      have hNe0 : sC.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) ≠ 0 := by
+        rcases hCond with h | h | h | h | h
+        · exact absurd (hC_act.symm.trans h) hLegActPre
+        · exact absurd hC_side h
+        · exact absurd hC_raw h
+        · exact absurd hC_pnl h
+        · exact h
+      refine ⟨by rw [hPostLeg.1, hD_leg_8 LegOff.active (by decide), hSame, hC_act, ← hPreLeg.1],
+              by rw [hPostLeg.2.2.1, hD_leg_pk, hSame, hC_mkt],
+              by rw [hPostLeg.2.2.2.2.2.2, hD_leg_64 LegOff.lockedMm (by decide), hSame]; exact hNe0⟩
+    · left
+      refine ⟨by rw [hPostLeg.1, hD_leg_8 LegOff.active (by decide), hZ.2.2.2.2.2.2.1],
+              by rw [hPreLeg.2.2.2.2.2.2, ← hC_lock]; exact hZ.2.2.2.2.1,
+              by rw [hPostLeg.2.2.2.2.2.2, hD_leg_64 LegOff.lockedMm (by decide), hZ.2.2.2.2.2.2.2.2.2.2]⟩
+  · exact op17_pfl_lock_pres fData slotIdx sPre sC sD sPost pAcct1 pAcct2 hfV hSlotLt hOtherLegs hPLock2
+      hPreLeg.1 hPreLeg.2.2.2.2.2.2 hPostLeg.1 hPostLeg.2.2.2.2.2.2
+      (hD_leg_8 LegOff.active (by decide)) (hD_leg_64 LegOff.lockedMm (by decide)) hC_act hC_lock hFree
+
 private def ClaimResolvedW (dData mData fData slotIdx : Ptr) (x : UInt64) : Prop :=
   inSpan (dData + DexOff.totalResidual) 8 x ∨ inSpan (dData + DexOff.totalCapital) 8 x ∨
   inSpan (mData + MktOff.realizedPool) 8 x ∨ inSpan (mData + MktOff.totalPosPnl) 8 x ∨
@@ -2575,8 +3340,8 @@ theorem op17_claimResolved_summary
   have hPWrit : metaIsWritable metas (metas[2]'h2).key = true :=
     (serializeTx_isWritable_iff c metas signers ix df.percProgId hB h2 hnd2).mp ((prog_requireWritable_ok_iff _ sPre sPre).mp hW2).1
   obtain ⟨dAcct1, hD1, hLiveD1, (hdV : DexPtrValid _), _, _, _⟩ := requireDexAcct_ok rfl hB h0 hnd0 hDchk
-  obtain ⟨mAcct1, hM1, hLiveM1, _, (hmV : MktPtrValid _), _, _, hMKeyEq⟩ := requireMktAcct_ok rfl hB h0 h1 hnd0 hnd1 hMchk hMDexEqRaw
-  obtain ⟨pAcct1, hP1, hLiveP1, _, (hfV : PflPtrValid _), _, _, _⟩ := requirePflAcct_ok rfl hB h0 h2 hnd0 hnd2 hPchk hPDexEqRaw
+  obtain ⟨mAcct1, hM1, hLiveM1, hMDex1, (hmV : MktPtrValid _), _, _, hMKeyEq⟩ := requireMktAcct_ok rfl hB h0 h1 hnd0 hnd1 hMchk hMDexEqRaw
+  obtain ⟨pAcct1, hP1, hLiveP1, hFDexEq1, (hfV : PflPtrValid _), _, _, _⟩ := requirePflAcct_ok rfl hB h0 h2 hnd0 hnd2 hPchk hPDexEqRaw
   have hDSz1 : dAcct1.data.size = DexOff.size.toNat := hLiveD1.2.1
   have hMSz1 : mAcct1.data.size = MktOff.size.toNat := hLiveM1.2.1
   have hPSz1 : pAcct1.data.size = PflOff.size.toNat := hLiveP1.2.1
@@ -2632,7 +3397,7 @@ theorem op17_claimResolved_summary
   obtain ⟨hLegAct1, hLegMkt1⟩ := slot_leg_active_and_market hB h2 hnd2 hP1 hPSz1 hfV hSlotLt hLegActPre (hLegMktEq.symm.trans hMKeyEq)
   have hRest := bind_loadU8_ok hRest
   have hRest := bind_loadU64_ok hRest
-  rcases bind_require_ok hRest with ⟨_, hRest⟩
+  rcases bind_require_ok hRest with ⟨hSideRaw, hRest⟩
   have hRest := bind_loadU64_ok hRest
   have hRest := bind_loadU64_ok hRest
   have hRest := bind_loadU64_ok hRest
@@ -3152,6 +3917,12 @@ theorem op17_claimResolved_summary
      hMFieldEq MktOff.kShort (by decide) (by decide) (by decide) (by decide) (by decide)⟩
   have hBufAuthEq : acctMktBufferAuth mAcct2 = acctMktBufferAuth mAcct1 :=
     (mktBirthFrozen_preserves_fields hMFrozen).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have hOp17Tail := op17_nonsigner_and_pfl df c metas signers ix sPay sA sB sC sD sPost
+    dData mData fData slotIdx posPnl resNum resDen pay mKey pKey mAcct1 pAcct1 pAcct2
+    hB h2 hnd2 rfl rfl hM1 hLiveM1 hM1Status hP1 hP2 hLiveP1 hLiveP2 hPDex2 hPOwn2Pk hPSz1 hPSz2
+    hPByte2 hdV hmV hfV hDisjDF hDisjMF hSlotLt
+    rfl rfl rfl hPreM hPayNat hLegAct1 hLegMkt1 hLegActPre (hLegMktEq.symm.trans hMKeyEq)
+    hSideRaw hOtherLegs hFC_post hPLock2 hSwMem hFree hStoreP hOutC hOutB hOutA hPayOut
   exact mkSummary_DMP3 hD1 hD2 hM1 hM2 hP1 hP2 hLiveD1 hLiveD2 hLiveM1 hLiveM2 hLiveP1 hLiveP2
     hDFrozen hMFrozen hPDex2 hPOwn2Pk hPMatch2 hValEq hFiveEq hMktOracleEq hExist hNoNew hUnt
     hMktMaxFront hMktPotMutex
@@ -3167,7 +3938,7 @@ theorem op17_claimResolved_summary
         have hInsLe := hSwInsAuth (by rw [hAuth_sD]; exact hAuthNZ)
         rw [hM_D_pre MktOff.insurance (by decide) (by decide) (by decide)] at hInsLe
         unfold acctMktInsurance; rw [hPostM MktOff.insurance (by decide)]; exact hInsLe)
-    [] (fun _ h => by cases h)
+    [] (fun _ h => by cases h) (fun _ h => by cases h)
     (mktBufferStepLaw_of_resolved_orphan hBufAuthEq (hMStEq.trans hM1Status) fun hLt => by
       rw [hM_D_pre MktOff.buffer (by decide) (by decide) (by decide)] at hSwBufOrph
       have hB2 : (acctMktBuffer mAcct2).toNat = (sPost.readU64 (mData + MktOff.buffer)).toNat := by
@@ -3191,13 +3962,12 @@ theorem op17_claimResolved_summary
       unfold acctMktAdlLong acctMktAdlShort
       rw [hMFieldEq MktOff.adlLong (by decide) (by decide) (by decide) (by decide) (by decide),
           hMFieldEq MktOff.adlShort (by decide) (by decide) (by decide) (by decide) (by decide)]
-      exact ⟨Nat.le_refl _, Nat.le_refl _⟩⟩)
-    (fun u hdex hown => ⟨.claimResolved mKey slotIdx.toNat posPnl.toNat resNum.toNat resDen.toNat pay.toNat,
-      hSlotLt, hPayNat, mAcct1, hM1, hLiveM1, hM1Status,
-      by unfold acctMktResolvedNum; rw [← hPreM MktOff.resolvedNum (by decide)],
-      by unfold acctMktResolvedDen; rw [← hPreM MktOff.resolvedDen (by decide)],
-      pAcct1, pAcct2, hP1, hP2, hLiveP1, hLiveP2,
-      hPDex2.trans hdex, hPOwn2Pk.trans hown, hLegAct1, hLegMkt1, hOtherLegs, hFC_post, hPLock2⟩)
+      exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
+      fun hW => False.elim (by rw [hM1Status] at hW; cases hW),
+      fun _ => ⟨hMStEq.trans hM1Status, rfl⟩,
+      fun hW2 => False.elim (by rw [hMStEq, hM1Status] at hW2; cases hW2),
+      fun hSf => False.elim (by dsimp only [ev] at hSf; cases hSf)⟩)
+    hOp17Tail.1 hOp17Tail.2
 
 -- ══════════════════════════════════════════════════════════════════════════════
 -- Section 5: Op 10 — `handleRefreshLeg`
@@ -3459,7 +4229,7 @@ theorem op10_refreshLeg_summary
       mktValueConserved := fun k a1 a2 h1' h2' hlm1 _ _ _ _ => by
         have hNe : k ≠ pKey := fun hEq => by subst hEq; rw [hP1] at h1'; cases h1'; exact isLiveMktAcct_not_pfl hlm1 hLiveP1
         rw [hExist k a1 h1' hNe] at h2'; cases h2'
-        exact ⟨MktValueEvent.zero k, Or.inr rfl, rfl, MktValueEvent.zero_valid k a1⟩
+        exact ⟨MktValueEvent.zero k, Or.inr rfl, rfl, MktValueEvent.zero_valid k a1, fun _ => rfl, fun hSf => absurd hSf (Nat.lt_irrefl 0)⟩
       pflBoundedEvent := fun u pk hOk => by
         rcases hOk with ⟨a1, h1', hlp, hdex, hown⟩
         by_cases hk : pk = pKey
@@ -3467,17 +4237,116 @@ theorem op10_refreshLeg_summary
           let zRec := SettleRecord.zero pKey mKey slotIdx.toNat (acctLegSide pAcct1 slotIdx.toNat)
             (acctLegRawBasis pAcct1 slotIdx.toNat).toNat (acctLegEntryK pAcct1 slotIdx.toNat).toNat
             (if acctLegSide pAcct1 slotIdx.toNat = SIDE_LONG then acctMktKLong mAcct1 else acctMktKShort mAcct1).toNat
-            (acctLegPosPnl pAcct1 slotIdx.toNat).toNat (acctLegLockedMm pAcct1 slotIdx.toNat).toNat
+            (acctLegPosPnl pAcct1 slotIdx.toNat).toNat (acctPflCapital pAcct1).toNat
+            (acctLegLockedMm pAcct1 slotIdx.toNat).toNat
           have hZLinked : zRec.linkedToChain df.percProgId c :=
             ⟨hSlotLt, pAcct1, mAcct1, hP1, hM1, hLiveP1, hLiveM1, hLegAct1, hLegMkt1,
-             rfl, rfl, rfl, rfl, rfl, rfl⟩
+             rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
           refine ⟨.refreshLeg mKey slotIdx.toNat zRec 0,
             hSlotLt, rfl, rfl, rfl, SettleRecord.zero_valid .., hZLinked,
             pAcct1, pAcct2, hP1, hP2, hLiveP1, hLiveP2,
-            hPDex2.trans hdex, hPOwn2Pk.trans hown, hLegAct1, hLegMkt1, hOtherLegs, ?_, ?_⟩
+            hPDex2.trans hdex, hPOwn2Pk.trans hown, hLegAct1, hLegMkt1, hOtherLegs, ?_, ?_, ?_, ?_⟩
           · unfold acctPflTotalCap; rw [hPCap2, hPLock2]; omega
           · unfold acctPflTotalCap; rw [hPCap2, hPLock2]; omega
+          · have hPreLeg := leg_chain_read_eq_svm hfV hSlotLt hPSz1 fun o ho => by
+              have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+                (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+              unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+            have hPostLeg := leg_chain_read_eq_svm hfV hSlotLt (hPSz2.trans hPSz1) fun o ho =>
+              hPByte2 o (by rw [hPSz1]; exact ho)
+            have hProbeMem : ∀ (o w : UInt64), o.toNat + w.toNat ≤ PflOff.legStride.toNat → 0 < w.toNat →
+                ({ off := o, size := w } : FieldSpan).disjoint { off := LegOff.bankruptMark, size := 1 } = true →
+                ({ off := o, size := w } : FieldSpan).disjoint { off := LegOff.lastRefreshSlot, size := 8 } = true →
+                ∀ x : UInt64, inSpan (Program.legPtrAt fData slotIdx + o) w x →
+                  ((sL.writeU8 (Program.legPtrAt fData slotIdx + LegOff.bankruptMark) 1).writeU64
+                    (Program.legPtrAt fData slotIdx + LegOff.lastRefreshSlot) curSlot).mem x = sPre.mem x := fun o w ho hw d1 d2 x hx => by
+              have hxLt : ¬ x.toNat < STACK_MEM_HI.toNat := by
+                have := (hLpV.inSpan_sub ho hx).1; have := legPtrAt_toNat hfV hSlotLt; have := hfV.1; omega
+              rw [mem_writeU64_outside_span _ _ x _ (hLpV.off_noWrap (by decide) (by decide)).2.1
+                    (spanValid_field_disj hLpV ho (by decide) d2 hx),
+                  mem_writeU8_outside _ _ x _ (spanValid_field_disj hLpV ho (by decide) d1 hx),
+                  hMulAcc x (by have := stack_le_accLo; omega), hClkOut x hxLt]
+            have hActEq : acctLegActive pAcct2 slotIdx.toNat = acctLegActive pAcct1 slotIdx.toNat := by
+              rw [hPostLeg.1, hPreLeg.1]
+              exact hProbeMem LegOff.active 1 (by decide) (by decide) (by decide) (by decide) _ (inSpan_self_one _)
+            have hSideEq : acctLegSide pAcct2 slotIdx.toNat = acctLegSide pAcct1 slotIdx.toNat := by
+              rw [hPostLeg.2.1, hPreLeg.2.1]
+              exact hProbeMem LegOff.side 1 (by decide) (by decide) (by decide) (by decide) _ (inSpan_self_one _)
+            have hMktEq : acctLegMarket pAcct2 slotIdx.toNat = acctLegMarket pAcct1 slotIdx.toNat := by
+              rw [hPostLeg.2.2.1, hPreLeg.2.2.1]
+              exact readPubkey_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.1
+                (hProbeMem LegOff.market 32 (by decide) (by decide) (by decide) (by decide))
+            have hRawEq : acctLegRawBasis pAcct2 slotIdx.toNat = acctLegRawBasis pAcct1 slotIdx.toNat := by
+              rw [hPostLeg.2.2.2.1, hPreLeg.2.2.2.1]
+              exact readU64_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
+                (hProbeMem LegOff.rawBasis 8 (by decide) (by decide) (by decide) (by decide))
+            have hEkEq : acctLegEntryK pAcct2 slotIdx.toNat = acctLegEntryK pAcct1 slotIdx.toNat := by
+              rw [hPostLeg.2.2.2.2.1, hPreLeg.2.2.2.2.1]
+              exact readU64_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.entryK) (w := 8) (by decide) (by decide)).2.1
+                (hProbeMem LegOff.entryK 8 (by decide) (by decide) (by decide) (by decide))
+            exact Or.inr ⟨hActEq ▸ hLegAct1, hMktEq.trans hLegMkt1, hSideEq, hRawEq, Or.inl hEkEq⟩
+          · intro hEx1
+            have hPreLeg := leg_chain_read_eq_svm hfV hSlotLt hPSz1 fun o ho => by
+              have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+                (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+              unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+            have hPostLeg := leg_chain_read_eq_svm hfV hSlotLt (hPSz2.trans hPSz1) fun o ho =>
+              hPByte2 o (by rw [hPSz1]; exact ho)
+            have hProbeMem : ∀ (o w : UInt64), o.toNat + w.toNat ≤ PflOff.legStride.toNat → 0 < w.toNat →
+                ({ off := o, size := w } : FieldSpan).disjoint { off := LegOff.bankruptMark, size := 1 } = true →
+                ({ off := o, size := w } : FieldSpan).disjoint { off := LegOff.lastRefreshSlot, size := 8 } = true →
+                ∀ x : UInt64, inSpan (Program.legPtrAt fData slotIdx + o) w x →
+                  ((sL.writeU8 (Program.legPtrAt fData slotIdx + LegOff.bankruptMark) 1).writeU64
+                    (Program.legPtrAt fData slotIdx + LegOff.lastRefreshSlot) curSlot).mem x = sPre.mem x := fun o w ho hw d1 d2 x hx => by
+              have hxLt : ¬ x.toNat < STACK_MEM_HI.toNat := by
+                have := (hLpV.inSpan_sub ho hx).1; have := legPtrAt_toNat hfV hSlotLt; have := hfV.1; omega
+              rw [mem_writeU64_outside_span _ _ x _ (hLpV.off_noWrap (by decide) (by decide)).2.1
+                    (spanValid_field_disj hLpV ho (by decide) d2 hx),
+                  mem_writeU8_outside _ _ x _ (spanValid_field_disj hLpV ho (by decide) d1 hx),
+                  hMulAcc x (by have := stack_le_accLo; omega), hClkOut x hxLt]
+            have hActEq : acctLegActive pAcct2 slotIdx.toNat = acctLegActive pAcct1 slotIdx.toNat := by
+              rw [hPostLeg.1, hPreLeg.1]
+              exact hProbeMem LegOff.active 1 (by decide) (by decide) (by decide) (by decide) _ (inSpan_self_one _)
+            have hLockEq : acctLegLockedMm pAcct2 slotIdx.toNat = acctLegLockedMm pAcct1 slotIdx.toNat := by
+              rw [hPostLeg.2.2.2.2.2.2, hPreLeg.2.2.2.2.2.2]
+              exact readU64_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.lockedMm) (w := 8) (by decide) (by decide)).2.1
+                (hProbeMem LegOff.lockedMm 8 (by decide) (by decide) (by decide) (by decide))
+            exact pflTotalLockedMmExact_of_otherLegsBytesEq hSlotLt hOtherLegs (by
+              unfold Spec.pflLegLockedContribution; rw [hPLock2, hActEq, hLockEq]) hEx1
         · exact ⟨.noop, ⟨a1, a1, h1', hExist pk a1 h1' hk, hlp, hlp, hdex, hown, rfl, rfl, allLegsBytesEq_refl a1⟩⟩
+      pflTotalLockedMmPres := fun pk a2 h2' hlp2 hPre => by
+        by_cases hk : pk = pKey
+        · subst hk; rw [hP2] at h2'; cases h2'
+          have hPreLeg := leg_chain_read_eq_svm hfV hSlotLt hPSz1 fun o ho => by
+            have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+              (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+            unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+          have hPostLeg := leg_chain_read_eq_svm hfV hSlotLt (hPSz2.trans hPSz1) fun o ho =>
+            hPByte2 o (by rw [hPSz1]; exact ho)
+          have hProbeMem : ∀ (o w : UInt64), o.toNat + w.toNat ≤ PflOff.legStride.toNat → 0 < w.toNat →
+              ({ off := o, size := w } : FieldSpan).disjoint { off := LegOff.bankruptMark, size := 1 } = true →
+              ({ off := o, size := w } : FieldSpan).disjoint { off := LegOff.lastRefreshSlot, size := 8 } = true →
+              ∀ x : UInt64, inSpan (Program.legPtrAt fData slotIdx + o) w x →
+                ((sL.writeU8 (Program.legPtrAt fData slotIdx + LegOff.bankruptMark) 1).writeU64
+                  (Program.legPtrAt fData slotIdx + LegOff.lastRefreshSlot) curSlot).mem x = sPre.mem x := fun o w ho hw d1 d2 x hx => by
+            have hxLt : ¬ x.toNat < STACK_MEM_HI.toNat := by
+              have := (hLpV.inSpan_sub ho hx).1; have := legPtrAt_toNat hfV hSlotLt; have := hfV.1; omega
+            rw [mem_writeU64_outside_span _ _ x _ (hLpV.off_noWrap (by decide) (by decide)).2.1
+                  (spanValid_field_disj hLpV ho (by decide) d2 hx),
+                mem_writeU8_outside _ _ x _ (spanValid_field_disj hLpV ho (by decide) d1 hx),
+                hMulAcc x (by have := stack_le_accLo; omega), hClkOut x hxLt]
+          have hActEq : acctLegActive pAcct2 slotIdx.toNat = acctLegActive pAcct1 slotIdx.toNat := by
+            rw [hPostLeg.1, hPreLeg.1]
+            exact hProbeMem LegOff.active 1 (by decide) (by decide) (by decide) (by decide) _ (inSpan_self_one _)
+          have hLockEq : acctLegLockedMm pAcct2 slotIdx.toNat = acctLegLockedMm pAcct1 slotIdx.toNat := by
+            rw [hPostLeg.2.2.2.2.2.2, hPreLeg.2.2.2.2.2.2]
+            exact readU64_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.lockedMm) (w := 8) (by decide) (by decide)).2.1
+              (hProbeMem LegOff.lockedMm 8 (by decide) (by decide) (by decide) (by decide))
+          exact pflTotalLockedMmExact_of_otherLegsBytesEq hSlotLt hOtherLegs (by
+            unfold Spec.pflLegLockedContribution; rw [hPLock2, hActEq, hLockEq]) (hPre pAcct1 hP1 hLiveP1)
+        · rcases hOpt : c.accts pk with _ | a1
+          · rw [hNoNew pk a2 h2' hk (by rw [hlp2.2.1]; decide)] at hOpt; cases hOpt
+          · rw [hExist pk a1 hOpt hk] at h2'; cases h2'; exact hPre a2 hOpt hlp2
     }, ?_, ?_⟩
     · intro m a1 h1' hlm1
       have hNe : m ≠ pKey := fun hEq => by subst hEq; rw [hP1] at h1'; cases h1'; exact isLiveMktAcct_not_pfl hlm1 hLiveP1
@@ -3579,7 +4448,7 @@ theorem op10_refreshLeg_summary
         byteArrayReadU64 pAcct2.data off.toNat = sPost.readU64 (fData + off) := fun off hfit => by
       have hR := hPU64_2 off.toNat (by rw [hPSz1]; exact hfit); rw [UInt64.ofNat_toNat] at hR; exact hR
     -- Build linked SettleRecord & MktValueEvent
-    obtain ⟨sRec, hRecP, hRecM, hRecIdx, hRecSide, hRecRawB, hRecEK, hRecKS, hRecPos, hRecLock, hRecSf, hRecValid, _, haircut, hP4Eq⟩ :=
+    obtain ⟨sRec, hRecP, hRecM, hRecIdx, hRecSide, hRecRawB, hRecEK, hRecKS, hRecPos, hRecFree, hRecLock, hRecSf, hRecValid, _, haircut, hP4Eq⟩ :=
       kernel_settleAndRefreshLeg_record_spec pKey mKey dData mData fData slotIdx curSlot sf false
         sClk sSet hdV hmV hfV hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hSet
     have hRecLinked : sRec.linkedToChain df.percProgId c :=
@@ -3587,7 +4456,8 @@ theorem op10_refreshLeg_summary
         (hmV.memEqOutside_readU64 (R := fun _ => False) (by decide) (AccMemUnchanged.to_memStackOr hClkOut) (fun _ _ h => h))
         (hmV.memEqOutside_readU64 (R := fun _ => False) (by decide) (AccMemUnchanged.to_memStackOr hClkOut) (fun _ _ h => h))
         (fun x hx => hClkOut x (fun hlt => by have := (legPtrAt_inSpan_pfl hfV hSlotLt hx).1; have := hfV.1; omega))
-        hRecP hRecM hRecIdx hRecSide hRecRawB hRecEK hRecKS hRecPos hRecLock
+        hRecP hRecM hRecIdx hRecSide hRecRawB hRecEK hRecKS hRecPos
+        (by rw [hRecFree, hClkF PflOff.capital (by decide)]; rfl) hRecLock
     have hRecLoss : sRec.loss = (if sClk.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) ≠ SIDE_FLAT ∧
         0 < (sClk.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis)).toNat ∧
         (sClk.readU64 (mData + (if sClk.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) == SIDE_LONG then MktOff.kLong else MktOff.kShort))).toNat <
@@ -3680,12 +4550,48 @@ theorem op10_refreshLeg_summary
       rw [hPostM MktOff.insurance (by decide), hPostM MktOff.insFronted (by decide),
           ← hClkM MktOff.insurance (by decide), ← hMaxClk]
       exact hSetInsCap
+    have hPflPres : PflTotalLockedMmExact pAcct1 → PflTotalLockedMmExact pAcct2 := fun hEx1 => by
+      have hfV' : PflPtrValid fData := hfV
+      have hSvmClk : SvmPflTotalLockedMmExact fData sClk :=
+        (svmPflTotalLockedMmExact_iff_chain_bytes hfV' hPSz1 (by rw [hClkF PflOff.totalLockedMm (by decide)]; rfl) fun o ho => by
+          have hP1Eq : byteArrayRead pAcct1.data o = sPre.mem (fData + UInt64.ofNat o) := by
+            have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+              (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+            unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+          rw [hP1Eq]; symm
+          have hFNW : fData.toNat + PflOff.size.toNat < 2 ^ 64 := hfV'.2
+          have hF976 : PflOff.size.toNat = 976 := rfl
+          have hNw := u64_add_ofNat_toNat_noWrap (a := fData) (k := o) (by omega)
+          have hFLo : STACK_MEM_HI.toNat ≤ fData.toNat := hfV'.1
+          exact hClkOut _ (fun hlt => by rw [hNw] at hlt; omega)).mpr hEx1
+      have hActClk : sClk.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0 := by
+        have hPreLeg0 := leg_chain_read_eq_svm hfV' hSlotLt hPSz1 fun o ho => by
+          have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+            (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+          unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+        have hIn := (legPtrAt_spanValid hfV' hSlotLt).inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _)
+        have hPfl := (legPtrAt_inSpan_pfl hfV' hSlotLt hIn).1
+        have hFLo : STACK_MEM_HI.toNat ≤ fData.toNat := hfV'.1
+        change sClk.mem (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0
+        rw [hClkOut _ (fun hlt => by omega)]
+        change sPre.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0
+        rw [← hPreLeg0.1]
+        exact hLegAct1
+      have hSvmSet := (kernel_settleAndRefreshLeg_preserves_totalLockedMmExact dData mData fData slotIdx curSlot sf false
+        sClk sSet hdV hmV hfV' hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hActClk hSet).1 hSvmClk
+      have hSvmPost := kernel_freeLegIfEmpty_preserves_totalLockedMmExact fData slotIdx sSet sPost hfV' hSlotLt hFree hSvmSet
+      have hHdrPost : sPost.readU64 (fData + PflOff.totalLockedMm) = acctPflTotalLockedMm pAcct2 := by
+        have h := hPostF PflOff.totalLockedMm (by decide); exact h.symm
+      exact (svmPflTotalLockedMmExact_iff_chain_bytes hfV' (hPSz2.trans hPSz1) hHdrPost
+        (fun o ho => hPByte2 o (by rw [hPSz1]; exact ho))).mp hSvmPost
     exact mkSummary_DMP3 hD1 hD2 hM1 hM2 hP1 hP2 hLiveD1 hLiveD2 hLiveM1 hLiveM2 hLiveP1 hLiveP2
       hDFrozen hMFrozen hPDex2 hPOwn2Pk hPMatch2 hValEq hFiveEq hMktOracleEq hExist hNoNew hUnt
       hMktMaxFront hMktPotMutex hMktFrontCounter
       (fun _ => mktInsStepLaw_of_settle (by rw [hMStEq]; exact hM1NotRes) (fun h => by rw [hMStEq, h]) hNavEq hInsCap)
       [sRec] (fun r hr => by have hEq := List.mem_singleton.mp hr; subst hEq; exact ⟨hRecValid, hRecLinked⟩)
-      (mktBufferStepLaw_of_unchanged hBufAuthEq (hMFieldEq MktOff.buffer (by decide) (by decide) (by decide) (by decide)))
+      (fun r hr hne => by have hEq := List.mem_singleton.mp hr; subst hEq; exact absurd hRecM hne)
+      (mktBufferStepLaw_of_unchanged hBufAuthEq (hMFieldEq MktOff.buffer (by decide) (by decide) (by decide) (by decide))
+        (fun r hr _ => by have hEq := List.mem_singleton.mp hr; subst hEq; rw [hSf0] at hRecSf; exact hRecSf))
       (mktActiveTransitionLaw_of_status_eq hM2 hLiveM2 hMStEq)
       [ev] (fun e he => by have hEq := List.mem_singleton.mp he; subst hEq; dsimp only [ev]; exact Nat.zero_le _)
       (fun hAdl _ => by
@@ -3702,7 +4608,11 @@ theorem op10_refreshLeg_summary
         unfold acctMktAdlLong acctMktAdlShort
         rw [hMFieldEq MktOff.adlLong (by decide) (by decide) (by decide) (by decide),
             hMFieldEq MktOff.adlShort (by decide) (by decide) (by decide) (by decide)]
-        exact ⟨Nat.le_refl _, Nat.le_refl _⟩⟩)
+        exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
+      fun hW => ⟨Or.inl (hMStEq.trans hW), rfl⟩,
+      fun hR => False.elim (hM1NotRes hR),
+      fun _ => rfl,
+      fun hSf => False.elim (by dsimp only [ev] at hSf; cases hSf)⟩)
       (fun u hdex hown => by
         have hCap2 : (acctPflCapital pAcct2).toNat = (sSet.readU64 (fData + PflOff.capital)).toNat := by
           unfold acctPflCapital; rw [hPostF PflOff.capital (by decide), hFreeSpec.2.2.1]
@@ -3713,11 +4623,82 @@ theorem op10_refreshLeg_summary
         have hLock1 : (acctPflTotalLockedMm pAcct1).toNat = (sClk.readU64 (fData + PflOff.totalLockedMm)).toNat := by
           unfold acctPflTotalLockedMm; rw [hClkF PflOff.totalLockedMm (by decide)]
         refine ⟨.refreshLeg mKey slotIdx.toNat sRec 0,
-          hSlotLt, hRecP, hRecM, hRecIdx, hRecValid, hRecLinked,
-          pAcct1, pAcct2, hP1, hP2, hLiveP1, hLiveP2,
-          hPDex2.trans hdex, hPOwn2Pk.trans hown, hLegAct1, hLegMkt1, hOtherLegs, ?_, ?_⟩
+              hSlotLt, hRecP, hRecM, hRecIdx, hRecValid, hRecLinked,
+              pAcct1, pAcct2, hP1, hP2, hLiveP1, hLiveP2,
+              hPDex2.trans hdex, hPOwn2Pk.trans hown, hLegAct1, hLegMkt1, hOtherLegs, ?_, ?_, ?_, hPflPres⟩
         · unfold acctPflTotalCap; rw [hCap1, hLock1, hCap2, hLock2, hRecLoss]; have := hExtra.1; omega
-        · unfold acctPflTotalCap; rw [hCap1, hLock1, hCap2, hLock2, ← hLegLock1Eq]; exact hSetFw)
+        · unfold acctPflTotalCap; rw [hCap1, hLock1, hCap2, hLock2, ← hLegLock1Eq]; exact hSetFw
+        · have hPreLeg : acctLegActive pAcct1 slotIdx.toNat = sPre.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ∧
+                  acctLegSide pAcct1 slotIdx.toNat = sPre.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) ∧
+                  acctLegMarket pAcct1 slotIdx.toNat = readPubkey sPre (Program.legPtrAt fData slotIdx + LegOff.market) ∧
+                  acctLegRawBasis pAcct1 slotIdx.toNat = sPre.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) ∧
+                  acctLegEntryK pAcct1 slotIdx.toNat = sPre.readU64 (Program.legPtrAt fData slotIdx + LegOff.entryK) ∧
+                  acctLegPosPnl pAcct1 slotIdx.toNat = sPre.readU64 (Program.legPtrAt fData slotIdx + LegOff.posPnl) ∧
+                  acctLegLockedMm pAcct1 slotIdx.toNat = sPre.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) :=
+                leg_chain_read_eq_svm hfV hSlotLt hPSz1 fun o ho => by
+                  have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+                    (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+                  unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+          have hPostLeg := leg_chain_read_eq_svm hfV hSlotLt (hPSz2.trans hPSz1) fun o ho =>
+            hPByte2 o (by rw [hPSz1]; exact ho)
+          have hfV' : PflPtrValid fData := hfV
+          have hLpV : SpanValid (Program.legPtrAt fData slotIdx) PflOff.legStride := legPtrAt_spanValid hfV' hSlotLt
+          have hClkPreLeg : ∀ (o : UInt64), o.toNat < PflOff.legStride.toNat →
+              sClk.mem (Program.legPtrAt fData slotIdx + o) = sPre.mem (Program.legPtrAt fData slotIdx + o) := fun o ho =>
+            hClkOut _ (by
+              have hO1 : o.toNat + (1 : UInt64).toNat ≤ PflOff.legStride.toNat := by
+                have : (1 : UInt64).toNat = 1 := rfl; omega
+              have := (hLpV.inSpan_sub hO1 (inSpan_self_one _)).1
+              have := hLpV.1; omega)
+          have hClkAct : sClk.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) = acctLegActive pAcct1 slotIdx.toNat := by
+            rw [hPreLeg.1]; exact hClkPreLeg LegOff.active (by decide)
+          have hClkSide : sClk.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) = acctLegSide pAcct1 slotIdx.toNat := by
+            rw [hPreLeg.2.1]; exact hClkPreLeg LegOff.side (by decide)
+          have hClkMkt : readPubkey sClk (Program.legPtrAt fData slotIdx + LegOff.market) = mKey := by
+            rw [← hLegMkt1, hPreLeg.2.2.1]
+            exact readPubkey_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.1
+              (fun x hx => hClkOut x (by have := (hLpV.inSpan_sub (by decide) hx).1; have := hLpV.1; omega))
+          have hClkRaw : sClk.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) = acctLegRawBasis pAcct1 slotIdx.toNat := by
+            rw [hPreLeg.2.2.2.1]
+            exact readU64_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.rawBasis) (w := 8) (by decide) (by decide)).2.1
+              (fun x hx => hClkOut x (by have := (hLpV.inSpan_sub (by decide) hx).1; have := hLpV.1; omega))
+          have hClkEk : sClk.readU64 (Program.legPtrAt fData slotIdx + LegOff.entryK) = acctLegEntryK pAcct1 slotIdx.toNat := by
+            rw [hPreLeg.2.2.2.2.1]
+            exact readU64_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.entryK) (w := 8) (by decide) (by decide)).2.1
+              (fun x hx => hClkOut x (by have := (hLpV.inSpan_sub (by decide) hx).1; have := hLpV.1; omega))
+          have hSetCap := kernel_settleAndRefreshLeg_cap_and_entryK dData mData fData slotIdx curSlot sf false
+            sClk sSet hdV hmV hfV' hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hSet
+          have hSetMkt := settleAndRefreshLeg_preserves_market dData mData fData slotIdx curSlot sf false
+            sClk sSet hdV hmV hfV' hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hSet
+          rcases freeLegIfEmpty_post_state fData slotIdx sSet sPost hfV' hSlotLt hFree with ⟨hSame, _⟩ | hZ
+          · right
+            refine ⟨by rw [hPostLeg.1, hSame, hSetCap.2.2.1, hClkAct]; exact hLegAct1,
+                    by rw [hPostLeg.2.2.1, hSame, hSetMkt, hClkMkt],
+                    by rw [hPostLeg.2.1, hSame, hSetCap.2.2.2.1, hClkSide],
+                    by rw [hPostLeg.2.2.2.1, hSame, hSetCap.2.2.2.2.2, hClkRaw], ?_⟩
+            by_cases hLive : acctLegSide pAcct1 slotIdx.toNat ≠ SIDE_FLAT ∧ 0 < (acctLegRawBasis pAcct1 slotIdx.toNat).toNat
+            · right; refine ⟨hLive.1, hLive.2, ?_⟩
+              rw [hPostLeg.2.2.2.2.1, hSame, hSetCap.2.1 (by rw [hClkSide]; exact hLive.1) (by rw [hClkRaw]; exact hLive.2)]
+              rw [hRecKS]
+            · left
+              have hInact : sClk.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) = SIDE_FLAT ∨
+                  sClk.readU64 (Program.legPtrAt fData slotIdx + LegOff.rawBasis) = 0 := by
+                rw [hClkSide, hClkRaw]
+                by_cases hS : acctLegSide pAcct1 slotIdx.toNat = SIDE_FLAT
+                · exact Or.inl hS
+                · right; exact UInt64.toNat_inj.mp (Nat.eq_zero_of_not_pos fun hPos => hLive ⟨hS, hPos⟩)
+              have hEkIn := kernel_settleAndRefreshLeg_entryK_inactive dData mData fData slotIdx curSlot sf false
+                sClk sSet hdV hmV hfV' hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hInact hSet
+              rw [hPostLeg.2.2.2.2.1, hSame, hEkIn, hClkEk]
+          · left
+            refine ⟨by rw [hPostLeg.1, hZ.2.2.2.2.2.2.1],
+                    by rw [← hClkSide, ← hSetCap.2.2.2.1]; exact hZ.2.1,
+                    by rw [← hClkRaw, ← hSetCap.2.2.2.2.2]; exact hZ.2.2.1,
+                    by rw [hPostLeg.2.1, hZ.2.2.2.2.2.2.2.1],
+                    by rw [hPostLeg.2.2.2.1, hZ.2.2.2.2.2.2.2.2.1],
+                    by rw [hPostLeg.2.2.2.2.2.1, hZ.2.2.2.2.2.2.2.2.2.1],
+                    by rw [hPostLeg.2.2.2.2.2.2, hZ.2.2.2.2.2.2.2.2.2.2]⟩)
+        hPflPres
 
 -- ══════════════════════════════════════════════════════════════════════════════
 -- Section 6: Op 13 — `handleClearDeadLeg`
@@ -3766,7 +4747,7 @@ private theorem closeSingleLegSide_spec
     adl'.toNat = deriveAdlNat oi'.toNat r'.toNat ∧
     (oi.toNat ≤ r.toNat → oi'.toNat ≤ r'.toNat) ∧
     (oi.toNat ≤ r.toNat → adl.toNat * r.toNat ≤ ADL_ONE.toNat * oi.toNat → adl.toNat ≤ adl'.toNat) ∧
-    (oi = r → oi' = r' ∧ adl' = ADL_ONE) := by
+    ((oi = r → oi' = r' ∧ adl' = ADL_ONE) ∧ (isWindDown = false → oi = 0)) := by
   have h8 : (8 : UInt64).toNat = 8 := rfl
   have hNW_O := (hm.off_noWrap hOiFit (by decide)).2.1
   have hNW_R := (hm.off_noWrap hRawFit (by decide)).2.1
@@ -3824,7 +4805,8 @@ private theorem closeSingleLegSide_spec
         have hrPos : 0 < r.toNat := Nat.lt_of_lt_of_le hRawBPos hLe
         have hAdl0 : adl.toNat = 0 := by rcases Nat.mul_eq_zero.mp h0 with h | h; exact h; omega
         change adl.toNat ≤ _; rw [hAdl0]; exact Nat.zero_le _,
-      fun hEq => by rw [hOi0] at hEq; have hR0 : (s.readU64 (mData + rawOff)).toNat = 0 := congrArg UInt64.toNat hEq.symm; omega⟩
+      ⟨fun hEq => by rw [hOi0] at hEq; have hR0 : (s.readU64 (mData + rawOff)).toNat = 0 := congrArg UInt64.toNat hEq.symm; omega,
+       fun _ => hOi0⟩⟩
   · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hok
     rcases bind_pureM_ok (PureM.checkedSub64 _ _) hok with ⟨r', hSub, hok⟩
     rcases (checkedSub64_ok_iff _ _ _ _ _ _).mp hSub with ⟨hLe, hR'Eq, _, _⟩
@@ -3937,7 +4919,7 @@ private theorem closeSingleLegSide_spec
     refine ⟨hOut, hStep, hLe, by rw [hRPost, hR'Eq], by rw [hAPost, hOiPost, hRPost]; exact hAdlNat,
       fun h => by rw [hOiPost, hRPost]; exact hOiLePost h,
       fun h1 h2 => by rw [hAPost]; exact hAdlMono h1 h2,
-      fun h => by rw [hOiPost, hRPost, hAPost]; exact hEqPres h⟩
+      ⟨fun h => by rw [hOiPost, hRPost, hAPost]; exact hEqPres h, fun h => Bool.noConfusion h⟩⟩
 
 private def ClearDeadLegW (dData mData fData slotIdx : Ptr) (x : UInt64) : Prop :=
   SettleRefreshFootprint dData mData fData slotIdx true x ∨
@@ -4002,8 +4984,8 @@ theorem op13_clearDeadLeg_summary
   have hPWrit : metaIsWritable metas (metas[2]'h2).key = true :=
     (serializeTx_isWritable_iff c metas signers ix df.percProgId hB h2 hnd2).mp ((prog_requireWritable_ok_iff _ sPre sPre).mp hW2).1
   obtain ⟨dAcct1, hD1, hLiveD1, (hdV : DexPtrValid _), _, _, _⟩ := requireDexAcct_ok rfl hB h0 hnd0 hDchk
-  obtain ⟨mAcct1, hM1, hLiveM1, _, (hmV : MktPtrValid _), _, _, hMKeyEq⟩ := requireMktAcct_ok rfl hB h0 h1 hnd0 hnd1 hMchk hMDexEqRaw
-  obtain ⟨pAcct1, hP1, hLiveP1, _, (hfV : PflPtrValid _), _, _, _⟩ := requirePflAcct_ok rfl hB h0 h2 hnd0 hnd2 hPchk hPDexEqRaw
+  obtain ⟨mAcct1, hM1, hLiveM1, hMDex1, (hmV : MktPtrValid _), _, _, hMKeyEq⟩ := requireMktAcct_ok rfl hB h0 h1 hnd0 hnd1 hMchk hMDexEqRaw
+  obtain ⟨pAcct1, hP1, hLiveP1, hFDexEq1, (hfV : PflPtrValid _), _, _, _⟩ := requirePflAcct_ok rfl hB h0 h2 hnd0 hnd2 hPchk hPDexEqRaw
   have hDSz1 : dAcct1.data.size = DexOff.size.toNat := hLiveD1.2.1
   have hMSz1 : mAcct1.data.size = MktOff.size.toNat := hLiveM1.2.1
   have hPSz1 : pAcct1.data.size = PflOff.size.toNat := hLiveP1.2.1
@@ -4210,7 +5192,8 @@ theorem op13_clearDeadLeg_summary
           (sSet.readU64 (mData + MktOff.adlLong)).toNat ≤ (sBr.readU64 (mData + MktOff.adlLong)).toNat) ∧
         sBr.readU64 (mData + MktOff.oiShort) = sSet.readU64 (mData + MktOff.oiShort) ∧
         sBr.readU64 (mData + MktOff.rawBasisShort) = sSet.readU64 (mData + MktOff.rawBasisShort) ∧
-        sBr.readU64 (mData + MktOff.adlShort) = sSet.readU64 (mData + MktOff.adlShort)) ∨
+        sBr.readU64 (mData + MktOff.adlShort) = sSet.readU64 (mData + MktOff.adlShort) ∧
+        (st ≠ STATUS_WINDDOWN → sSet.readU64 (mData + MktOff.oiLong) = 0)) ∨
        ((side == SIDE_LONG) = false ∧
         rawB.toNat ≤ (sSet.readU64 (mData + MktOff.rawBasisShort)).toNat ∧
         sBr.readU64 (mData + MktOff.rawBasisShort) = sSet.readU64 (mData + MktOff.rawBasisShort) - rawB ∧
@@ -4224,7 +5207,8 @@ theorem op13_clearDeadLeg_summary
           (sSet.readU64 (mData + MktOff.adlShort)).toNat ≤ (sBr.readU64 (mData + MktOff.adlShort)).toNat) ∧
         sBr.readU64 (mData + MktOff.oiLong) = sSet.readU64 (mData + MktOff.oiLong) ∧
         sBr.readU64 (mData + MktOff.rawBasisLong) = sSet.readU64 (mData + MktOff.rawBasisLong) ∧
-        sBr.readU64 (mData + MktOff.adlLong) = sSet.readU64 (mData + MktOff.adlLong))) ∧
+        sBr.readU64 (mData + MktOff.adlLong) = sSet.readU64 (mData + MktOff.adlLong) ∧
+        (st ≠ STATUS_WINDDOWN → sSet.readU64 (mData + MktOff.oiShort) = 0))) ∧
       ((do
         storeU8 lp LegOff.side SIDE_FLAT
         storeU64 lp LegOff.rawBasis 0
@@ -4236,7 +5220,7 @@ theorem op13_clearDeadLeg_summary
       rw [bind_ok_iff] at hR19'; rcases hR19' with ⟨_, sBr, hClose, hTail⟩
       rcases closeSingleLegSide_spec mData MktOff.oiLong MktOff.rawBasisLong MktOff.adlLong rawB _ sFr sBr
         hmV (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hRawBPos (hSpFr.mono (by omega)) hClose with
-        ⟨hOut1, hStep, hLe, hRSub, hAdlN, hOiLe, hAdlMono, _⟩
+        ⟨hOut1, hStep, hLe, hRSub, hAdlN, hOiLe, hAdlMono, hExtraC⟩
       have hOut : memEqOutside sBr.mem sSet.mem (MemStackOr (fun x =>
           inSpan (mData + MktOff.oiLong) 8 x ∨ inSpan (mData + MktOff.oiShort) 8 x ∨
           inSpan (mData + MktOff.rawBasisLong) 8 x ∨ inSpan (mData + MktOff.adlLong) 8 x ∨
@@ -4257,17 +5241,18 @@ theorem op13_clearDeadLeg_summary
           · exact spanValid_field_disj_nat hmV hfit (by decide) (by have : MktOff.rawBasisLong.toNat = 224 := rfl; omega) hx h
           · exact spanValid_field_disj_nat hmV hfit (by decide) (by have : MktOff.adlLong.toNat = 240 := rfl; omega) hx h).trans
         (hFrMkt64 off hfit)
-      simp only [hFrMkt64 MktOff.rawBasisLong (by decide), hFrMkt64 MktOff.oiLong (by decide), hFrMkt64 MktOff.adlLong (by decide)] at hLe hRSub hOiLe hAdlMono
+      simp only [hFrMkt64 MktOff.rawBasisLong (by decide), hFrMkt64 MktOff.oiLong (by decide), hFrMkt64 MktOff.adlLong (by decide)] at hLe hRSub hOiLe hAdlMono hExtraC
       exact ⟨sBr, hOut, hStep, Or.inl ⟨hSideL, hLe, hRSub, hAdlN, hOiLe, hAdlMono,
         hOpp MktOff.oiShort (by decide) (by decide) (by decide) (by decide),
         hOpp MktOff.rawBasisShort (by decide) (by decide) (by decide) (by decide),
-        hOpp MktOff.adlShort (by decide) (by decide) (by decide) (by decide)⟩, hTail⟩
+        hOpp MktOff.adlShort (by decide) (by decide) (by decide) (by decide),
+        fun hNe => hExtraC.2 (beq_false_of_ne hNe)⟩, hTail⟩
     · next hSideL =>
       have hSideF : (side == SIDE_LONG) = false := Bool.eq_false_iff.mpr hSideL
       rw [bind_ok_iff] at hR19'; rcases hR19' with ⟨_, sBr, hClose, hTail⟩
       rcases closeSingleLegSide_spec mData MktOff.oiShort MktOff.rawBasisShort MktOff.adlShort rawB _ sFr sBr
         hmV (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hRawBPos (hSpFr.mono (by omega)) hClose with
-        ⟨hOut1, hStep, hLe, hRSub, hAdlN, hOiLe, hAdlMono, _⟩
+        ⟨hOut1, hStep, hLe, hRSub, hAdlN, hOiLe, hAdlMono, hExtraC⟩
       have hOut : memEqOutside sBr.mem sSet.mem (MemStackOr (fun x =>
           inSpan (mData + MktOff.oiLong) 8 x ∨ inSpan (mData + MktOff.oiShort) 8 x ∨
           inSpan (mData + MktOff.rawBasisLong) 8 x ∨ inSpan (mData + MktOff.adlLong) 8 x ∨
@@ -4288,11 +5273,12 @@ theorem op13_clearDeadLeg_summary
           · exact spanValid_field_disj_nat hmV hfit (by decide) (by have : MktOff.rawBasisShort.toNat = 232 := rfl; omega) hx h
           · exact spanValid_field_disj_nat hmV hfit (by decide) (by have : MktOff.adlShort.toNat = 248 := rfl; omega) hx h).trans
         (hFrMkt64 off hfit)
-      simp only [hFrMkt64 MktOff.rawBasisShort (by decide), hFrMkt64 MktOff.oiShort (by decide), hFrMkt64 MktOff.adlShort (by decide)] at hLe hRSub hOiLe hAdlMono
+      simp only [hFrMkt64 MktOff.rawBasisShort (by decide), hFrMkt64 MktOff.oiShort (by decide), hFrMkt64 MktOff.adlShort (by decide)] at hLe hRSub hOiLe hAdlMono hExtraC
       exact ⟨sBr, hOut, hStep, Or.inr ⟨hSideF, hLe, hRSub, hAdlN, hOiLe, hAdlMono,
         hOpp MktOff.oiLong (by decide) (by decide) (by decide) (by decide),
         hOpp MktOff.rawBasisLong (by decide) (by decide) (by decide) (by decide),
-        hOpp MktOff.adlLong (by decide) (by decide) (by decide) (by decide)⟩, hTail⟩
+        hOpp MktOff.adlLong (by decide) (by decide) (by decide) (by decide),
+        fun hNe => hExtraC.2 (beq_false_of_ne hNe)⟩, hTail⟩
   rcases hBrAll with ⟨sBr, hBrOut, hBrSt, hBrSide, hR20⟩
   have hSpBr : StackRoom sBr 200 := hBrSt.room_after (hSpFr.mono (by omega))
   -- Step 3: `storeU8 lp.side SIDE_FLAT`, `storeU64 lp.rawBasis 0`, `subU64At m.activeLegs 1`, `syncLegMargins`, `freeLegIfEmpty`
@@ -4559,7 +5545,7 @@ theorem op13_clearDeadLeg_summary
         hFreeSpec.2.2.1, hFreeSpec.2.2.2, hSyncSpec.2.2,
         hActEqSet PflOff.capital (by decide), hActEqSet PflOff.totalLockedMm (by decide)]
   -- Build linked SettleRecord & MktValueEvent
-  obtain ⟨sRec, hRecP, hRecM, hRecIdx, hRecSide, hRecRawB, hRecEK, hRecKS, hRecPos, hRecLock, hRecSf, hRecValid, _, haircut, hP4Eq⟩ :=
+  obtain ⟨sRec, hRecP, hRecM, hRecIdx, hRecSide, hRecRawB, hRecEK, hRecKS, hRecPos, hRecFree, hRecLock, hRecSf, hRecValid, _, haircut, hP4Eq⟩ :=
     kernel_settleAndRefreshLeg_record_spec pKey mKey dData mData fData slotIdx curSlot sf true
       sClk sSet hdV hmV hfV hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hSet
   have hRecLinked : sRec.linkedToChain df.percProgId c :=
@@ -4567,7 +5553,8 @@ theorem op13_clearDeadLeg_summary
       (hmV.memEqOutside_readU64 (R := fun _ => False) (by decide) (AccMemUnchanged.to_memStackOr hClkOut) (fun _ _ h => h))
       (hmV.memEqOutside_readU64 (R := fun _ => False) (by decide) (AccMemUnchanged.to_memStackOr hClkOut) (fun _ _ h => h))
       (fun x hx => hClkOut x (fun hlt => by have := (legPtrAt_inSpan_pfl hfV hSlotLt hx).1; have := hfV.1; omega))
-      hRecP hRecM hRecIdx hRecSide hRecRawB hRecEK hRecKS hRecPos hRecLock
+      hRecP hRecM hRecIdx hRecSide hRecRawB hRecEK hRecKS hRecPos
+      (by rw [hRecFree, hClkF PflOff.capital (by decide)]; rfl) hRecLock
   have hRecLoss : sRec.loss = (if side ≠ SIDE_FLAT ∧ 0 < rawB.toNat ∧
       (sClk.readU64 (mData + (if side == SIDE_LONG then MktOff.kLong else MktOff.kShort))).toNat < (sClk.readU64 (lp + LegOff.entryK)).toNat
     then mulDivCeilSatNat rawB.toNat ((sClk.readU64 (lp + LegOff.entryK)).toNat -
@@ -4664,11 +5651,14 @@ theorem op13_clearDeadLeg_summary
     exact hSetMBuf
   have hMktBufStep : MktBufferStepLaw df.percProgId signers [sRec] mKey mAcct1 mAcct2 :=
     mktBufferStepLaw_of_charge hBufAuthEq sRec (by simp) hRecM
+      (fun r' hr' _ _ => List.mem_singleton.mp hr')
       (by rw [hRecSf]; omega)
-      (fun hLt hB2Zero => by
+      (fun hTrig hB2Zero => by
         have hSfNe : sf ≠ 0 := fun h0 => by
-          rw [h0] at hBufEq2; have : (0 : UInt64).toNat = 0 := rfl
-          rw [this, Nat.zero_min] at hBufEq2; omega
+          rcases hTrig with hLt | hPos
+          · rw [h0] at hBufEq2; have : (0 : UInt64).toNat = 0 := rfl
+            rw [this, Nat.zero_min] at hBufEq2; omega
+          · rw [hRecSf, h0] at hPos; exact absurd hPos (by decide)
         have hSetB0 : (sSet.readU64 (mData + MktOff.buffer)).toNat = 0 := by
           have h1 : acctMktBuffer mAcct2 = sSet.readU64 (mData + MktOff.buffer) :=
             hPostM_set MktOff.buffer (by decide) (by decide) (by decide)
@@ -4679,6 +5669,81 @@ theorem op13_clearDeadLeg_summary
         · rcases hSetStDisj with hEq | ⟨_, _, _, hWd2⟩
           · rw [hEq, hStClk]; exact hWd
           · exact hWd2)
+  have hPflPres : PflTotalLockedMmExact pAcct1 → PflTotalLockedMmExact pAcct2 := fun hEx1 => by
+    have hfV' : PflPtrValid fData := hfV
+    have hSvmClk : SvmPflTotalLockedMmExact fData sClk :=
+      (svmPflTotalLockedMmExact_iff_chain_bytes hfV' hPSz1 (by rw [hClkF PflOff.totalLockedMm (by decide)]; rfl) fun o ho => by
+        have hP1Eq : byteArrayRead pAcct1.data o = sPre.mem (fData + UInt64.ofNat o) := by
+          have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+            (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+          unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+        rw [hP1Eq]; symm
+        have hFNW : fData.toNat + PflOff.size.toNat < 2 ^ 64 := hfV'.2
+        have hF976 : PflOff.size.toNat = 976 := rfl
+        have hNw := u64_add_ofNat_toNat_noWrap (a := fData) (k := o) (by omega)
+        have hFLo : STACK_MEM_HI.toNat ≤ fData.toNat := hfV'.1
+        exact hClkOut _ (fun hlt => by rw [hNw] at hlt; omega)).mpr hEx1
+    have hSetPfl := kernel_settleAndRefreshLeg_preserves_totalLockedMmExact dData mData fData slotIdx curSlot sf true
+      sClk sSet hdV hmV hfV' hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hLegActClk hSet
+    have hActSet : sSet.readU8 (lp + LegOff.active) ≠ 0 := by
+      dsimp only [lp]; rw [hSetPfl.2]; exact hLegActClk
+    let RAct : UInt64 → Prop := fun x =>
+      inSpan (lp + LegOff.side) 1 x ∨ inSpan (lp + LegOff.rawBasis) 8 x ∨ inSpan mData MktOff.size x
+    have hMemSetAct : memEqOutside sAct.mem sSet.mem (MemStackOr RAct) := fun x hx => by
+      have hxSt : ¬ x.toNat < STACK_MEM_HI.toNat := fun h => hx (Or.inl h)
+      have hxR : ¬ RAct x := fun h => hx (Or.inr h)
+      rw [hActOut x (fun h => hxR (Or.inr (Or.inr (hmV.inSpan_sub (by decide) h)))),
+          mem_writeU64_outside_span _ _ x _ (hLpV.off_noWrap (by decide) (by decide)).2.1
+            (fun h => hxR (Or.inr (Or.inl h))),
+          mem_writeU8_outside _ _ x _ (fun h => hxR (Or.inl h)),
+          hBrOut x (fun h => hx (h.elim Or.inl (fun hm => Or.inr (Or.inr (Or.inr (by
+            rcases hm with h | h | h | h | h | h <;> exact hmV.inSpan_sub (by decide) h))))))]
+    have hHdrV : SpanValid fData PflOff.headerSize :=
+      ⟨hfV'.1, by have hFNW := hfV'.2; have h1' : PflOff.headerSize.toNat = 144 := rfl; have h2' : PflOff.size.toNat = 976 := rfl; omega⟩
+    have hDisjHdrLp := legPtrAt_disj_hdr hfV' hSlotLt
+    have hSvmAct : SvmPflTotalLockedMmExact fData sAct :=
+      svmPflTotalLockedMmExact_of_memEqOutside hfV' hMemSetAct
+        (fun x hx hr => by
+          rcases hr with h | h | h
+          · exact not_inSpan_of_spansDisjoint hDisjHdrLp (hLpV.inSpan_sub (by decide) h) (hHdrV.inSpan_sub (by decide) hx)
+          · exact not_inSpan_of_spansDisjoint hDisjHdrLp (hLpV.inSpan_sub (by decide) h) (hHdrV.inSpan_sub (by decide) hx)
+          · exact not_inSpan_of_spansDisjoint hDisjMF (hfV'.inSpan_sub (by decide) hx) h)
+        (fun j hj => by
+          have hLpJ := legPtrAt_spanValid hfV' hj
+          have hDisjJ : ∀ (o w : UInt64), o.toNat + w.toNat ≤ 104 →
+              ({ off := o, size := w } : FieldSpan).disjoint { off := LegOff.side, size := 1 } = true →
+              ({ off := o, size := w } : FieldSpan).disjoint { off := LegOff.rawBasis, size := 8 } = true →
+              ∀ x : UInt64, inSpan (Program.legPtrAt fData j + o) w x → ¬ RAct x := fun o w hf' d1 d2 x hx hr => by
+            rcases hr with h | h | h
+            · by_cases hEq : j = slotIdx
+              · subst hEq; exact spanValid_field_disj hLpV hf' (by decide) d1 hx h
+              · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_slots hfV' hj hSlotLt hEq) (hLpV.inSpan_sub (by decide) h) (hLpJ.inSpan_sub hf' hx)
+            · by_cases hEq : j = slotIdx
+              · subst hEq; exact spanValid_field_disj hLpV hf' (by decide) d2 hx h
+              · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_slots hfV' hj hSlotLt hEq) (hLpV.inSpan_sub (by decide) h) (hLpJ.inSpan_sub hf' hx)
+            · exact not_inSpan_of_spansDisjoint hDisjMF (legPtrAt_inSpan_pfl hfV' hj (hLpJ.inSpan_sub hf' hx)) h
+          exact ⟨hDisjJ LegOff.active 1 (by decide) (by decide) (by decide),
+                 hDisjJ LegOff.lockedMm 8 (by decide) (by decide) (by decide)⟩)
+        (hSetPfl.1 hSvmClk)
+    have hActAct : sAct.readU8 (lp + LegOff.active) ≠ 0 := by
+      have hLpV' : SpanValid (Program.legPtrAt fData slotIdx) PflOff.legStride := legPtrAt_spanValid hfV' hSlotLt
+      have hActIn := hLpV'.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _)
+      have hNotR : ¬ RAct (lp + LegOff.active) := by
+        rintro (h | h | h)
+        · exact spanValid_field_disj hLpV' (by decide) (by decide) (by decide) (inSpan_self_one _) h
+        · exact spanValid_field_disj hLpV' (by decide) (by decide) (by decide) (inSpan_self_one _) h
+        · exact not_inSpan_of_spansDisjoint hDisjMF (legPtrAt_inSpan_pfl hfV' hSlotLt hActIn) h
+      have hNotSt : ¬ (lp + LegOff.active).toNat < STACK_MEM_HI.toNat := by
+        have hPfl := (legPtrAt_inSpan_pfl hfV' hSlotLt hActIn).1; have hFLo : STACK_MEM_HI.toNat ≤ fData.toNat := hfV'.1; dsimp only [lp]; omega
+      change sAct.mem (lp + LegOff.active) ≠ 0
+      rw [hMemSetAct _ (fun h => h.elim hNotSt hNotR)]; exact hActSet
+    have hSyncPfl := kernel_syncLegMargins_preserves_totalLockedMmExact mData fData slotIdx curSlot sAct sSync
+      hfV' hSlotLt (hSpAct.mono (by omega)) hActAct hSync
+    have hPostSvm := kernel_freeLegIfEmpty_preserves_totalLockedMmExact fData slotIdx sSync sPost hfV' hSlotLt hFree (hSyncPfl.1 hSvmAct)
+    have hPostHdrL : sPost.readU64 (fData + PflOff.totalLockedMm) = acctPflTotalLockedMm pAcct2 := by
+      have hR := hPU64_2 PflOff.totalLockedMm.toNat (by rw [hPSz1]; decide); exact hR.symm
+    exact (svmPflTotalLockedMmExact_iff_chain_bytes hfV' (hPSz2.trans hPSz1) hPostHdrL
+      (fun o ho => hPByte2 o (by rw [hPSz1]; exact ho))).mp hPostSvm
   exact mkSummary_DMP3 hD1 hD2 hM1 hM2 hP1 hP2 hLiveD1 hLiveD2 hLiveM1 hLiveM2 hLiveP1 hLiveP2
     hDFrozen hMFrozen hPDex2 hPOwn2Pk hPMatch2 hValEq hFiveEq hMktOracleEq hExist hNoNew hUnt
     hMktMaxFront hMktPotMutex hMktFrontCounter
@@ -4689,6 +5754,7 @@ theorem op13_clearDeadLeg_summary
         · rw [h] at hW; cases hW)
       hNavEq hInsCap)
     [sRec] (fun r hr => by have hEq := List.mem_singleton.mp hr; subst hEq; exact ⟨hRecValid, hRecLinked⟩)
+    (fun r hr hne => by have hEq := List.mem_singleton.mp hr; subst hEq; exact absurd hRecM hne)
     hMktBufStep
     (fun _ hAct1 => by
       rcases hSetStDisj with hEq | ⟨hSfNe, _, _, _⟩
@@ -4713,8 +5779,8 @@ theorem op13_clearDeadLeg_summary
         unfold acctMktAdlLong; rw [hPostMU64 MktOff.adlLong (by decide), hPostBrM MktOff.adlLong (by decide) (by decide)]
       have hAS2 : acctMktAdlShort mAcct2 = sBr.readU64 (mData + MktOff.adlShort) := by
         unfold acctMktAdlShort; rw [hPostMU64 MktOff.adlShort (by decide), hPostBrM MktOff.adlShort (by decide) (by decide)]
-      rcases hBrSide with ⟨_, _, _, hAdlN, hOiLe, _, hOiSBr, hRSBr, hASBr⟩ |
-          ⟨_, _, _, hAdlN, hOiLe, _, hOiLBr, hRLBr, hALBr⟩
+      rcases hBrSide with ⟨_, _, _, hAdlN, hOiLe, _, hOiSBr, hRSBr, hASBr, _⟩ |
+          ⟨_, _, _, hAdlN, hOiLe, _, hOiLBr, hRLBr, hALBr, _⟩
       · rw [hSetM_oi MktOff.oiLong (by decide) (by decide) (by decide),
             hSetM_oi MktOff.rawBasisLong (by decide) (by decide) (by decide)] at hOiLe
         have hOiS2Eq : acctMktOiShort mAcct2 = acctMktOiShort mAcct1 := by
@@ -4758,8 +5824,8 @@ theorem op13_clearDeadLeg_summary
         unfold acctMktAdlLong; rw [hPostMU64 MktOff.adlLong (by decide), hPostBrM MktOff.adlLong (by decide) (by decide)]
       have hAS2 : acctMktAdlShort mAcct2 = sBr.readU64 (mData + MktOff.adlShort) := by
         unfold acctMktAdlShort; rw [hPostMU64 MktOff.adlShort (by decide), hPostBrM MktOff.adlShort (by decide) (by decide)]
-      rcases hBrSide with ⟨_, hLe, _, _, _, hAdlMono, _, _, hASBr⟩ |
-          ⟨_, hLe, _, _, _, hAdlMono, _, _, hALBr⟩
+      rcases hBrSide with ⟨_, hLe, _, _, _, hAdlMono, _, _, hASBr, _⟩ |
+          ⟨_, hLe, _, _, _, hAdlMono, _, _, hALBr, _⟩
       · rw [hSetM_oi MktOff.rawBasisLong (by decide) (by decide) (by decide)] at hLe hAdlMono
         rw [hSetM_oi MktOff.oiLong (by decide) (by decide) (by decide),
             hSetM_oi MktOff.adlLong (by decide) (by decide) (by decide)] at hAdlMono
@@ -4777,30 +5843,144 @@ theorem op13_clearDeadLeg_summary
           rw [hAS2]; exact hAdlMono (hBnd1.2.2.2 hRS1Pos).1 (hBnd1.2.2.2 hRS1Pos).2.1
         have hAL2Eq : acctMktAdlLong mAcct2 = acctMktAdlLong mAcct1 := by
           rw [hAL2, hALBr, hSetM_oi MktOff.adlLong (by decide) (by decide) (by decide)]; rfl
-        exact ⟨by rw [hAL2Eq]; exact Nat.le_refl _, hMonoS⟩⟩)
+        exact ⟨by rw [hAL2Eq]; exact Nat.le_refl _, hMonoS⟩,
+      fun hW => by
+        rcases hM1ActOrWd with hA | hWd
+        · rw [hW] at hA; cases hA
+        · rcases hSetStDisj with hEq | ⟨_, _, _, hWd2⟩
+          · exact ⟨Or.inl (by rw [hStPost_set, hEq, hStClk, hWd]), rfl⟩
+          · exact ⟨Or.inl (by rw [hStPost_set]; exact hWd2), rfl⟩,
+      fun hR => False.elim (by rcases hM1ActOrWd with h | h <;> (rw [hR] at h; cases h)),
+      fun _ => rfl,
+      fun hSfPos => by
+        dsimp only [ev, bufChg] at hSfPos ⊢
+        have hSfNe : sf ≠ 0 := fun h0 => by rw [h0, UInt64.toNat_zero] at hSfPos; exact absurd hSfPos (Nat.lt_irrefl 0)
+        refine ⟨by omega, rfl, fun hB0 => ⟨?_, rfl⟩⟩
+        have hSetB0 : (sSet.readU64 (mData + MktOff.buffer)).toNat = 0 := by
+          have h1 : acctMktBuffer mAcct2 = sSet.readU64 (mData + MktOff.buffer) :=
+            hPostM_set MktOff.buffer (by decide) (by decide) (by decide)
+          rw [← h1, hB0]; rfl
+        rw [hStPost_set]
+        rcases hM1ActOrWd with hAct | hWd
+        · exact hSetBufDeath hSfNe (by rw [hStClk]; exact hAct) hSetB0
+        · rcases hSetStDisj with hEq | ⟨_, _, _, hWd2⟩
+          · rw [hEq, hStClk]; exact hWd
+          · exact hWd2⟩)
     (fun u hdex hown => by
       have hCap1 : (acctPflCapital pAcct1).toNat = (sClk.readU64 (fData + PflOff.capital)).toNat := by
         unfold acctPflCapital; rw [hClkF PflOff.capital (by decide)]
       have hLock1 : (acctPflTotalLockedMm pAcct1).toNat = (sClk.readU64 (fData + PflOff.totalLockedMm)).toNat := by
         unfold acctPflTotalLockedMm; rw [hClkF PflOff.totalLockedMm (by decide)]
+      have hStPreEq : st = acctMktStatus mAcct1 := by
+        have hEq : sClk.readU8 (mData + MktOff.status) = sPre.readU8 (mData + MktOff.status) :=
+          hmV.memEqOutside_readU8 (off := MktOff.status) (R := fun _ => False) (by decide) hClkOutM (fun h => h)
+        dsimp only [st]; rw [← hEq, hStClk]
+      have hPreLeg := leg_chain_read_eq_svm hfV hSlotLt hPSz1 fun o ho => by
+        have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+          (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+        unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+      have hSideClk : side = acctLegSide pAcct1 slotIdx.toNat := by
+        dsimp only [side]; rw [hPreLeg.2.1]
+        exact hLpV.memEqOutside_readU8 (off := LegOff.side) (R := fun _ => False) (by decide) hClkOutM (fun h => h)
+      have hMktCond : acctMktStatus mAcct1 = STATUS_WINDDOWN ∨
+          (acctMktStatus mAcct1 = STATUS_ACTIVE ∧
+           (if acctLegSide pAcct1 slotIdx.toNat = SIDE_LONG then acctMktOiLong mAcct1 else acctMktOiShort mAcct1) = 0) := by
+        rcases hM1ActOrWd with hAct | hWd
+        · refine Or.inr ⟨hAct, ?_⟩
+          have hNeWd : st ≠ STATUS_WINDDOWN := by rw [hStPreEq, hAct]; decide
+          rcases hBrSide with ⟨hSL, _, _, _, _, _, _, _, _, hOi0⟩ | ⟨hSF, _, _, _, _, _, _, _, _, hOi0⟩
+          · have hSL' : acctLegSide pAcct1 slotIdx.toNat = SIDE_LONG := by rw [← hSideClk]; exact beq_iff_eq.mp hSL
+            simp only [hSL', ↓reduceIte]
+            have hSet0 := hOi0 hNeWd
+            rw [hSetM_oi MktOff.oiLong (by decide) (by decide) (by decide)] at hSet0
+            exact hSet0
+          · have hSF' : acctLegSide pAcct1 slotIdx.toNat ≠ SIDE_LONG := by
+              rw [← hSideClk]; exact fun heq => by rw [heq, beq_self_eq_true] at hSF; cases hSF
+            simp only [hSF', ↓reduceIte]
+            have hSet0 := hOi0 hNeWd
+            rw [hSetM_oi MktOff.oiShort (by decide) (by decide) (by decide)] at hSet0
+            exact hSet0
+        · exact Or.inl hWd
+      have hPostLeg := leg_chain_read_eq_svm hfV hSlotLt (hPSz2.trans hPSz1) fun o ho =>
+        hPByte2 o (by rw [hPSz1]; exact ho)
+      have hActPres : ∀ {x}, inSpan lp PflOff.legStride x →
+          sAct.mem x = ((sBr.writeU8 (lp + LegOff.side) SIDE_FLAT).writeU64 (lp + LegOff.rawBasis) 0).mem x := fun {x} hx =>
+        hActOut x fun hm => not_inSpan_of_spansDisjoint hDisjMF (legPtrAt_inSpan_pfl hfV hSlotLt hx) (hmV.inSpan_sub (by decide) hm)
+      have hLpSideAct : sAct.readU8 (lp + LegOff.side) = SIDE_FLAT := by
+        change sAct.mem (lp + LegOff.side) = SIDE_FLAT
+        rw [hActPres (hLpV.inSpan_sub (w := 1) (by decide) (inSpan_self_one _)),
+            mem_writeU64_outside_span _ _ _ _ (hLpV.off_noWrap (by decide) (by decide)).2.1
+              (spanValid_field_disj_nat hLpV (o1 := LegOff.side) (w1 := 1) (by decide) (by decide) (by decide) (inSpan_self_one _)),
+            mem_writeU8_same]
+      have hLpRawAct : sAct.readU64 (lp + LegOff.rawBasis) = 0 := by
+        rw [readU64_eq_of_memEqRange (hLpV.off_noWrap (by decide) (by decide)).2.1
+              (fun x hx => hActPres (hLpV.inSpan_sub (by decide) hx)),
+            SvmState.readU64_writeU64_same]
+      have hLpMktAct : readPubkey sAct (lp + LegOff.market) = mKey := by
+        have hM1b : readPubkey sAct (lp + LegOff.market) = readPubkey sBr (lp + LegOff.market) :=
+          readPubkey_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.1 fun x hx => by
+            rw [hActPres (hLpV.inSpan_sub (by decide) hx),
+                mem_writeU64_outside_span _ _ x _ (hLpV.off_noWrap (by decide) (by decide)).2.1
+                  (spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx),
+                mem_writeU8_outside _ _ x _
+                  (spanValid_field_disj_nat hLpV (o1 := LegOff.market) (w1 := 32) (by decide) (by decide) (by decide) hx)]
+        have hMBr : readPubkey sBr (lp + LegOff.market) = readPubkey sSet (lp + LegOff.market) :=
+          readPubkey_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.market) (w := 32) (by decide) (by decide)).2.1 fun x hx =>
+            hBrOut x (by
+              have hxF := legPtrAt_inSpan_pfl hfV hSlotLt (hLpV.inSpan_sub (by decide) hx)
+              rintro (hSt | (h | h | h | h | h | h))
+              · have := hfV.1; unfold inSpan at hxF; omega
+              all_goals exact not_inSpan_of_spansDisjoint hDisjMF hxF (hmV.inSpan_sub (by decide) h))
+        have hMFr : readPubkey sSet (lp + LegOff.market) = readPubkey sClk (lp + LegOff.market) :=
+          settleAndRefreshLeg_preserves_market dData mData fData slotIdx curSlot sf true sClk sSet
+            hdV hmV hfV hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hSet
+        have hMClk : readPubkey sClk (lp + LegOff.market) = mKey := by
+          rw [← hLegMktPre]
+          exact hLpV.memEqOutside_readPubkey (off := LegOff.market) (R := fun _ => False) (by decide) hClkOutM (fun _ _ h => h)
+        exact hM1b.trans (hMBr.trans (hMFr.trans hMClk))
+      have hSyncId := kernel_syncLegMargins_preserves_leg_id mData fData slotIdx curSlot sAct sSync hfV hSlotLt (hSpAct.mono (by omega)) hSync
+      have hSyncSide : sSync.readU8 (lp + LegOff.side) = SIDE_FLAT := hSyncId.2.1.trans hLpSideAct
+      have hSyncRaw : sSync.readU64 (lp + LegOff.rawBasis) = 0 := hSyncId.2.2.2.1.trans hLpRawAct
+      have hSyncLock : sSync.readU64 (lp + LegOff.lockedMm) = 0 :=
+        (kernel_syncLegMargins_liq_spec mData fData slotIdx curSlot sAct sSync hmV hfV hSlotLt (hSpAct.mono (by omega)) hSync).1
+          (Or.inl hLpSideAct)
+      have hSyncMkt : readPubkey sSync (lp + LegOff.market) = mKey :=
+        (syncLegMargins_preserves_market mData fData slotIdx curSlot sAct sSync hfV hSlotLt (hSpAct.mono (by omega)) hSync).trans hLpMktAct
+      have hPostSide : acctLegSide pAcct2 slotIdx.toNat = SIDE_FLAT := by
+        rw [hPostLeg.2.1]
+        rcases freeLegIfEmpty_post_state fData slotIdx sSync sPost hfV hSlotLt hFree with ⟨rfl, _⟩ | hFr
+        · exact hSyncSide
+        · exact hFr.2.2.2.2.2.2.2.1
+      have hPostRaw : acctLegRawBasis pAcct2 slotIdx.toNat = 0 := by
+        rw [hPostLeg.2.2.2.1]
+        rcases freeLegIfEmpty_post_state fData slotIdx sSync sPost hfV hSlotLt hFree with ⟨rfl, _⟩ | hFr
+        · exact hSyncRaw
+        · exact hFr.2.2.2.2.2.2.2.2.1
+      have hPostLock : acctLegLockedMm pAcct2 slotIdx.toNat = 0 := by
+        rw [hPostLeg.2.2.2.2.2.2]
+        rcases freeLegIfEmpty_post_state fData slotIdx sSync sPost hfV hSlotLt hFree with ⟨rfl, _⟩ | hFr
+        · exact hSyncLock
+        · exact hFr.2.2.2.2.2.2.2.2.2.2
+      have hPostMkt : acctLegActive pAcct2 slotIdx.toNat ≠ 0 → acctLegMarket pAcct2 slotIdx.toNat = mKey := by
+        intro hAct2
+        rw [hPostLeg.2.2.1]
+        rcases freeLegIfEmpty_post_state fData slotIdx sSync sPost hfV hSlotLt hFree with ⟨rfl, _⟩ | hFr
+        · exact hSyncMkt
+        · rw [hPostLeg.1, hFr.2.2.2.2.2.2.1] at hAct2; exact absurd rfl hAct2
       refine ⟨.clearDeadLeg mKey slotIdx.toNat sRec 0,
         hSlotLt, hRecP, hRecM, hRecIdx, hRecValid, hRecLinked,
         pAcct1, pAcct2, hP1, hP2, hLiveP1, hLiveP2,
-        hPDex2.trans hdex, hPOwn2Pk.trans hown, hLegAct1, hLegMkt1, hOtherLegs, ?_, ?_⟩
+        hPDex2.trans hdex, hPOwn2Pk.trans hown, hLegAct1, hLegMkt1, hOtherLegs, ?_, ?_,
+        ⟨mAcct1, hM1, hLiveM1, hMDex1.trans (hFDexEq1.symm.trans hdex), hMktCond⟩,
+        hPostSide, hPostRaw, hPostLock, hPostMkt, hPflPres⟩
       · unfold acctPflTotalCap; rw [hCap1, hLock1, hPflCapEq, hRecLoss]
         have := hExtra.1; dsimp only [side, rawB, lp]; omega
       · unfold acctPflTotalCap; rw [hCap1, hLock1, hPflCapEq, ← hLegLock1Eq]; exact hSetFw)
+    hPflPres
 
 -- ══════════════════════════════════════════════════════════════════════════════
 -- Section 8: Op 11 — `handleTrade`
 -- ══════════════════════════════════════════════════════════════════════════════
-
-private theorem ite_sol_cases {P : Prop} [Decidable P] {α : Type} {t e : SolanaM α}
-    {r : α} {s s' : SvmState} (h : (if P then t else e) s = .ok r s') :
-    t s = .ok r s' ∨ e s = .ok r s' := by
-  by_cases hp : P
-  · simp only [hp, ↓reduceIte] at h; exact Or.inl h
-  · simp only [hp, ↓reduceIte] at h; exact Or.inr h
 
 private theorem if_unit2_jp_elim {α : Type} {c : Prop} [Decidable c] {a b : SolanaM Unit} {k : Unit → SolanaM α}
     {s s' : SvmState} {r : α} (h : (if c then (a >>= fun _ => b >>= k) else k ()) s = .ok r s') :
@@ -5020,50 +6200,9 @@ private theorem tradeCorePost_pre_accMem {dData mData fLData fSData : Ptr} {n0 n
     (hAcc : AccMemUnchanged s sa) (hSt0 : StackStep s sa n0)
     (hPost : TradeCorePost dData mData fLData fSData n1 mode qty execPrice allowWide sa s') :
     TradeCoreCorePost dData mData fLData fSData (n0 + n1) s s' ∧
-    TradeCoreCapPost mData fLData fSData mode qty execPrice allowWide s s' := by
-  have hCore : TradeCoreCorePost dData mData fLData fSData (n0 + n1) s s' :=
-    (TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hAcc hSt0).trans hPost.core
-  have hM : memEqOutside sa.mem s.mem (MemStackOr (fun _ => False)) := memEqOutside_weaken hAcc fun _ h => Or.inl h
-  have hMR64 : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat → sa.readU64 (mData + o) = s.readU64 (mData + o) := fun o ho =>
-    hm.memEqOutside_readU64 ho hM (fun _ _ h => h)
-  have hPflCap : ∀ {fX : Ptr}, PflPtrValid fX → svmPflTotalCap fX sa = svmPflTotalCap fX s := fun {fX} hf => by
-    unfold svmPflTotalCap
-    rw [hf.memEqOutside_readU64 (by decide) hM (fun _ _ h => h),
-        hf.memEqOutside_readU64 (by decide) hM (fun _ _ h => h)]
-  have hPflCl : ∀ {fX : Ptr}, PflPtrValid fX → (SvmPflLegsClean fX s → SvmPflLegsClean fX sa) := fun {fX} hf hCl j hj hAct hRaw => by
-    have hLpV := legPtrAt_spanValid hf hj
-    have hA : sa.readU8 (Program.legPtrAt fX j + LegOff.active) = s.readU8 (Program.legPtrAt fX j + LegOff.active) :=
-      hLpV.memEqOutside_readU8 (by decide) hM (fun h => h)
-    have hS : sa.readU8 (Program.legPtrAt fX j + LegOff.side) = s.readU8 (Program.legPtrAt fX j + LegOff.side) :=
-      hLpV.memEqOutside_readU8 (by decide) hM (fun h => h)
-    have hR : sa.readU64 (Program.legPtrAt fX j + LegOff.rawBasis) = s.readU64 (Program.legPtrAt fX j + LegOff.rawBasis) :=
-      hLpV.memEqOutside_readU64 (by decide) hM (fun _ _ h => h)
-    rw [hS]; exact hCl j hj (by rw [← hA]; exact hAct) (by rw [← hR]; exact hRaw)
-  have hPflLoss : ∀ {fX : Ptr}, PflPtrValid fX → svmPflMktLossSum mData fX sa = svmPflMktLossSum mData fX s := fun {fX} hf => by
-    apply svmPflMktLossSum_eq_of_slots; intro j hj
-    have hLpV := legPtrAt_spanValid hf hj
-    exact svmLegLossAt_eq_of_fields (hMR64 MktOff.marketId (by decide)) (hMR64 MktOff.kLong (by decide)) (hMR64 MktOff.kShort (by decide))
-      (hLpV.memEqOutside_readU8 (by decide) hM (fun h => h))
-      (hLpV.memEqOutside_readU8 (by decide) hM (fun h => h))
-      (hLpV.memEqOutside_readU64 (by decide) hM (fun _ _ h => h))
-      (hLpV.memEqOutside_readU64 (by decide) hM (fun _ _ h => h))
-      (hLpV.memEqOutside_readU64 (by decide) hM (fun _ _ h => h))
-  refine ⟨hCore, ?_⟩
-  rcases hPost.cap with ⟨h1, h2, h3, h4, h5, sL, sS, fL, fS, spL, spS, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10⟩
-  have hCapMR : svmMktOpenSpreadCapBps mData sa = svmMktOpenSpreadCapBps mData s := by
-    unfold svmMktOpenSpreadCapBps
-    rw [hMR64 MktOff.imBps (by decide), hMR64 MktOff.mmBps (by decide)]
-  rw [hMR64 MktOff.markPrice (by decide), hCapMR] at h3
-  rw [hMR64 MktOff.markPrice (by decide), hMR64 MktOff.tradeFeeBps (by decide)] at c1 c2
-  rw [hMR64 MktOff.rewardAccrued (by decide)] at c3
-  rw [hMR64 MktOff.markPrice (by decide)] at c4
-  rw [hPflCap hfL] at c5; rw [hPflCap hfS] at c6
-  rw [hPflLoss hfL] at c7 c9; rw [hPflLoss hfS] at c8 c10
-  exact ⟨h1, h2, h3, fun hc => h4 (hPflCl hfL hc), fun hc => h5 (hPflCl hfS hc),
-    sL, sS, fL, fS, spL, spS, c1, c2, c3, c4, c5, c6,
-    fun h => c7 (h.elim Or.inl (fun hc => Or.inr (hPflCl hfL hc))),
-    fun h => c8 (h.elim Or.inl (fun hc => Or.inr (hPflCl hfS hc))),
-    fun hc => c9 (hPflCl hfL hc), fun hc => c10 (hPflCl hfS hc)⟩
+    TradeCoreCapPost mData fLData fSData mode qty execPrice allowWide s s' :=
+  ⟨(TradeCoreCorePost.of_accMem hd hm hfL hfS hDFL hDFS hMFL hMFS hAcc hSt0).trans hPost.core,
+   hPost.cap.pre_accMem hm hfL hfS hAcc⟩
 
 private theorem pflMutableFootprint_disj_frozen {fData : Ptr} {i : Nat}
     (hf : PflPtrValid fData) (hi : i < PflOff.size.toNat)
@@ -5241,7 +6380,9 @@ private theorem trade_setup_and_dispatch_spec
       (mode = 0 ∨ mode = 1 ∨ mode = 2 ∨ mode = 3 ∨ mode = 4) ∧
       sPre.readU8 (mData + MktOff.status) ≠ STATUS_RESOLVED ∧
       TradeCoreCorePost dData mData fLData fSData 2320 sPre sPost ∧
-      TradeCoreCapPost mData fLData fSData mode qty.toNat execPrice.toNat 1 sPre sPost := by
+      TradeCoreCapPost mData fLData fSData mode qty.toNat execPrice.toNat 1 sPre sPost ∧
+      ((SvmPflTotalLockedMmExact fLData sPre → SvmPflTotalLockedMmExact fLData sPost) ∧
+       (SvmPflTotalLockedMmExact fSData sPre → SvmPflTotalLockedMmExact fSData sPost)) := by
   have hR25 := bind_loadU8_ok hBody
   have hR26 := bind_loadU64_ok hR25
   let mode := sPre.readU8 (ixPtr + 1)
@@ -5381,7 +6522,9 @@ private theorem trade_setup_and_dispatch_spec
     exact UInt8.toNat_inj.mp (by rw [UInt64.toNat_toUInt8, UInt8.toNat_toUInt64, Nat.mod_eq_of_lt mode.toNat_lt])
   have hCoreRes :
       sArgs.readU8 (mData + MktOff.status) ≠ STATUS_RESOLVED ∧
-      TradeCorePost dData mData fLData fSData 2232 mode qty.toNat execPrice.toNat 1 sArgs sPost := by
+      TradeCorePost dData mData fLData fSData 2232 mode qty.toNat execPrice.toNat 1 sArgs sPost ∧
+      ((SvmPflTotalLockedMmExact fLData sArgs → SvmPflTotalLockedMmExact fLData sPost) ∧
+       (SvmPflTotalLockedMmExact fSData sArgs → SvmPflTotalLockedMmExact fSData sPost)) := by
     by_cases hM4 : (mode == 4) = true
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hM4)] at hCore
       have hM4Eq : mode = 4 := beq_iff_eq.mp hM4
@@ -5389,15 +6532,19 @@ private theorem trade_setup_and_dispatch_spec
         hdV hmV hfLV hfSV hDisjDM hDisjDL hDisjDS hDisjML hDisjMS hDisjLS (hSpArgs.mono (by omega)) hCore
       have hNotRes := tradeNettedCore_status_ne_resolved dData mData fLData fSData args sArgs sPost
         hmV (hSpArgs.mono (by omega)) hCore
+      have hPfl := kernel_tradeNettedCore_preserves_totalLockedMmExact dData mData fLData fSData args sArgs sPost
+        hdV hmV hfLV hfSV hDisjDM hDisjDL hDisjDS hDisjML hDisjMS hDisjLS (hSpArgs.mono (by omega)) hCore
       rw [hArgsQty, hArgsExec, hArgsAllow] at hPost
-      exact ⟨hNotRes, by rw [hM4Eq]; exact hPost⟩
+      exact ⟨hNotRes, by rw [hM4Eq]; exact hPost, hPfl⟩
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hM4)] at hCore
       have hPost := kernel_tradeCore_spec dData mData fLData fSData args sArgs sPost
         hdV hmV hfLV hfSV hDisjDM hDisjDL hDisjDS hDisjML hDisjMS hDisjLS (hSpArgs.mono (by omega)) hCore
       have hNotRes := tradeCore_status_ne_resolved dData mData fLData fSData args sArgs sPost hCore
+      have hPfl := kernel_tradeCore_preserves_totalLockedMmExact dData mData fLData fSData args sArgs sPost
+        hdV hmV hfLV hfSV hDisjDM hDisjDL hDisjDS hDisjML hDisjMS hDisjLS (hSpArgs.mono (by omega)) hCore
       rw [hArgsMode, hArgsQty, hArgsExec, hArgsAllow] at hPost
-      exact ⟨hNotRes, hPost.mono (by omega)⟩
-  rcases hCoreRes with ⟨hNotResArgs, hPostArgs⟩
+      exact ⟨hNotRes, hPost.mono (by omega), hPfl⟩
+  rcases hCoreRes with ⟨hNotResArgs, hPostArgs, hPflArgs⟩
   have hStPreArgs : StackStep sPre sArgs 88 := by
     have hEqSp : sArgs.stackSp.toNat + 88 = sPre.stackSp.toNat := by
       have hSp1 : sM2.stackSp = sPre.stackSp - 8 := by rw [hStM0, hsM1]; exact hMktArrEq
@@ -5411,7 +6558,9 @@ private theorem trade_setup_and_dispatch_spec
     have hEq : sArgs.readU8 (mData + MktOff.status) = sPre.readU8 (mData + MktOff.status) :=
       hAccArgs (mData + MktOff.status) (by have := hmV.off_noWrap (off := MktOff.status) (w := 1) (by decide) (by decide); have := hmV.1; omega)
     rw [← hEq]; exact hNotResArgs
-  exact ⟨mode, qty, execPrice, hCap.1, hCap.2.1, hNotResPre, hCore.mono (by omega), hCap⟩
+  exact ⟨mode, qty, execPrice, hCap.1, hCap.2.1, hNotResPre, hCore.mono (by omega), hCap,
+    ⟨fun h => hPflArgs.1 (svmPflTotalLockedMmExact_of_accMemUnchanged hfLV hAccArgs h),
+     fun h => hPflArgs.2 (svmPflTotalLockedMmExact_of_accMemUnchanged hfSV hAccArgs h)⟩⟩
 
 /-- Pure SVM-to-chain portfolio bridge: equates `svmPflTotalCap`, `SvmPflLegsClean`, and
     `svmPflMktLossSum` to `acctPflTotalCap`, `PflLegsClean`, and `acctPflMktLossSum`. -/
@@ -5467,6 +6616,73 @@ private theorem pfl_svm_chain_bridge (s : SvmState) (fD : Ptr) (a1 : ChainAcct)
     rw [hSlotEq 0 (by decide), hSlotEq 1 (by decide), hSlotEq 2 (by decide), hSlotEq 3 (by decide),
         hSlotEq 4 (by decide), hSlotEq 5 (by decide), hSlotEq 6 (by decide), hSlotEq 7 (by decide)]; rfl
 
+private theorem mktTradeNetOpened_chain_to_svm
+    (s1 s2 : SvmState) (mD fD : Ptr) (m1 a1 a2 : ChainAcct)
+    (hf : PflPtrValid fD)
+    (hRd8_1 : ∀ o : Nat, o < 976 → s1.readU8 (fD + UInt64.ofNat o) = byteArrayRead a1.data o)
+    (hRd64_1 : ∀ o : Nat, o + 8 ≤ 976 → s1.readU64 (fD + UInt64.ofNat o) = byteArrayReadU64 a1.data o)
+    (hRd8_2 : ∀ o : Nat, o < 976 → s2.readU8 (fD + UInt64.ofNat o) = byteArrayRead a2.data o)
+    (hRd64_2 : ∀ o : Nat, o + 8 ≤ 976 → s2.readU64 (fD + UInt64.ofNat o) = byteArrayReadU64 a2.data o)
+    (hMidM : s1.readU64 (mD + MktOff.marketId) = acctMktMarketId m1)
+    (hOpen : MktTradeNetOpened m1 a1 a2) :
+    SvmMktTradeNetOpened mD fD s1 s2 := by
+  have hLegPtr : ∀ (i : UInt64) (_ : i.toNat < 8) (o : UInt64) (_ : o.toNat ≤ 104),
+      Program.legPtrAt fD i + o = fD + UInt64.ofNat (legOffNat i.toNat + o.toNat) := fun i hi o ho => by
+    have hLP := legPtrAt_toNat hf hi
+    have hPflSz : PflOff.size.toNat = 976 := rfl
+    have hLegOff : legOffNat i.toNat = 144 + i.toNat * 104 := rfl
+    apply UInt64.toNat_inj.mp
+    rw [u64_add_toNat_noWrap (by rw [hLP]; have := hf.2; omega), hLP,
+        u64_add_ofNat_toNat_noWrap (by have := hf.2; omega), hLegOff]; omega
+  have hLegRd8_1 : ∀ (i : UInt64) (_ : i.toNat < 8) (o : UInt64) (_ : o.toNat < 104),
+      s1.readU8 (Program.legPtrAt fD i + o) = byteArrayRead a1.data (legOffNat i.toNat + o.toNat) := fun i hi o ho => by
+    have hLegOff : legOffNat i.toNat = 144 + i.toNat * 104 := rfl
+    rw [hLegPtr i hi o (by omega)]; exact hRd8_1 _ (by rw [hLegOff]; omega)
+  have hLegRd64_1 : ∀ (i : UInt64) (_ : i.toNat < 8) (o : UInt64) (_ : o.toNat + 8 ≤ 104),
+      s1.readU64 (Program.legPtrAt fD i + o) = byteArrayReadU64 a1.data (legOffNat i.toNat + o.toNat) := fun i hi o ho => by
+    have hLegOff : legOffNat i.toNat = 144 + i.toNat * 104 := rfl
+    rw [hLegPtr i hi o (by omega)]; exact hRd64_1 _ (by rw [hLegOff]; omega)
+  have hLegRd8_2 : ∀ (i : UInt64) (_ : i.toNat < 8) (o : UInt64) (_ : o.toNat < 104),
+      s2.readU8 (Program.legPtrAt fD i + o) = byteArrayRead a2.data (legOffNat i.toNat + o.toNat) := fun i hi o ho => by
+    have hLegOff : legOffNat i.toNat = 144 + i.toNat * 104 := rfl
+    rw [hLegPtr i hi o (by omega)]; exact hRd8_2 _ (by rw [hLegOff]; omega)
+  have hLegRd64_2 : ∀ (i : UInt64) (_ : i.toNat < 8) (o : UInt64) (_ : o.toNat + 8 ≤ 104),
+      s2.readU64 (Program.legPtrAt fD i + o) = byteArrayReadU64 a2.data (legOffNat i.toNat + o.toNat) := fun i hi o ho => by
+    have hLegOff : legOffNat i.toNat = 144 + i.toNat * 104 := rfl
+    rw [hLegPtr i hi o (by omega)]; exact hRd64_2 _ (by rw [hLegOff]; omega)
+  rcases hOpen with ⟨jNat, hjLt, hAct2, hMid2, hSide2, hSlots⟩
+  have hjMax : jNat < 8 := by have : MAX_LEGS.toNat = 8 := rfl; omega
+  have hU64Sz : UInt64.size = 2 ^ 64 := rfl
+  let j := UInt64.ofNat jNat
+  have hjToNat : j.toNat = jNat := UInt64.toNat_ofNat_of_lt (by omega)
+  have hj8 : j.toNat < 8 := by rw [hjToNat]; exact hjMax
+  refine ⟨j, hj8, ?_, ?_, ?_, ?_⟩
+  · rw [hLegRd8_2 j hj8 LegOff.active (by decide), hjToNat]; exact hAct2
+  · rw [hLegRd64_2 j hj8 LegOff.marketId (by decide), hjToNat, hMidM]; exact hMid2
+  · rw [hLegRd8_2 j hj8 LegOff.side (by decide), hjToNat]; exact hSide2
+  · intro slot hSlotLt; dsimp only; intro hAct1 hMid1 hMin1
+    have hSlotMax : slot.toNat < MAX_LEGS.toNat := by have : MAX_LEGS.toNat = 8 := rfl; omega
+    rw [hLegRd8_1 slot hSlotLt LegOff.active (by decide)] at hAct1
+    rw [hLegRd64_1 slot hSlotLt LegOff.marketId (by decide), hMidM] at hMid1
+    have hMin1' : ∀ k < slot.toNat, acctLegActive a1 k ≠ 0 → acctLegMarketId a1 k ≠ acctMktMarketId m1 := by
+      intro k hk hAk hMk
+      let kU := UInt64.ofNat k
+      have hkToNat : kU.toNat = k := UInt64.toNat_ofNat_of_lt (by omega)
+      have hk8 : kU.toNat < 8 := by rw [hkToNat]; omega
+      exact hMin1 kU (by rw [hkToNat]; exact hk)
+        (by rw [hLegRd8_1 kU hk8 LegOff.active (by decide), hkToNat]; exact hAk)
+        (by rw [hLegRd64_1 kU hk8 LegOff.marketId (by decide), hkToNat, hMidM]; exact hMk)
+    have ⟨hPreJ, hPostRel⟩ := hSlots slot.toNat hSlotMax hAct1 hMid1 hMin1'
+    refine ⟨?_, ?_⟩
+    · rcases hPreJ with hEq | h0 | hNe
+      · exact Or.inl (UInt64.toNat_inj.mp (by rw [hjToNat]; exact hEq))
+      · exact Or.inr (Or.inl (by rw [hLegRd8_1 j hj8 LegOff.active (by decide), hjToNat]; exact h0))
+      · exact Or.inr (Or.inr (by rw [hLegRd64_1 j hj8 LegOff.marketId (by decide), hjToNat, hMidM]; exact hNe))
+    · rcases hPostRel with hFl | hSd | hRaw
+      · exact Or.inl (by rw [hLegRd8_1 slot hSlotLt LegOff.side (by decide)]; exact hFl)
+      · exact Or.inr (Or.inl (by rw [hLegRd8_2 j hj8 LegOff.side (by decide), hLegRd8_1 slot hSlotLt LegOff.side (by decide), hjToNat]; exact hSd))
+      · exact Or.inr (Or.inr (by rw [hLegRd64_1 slot hSlotLt LegOff.rawBasis (by decide), hLegRd64_2 j hj8 LegOff.rawBasis (by decide), hjToNat]; exact hRaw))
+
 /-- Pure `Chain`-level `ChainStepSummary` assembler for Op 11 (`handleTrade`), decoupled from
     `serializeTx` / `SvmState` abbreviations for fast kernel typechecking. -/
 private theorem trade_build_summary
@@ -5499,6 +6715,7 @@ private theorem trade_build_summary
     (hValEq : acctDexVaultBalance dAcct2 = acctDexVaultBalance dAcct1)
     (hMktOracleEq : acctMktMarkPrice mAcct2 = acctMktMarkPrice mAcct1 ∧
       acctMktKLong mAcct2 = acctMktKLong mAcct1 ∧ acctMktKShort mAcct2 = acctMktKShort mAcct1)
+    (hMStEq : acctMktStatus mAcct2 = acctMktStatus mAcct1)
     (hFiveEq : acctDexFiveBuckets dAcct2 = acctDexFiveBuckets dAcct1)
     (hMktMaxFront : ChainMktMaxFrontValid df.percProgId mAcct1 → ChainMktMaxFrontValid df.percProgId mAcct2)
     (hMktPotMutex : ChainMktPotMutex df.percProgId mAcct1 → ChainMktPotMutex df.percProgId mAcct2)
@@ -5511,9 +6728,18 @@ private theorem trade_build_summary
       (acctMktAdlLong mAcct1).toNat ≤ (acctMktAdlLong mAcct2).toNat ∧
       (acctMktAdlShort mAcct1).toNat ≤ (acctMktAdlShort mAcct2).toNat)
     (hCapChain :
-      ((mode = 0 ∨ mode = 2 ∨ mode = 3) → execPrice.toNat ≠ 0 →
+      ((mode = 0 ∨ mode = 2 ∨ mode = 3 ∨ (mode = 4 ∧ MktTradeNetOpened mAcct1 pLAcct1 pLAcct2)) →
+        execPrice.toNat ≠ 0 →
         natAbsDiff execPrice.toNat (acctMktMarkPrice mAcct1).toNat ≤
           mulDivNat (acctMktMarkPrice mAcct1).toNat (acctMktOpenSpreadCapBps mAcct1).toNat BPS_DEN.toNat) ∧
+      ((mode = 0 ∨ mode = 2 ∨ mode = 3 ∨ (mode = 4 ∧ MktTradeNetOpened mAcct1 pSAcct1 pSAcct2)) →
+        execPrice.toNat ≠ 0 →
+        natAbsDiff execPrice.toNat (acctMktMarkPrice mAcct1).toNat ≤
+          mulDivNat (acctMktMarkPrice mAcct1).toNat (acctMktOpenSpreadCapBps mAcct1).toNat BPS_DEN.toNat) ∧
+      ((mode = 0 ∨ ((mode = 2 ∨ mode = 3 ∨ mode = 4) ∧ MktTradeNetOpened mAcct1 pLAcct1 pLAcct2)) →
+        (acctPflTotalIm pLAcct2).toNat ≤ acctPflTotalCap pLAcct2) ∧
+      ((mode = 0 ∨ ((mode = 2 ∨ mode = 3 ∨ mode = 4) ∧ MktTradeNetOpened mAcct1 pSAcct1 pSAcct2)) →
+        (acctPflTotalIm pSAcct2).toNat ≤ acctPflTotalCap pSAcct2) ∧
       ∃ settleLossL settleLossS feeL feeS spreadLPaid spreadSPaid : Nat,
         feeL ≤ maxTradeFeeNat mode qty.toNat (acctMktMarkPrice mAcct1).toNat (acctMktTradeFeeBps mAcct1).toNat ∧
         feeS ≤ maxTradeFeeNat mode qty.toNat (acctMktMarkPrice mAcct1).toNat (acctMktTradeFeeBps mAcct1).toNat ∧
@@ -5526,31 +6752,38 @@ private theorem trade_build_summary
     (hOtherS : otherMktIdLegsBytesEq pSAcct1 pSAcct2 (acctMktMarketId mAcct1))
     (hExist : ∀ k a, c1.accts k = some a → ¬ (k = dKey ∨ k = mKey ∨ k = pLKey ∨ k = pSKey) → c2.accts k = some a)
     (hNoNew : ∀ k a, c2.accts k = some a → ¬ (k = dKey ∨ k = mKey ∨ k = pLKey ∨ k = pSKey) → 0 < a.data.size → c1.accts k = some a)
-    (hUnt : ∀ k, ¬ dirtyKeysWithNew c1 metas (fun k => k = dKey ∨ k = mKey ∨ k = pLKey ∨ k = pSKey) k → c2.accts k = c1.accts k) :
+    (hUnt : ∀ k, ¬ dirtyKeysWithNew c1 metas (fun k => k = dKey ∨ k = mKey ∨ k = pLKey ∨ k = pSKey) k → c2.accts k = c1.accts k)
+    (hPflLLocked : PflTotalLockedMmExact pLAcct1 → PflTotalLockedMmExact pLAcct2)
+    (hPflSLocked : PflTotalLockedMmExact pSAcct1 → PflTotalLockedMmExact pSAcct2) :
     StepSummaryPost df c1 c2 signers := by
   let lhs := (acctMktTotalPosPnl mAcct2).toNat + (acctMktRealizedPool mAcct1).toNat + (acctMktInsFronted mAcct2).toNat
   let rhs := (acctMktTotalPosPnl mAcct1).toNat + (acctMktRealizedPool mAcct2).toNat + (acctMktInsFronted mAcct1).toNat
   let ev : MktValueEvent := ⟨mKey, lhs - rhs, rhs - lhs, 0, 0, 0, false, 0, 0, 0⟩
-  rcases hCapChain with ⟨hClamp, sL, sS, fL, fS, spL, spS, hfL, hfS, hSpSum, hCapL, hCapS, hLossL, hLossS⟩
+  rcases hCapChain with ⟨hClampL, hClampS, hImL, hImS, sL, sS, fL, fS, spL, spS, hfL, hfS, hSpSum, hCapL, hCapS, hLossL, hLossS⟩
   exact mkSummary_DMP4 hD1 hD2 hM1 hM2 hPL1 hPL2 hPS1 hPS2
     hLiveD1 hLiveD2 hLiveM1 hLiveM2 hLivePL1 hLivePL2 hLivePS1 hLivePS2
     hDFrozen hMFrozen hPLDex2 hPLOwn2Pk hPLMatch2 hPSDex2 hPSOwn2Pk hPSMatch2
     hValEq hFiveEq hMktOracleEq hExist hNoNew hUnt hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep
-    [] (fun _ hr => by cases hr) hMktBufStep hMktActive [ev]
+    [] (fun _ hr => by cases hr) (fun _ hr => by cases hr) hMktBufStep hMktActive [ev]
     (fun e he => by have hEq := List.mem_singleton.mp he; subst hEq; exact Nat.zero_le _)
     hAdlProRata
     (fun _ _ => ⟨ev, Or.inl (by simp), rfl, (fun h => by cases h), Nat.zero_le _, by dsimp only [ev, lhs, rhs]; omega,
-      fun _ hBnd1 => hAdlMono hBnd1⟩)
+      fun _ hBnd1 => hAdlMono hBnd1,
+      fun hW => ⟨Or.inl (hMStEq.trans hW), rfl⟩,
+      fun hR => ⟨hMStEq.trans hR, rfl⟩,
+      fun _ => rfl,
+      fun hSf => absurd hSf (Nat.lt_irrefl 0)⟩)
     (fun u hdex hown => ⟨.signedTrade mKey mode qty.toNat execPrice.toNat sL fL spL 0,
       by rw [← hown, hFLOwnEq1]; exact hOwnLSig, hQtyPos, hModeValid,
       pLAcct1, pLAcct2, hPL1, hPL2, hLivePL1, hLivePL2,
       hPLDex2.trans hdex, hPLOwn2Pk.trans hown, mAcct1, hM1, hLiveM1, hMDexEq1.trans (hFLDexEq1.symm.trans hdex),
-      hfL, by omega, Nat.zero_le _, hClamp, hCapL, hLossL, hOtherL⟩)
+      hfL, by omega, Nat.zero_le _, hClampL, hImL, hCapL, hLossL, hOtherL, hPflLLocked⟩)
     (fun u hdex hown => ⟨.signedTrade mKey mode qty.toNat execPrice.toNat sS fS spS 0,
       by rw [← hown, hFSOwnEq1]; exact hOwnSSig, hQtyPos, hModeValid,
       pSAcct1, pSAcct2, hPS1, hPS2, hLivePS1, hLivePS2,
       hPSDex2.trans hdex, hPSOwn2Pk.trans hown, mAcct1, hM1, hLiveM1, hMDexEq1.trans (hFSDexEq1.symm.trans hdex),
-      hfS, by omega, Nat.zero_le _, hClamp, hCapS, hLossS, hOtherS⟩)
+      hfS, by omega, Nat.zero_le _, hClampS, hImS, hCapS, hLossS, hOtherS, hPflSLocked⟩)
+    hPflLLocked hPflSLocked
 
 /-- Post-commit `ChainAcct` extraction for Op 11 (`handleTrade`), decoupled from `handleTrade`
     pre-parsing so kernel typechecking stays fast and well under default heartbeat limits. -/
@@ -5608,7 +6841,14 @@ private theorem trade_commit_and_build_summary
       (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1))
       (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2))
       (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 4))
-      mode qty.toNat execPrice.toNat 1 (serializeTx c metas signers ix df.percProgId) sPost) :
+      mode qty.toNat execPrice.toNat 1 (serializeTx c metas signers ix df.percProgId) sPost)
+    (hSvmPflLock :
+      (SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2))
+        (serializeTx c metas signers ix df.percProgId) →
+       SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) sPost) ∧
+      (SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 4))
+        (serializeTx c metas signers ix df.percProgId) →
+       SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 4)) sPost)) :
     StepSummaryPost df c (commitTx c metas signers sPost) signers := by
   let sPre := serializeTx c metas signers ix df.percProgId
   let specs := txAccSpecs c metas signers
@@ -5809,9 +7049,18 @@ private theorem trade_commit_and_build_summary
   have hLossEqL := hBrPL1.2.2 mData mAcct1 (hPreM MktOff.marketId (by decide)) (hPreM MktOff.kLong (by decide)) (hPreM MktOff.kShort (by decide))
   have hLossEqS := hBrPS1.2.2 mData mAcct1 (hPreM MktOff.marketId (by decide)) (hPreM MktOff.kLong (by decide)) (hPreM MktOff.kShort (by decide))
   have hCapChain :
-      ((mode = 0 ∨ mode = 2 ∨ mode = 3) → execPrice.toNat ≠ 0 →
+      ((mode = 0 ∨ mode = 2 ∨ mode = 3 ∨ (mode = 4 ∧ MktTradeNetOpened mAcct1 pLAcct1 pLAcct2)) →
+        execPrice.toNat ≠ 0 →
         natAbsDiff execPrice.toNat (acctMktMarkPrice mAcct1).toNat ≤
           mulDivNat (acctMktMarkPrice mAcct1).toNat (acctMktOpenSpreadCapBps mAcct1).toNat BPS_DEN.toNat) ∧
+      ((mode = 0 ∨ mode = 2 ∨ mode = 3 ∨ (mode = 4 ∧ MktTradeNetOpened mAcct1 pSAcct1 pSAcct2)) →
+        execPrice.toNat ≠ 0 →
+        natAbsDiff execPrice.toNat (acctMktMarkPrice mAcct1).toNat ≤
+          mulDivNat (acctMktMarkPrice mAcct1).toNat (acctMktOpenSpreadCapBps mAcct1).toNat BPS_DEN.toNat) ∧
+      ((mode = 0 ∨ ((mode = 2 ∨ mode = 3 ∨ mode = 4) ∧ MktTradeNetOpened mAcct1 pLAcct1 pLAcct2)) →
+        (acctPflTotalIm pLAcct2).toNat ≤ acctPflTotalCap pLAcct2) ∧
+      ((mode = 0 ∨ ((mode = 2 ∨ mode = 3 ∨ mode = 4) ∧ MktTradeNetOpened mAcct1 pSAcct1 pSAcct2)) →
+        (acctPflTotalIm pSAcct2).toNat ≤ acctPflTotalCap pSAcct2) ∧
       ∃ settleLossL settleLossS feeL feeS spreadLPaid spreadSPaid : Nat,
         feeL ≤ maxTradeFeeNat mode qty.toNat (acctMktMarkPrice mAcct1).toNat (acctMktTradeFeeBps mAcct1).toNat ∧
         feeS ≤ maxTradeFeeNat mode qty.toNat (acctMktMarkPrice mAcct1).toNat (acctMktTradeFeeBps mAcct1).toNat ∧
@@ -5820,20 +7069,75 @@ private theorem trade_commit_and_build_summary
         acctPflTotalCap pSAcct1 ≤ acctPflTotalCap pSAcct2 + settleLossS + feeS + spreadSPaid ∧
         ((mode ≠ 4 ∨ PflLegsClean pLAcct1) → settleLossL ≤ acctPflMktLossSum mAcct1 pLAcct1) ∧
         ((mode ≠ 4 ∨ PflLegsClean pSAcct1) → settleLossS ≤ acctPflMktLossSum mAcct1 pSAcct1) := by
-    rcases hCapPost with ⟨_, _, hcl, _, _, sL, sS, fL, fS, spL, spS, hfL, hfS, _, hSp', hCL, hCS, hLeL, hLeS, _, _⟩
+    rcases hCapPost with ⟨_, _, hcl, himL, himS, _, _, _, sL, sS, fL, fS, spL, spS, hfL, hfS, _, hSp', hCL, hCS, hLeL, hLeS, _, _⟩
     have hMP := hPreM MktOff.markPrice (by decide)
     have hTF := hPreM MktOff.tradeFeeBps (by decide)
     have hMM : svmMktOpenSpreadCapBps mData sPre = acctMktOpenSpreadCapBps mAcct1 := by
       unfold svmMktOpenSpreadCapBps acctMktOpenSpreadCapBps openExecSpreadCapBps
       rw [hPreM MktOff.imBps (by decide), hPreM MktOff.mmBps (by decide)]
       rfl
-    dsimp only [sPre, mData, fLData, fSData, specs] at hMP hTF hMM hBrPL1 hBrPS1 hCapPL2 hCapPS2 hLossEqL hLossEqS
+    have hImPL2 : acctPflTotalIm pLAcct2 = sPost.readU64 (fLData + PflOff.totalIm) := by
+      unfold acctPflTotalIm
+      have hI := hPLU64_2 PflOff.totalIm.toNat (by rw [hPLSz1]; decide); rw [UInt64.ofNat_toNat] at hI; exact hI
+    have hImPS2 : acctPflTotalIm pSAcct2 = sPost.readU64 (fSData + PflOff.totalIm) := by
+      unfold acctPflTotalIm
+      have hI := hPSU64_2 PflOff.totalIm.toNat (by rw [hPSSz1]; decide); rw [UInt64.ofNat_toNat] at hI; exact hI
+    have hPre8L : ∀ o : Nat, o < 976 → sPre.readU8 (fLData + UInt64.ofNat o) = byteArrayRead pLAcct1.data o := fun o ho => by
+      have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+        (by unfold Chain.acctOrEmpty; rw [hPL1, hPLSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hPL1] at hR; exact hR
+    have hPre64L : ∀ o : Nat, o + 8 ≤ 976 → sPre.readU64 (fLData + UInt64.ofNat o) = byteArrayReadU64 pLAcct1.data o := fun o ho => by
+      have hR := serializeTx_slot_readU64 c metas signers ix df.percProgId hB h2 hnd2 o
+        (by unfold Chain.acctOrEmpty; rw [hPL1, hPLSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hPL1] at hR; exact hR
+    have hPost8L : ∀ o : Nat, o < 976 → sPost.readU8 (fLData + UInt64.ofNat o) = byteArrayRead pLAcct2.data o := fun o ho =>
+      (hPLByte2 o (by rw [hPLSz1]; exact ho)).symm
+    have hPost64L : ∀ o : Nat, o + 8 ≤ 976 → sPost.readU64 (fLData + UInt64.ofNat o) = byteArrayReadU64 pLAcct2.data o := fun o ho =>
+      (hPLU64_2 o (by rw [hPLSz1]; exact ho)).symm
+    have hPre8S : ∀ o : Nat, o < 976 → sPre.readU8 (fSData + UInt64.ofNat o) = byteArrayRead pSAcct1.data o := fun o ho => by
+      have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h4 hnd4 o
+        (by unfold Chain.acctOrEmpty; rw [hPS1, hPSSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hPS1] at hR; exact hR
+    have hPre64S : ∀ o : Nat, o + 8 ≤ 976 → sPre.readU64 (fSData + UInt64.ofNat o) = byteArrayReadU64 pSAcct1.data o := fun o ho => by
+      have hR := serializeTx_slot_readU64 c metas signers ix df.percProgId hB h4 hnd4 o
+        (by unfold Chain.acctOrEmpty; rw [hPS1, hPSSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hPS1] at hR; exact hR
+    have hPost8S : ∀ o : Nat, o < 976 → sPost.readU8 (fSData + UInt64.ofNat o) = byteArrayRead pSAcct2.data o := fun o ho =>
+      (hPSByte2 o (by rw [hPSSz1]; exact ho)).symm
+    have hPost64S : ∀ o : Nat, o + 8 ≤ 976 → sPost.readU64 (fSData + UInt64.ofNat o) = byteArrayReadU64 pSAcct2.data o := fun o ho =>
+      (hPSU64_2 o (by rw [hPSSz1]; exact ho)).symm
+    have hMidPreM := hPreM MktOff.marketId (by decide)
+    have hToOpenL : MktTradeNetOpened mAcct1 pLAcct1 pLAcct2 → SvmMktTradeNetOpened mData fLData sPre sPost :=
+      mktTradeNetOpened_chain_to_svm sPre sPost mData fLData mAcct1 pLAcct1 pLAcct2 hfLV
+        hPre8L hPre64L hPost8L hPost64L hMidPreM
+    have hToOpenS : MktTradeNetOpened mAcct1 pSAcct1 pSAcct2 → SvmMktTradeNetOpened mData fSData sPre sPost :=
+      mktTradeNetOpened_chain_to_svm sPre sPost mData fSData mAcct1 pSAcct1 pSAcct2 hfSV
+        hPre8S hPre64S hPost8S hPost64S hMidPreM
+    dsimp only [sPre, mData, fLData, fSData, specs] at hMP hTF hMM hBrPL1 hBrPS1 hCapPL2 hCapPS2 hLossEqL hLossEqS hImPL2 hImPS2 hToOpenL hToOpenS
     rw [hMP, hMM] at hcl; rw [hMP, hTF] at hfL hfS; rw [hMP] at hSp'
     rw [hBrPL1.1, hCapPL2] at hCL; rw [hBrPS1.1, hCapPS2] at hCS
     rw [hLossEqL] at hLeL; rw [hLossEqS] at hLeS
-    exact ⟨fun hm023 hne => hcl (Or.inl hm023) hne, sL, sS, fL, fS, spL, spS, hfL, hfS, hSp', hCL, hCS,
+    refine ⟨?_, ?_, ?_, ?_, sL, sS, fL, fS, spL, spS, hfL, hfS, hSp', hCL, hCS,
       fun h => hLeL (h.elim Or.inl (fun hc => Or.inr (hBrPL1.2.1 hc))),
       fun h => hLeS (h.elim Or.inl (fun hc => Or.inr (hBrPS1.2.1 hc)))⟩
+    · intro hmC hne
+      rcases hmC with h0 | h2 | h3 | ⟨h4, hOpL⟩
+      · exact hcl (Or.inl (Or.inl h0)) hne
+      · exact hcl (Or.inl (Or.inr (Or.inl h2))) hne
+      · exact hcl (Or.inl (Or.inr (Or.inr h3))) hne
+      · exact hcl (Or.inr (Or.inr ⟨h4, Or.inl (hToOpenL hOpL)⟩)) hne
+    · intro hmC hne
+      rcases hmC with h0 | h2 | h3 | ⟨h4, hOpS⟩
+      · exact hcl (Or.inl (Or.inl h0)) hne
+      · exact hcl (Or.inl (Or.inr (Or.inl h2))) hne
+      · exact hcl (Or.inl (Or.inr (Or.inr h3))) hne
+      · exact hcl (Or.inr (Or.inr ⟨h4, Or.inr (hToOpenS hOpS)⟩)) hne
+    · intro hmC
+      rw [hImPL2, ← hCapPL2]
+      exact himL (hmC.elim Or.inl fun ⟨hM, hOpL⟩ => Or.inr ⟨hM, hToOpenL hOpL⟩)
+    · intro hmC
+      rw [hImPS2, ← hCapPS2]
+      exact himS (hmC.elim Or.inl fun ⟨hM, hOpS⟩ => Or.inr ⟨hM, hToOpenS hOpS⟩)
   have hMidPre : sPre.readU64 (mData + MktOff.marketId) = acctMktMarketId mAcct1 :=
     hPreM MktOff.marketId (by decide)
   have hOtherL : otherMktIdLegsBytesEq pLAcct1 pLAcct2 (acctMktMarketId mAcct1) :=
@@ -5856,6 +7160,34 @@ private theorem trade_commit_and_build_summary
         unfold Chain.acctOrEmpty at hR; rw [hPS1] at hR; exact hR)
       (fun o ho => hPSByte2 o (by rw [hPSSz1]; exact ho))
       (fun j hj hA hM => (hCorePost.otherS j hj).1 ⟨hA, by rw [hMidPre]; exact hM⟩)
+  have hPflLLocked : PflTotalLockedMmExact pLAcct1 → PflTotalLockedMmExact pLAcct2 := fun hEx1 => by
+    have hPreL := serializeTx_slot_readU64 c metas signers ix df.percProgId hB h2 hnd2 PflOff.totalLockedMm.toNat
+      (by unfold Chain.acctOrEmpty; rw [hPL1, hPLSz1]; decide)
+    unfold Chain.acctOrEmpty at hPreL; rw [hPL1] at hPreL
+    have hPreHdrL : sPre.readU64 (fLData + PflOff.totalLockedMm) = acctPflTotalLockedMm pLAcct1 := hPreL
+    have hPreBytesL : ∀ o : Nat, o < PflOff.size.toNat → byteArrayRead pLAcct1.data o = sPre.mem (fLData + UInt64.ofNat o) := fun o ho => by
+      have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+        (by unfold Chain.acctOrEmpty; rw [hPL1, hPLSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hPL1] at hR; exact hR.symm
+    have hPostHdrL : sPost.readU64 (fLData + PflOff.totalLockedMm) = acctPflTotalLockedMm pLAcct2 := by
+      have hR := hPLU64_2 PflOff.totalLockedMm.toNat (by rw [hPLSz1]; decide); exact hR.symm
+    exact (svmPflTotalLockedMmExact_iff_chain_bytes hfLV (hPLSz2.trans hPLSz1) hPostHdrL
+      (fun o ho => hPLByte2 o (by rw [hPLSz1]; exact ho))).mp
+      (hSvmPflLock.1 ((svmPflTotalLockedMmExact_iff_chain_bytes hfLV hPLSz1 hPreHdrL hPreBytesL).mpr hEx1))
+  have hPflSLocked : PflTotalLockedMmExact pSAcct1 → PflTotalLockedMmExact pSAcct2 := fun hEx1 => by
+    have hPreS := serializeTx_slot_readU64 c metas signers ix df.percProgId hB h4 hnd4 PflOff.totalLockedMm.toNat
+      (by unfold Chain.acctOrEmpty; rw [hPS1, hPSSz1]; decide)
+    unfold Chain.acctOrEmpty at hPreS; rw [hPS1] at hPreS
+    have hPreHdrS : sPre.readU64 (fSData + PflOff.totalLockedMm) = acctPflTotalLockedMm pSAcct1 := hPreS
+    have hPreBytesS : ∀ o : Nat, o < PflOff.size.toNat → byteArrayRead pSAcct1.data o = sPre.mem (fSData + UInt64.ofNat o) := fun o ho => by
+      have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h4 hnd4 o
+        (by unfold Chain.acctOrEmpty; rw [hPS1, hPSSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hPS1] at hR; exact hR.symm
+    have hPostHdrS : sPost.readU64 (fSData + PflOff.totalLockedMm) = acctPflTotalLockedMm pSAcct2 := by
+      have hR := hPSU64_2 PflOff.totalLockedMm.toNat (by rw [hPSSz1]; decide); exact hR.symm
+    exact (svmPflTotalLockedMmExact_iff_chain_bytes hfSV (hPSSz2.trans hPSSz1) hPostHdrS
+      (fun o ho => hPSByte2 o (by rw [hPSSz1]; exact ho))).mp
+      (hSvmPflLock.2 ((svmPflTotalLockedMmExact_iff_chain_bytes hfSV hPSSz1 hPreHdrS hPreBytesS).mpr hEx1))
   exact trade_build_summary df c (commitTx c metas signers sPost) metas signers
     dKey mKey pLKey oLKey pSKey oSKey
     dAcct1 dAcct2 mAcct1 mAcct2 pLAcct1 pLAcct2 pSAcct1 pSAcct2
@@ -5864,7 +7196,7 @@ private theorem trade_commit_and_build_summary
     hLiveD1 hLiveD2 hLiveM1 hLiveM2 hLivePL1 hLivePL2 hLivePS1 hLivePS2
     hMDexEq1 hFLDexEq1 hFSDexEq1 hFLOwnEq1 hFSOwnEq1
     hDFrozen hMFrozen hPLDex2 hPLOwn2Pk hPLMatch2 hPSDex2 hPSOwn2Pk hPSMatch2
-    hValEq hMktOracleEq hFiveEq hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep hMktBufStep (mktActiveTransitionLaw_of_status_eq hM2 hLiveM2 hMStEq) hAdlProRata hAdlMono hCapChain hOtherL hOtherS hExist hNoNew hUnt
+    hValEq hMktOracleEq hMStEq hFiveEq hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep hMktBufStep (mktActiveTransitionLaw_of_status_eq hM2 hLiveM2 hMStEq) hAdlProRata hAdlMono hCapChain hOtherL hOtherS hExist hNoNew hUnt hPflLLocked hPflSLocked
 
 /-- Peels `Program.handleTrade` header checks on an abstract `SvmState`, keeping `serializeTx`
     completely outside the monad-unfolding proof term for fast kernel typechecking. -/
@@ -6093,7 +7425,7 @@ theorem op11_trade_summary
   have hDisjMS : spansDisjoint mData MktOff.size fSData PflOff.size := slots_data_disjoint (progId := df.percProgId) hB h1 h4 (by omega) hnd1 hnd4 hOrM hOrPS
   have hDisjLS : spansDisjoint fLData PflOff.size fSData PflOff.size := slots_data_disjoint (progId := df.percProgId) hB h2 h4 (by omega) hnd2 hnd4 hOrPL hOrPS
   have hSpPre : StackRoom sPre 4096 := stackRoom_serializeTx c metas signers ix df.percProgId (by decide)
-  obtain ⟨mode, qty, execPrice, hQtyPos, hModeValid, hNotResPre, hCorePost, hCapPost⟩ :=
+  obtain ⟨mode, qty, execPrice, hQtyPos, hModeValid, hNotResPre, hCorePost, hCapPost, hSvmPflLock⟩ :=
     trade_setup_and_dispatch_spec ACC_MEM_LO mPtr (accPtr ACC_MEM_LO specs 5)
       (afterAccsPtr ACC_MEM_LO specs + 8) (UInt64.ofNat ix.size)
       (afterAccsPtr ACC_MEM_LO specs + 8 + UInt64.ofNat ix.size)
@@ -6104,7 +7436,7 @@ theorem op11_trade_summary
     dAcct1 mAcct1 pLAcct1 pSAcct1 hD1 hM1 hPL1 hPS1
     hLiveD1 hLiveM1 hLivePL1 hLivePS1 hMDexEq1 hFLDexEq1 hFSDexEq1 hFLOwnEq1 hFSOwnEq1
     hDNW hMNW hPLNW hPSNW hdV hmV hfLV hfSV hDisjDM hDisjDL hDisjDS hDisjML hDisjMS hDisjLS
-    mode qty execPrice hQtyPos hModeValid hNotResPre hCorePost hCapPost
+    mode qty execPrice hQtyPos hModeValid hNotResPre hCorePost hCapPost hSvmPflLock
 
 -- ══════════════════════════════════════════════════════════════════════════════
 -- Section 9: Op 12 — `handleLiquidate` (S1(a) Centerpiece: Mode 0 Pure ADL & Mode 1 Takeover)
@@ -7647,6 +8979,25 @@ private theorem checkAllLegsFreshLoop_meta (fData freshCtx curSlot idx : UInt64)
 /-- Op 12 Step 1 (lines 1735–1798): peels `settleAndRefreshLeg`, `checkAllLegsFreshLoop`,
     `availCap`/`eq`/trigger/S1(a) check, gradual deficit-scaled `liqFee` formula, and
     partial-liquidation (`remRaw > 0`) post-fee solvency check. -/
+private def LiqSvmLinked (mData fData slotIdx rawClose : UInt64)
+    (sClk sSet : SvmState) (liqObj : CompiledLiqTriggerAndFee) : Prop :=
+  let lp := Program.legPtrAt fData slotIdx
+  let side := sClk.readU8 (lp + LegOff.side)
+  let rawB := sClk.readU64 (lp + LegOff.rawBasis)
+  let freeCap := sSet.readU64 (fData + PflOff.capital)
+  let legLock := sSet.readU64 (lp + LegOff.lockedMm)
+  0 < rawClose.toNat ∧ rawClose.toNat ≤ rawB.toNat ∧
+  (0 < liqObj.shortfall ∨ (liqObj.freeCap = 0 ∧ liqObj.legLock = 0) →
+    rawClose.toNat = rawB.toNat) ∧
+  liqObj.rawClose = rawClose.toNat ∧
+  liqObj.adlSide = (sSet.readU64 (mData + if side == SIDE_LONG then MktOff.adlLong else MktOff.adlShort)).toNat ∧
+  liqObj.markPrice = (sSet.readU64 (mData + MktOff.markPrice)).toNat ∧
+  liqObj.liqFeeBps = (sSet.readU64 (mData + MktOff.liqFeeBps)).toNat ∧
+  liqObj.freeCap = freeCap.toNat ∧
+  liqObj.legLock = legLock.toNat ∧
+  liqObj.posPnl = (sSet.readU64 (lp + LegOff.posPnl)).toNat ∧
+  liqObj.legMm = (sSet.readU64 (lp + LegOff.cachedMm)).toNat
+
 private theorem liq_settle_trigger_spec
     (n : UInt64) (dex mkt pfl liqTok mint vaultPda tokProg : AccountView)
     (progId curSlot slotIdx reqQty : UInt64) (mode : UInt8)
@@ -7681,6 +9032,7 @@ private theorem liq_settle_trigger_spec
       liqFee.toNat ≤ freeCap.toNat + legLock.toNat ∧
       (mode = 1 ∨ 0 < shortfall.toNat) ∧
       liqObj.mode = mode ∧ liqObj.shortfall = shortfall.toNat ∧ liqObj.liqFee = liqFee.toNat ∧
+      LiqSvmLinked mData fData slotIdx rawClose sClk sSet liqObj ∧
       ((mode = 1 → shortfall = 0) → liqObj.valid) ∧
       liqAfterRemProg n dex mkt pfl liqTok mint vaultPda tokProg progId curSlot slotIdx
         (sClk.readU64 (mData + MktOff.marketId)) rawClose remRaw freeCap legLock liqFee shortfall freshCtx mode side sPreFee = .ok () sPost := by
@@ -7881,9 +9233,30 @@ private theorem liq_settle_trigger_spec
     stackStep_mono (((((((hSetSpec.2.1.trans hStM2).trans hStF5).trans hStFr).trans hStM3).trans hStM4).trans hStM5).trans hRemSpec.2.1) (by omega)
   have hMetaAll : SvmMetaEq sClk sPreFee :=
     ((((((hMetaSet.trans hMetaM2).trans hMetaF5).trans hMetaFr).trans hMetaM3).trans hMetaM4).trans hMetaM5).trans hRemSpec.2.2
+  have hAccSetFr : AccMemUnchanged sSet sFr := (hAccM2.trans hAccF5).trans hAccFr
+  have hAccSetM4 : AccMemUnchanged sSet sM4 := ((hAccSetFr.trans hAccM3).trans hAccM4)
+  have hMFr64 : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat → sFr.readU64 (mData + o) = sSet.readU64 (mData + o) := fun o hf' =>
+    hmV.memEqOutside_readU64 (R := fun _ => False) hf' hAccSetFr.to_memStackOr (fun _ _ h => h)
+  have hMM464 : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat → sM4.readU64 (mData + o) = sSet.readU64 (mData + o) := fun o hf' =>
+    hmV.memEqOutside_readU64 (R := fun _ => False) hf' hAccSetM4.to_memStackOr (fun _ _ h => h)
+  have hRawFull : 0 < liqObj.shortfall ∨ (liqObj.freeCap = 0 ∧ liqObj.legLock = 0) → rawClose.toNat = rawB.toNat := by
+    intro hCond
+    dsimp only [liqObj, rawClose] at hCond ⊢
+    rcases hCond with hSfPos | ⟨hFC0, hLL0⟩
+    · have hSfB : decide (shortfall > 0) = true := decide_eq_true (UInt64.lt_iff_toNat_lt.mpr hSfPos)
+      simp [hSfB]
+    · have hFCu : (freeCap == 0) = true := beq_iff_eq.mpr (UInt64.toNat_inj.mp hFC0)
+      have hLLu : (legLock == 0) = true := beq_iff_eq.mpr (UInt64.toNat_inj.mp hLL0)
+      simp [hFCu, hLLu]
+  have hLiqSvm : LiqSvmLinked mData fData slotIdx rawClose sClk sSet liqObj :=
+    ⟨hRawClosePos.1, hRawClosePos.2, hRawFull, rfl,
+     by dsimp only [liqObj, adlSide]; rw [hMFr64 _ (by split <;> decide)],
+     by dsimp only [liqObj, markP]; rw [hMFr64 MktOff.markPrice (by decide)],
+     by dsimp only [liqObj, liqFeeBps]; rw [hMM464 MktOff.liqFeeBps (by decide)],
+     rfl, rfl, rfl, rfl⟩
   exact ⟨sSet, sPreFee, shortfall, freeCap, legLock, rawClose, remRaw, liqFee, freshCtx, liqObj,
     hSet, hAccAll, hStAll, hMetaAll, rfl, rfl, hRawClosePos.1, hRawClosePos.2, rfl,
-    by rw [hLiqFeeNat]; omega, hS1a, rfl, rfl, rfl, hLiqValid, hAfterRem⟩
+    by rw [hLiqFeeNat]; omega, hS1a, rfl, rfl, rfl, hLiqSvm, hLiqValid, hAfterRem⟩
 
 /-- Op 12 Step 2 (lines 1799–1812): peels optional liquidation fee debit + PDA-signed SPL
     `tokenTransferCheckedSigned` (`vaultPda → liqTok`). -/
@@ -7943,6 +9316,126 @@ private abbrev LiqMode0TailW (mData fData slotIdx : Ptr) (x : UInt64) : Prop :=
   inSpan (fData + PflOff.totalLockedMm) 8 x ∨ inSpan (fData + PflOff.totalMm) 8 x ∨
   inSpan (fData + PflOff.totalIm) 8 x ∨ inSpan (Program.legPtrAt fData slotIdx) PflOff.legStride x
 
+private theorem liq_fee_sub_leg_lockedMm_exact
+    {fData slotIdx : Ptr} {sPreFee s1 s2 : SvmState}
+    (hfV : PflPtrValid fData) (hSlotLt : slotIdx.toNat < MAX_LEGS.toNat)
+    (hAct : sPreFee.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0)
+    (h1Mem : memEqOutside s1.mem sPreFee.mem (inSpan (fData + PflOff.capital) 8))
+    (h2Mem : memEqOutside s2.mem s1.mem (fun x => inSpan (Program.legPtrAt fData slotIdx + LegOff.lockedMm) 8 x ∨ inSpan (fData + PflOff.totalLockedMm) 8 x))
+    (hDelta : ∃ feeLock : UInt64,
+      feeLock.toNat ≤ (sPreFee.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm)).toNat ∧
+      (s2.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm)).toNat =
+        (sPreFee.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm)).toNat - feeLock.toNat ∧
+      (s2.readU64 (fData + PflOff.totalLockedMm)).toNat + feeLock.toNat =
+        (sPreFee.readU64 (fData + PflOff.totalLockedMm)).toNat) :
+    SvmPflTotalLockedMmExact fData sPreFee → SvmPflTotalLockedMmExact fData s2 := by
+  intro hEx
+  have hHdrV : SpanValid fData PflOff.headerSize :=
+    ⟨hfV.1, by have hFNW := hfV.2; have h1' : PflOff.headerSize.toNat = 144 := rfl; have h2' : PflOff.size.toNat = 976 := rfl; omega⟩
+  have hLpV := legPtrAt_spanValid hfV hSlotLt
+  have hDisjHdr := legPtrAt_disj_hdr hfV hSlotLt
+  have hEx1 : SvmPflTotalLockedMmExact fData s1 :=
+    svmPflTotalLockedMmExact_of_memEqOutside hfV (memEqOutside_weaken h1Mem fun _ h => Or.inr h)
+      (fun x hx hIn => spanValid_field_disj hfV (by decide) (by decide) (by decide) hx hIn)
+      (fun j hj => by
+        have hLpJ := legPtrAt_spanValid hfV hj
+        have hDH := legPtrAt_disj_hdr hfV hj
+        exact ⟨fun x hx hIn => not_inSpan_of_spansDisjoint hDH (hLpJ.inSpan_sub (by decide) hx) (hHdrV.inSpan_sub (by decide) hIn),
+               fun x hx hIn => not_inSpan_of_spansDisjoint hDH (hLpJ.inSpan_sub (by decide) hx) (hHdrV.inSpan_sub (by decide) hIn)⟩)
+      hEx
+  have hAct1 : s1.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) =
+      sPreFee.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) :=
+    h1Mem _ fun hc => not_inSpan_of_spansDisjoint hDisjHdr
+      (hLpV.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _)) (hHdrV.inSpan_sub (by decide) hc)
+  have hAct2 : s2.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) =
+      s1.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) :=
+    h2Mem _ fun h => h.elim
+      (fun hl => spanValid_field_disj hLpV (by decide) (by decide) (by decide) (inSpan_self_one _) hl)
+      (fun ht => not_inSpan_of_spansDisjoint hDisjHdr
+        (hLpV.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _)) (hHdrV.inSpan_sub (by decide) ht))
+  have hTot1 : s1.readU64 (fData + PflOff.totalLockedMm) = sPreFee.readU64 (fData + PflOff.totalLockedMm) :=
+    readU64_eq_of_memEqRange (hfV.off_noWrap (off := PflOff.totalLockedMm) (w := 8) (by decide) (by decide)).2.1
+      fun x hx => h1Mem x (spanValid_field_disj hfV (by decide) (by decide) (by decide) hx)
+  have hLock1 : s1.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) =
+      sPreFee.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm) :=
+    readU64_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.lockedMm) (w := 8) (by decide) (by decide)).2.1
+      fun x hx => h1Mem x fun hc => not_inSpan_of_spansDisjoint hDisjHdr (hLpV.inSpan_sub (by decide) hx) (hHdrV.inSpan_sub (by decide) hc)
+  have hOther : ∀ j : UInt64, j.toNat < 8 → j ≠ slotIdx →
+      svmPflLegLockedContribution fData j s2 = svmPflLegLockedContribution fData j s1 := fun j hj hne => by
+    have hLpJ := legPtrAt_spanValid hfV hj
+    have hDisjJ := legPtrAt_disj_slots hfV hj hSlotLt hne
+    have hDisjJH := legPtrAt_disj_hdr hfV hj
+    have hA : s2.readU8 (Program.legPtrAt fData j + LegOff.active) =
+        s1.readU8 (Program.legPtrAt fData j + LegOff.active) :=
+      h2Mem _ fun h => h.elim
+        (fun hl => not_inSpan_of_spansDisjoint hDisjJ (hLpV.inSpan_sub (by decide) hl)
+          (hLpJ.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _)))
+        (fun ht => not_inSpan_of_spansDisjoint hDisjJH (hLpJ.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _))
+          (hHdrV.inSpan_sub (by decide) ht))
+    have hL : s2.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) =
+        s1.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) :=
+      readU64_eq_of_memEqRange (hLpJ.off_noWrap (off := LegOff.lockedMm) (w := 8) (by decide) (by decide)).2.1
+        fun x hx => h2Mem x fun h => h.elim
+          (fun hl => not_inSpan_of_spansDisjoint hDisjJ (hLpV.inSpan_sub (by decide) hl) (hLpJ.inSpan_sub (by decide) hx))
+          (fun ht => not_inSpan_of_spansDisjoint hDisjJH (hLpJ.inSpan_sub (by decide) hx) (hHdrV.inSpan_sub (by decide) ht))
+    unfold svmPflLegLockedContribution; dsimp only; rw [hA, hL]
+  rcases hDelta with ⟨feeLock, hLe, hSub, hTot⟩
+  have hC1 : svmPflLegLockedContribution fData slotIdx s1 =
+      (sPreFee.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm)).toNat := by
+    unfold svmPflLegLockedContribution; dsimp only; rw [hAct1, hLock1]; simp [hAct]
+  have hC2 : svmPflLegLockedContribution fData slotIdx s2 =
+      (sPreFee.readU64 (Program.legPtrAt fData slotIdx + LegOff.lockedMm)).toNat - feeLock.toNat := by
+    unfold svmPflLegLockedContribution; dsimp only; rw [hAct2, hAct1, hSub]; simp [hAct]
+  unfold SvmPflTotalLockedMmExact svmPflSumLegLockedMm at hEx1 ⊢
+  rw [hTot1] at hEx1
+  have hMax8 : MAX_LEGS.toNat = 8 := rfl
+  have hCases8 : slotIdx = 0 ∨ slotIdx = 1 ∨ slotIdx = 2 ∨ slotIdx = 3 ∨
+      slotIdx = 4 ∨ slotIdx = 5 ∨ slotIdx = 6 ∨ slotIdx = 7 := by
+    have : slotIdx.toNat = 0 ∨ slotIdx.toNat = 1 ∨ slotIdx.toNat = 2 ∨ slotIdx.toNat = 3 ∨
+           slotIdx.toNat = 4 ∨ slotIdx.toNat = 5 ∨ slotIdx.toNat = 6 ∨ slotIdx.toNat = 7 := by omega
+    rcases this with h | h | h | h | h | h | h | h
+    · exact Or.inl (UInt64.toNat_inj.mp h)
+    · exact Or.inr (Or.inl (UInt64.toNat_inj.mp h))
+    · exact Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h)))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (UInt64.toNat_inj.mp h)))))))
+  rcases hCases8 with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · rw [hOther 1 (by decide) (by decide), hOther 2 (by decide) (by decide), hOther 3 (by decide) (by decide),
+        hOther 4 (by decide) (by decide), hOther 5 (by decide) (by decide), hOther 6 (by decide) (by decide),
+        hOther 7 (by decide) (by decide)]
+    rw [hC1] at hEx1; rw [hC2]; omega
+  · rw [hOther 0 (by decide) (by decide), hOther 2 (by decide) (by decide), hOther 3 (by decide) (by decide),
+        hOther 4 (by decide) (by decide), hOther 5 (by decide) (by decide), hOther 6 (by decide) (by decide),
+        hOther 7 (by decide) (by decide)]
+    rw [hC1] at hEx1; rw [hC2]; omega
+  · rw [hOther 0 (by decide) (by decide), hOther 1 (by decide) (by decide), hOther 3 (by decide) (by decide),
+        hOther 4 (by decide) (by decide), hOther 5 (by decide) (by decide), hOther 6 (by decide) (by decide),
+        hOther 7 (by decide) (by decide)]
+    rw [hC1] at hEx1; rw [hC2]; omega
+  · rw [hOther 0 (by decide) (by decide), hOther 1 (by decide) (by decide), hOther 2 (by decide) (by decide),
+        hOther 4 (by decide) (by decide), hOther 5 (by decide) (by decide), hOther 6 (by decide) (by decide),
+        hOther 7 (by decide) (by decide)]
+    rw [hC1] at hEx1; rw [hC2]; omega
+  · rw [hOther 0 (by decide) (by decide), hOther 1 (by decide) (by decide), hOther 2 (by decide) (by decide),
+        hOther 3 (by decide) (by decide), hOther 5 (by decide) (by decide), hOther 6 (by decide) (by decide),
+        hOther 7 (by decide) (by decide)]
+    rw [hC1] at hEx1; rw [hC2]; omega
+  · rw [hOther 0 (by decide) (by decide), hOther 1 (by decide) (by decide), hOther 2 (by decide) (by decide),
+        hOther 3 (by decide) (by decide), hOther 4 (by decide) (by decide), hOther 6 (by decide) (by decide),
+        hOther 7 (by decide) (by decide)]
+    rw [hC1] at hEx1; rw [hC2]; omega
+  · rw [hOther 0 (by decide) (by decide), hOther 1 (by decide) (by decide), hOther 2 (by decide) (by decide),
+        hOther 3 (by decide) (by decide), hOther 4 (by decide) (by decide), hOther 5 (by decide) (by decide),
+        hOther 7 (by decide) (by decide)]
+    rw [hC1] at hEx1; rw [hC2]; omega
+  · rw [hOther 0 (by decide) (by decide), hOther 1 (by decide) (by decide), hOther 2 (by decide) (by decide),
+        hOther 3 (by decide) (by decide), hOther 4 (by decide) (by decide), hOther 5 (by decide) (by decide),
+        hOther 6 (by decide) (by decide)]
+    rw [hC1] at hEx1; rw [hC2]; omega
+
 private theorem liq_fee_block_spec
     (dex pfl liqTok mint vaultPda tokProg : AccountView)
     (slotIdx freeCap legLock liqFee : UInt64)
@@ -7986,7 +9479,10 @@ private theorem liq_fee_block_spec
     (sPreFee.readU64 (fData + PflOff.totalLockedMm)).toNat - (sPreFee.readU64 (lp + LegOff.lockedMm)).toNat ≤
       (sFee.readU64 (fData + PflOff.totalLockedMm)).toNat - (sFee.readU64 (lp + LegOff.lockedMm)).toNat ∧
     LiqFeeFrame dex pfl liqTok vaultPda slotIdx liqFee sPreFee sFee ∧
-    LiqFeeSpl dex pfl liqTok vaultPda slotIdx liqFee sPreFee sFee := by
+    LiqFeeSpl dex pfl liqTok vaultPda slotIdx liqFee sPreFee sFee ∧
+    (sPreFee.readU8 (lp + LegOff.active) ≠ 0 →
+      SvmPflTotalLockedMmExact fData sPreFee → SvmPflTotalLockedMmExact fData sFee) ∧
+    sFee.readU8 (lp + LegOff.active) = sPreFee.readU8 (lp + LegOff.active) := by
   unfold liqFeeProg at hFeeBlk
   dsimp only at hFeeBlk ⊢
   let dData := AccountView.dataPtr dex; let fData := AccountView.dataPtr pfl
@@ -8037,6 +9533,10 @@ private theorem liq_fee_block_spec
         s2.stackSp = s1.stackSp ∧ SvmMetaEq s1 s2 ∧
         (sPreFee.readU64 (fData + PflOff.totalLockedMm)).toNat - (sPreFee.readU64 (lp + LegOff.lockedMm)).toNat ≤
           (s2.readU64 (fData + PflOff.totalLockedMm)).toNat - (s2.readU64 (lp + LegOff.lockedMm)).toNat ∧
+        (∃ fl : UInt64,
+          fl.toNat ≤ (sPreFee.readU64 (lp + LegOff.lockedMm)).toNat ∧
+          (s2.readU64 (lp + LegOff.lockedMm)).toNat = (sPreFee.readU64 (lp + LegOff.lockedMm)).toNat - fl.toNat ∧
+          (s2.readU64 (fData + PflOff.totalLockedMm)).toNat + fl.toNat = (sPreFee.readU64 (fData + PflOff.totalLockedMm)).toNat) ∧
         (do
           Program.subU64At dData DexOff.totalCapital liqFee
           Program.subU64At dData DexOff.vaultBalance liqFee
@@ -8068,13 +9568,15 @@ private theorem liq_fee_block_spec
         refine ⟨s2, fun x hx => by
             rw [hMT x (fun h => hx (Or.inr h)),
                 mem_writeU64_outside_span s1 _ x _ hNW_L (fun h => hx (Or.inl h))],
-          hSpT, hMetaT, ?_, ha⟩
+          hSpT, hMetaT, ?_, ⟨feeLock, by rw [← hLockEq]; exact hFLLe,
+            by rw [hLeg2, ← hLockEq, u64_sub_toNat_noWrap hFLLe], hTotEq⟩, ha⟩
         rw [hLeg2, ← hLockEq, u64_sub_toNat_noWrap hFLLe]
         have hTotN : (s2.readU64 (fData + PflOff.totalLockedMm)).toNat + feeLock.toNat =
             (sPreFee.readU64 (fData + PflOff.totalLockedMm)).toNat := hTotEq
         omega
-      · exact ⟨s1, memEqOutside_refl _ _, rfl, SvmMetaEq.refl _, by rw [hTot1, hLeg1]; exact Nat.le_refl _, hb⟩
-    rcases hS2Ex with ⟨s2, h2Mem, h2Sp, h2Meta, h2Lock, h⟩
+      · exact ⟨s1, memEqOutside_refl _ _, rfl, SvmMetaEq.refl _, by rw [hTot1, hLeg1]; exact Nat.le_refl _,
+          ⟨0, Nat.zero_le _, by rw [hLeg1]; simp, by rw [hTot1]; simp⟩, hb⟩
+    rcases hS2Ex with ⟨s2, h2Mem, h2Sp, h2Meta, h2Lock, h2Delta, h⟩
     have h2Spec : memEqOutside s2.mem s1.mem (fun x => inSpan (lp + LegOff.lockedMm) 8 x ∨ inSpan (fData + PflOff.totalLockedMm) 8 x) ∧
         s2.stackSp = s1.stackSp ∧ SvmMetaEq s1 s2 ∧
         (sPreFee.readU64 (fData + PflOff.totalLockedMm)).toNat - (sPreFee.readU64 (lp + LegOff.lockedMm)).toNat ≤
@@ -8239,7 +9741,7 @@ private theorem liq_fee_block_spec
       by rw [hFeeD DexOff.totalCapital (by decide), hS4DC, ← hS2DC]; exact hDC3,
       by rw [hFeeD DexOff.vaultBalance (by decide), ← hS3DV]; exact hDV4,
       by rw [hFeeF PflOff.totalLockedMm (by decide), hFeeLp, hS4Tot, hS4Leg]; exact h2Spec.2.2.2,
-      fun x hxLo h1 h2 h3 h4 h5 h6 => ?_, fun _ => ?_⟩
+      fun x hxLo h1 h2 h3 h4 h5 h6 => ?_, fun _ => ?_, fun hActPre hExPre => ?_, ?_⟩
     · have ⟨hV1, hL1, hVL1, hLL1⟩ := h6 hPosN
       rw [hCpiFrame x hxLo hV1 hL1 hVL1 hLL1,
           hS4Out x (by rintro (h | h | h | h | h); exact h1 h; exact h2 h; exact h3 h; exact h4 h; exact h5 h)]
@@ -8271,11 +9773,56 @@ private theorem liq_fee_block_spec
         · right; rw [hS4DexK, hS4Bump, hMeta4All.2.1, hS4VaultK] at hP; exact hP
       · rw [(hCpiDel0 (hVDelPre.trans hDel0)).2 x hxLo h6 h7 h8 h9,
             hS4Out x (by rintro (h | h | h | h | h); exact h1 h; exact h2 h; exact h3 h; exact h4 h; exact h5 h)]
+    · have hEx2 := liq_fee_sub_leg_lockedMm_exact hfV hSlotLt hActPre h1Mem h2Mem h2Delta hExPre
+      have hF2Fee : ∀ x, inSpan fData PflOff.size x → sFee.mem x = s2.mem x := fun x hxF => by
+        rw [hFeeAgreeDF x (Or.inr hxF),
+            hMV x (fun hd => not_inSpan_of_spansDisjoint hDisjDF hxF (hdV.inSpan_sub (by decide) hd)),
+            hMC x (fun hd => not_inSpan_of_spansDisjoint hDisjDF hxF (hdV.inSpan_sub (by decide) hd))]
+      have hEx2' : SvmPflTotalLockedMmExact fData sFee := by
+        unfold SvmPflTotalLockedMmExact svmPflSumLegLockedMm svmPflLegLockedContribution at hEx2 ⊢
+        dsimp only at hEx2 ⊢
+        have hTot : sFee.readU64 (fData + PflOff.totalLockedMm) = s2.readU64 (fData + PflOff.totalLockedMm) :=
+          hFeeF PflOff.totalLockedMm (by decide) |>.trans
+            (readU64_eq_of_memEqRange (hNW_F PflOff.totalLockedMm (by decide)) fun x hx => by
+              rw [hMV x (spanValid_disj_other_acct hfV hdV (by decide) (by decide) (spansDisjoint_symm hDisjDF) hx),
+                  hMC x (spanValid_disj_other_acct hfV hdV (by decide) (by decide) (spansDisjoint_symm hDisjDF) hx)])
+        have hLegEq : ∀ j : UInt64, j.toNat < 8 →
+            sFee.readU8 (Program.legPtrAt fData j + LegOff.active) = s2.readU8 (Program.legPtrAt fData j + LegOff.active) ∧
+            sFee.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) = s2.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) := fun j hj => by
+          have hLpJ := legPtrAt_spanValid hfV hj
+          exact ⟨hF2Fee _ (legPtrAt_inSpan_pfl hfV hj (hLpJ.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _))),
+            readU64_eq_of_memEqRange (hLpJ.off_noWrap (off := LegOff.lockedMm) (w := 8) (by decide) (by decide)).2.1
+              fun x hx => hF2Fee x (legPtrAt_inSpan_pfl hfV hj (hLpJ.inSpan_sub (by decide) hx))⟩
+        rw [hTot,
+            (hLegEq 0 (by decide)).1, (hLegEq 0 (by decide)).2,
+            (hLegEq 1 (by decide)).1, (hLegEq 1 (by decide)).2,
+            (hLegEq 2 (by decide)).1, (hLegEq 2 (by decide)).2,
+            (hLegEq 3 (by decide)).1, (hLegEq 3 (by decide)).2,
+            (hLegEq 4 (by decide)).1, (hLegEq 4 (by decide)).2,
+            (hLegEq 5 (by decide)).1, (hLegEq 5 (by decide)).2,
+            (hLegEq 6 (by decide)).1, (hLegEq 6 (by decide)).2,
+            (hLegEq 7 (by decide)).1, (hLegEq 7 (by decide)).2]
+        exact hEx2
+      exact hEx2'
+    · have hF2Fee : ∀ x, inSpan fData PflOff.size x → sFee.mem x = s2.mem x := fun x hxF => by
+        rw [hFeeAgreeDF x (Or.inr hxF),
+            hMV x (fun hd => not_inSpan_of_spansDisjoint hDisjDF hxF (hdV.inSpan_sub (by decide) hd)),
+            hMC x (fun hd => not_inSpan_of_spansDisjoint hDisjDF hxF (hdV.inSpan_sub (by decide) hd))]
+      have hInA := legPtrAt_inSpan_pfl hfV hSlotLt (hLpV.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _))
+      have hAct1 : s1.readU8 (lp + LegOff.active) = sPreFee.readU8 (lp + LegOff.active) :=
+        h1Spec.1 _ fun hc => not_inSpan_of_spansDisjoint hDisjHdrLp
+          (hLpV.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _)) (hHdrV.inSpan_sub (by decide) hc)
+      have hAct2 : s2.readU8 (lp + LegOff.active) = s1.readU8 (lp + LegOff.active) :=
+        h2Spec.1 _ fun h => h.elim
+          (fun hl => spanValid_field_disj hLpV (by decide) (by decide) (by decide) (inSpan_self_one _) hl)
+          (fun ht => not_inSpan_of_spansDisjoint hDisjHdrLp
+            (hLpV.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _)) (hHdrV.inSpan_sub (by decide) ht))
+      exact (hF2Fee _ hInA).trans (hAct2.trans hAct1)
   · simp only [hPos, ↓reduceIte, pure_ok_iff] at hFeeBlk
     rcases hFeeBlk with ⟨_, rfl⟩
     have h0 : liqFee.toNat = 0 := by
       have : ¬ 0 < liqFee.toNat := fun h => hPos (UInt64.lt_iff_toNat_lt.mpr h); omega
-    refine ⟨StackStep.refl _ _, by omega, by omega, Nat.le_refl _, fun _ _ _ _ _ _ _ _ => rfl, fun h => by omega⟩
+    refine ⟨StackStep.refl _ _, by omega, by omega, Nat.le_refl _, fun _ _ _ _ _ _ _ _ => rfl, fun h => by omega, fun _ h => h, rfl⟩
 
 /-- Op 12 Step 3: shared victim leg close tail (`debitLegRaw`, `freeLegIfEmpty`, `log64`),
     factored directly onto `kernel_debitLegRaw_spec`. -/
@@ -8296,12 +9843,15 @@ private theorem liq_victim_tail_spec
       inSpan (fData + PflOff.totalIm) 8 x ∨
       inSpan lp PflOff.legStride x) ∧
     (sPost.readU64 (fData + PflOff.capital)).toNat + (sPost.readU64 (fData + PflOff.totalLockedMm)).toNat =
-      (s0.readU64 (fData + PflOff.capital)).toNat + (s0.readU64 (fData + PflOff.totalLockedMm)).toNat := by
+      (s0.readU64 (fData + PflOff.capital)).toNat + (s0.readU64 (fData + PflOff.totalLockedMm)).toNat ∧
+    (s0.readU8 (lp + LegOff.active) ≠ 0 → SvmPflTotalLockedMmExact fData s0 → SvmPflTotalLockedMmExact fData sPost) := by
   unfold liqVictimTailProg at hTail; dsimp only at hTail ⊢
   rw [bind_ok_iff] at hTail; rcases hTail with ⟨_, s1, hDeb, hFree⟩
   have hDebSpec := kernel_debitLegRaw_spec mData fData slotIdx rawClose curSlot s0 s1 hmV hfV hSlotLt hDisjMF (hSp.mono (by omega)) hDeb
   have hFreeSpec := kernel_freeLegIfEmpty_spec fData slotIdx s1 sPost hfV hSlotLt hFree
-  refine ⟨fun x hx => ?_, by rw [hFreeSpec.2.2.1, hFreeSpec.2.2.2, hDebSpec.2.2.2.2.2.2.2.2.1]⟩
+  have hFreeLock := kernel_freeLegIfEmpty_preserves_totalLockedMmExact fData slotIdx s1 sPost hfV hSlotLt hFree
+  refine ⟨fun x hx => ?_, by rw [hFreeSpec.2.2.1, hFreeSpec.2.2.2, hDebSpec.2.2.2.2.2.2.2.2.1],
+    fun hAct h => hFreeLock ((kernel_debitLegRaw_preserves_totalLockedMmExact mData fData slotIdx rawClose curSlot s0 s1 hmV hfV hSlotLt hDisjMF (hSp.mono (by omega)) hAct hDeb).1 h)⟩
   rw [hFreeSpec.1 x (fun h => hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))),
       hDebSpec.1 x (by rintro (h | h | (h | h | h | h | h))
                        · exact hx (Or.inl h)
@@ -8327,7 +9877,9 @@ private theorem liq_mode0_tail_spec
     memEqOutside sPost.mem sFee.mem (MemStackOr (LiqMode0TailW mData fData slotIdx)) ∧
     (sPost.readU64 (fData + PflOff.capital)).toNat + (sPost.readU64 (fData + PflOff.totalLockedMm)).toNat =
       (sFee.readU64 (fData + PflOff.capital)).toNat + (sFee.readU64 (fData + PflOff.totalLockedMm)).toNat ∧
-    (SvmMktAdlProRataInv mData sFee → SvmMktAdlProRataInv mData sPost) := by
+    (SvmMktAdlProRataInv mData sFee → SvmMktAdlProRataInv mData sPost) ∧
+    (sFee.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0 →
+      SvmPflTotalLockedMmExact fData sFee → SvmPflTotalLockedMmExact fData sPost) := by
   unfold liqMode0Prog at hMode0
   dsimp only at hMode0 ⊢
   have hNW_M := fun o hf' => (hmV.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
@@ -8510,8 +10062,12 @@ private theorem liq_mode0_tail_spec
         fun h0 => UInt64.toNat_inj.mp (hAdlLNat.trans (hPL.2.2.1 h0).2),
         fun h0 => UInt64.toNat_inj.mp (hAdlSNat.trans (hPS.2.2.1 h0).2)⟩
   rcases hS10Ex with ⟨s10, hS10Out, hS10St, hS10Adl, hTail⟩
-  have ⟨hTailOut, hTailCap⟩ := liq_victim_tail_spec mData fData slotIdx curSlot remRaw mid rawClose liqFee shortfall 0
+  have ⟨hTailOut, hTailCap, hTailLock⟩ := liq_victim_tail_spec mData fData slotIdx curSlot remRaw mid rawClose liqFee shortfall 0
     s10 sPost hmV hfV hSlotLt hDisjMF (hS10St.room_after (need := 88) hSp |>.mono (by omega)) hTail
+  have hS10PflLock : SvmPflTotalLockedMmExact fData sFee → SvmPflTotalLockedMmExact fData s10 :=
+    svmPflTotalLockedMmExact_of_disjPfl hfV hS10Out fun _ hx hr => by
+      rcases hr with h | h | h | h | h | h <;>
+        exact not_inSpan_of_spansDisjoint hDisjMF hx (hmV.inSpan_sub (by decide) h)
   have hFullOut : memEqOutside sPost.mem sFee.mem (MemStackOr (LiqMode0TailW mData fData slotIdx)) := fun x hx => by
     rw [hTailOut x (by rintro (h | h | h | h | h | h | h); exact hx (Or.inl h); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))))))))),
         hS10Out x (by rintro (h | h | h | h | h | h | h); exact hx (Or.inl h); exact hx (Or.inr (Or.inl h)); exact hx (Or.inr (Or.inr (Or.inl h))); exact hx (Or.inr (Or.inr (Or.inr (Or.inl h)))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))); exact hx (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))]
@@ -8526,13 +10082,22 @@ private theorem liq_mode0_tail_spec
       · exact spanValid_field_disj hmV hf' (by decide) (by unfold FieldSpan.disjoint; simp only [Bool.or_eq_true, decide_eq_true_eq]; exact hne) hx h
       case inr.inr.inr.inr.inr => exact not_inSpan_of_spansDisjoint hDisjMF (legPtrAt_inSpan_pfl hfV hSlotLt h) (hmV.inSpan_sub hf' hx)
       all_goals exact spanValid_disj_other_acct hmV hfV hf' (by decide) hDisjMF hx h
-  refine ⟨hFullOut, by rw [hTailCap, hS10F PflOff.capital (by decide), hS10F PflOff.totalLockedMm (by decide)], fun hAdlFee => ?_⟩
-  have h10 := hS10Adl hAdlFee
-  unfold SvmMktAdlProRataInv at h10 ⊢
-  rw [hTailM MktOff.oiLong (by decide) (by decide), hTailM MktOff.oiShort (by decide) (by decide),
-      hTailM MktOff.rawBasisLong (by decide) (by decide), hTailM MktOff.rawBasisShort (by decide) (by decide),
-      hTailM MktOff.adlLong (by decide) (by decide), hTailM MktOff.adlShort (by decide) (by decide)]
-  exact h10
+  refine ⟨hFullOut, by rw [hTailCap, hS10F PflOff.capital (by decide), hS10F PflOff.totalLockedMm (by decide)], fun hAdlFee => ?_, fun hActFee hEx => ?_⟩
+  · have h10 := hS10Adl hAdlFee
+    unfold SvmMktAdlProRataInv at h10 ⊢
+    rw [hTailM MktOff.oiLong (by decide) (by decide), hTailM MktOff.oiShort (by decide) (by decide),
+        hTailM MktOff.rawBasisLong (by decide) (by decide), hTailM MktOff.rawBasisShort (by decide) (by decide),
+        hTailM MktOff.adlLong (by decide) (by decide), hTailM MktOff.adlShort (by decide) (by decide)]
+    exact h10
+  · have hAct10 : s10.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0 := by
+      have hLpV := legPtrAt_spanValid hfV hSlotLt
+      have hInA := legPtrAt_inSpan_pfl hfV hSlotLt (hLpV.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _))
+      have hEq : s10.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) =
+          sFee.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) :=
+        hS10Out _ (fun h => h.elim (fun hSt => by have := hInA.1; have := hfV.1; omega) fun hr => by
+          rcases hr with h | h | h | h | h | h <;> exact not_inSpan_of_spansDisjoint hDisjMF hInA (hmV.inSpan_sub (by decide) h))
+      rw [hEq]; exact hActFee
+    exact hTailLock hAct10 (hS10PflLock hEx)
 
 /-- Op 12 Step 4B-1 (lines 1818–1842): Mode 1 checks + `findOrAllocLegSlot` peel. -/
 private theorem liq_mode1_peel
@@ -8564,6 +10129,7 @@ private theorem liq_mode1_peel
        (sPreSet2 = sFee ∨ (sFee.readU8 (liqLp + LegOff.active) = 0 ∧
          sPreSet2.readU8 (liqLp + LegOff.side) = SIDE_FLAT ∧
          sPreSet2.readU64 (liqLp + LegOff.rawBasis) = 0))) ∧
+      (SvmPflTotalLockedMmExact lData sFee → SvmPflTotalLockedMmExact lData sPreSet2) ∧
       liqMode1CoreProg dData mData fData lData curSlot slotIdx liqSlot mid rawClose remRaw liqFee freshCtx side
         (sPreSet2.readU8 (Program.legPtrAt lData liqSlot + LegOff.side)) sPreSet2 = .ok () sPost := by
   unfold liqMode1Prog at hMode1
@@ -8592,10 +10158,11 @@ private theorem liq_mode1_peel
     UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hOiPosB)
   rw [bind_ok_iff] at h; rcases h with ⟨liqSlot, sPreSet2, hAlloc, h⟩
   have ⟨hLSlotLt, hSpPS2, hMAlloc⟩ := findOrAllocLegSlot_spec lData (AccountView.keyPtr mkt) mid liqSlot sFee sPreSet2 (hlV hM7) hAlloc
+  have hAllocLock := kernel_findOrAllocLegSlot_preserves_totalLockedMmExact lData (AccountView.keyPtr mkt) mid liqSlot sFee sPreSet2 (hlV hM7) hAlloc
   have ⟨_, hActP2, hMidP2, hReuse⟩ := findOrAllocLegSlot_leg_props lData (AccountView.keyPtr mkt) mid liqSlot sFee sPreSet2 (hlV hM7) hAlloc
   have h := bind_loadU8_ok h
   rcases bind_require_ok h with ⟨_, h⟩
-  exact ⟨liqSlot, sPreSet2, hLSlotLt, hSpPS2, hOiPos, hM7, hM8, hSig8, hWr7, hChk7, hLDex, hLOwn, hMAlloc, ⟨hActP2, hMidP2, hReuse⟩, h⟩
+  exact ⟨liqSlot, sPreSet2, hLSlotLt, hSpPS2, hOiPos, hM7, hM8, hSig8, hWr7, hChk7, hLDex, hLOwn, hMAlloc, ⟨hActP2, hMidP2, hReuse⟩, hAllocLock, h⟩
 
 /-- Op 12 Step 4B-2 (lines 1842–1888): Mode 1 `settleAndRefreshLeg` + liquidator leg update + victim close tail. -/
 private theorem liq_mode1_core_tail
@@ -8618,6 +10185,7 @@ private theorem liq_mode1_core_tail
     (hReuse : sPreSet2 = sFee ∨ (sFee.readU8 (Program.legPtrAt lData liqSlot + LegOff.active) = 0 ∧
       sPreSet2.readU8 (Program.legPtrAt lData liqSlot + LegOff.side) = SIDE_FLAT ∧
       sPreSet2.readU64 (Program.legPtrAt lData liqSlot + LegOff.rawBasis) = 0))
+    (hAllocLock : SvmPflTotalLockedMmExact lData sFee → SvmPflTotalLockedMmExact lData sPreSet2)
     (hCore : liqMode1CoreProg dData mData fData lData curSlot slotIdx liqSlot mid rawClose remRaw liqFee freshCtx side liqSide sPreSet2 = .ok () sPost) :
     ∃ sSet2 : SvmState,
       Program.settleAndRefreshLeg dData mData lData liqSlot curSlot false sPreSet2 = .ok 0 sSet2 ∧
@@ -8649,7 +10217,11 @@ private theorem liq_mode1_core_tail
         sFee.readU8 (Program.legPtrAt lData j + LegOff.active) ≠ 0 →
         sFee.readU64 (Program.legPtrAt lData j + LegOff.marketId) ≠ sFee.readU64 (mData + MktOff.marketId) →
         ∀ off : UInt64, off.toNat < PflOff.legStride.toNat →
-          sPost.mem (Program.legPtrAt lData j + off) = sFee.mem (Program.legPtrAt lData j + off)) := by
+          sPost.mem (Program.legPtrAt lData j + off) = sFee.mem (Program.legPtrAt lData j + off)) ∧
+      (sPost.readU64 (lData + PflOff.totalIm)).toNat ≤ svmPflTotalCap lData sPost ∧
+      (sFee.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0 →
+        SvmPflTotalLockedMmExact fData sFee → SvmPflTotalLockedMmExact fData sPost) ∧
+      (SvmPflTotalLockedMmExact lData sFee → SvmPflTotalLockedMmExact lData sPost) := by
   unfold liqMode1CoreProg at hCore
   have hNW_D := fun o hf' => (hdV.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
   have hNW_M := fun o hf' => (hmV.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
@@ -8668,9 +10240,9 @@ private theorem liq_mode1_core_tail
     hmV hlV hLSlotLt hDisjML (hSpSet2.mono (by omega)) hCred
   have hSpC : StackRoom sC 304 := hCredSpec.2.1.room_after (need := 304) hSpSet2
   rw [bind_ok_iff] at h; rcases h with ⟨_, sD, hImL, hTail⟩
-  have ⟨hAccD, hStD, _⟩ := kernel_requirePortfolioIm_spec lData freshCtx curSlot sC sD hlV (hSpC.mono (by omega)) hImL
+  have ⟨hAccD, hStD, hImC⟩ := kernel_requirePortfolioIm_spec lData freshCtx curSlot sC sD hlV (hSpC.mono (by omega)) hImL
   have hSpD : StackRoom sD 112 := hStD.room_after (need := 112) hSpC
-  have ⟨hTailOut, hTailCap⟩ := liq_victim_tail_spec mData fData slotIdx curSlot remRaw mid rawClose liqFee 0 1
+  have ⟨hTailOut, hTailCap, hTailPflLock⟩ := liq_victim_tail_spec mData fData slotIdx curSlot remRaw mid rawClose liqFee 0 1
     sD sPost hmV hfV hSlotLt hDisjMF (hSpD.mono (by omega)) hTail
   have hLSub : ∀ x, inSpan (Program.legPtrAt lData liqSlot) PflOff.legStride x → PflMutableFootprint lData x := fun x hx =>
     syncLegFootprint_sub_pflMut hlV hLSlotLt (Or.inr (Or.inr (Or.inr (Or.inr hx))))
@@ -8870,13 +10442,82 @@ private theorem liq_mode1_core_tail
             · cases hF
             · exact hNotSyncL h),
         hMAlloc _ (fun h => not_inSpan_of_spansDisjoint (legPtrAt_disj_other hlV hj hLSlotLt hNeSlot) h hxInJ)]
+  have hPostC_L : ∀ o : UInt64, o.toNat + 8 ≤ PflOff.size.toNat → sPost.readU64 (lData + o) = sC.readU64 (lData + o) := fun o hf' => by
+    rw [hlV.memEqOutside_readU64 hf' hTailOut fun x hx hr => by
+          rcases hr with h | h | h | h | h | h
+          · exact spanValid_disj_other_acct hlV hmV hf' (by decide) (spansDisjoint_symm hDisjML) hx h
+          case inr.inr.inr.inr.inr => exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjFL) (legPtrAt_inSpan_pfl hfV hSlotLt h) (hlV.inSpan_sub hf' hx)
+          all_goals exact spanValid_disj_other_acct hlV hfV hf' (by decide) (spansDisjoint_symm hDisjFL) hx h,
+        hlV.memEqOutside_readU64 (R := fun _ => False) hf' hAccD.to_memStackOr (fun _ _ h => h)]
+  have hLiqImPost : (sPost.readU64 (lData + PflOff.totalIm)).toNat ≤ svmPflTotalCap lData sPost := by
+    unfold svmPflTotalCap
+    rw [hPostC_L PflOff.totalIm (by decide), hPostC_L PflOff.capital (by decide), hPostC_L PflOff.totalLockedMm (by decide)]
+    exact hImC
+  have hFPflLock : sFee.readU8 (Program.legPtrAt fData slotIdx + LegOff.active) ≠ 0 →
+      SvmPflTotalLockedMmExact fData sFee → SvmPflTotalLockedMmExact fData sPost := fun hActFee hEx => by
+    have hLegEq : ∀ j : UInt64, j.toNat < 8 →
+        sD.readU8 (Program.legPtrAt fData j + LegOff.active) = sFee.readU8 (Program.legPtrAt fData j + LegOff.active) ∧
+        sD.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) = sFee.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) := fun j hj => by
+      have hLpJ := legPtrAt_spanValid hfV hj
+      have hSubA : ∀ x, inSpan (Program.legPtrAt fData j + LegOff.active) 1 x → inSpan fData PflOff.size x := fun x hx =>
+        legPtrAt_inSpan_pfl hfV hj (hLpJ.inSpan_sub (off := LegOff.active) (w := 1) (by decide) hx)
+      have hA : sD.readU8 (Program.legPtrAt fData j + LegOff.active) = sFee.readU8 (Program.legPtrAt fData j + LegOff.active) := by
+        have hxInF := hSubA _ (inSpan_self_one _)
+        have hxSt : ¬ ((Program.legPtrAt fData j + LegOff.active).toNat < STACK_MEM_HI.toNat) := by
+          have := hxInF.1; have := hfV.1; omega
+        unfold SvmState.readU8
+        rw [hAccD _ hxSt,
+            hCredSpec.1 _ (by rintro (h | h | h); exact hxSt h; exact not_inSpan_of_spansDisjoint hDisjMF hxInF (hmV.inSpan_sub (by decide) h); exact not_inSpan_of_spansDisjoint hDisjFL ((syncLegFootprint_sub_pflMut hlV hLSlotLt h).subset_pfl hlV) hxInF),
+            hSet2Spec.1 _ (fun h => h.elim hxSt fun hS => by
+              rcases settleRefreshFootprint_sub hdV hmV hlV hLSlotLt hS with h | h | h
+              · exact not_inSpan_of_spansDisjoint hDisjDF hxInF h
+              · exact not_inSpan_of_spansDisjoint hDisjMF hxInF h
+              · exact not_inSpan_of_spansDisjoint hDisjFL h hxInF),
+            hMAlloc _ (fun h => not_inSpan_of_spansDisjoint hDisjFL (legPtrAt_inSpan_pfl hlV hLSlotLt h) hxInF)]
+      have hL : sD.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) = sFee.readU64 (Program.legPtrAt fData j + LegOff.lockedMm) :=
+        readU64_eq_of_memEqRange (hLpJ.off_noWrap (off := LegOff.lockedMm) (w := 8) (by decide) (by decide)).2.1 fun x hx => by
+          have hxInF := legPtrAt_inSpan_pfl hfV hj (hLpJ.inSpan_sub (by decide) hx)
+          have hxSt : ¬ (x.toNat < STACK_MEM_HI.toNat) := by have := hxInF.1; have := hfV.1; omega
+          rw [hAccD _ hxSt,
+              hCredSpec.1 _ (by rintro (h | h | h); exact hxSt h; exact not_inSpan_of_spansDisjoint hDisjMF hxInF (hmV.inSpan_sub (by decide) h); exact not_inSpan_of_spansDisjoint hDisjFL ((syncLegFootprint_sub_pflMut hlV hLSlotLt h).subset_pfl hlV) hxInF),
+              hSet2Spec.1 _ (fun h => h.elim hxSt fun hS => by
+                rcases settleRefreshFootprint_sub hdV hmV hlV hLSlotLt hS with h | h | h
+                · exact not_inSpan_of_spansDisjoint hDisjDF hxInF h
+                · exact not_inSpan_of_spansDisjoint hDisjMF hxInF h
+                · exact not_inSpan_of_spansDisjoint hDisjFL h hxInF),
+              hMAlloc _ (fun h => not_inSpan_of_spansDisjoint hDisjFL (legPtrAt_inSpan_pfl hlV hLSlotLt h) hxInF)]
+      exact ⟨hA, hL⟩
+    refine hTailPflLock (by rw [(hLegEq slotIdx hSlotLt).1]; exact hActFee) ?_
+    unfold SvmPflTotalLockedMmExact svmPflSumLegLockedMm svmPflLegLockedContribution at hEx ⊢
+    dsimp only at hEx ⊢
+    rw [hDFee' PflOff.totalLockedMm (by decide),
+        (hLegEq 0 (by decide)).1, (hLegEq 0 (by decide)).2,
+        (hLegEq 1 (by decide)).1, (hLegEq 1 (by decide)).2,
+        (hLegEq 2 (by decide)).1, (hLegEq 2 (by decide)).2,
+        (hLegEq 3 (by decide)).1, (hLegEq 3 (by decide)).2,
+        (hLegEq 4 (by decide)).1, (hLegEq 4 (by decide)).2,
+        (hLegEq 5 (by decide)).1, (hLegEq 5 (by decide)).2,
+        (hLegEq 6 (by decide)).1, (hLegEq 6 (by decide)).2,
+        (hLegEq 7 (by decide)).1, (hLegEq 7 (by decide)).2]
+    exact hEx
+  have hLPflLock : SvmPflTotalLockedMmExact lData sFee → SvmPflTotalLockedMmExact lData sPost := fun hEx => by
+    have h1 := kernel_settleAndRefreshLeg_preserves_totalLockedMmExact dData mData lData liqSlot curSlot 0 false
+      sPreSet2 sSet2 hdV hmV hlV hLSlotLt hDisjDM hDisjDL hDisjML (hSpPre2.mono (by omega)) hActP2 hSet2
+    have h2 := kernel_creditLegRaw_preserves_totalLockedMmExact mData lData liqSlot side rawClose curSlot
+      sSet2 sC hmV hlV hLSlotLt hDisjML (hSpSet2.mono (by omega)) (by rw [h1.2]; exact hActP2) hCred
+    have h3 := svmPflTotalLockedMmExact_of_accMemUnchanged hlV hAccD (h2.1 (h1.1 (hAllocLock hEx)))
+    exact svmPflTotalLockedMmExact_of_disjPfl hlV hTailOut (fun _ hx hr => by
+      rcases hr with h | h | h | h | h | h
+      · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjML) (hmV.inSpan_sub (by decide) h) hx
+      case inr.inr.inr.inr.inr => exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjFL) (legPtrAt_inSpan_pfl hfV hSlotLt h) hx
+      all_goals exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjFL) (hfV.inSpan_sub (by decide) h) hx) h3
   refine ⟨sSet2, hSet2, fun x hx => ?_,
     by rw [hS2PostD DexOff.totalCapital (by decide), hS2PostD DexOff.totalInsurance (by decide),
            hS2PostD DexOff.totalResidual (by decide), hS2PostD DexOff.totalBuffer (by decide),
            hSet2Spec.2.2.1, hPS2D DexOff.totalCapital (by decide), hPS2D DexOff.totalInsurance (by decide),
            hPS2D DexOff.totalResidual (by decide), hPS2D DexOff.totalBuffer (by decide)],
     by rw [hTailCap, hDFee' PflOff.capital (by decide), hDFee' PflOff.totalLockedMm (by decide)],
-    hS2PostM, hPS2M, hPS2Max, hPS2St, hS2PostSt, hLiqCap, hLiqOther⟩
+    hS2PostM, hPS2M, hPS2Max, hPS2St, hS2PostSt, hLiqCap, hLiqOther, hLiqImPost, hFPflLock, hLPflLock⟩
   rw [hSet2ToPost x (by
         rintro (h | h | h | h)
         · exact hx (Or.inl h)
@@ -8970,6 +10611,7 @@ private theorem liq_build_summary
       isLivePflAcct df.percProgId l1 ∧ isLivePflAcct df.percProgId l2 ∧
       acctPflDex l2 = acctPflDex l1 ∧ acctPflOwner l2 = acctPflOwner l1 ∧
       acctPflMatcherCtx l2 = acctPflMatcherCtx l1 ∧
+      (PflTotalLockedMmExact l1 → PflTotalLockedMmExact l2) ∧
       (∀ u, acctPflDex l1 = df.dexKey → acctPflOwner l1 = u →
         ∃ ev : BoundedStepEvent, BoundedEventValid df u lKey c1 c2 signers ev))
     (hSplOwners : 0 < liqFee.toNat →
@@ -9011,7 +10653,18 @@ private theorem liq_build_summary
     (hEvAdlMono : ev.shortfall = 0 → AdlScaleBound mAcct1 →
       (acctMktAdlLong mAcct1).toNat ≤ (acctMktAdlLong mAcct2).toNat ∧
       (acctMktAdlShort mAcct1).toNat ≤ (acctMktAdlShort mAcct2).toNat)
+    (hEvWd1 : acctMktStatus mAcct1 = STATUS_WINDDOWN →
+      (acctMktStatus mAcct2 = STATUS_WINDDOWN ∨ acctMktStatus mAcct2 = STATUS_RESOLVED) ∧ ev.adlTriggered = false)
+    (hEvRes1 : acctMktStatus mAcct1 = STATUS_RESOLVED →
+      acctMktStatus mAcct2 = STATUS_RESOLVED ∧ ev.adlTriggered = false)
+    (hEvWd2 : acctMktStatus mAcct2 = STATUS_WINDDOWN → ev.adlTriggered = false)
+    (hEvSfExact : 0 < ev.shortfall →
+      ev.bufCharge = (acctMktBuffer mAcct1).toNat - (acctMktBuffer mAcct2).toNat ∧
+      ev.bufCharge = min ev.shortfall (acctMktBuffer mAcct1).toNat ∧
+      (acctMktBuffer mAcct2 = 0 → acctMktStatus mAcct2 = STATUS_WINDDOWN ∧ ev.adlTriggered = false))
+    (hPflLocked : PflTotalLockedMmExact pAcct1 → PflTotalLockedMmExact pAcct2)
     (liqObj : CompiledLiqTriggerAndFee) (hLiqVal : liqObj.valid)
+    (hLiqLink : liqObj.linkedToChain df.percProgId c1 pKey mKey slotIdx.toNat sRec)
     (WKey : Pubkey → Prop)
     (hWKeyEq : ∀ k, WKey k ↔
       k = dKey ∨ k = mKey ∨ k = pKey ∨
@@ -9078,22 +10731,31 @@ private theorem liq_build_summary
       · exact absurd hlp1.1 (hSplNotPerc pk a1 hSpl (Or.inl h1')))
     hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep
     [sRec] (fun r hr => by simp only [List.mem_singleton] at hr; rw [hr]; exact ⟨hSRecVal, hSRecLink⟩)
+    (fun k hk r hr hmk => by simp only [List.mem_singleton] at hr; exact absurd ((hWKeyEq k).mpr (Or.inr (Or.inl (hmk.symm.trans (hr ▸ hSRecMkt))))) hk)
     hMktBufStep hMktActive
     [ev] (fun e he => by simp only [List.mem_singleton] at he; subst e; simp [hSRecMkt, hEvMkt, hEvSfLe])
     hAdl2
-    (fun _ _ => ⟨ev, Or.inl (by simp), hEvMkt, hEvAdl, hEvBufLe, hEvEq, hEvAdlMono⟩)
+    (fun _ _ => ⟨ev, Or.inl (by simp), hEvMkt, hEvAdl, hEvBufLe, hEvEq, hEvAdlMono, hEvWd1, hEvRes1, hEvWd2, hEvSfExact⟩)
     (fun u pk a1 hk h1' hlp hdex hown => by
       rcases (hWKeyEq pk).mp hk with rfl | rfl | rfl | ⟨lKey, l1, l2, hEx, hEq⟩ | hSpl
       · rw [hD1] at h1'; cases h1'; exact absurd hlp (isLiveDexAcct_not_pfl hLiveD1)
       · rw [hM1] at h1'; cases h1'; exact absurd hlp (isLiveMktAcct_not_pfl hLiveM1)
       · rw [hP1] at h1'; cases h1'
         exact ⟨.liquidation mKey slotIdx.toNat sRec liqObj,
-          hSlotLt, hSRecPfl, hSRecMkt, hSRecIdx, hSRecVal, hSRecLink, hLiqVal,
+          hSlotLt, hSRecPfl, hSRecMkt, hSRecIdx, hSRecVal, hSRecLink, hLiqVal, hLiqLink,
           pAcct1, pAcct2, hP1, hP2, hLiveP1, hLiveP2,
-          hPDex2.trans hdex, hPOwn2.trans hown, hLegAct, hLegMkt, hOtherLegs, hPflFw⟩
-      · obtain ⟨hL1, _, _, _, _, _, _, hLEv⟩ := hExtra lKey l1 l2 hEx
+          hPDex2.trans hdex, hPOwn2.trans hown, hLegAct, hLegMkt, hOtherLegs, hPflFw, hPflLocked⟩
+      · obtain ⟨hL1, _, _, _, _, _, _, _, hLEv⟩ := hExtra lKey l1 l2 hEx
         rw [hEq, hL1] at h1'; cases h1'; rw [hEq]; exact hLEv u hdex hown
       · exact absurd hlp.1 (hSplNotPerc pk a1 hSpl (Or.inl h1')))
+    (fun pk a2 hk h2' hlp2 hPre => by
+      rcases (hWKeyEq pk).mp hk with rfl | rfl | rfl | ⟨lKey, l1, l2, hEx, hEq⟩ | hSpl
+      · rw [hD2] at h2'; cases h2'; exact absurd hlp2 (isLiveDexAcct_not_pfl hLiveD2)
+      · rw [hM2] at h2'; cases h2'; exact absurd hlp2 (isLiveMktAcct_not_pfl hLiveM2)
+      · rw [hP2] at h2'; cases h2'; exact hPflLocked (hPre pAcct1 hP1 hLiveP1)
+      · obtain ⟨hL1, hL2, hLiveL1, _, _, _, _, hLPflLock, _⟩ := hExtra lKey l1 l2 hEx
+        rw [hEq, hL2] at h2'; cases h2'; exact hLPflLock (hPre l1 (hEq ▸ hL1) hLiveL1)
+      · exact absurd hlp2.1 (hSplNotPerc pk a2 hSpl (Or.inr h2')))
 
 /-- Shared SPL Token slot commit helper for Op 12 (`vaultPda` at slot 5 or `liqTok` at slot 3)
     when `0 < liqFee.toNat`: lifts `owner = splTokenProgId`, `dataLen = 165`, `isWritable`,
@@ -10035,7 +11697,12 @@ private structure LiqCommitHyps
       (sFee.readU64 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.lockedMm)).toNat
   hFeeFrame : LiqFeeFrame (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 3) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 5) slotIdx liqFee sPreFee sFee
   hFeeSpl : LiqFeeSpl (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 3) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 5) slotIdx liqFee sPreFee sFee
+  hFeePflLock : SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) sPreFee →
+    SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) sFee
+  hActFee : sFee.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.active) ≠ 0
   hMetaPreFee : sPreFee.callerProgramId = (serializeTx c metas signers ix df.percProgId).callerProgramId
+  hSideNe : sClk.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.side) ≠ SIDE_FLAT
+  hRawPos : 0 < (sClk.readU64 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.rawBasis)).toNat
 
 /-- Shared commit-lift core for Op 12 Mode 0 (`extra = none`) AND Mode 1 (`extra = some e`). -/
 private theorem op12_commit_base
@@ -10129,10 +11796,19 @@ private theorem op12_commit_base
           (∀ o : Nat, o + 8 ≤ PflOff.size.toNat →
             byteArrayReadU64 lAcct2.data o = sPost.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO specs 7) + UInt64.ofNat o)) ∧
           (∀ o : Nat, o < PflOff.size.toNat →
-            byteArrayRead lAcct2.data o = sPost.mem (AccountView.dataPtr (accPtr ACC_MEM_LO specs 7) + UInt64.ofNat o))) := by
+            byteArrayRead lAcct2.data o = sPost.mem (AccountView.dataPtr (accPtr ACC_MEM_LO specs 7) + UInt64.ofNat o))) ∧
+      (∀ (liqObj : CompiledLiqTriggerAndFee) (rawClose : UInt64),
+        LiqSvmLinked mData (AccountView.dataPtr (accPtr ACC_MEM_LO specs 2)) slotIdx rawClose sClk sSet liqObj →
+        liqObj.shortfall = shortfall.toNat →
+        liqObj.linkedToChain df.percProgId c pKey mKey slotIdx.toNat sRec) ∧
+      ((sFee.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO specs 2)) slotIdx + LegOff.active) ≠ 0 →
+          SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO specs 2)) sFee →
+          SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO specs 2)) sPost) →
+        PflTotalLockedMmExact pAcct1 → PflTotalLockedMmExact pAcct2) := by
   rcases hCtx with ⟨hVaultNotSig, hB, hnd0, hnd1, hnd2, hnd3, hnd5, hDWrit, hMWrit, hPWrit,
     hD1, hM1, hP1, hLiveD1, hLiveM1, hLiveP1, hDVaultKey, hStAct, hdV, hmV, hfV, hDisjDM, hDisjDF, hDisjMF,
-    hSlotLt, hLegAct, hLegMkt, hAccPreClk, hSpClk, hSet, hAccSetPre, hFeeDC, hFeeVB, hFeeLock, hFeeFrame, hFeeSpl, hMetaPreFee⟩
+    hSlotLt, hLegAct, hLegMkt, hAccPreClk, hSpClk, hSet, hAccSetPre, hFeeDC, hFeeVB, hFeeLock, hFeeFrame, hFeeSpl, hFeePflLock, hActFee, hMetaPreFee,
+    hSideNe, hRawPos⟩
   let sPre := serializeTx c metas signers ix df.percProgId
   let specs := txAccSpecs c metas signers
   let dex := accPtr ACC_MEM_LO specs 0; let mkt := accPtr ACC_MEM_LO specs 1
@@ -10405,14 +12081,79 @@ private theorem op12_commit_base
     mkt_read_eq_of_not_in_W hB hM1 h1 rfl hnd1 hMSz2 hMByte2 hMem fun b hb =>
       hNotWM (o.toNat + b) (by have : MktOff.size.toNat = 464 := rfl; omega)
         (Or.inr (Or.inr (Or.inr ⟨by simp [lOpt, hSome], Or.inr (Or.inl ⟨by omega, by omega⟩)⟩)))
-  obtain ⟨sRec, hSRecPfl, hSRecMkt, hSRecIdx, hSRecSide, hSRecRaw, hSRecEK, hSRecKS, hSRecPp, hSRecLm, hSRecSf, hSRecVal, _, haircut, hP4Eq⟩ :=
-    kernel_settleAndRefreshLeg_record_spec pKey mKey dData mData fData slotIdx curSlot shortfall extra.isNone
-      sClk sSet hdV hmV hfV hSlotLt hDisjDM hDisjDF hDisjMF hSpClk hSet
+  obtain ⟨sRec, hSRecPfl, hSRecMkt, hSRecIdx, hSRecSide, hSRecRaw, hSRecEK, hSRecKS, hSRecPp, hSRecFc, hSRecLm, hSRecSf, hSRecVal,
+      _, ⟨haircut, hP4Eq⟩, hLegMm2, hLegLock2Le, hLegLock2Max, hBkZero2, hPosPnl2Le, hPflFwSet, hCap2Upper⟩ :=
+    kernel_settleAndRefreshLeg_liq_record_spec pKey mKey dData mData fData slotIdx curSlot shortfall extra.isNone
+      sClk sSet hdV hmV hfV hSlotLt hDisjDM hDisjDF hDisjMF hSpClk hSideNe hRawPos hSet
   have hSRecLink : sRec.linkedToChain df.percProgId c :=
     settleRecord_linkedToChain_of_slot hB h1 h2 hnd1 hnd2 hM1 hLiveM1 hP1 hLiveP1 hmV hfV
       hSlotLt hLegAct hLegMkt (hClkM MktOff.kLong (by decide)) (hClkM MktOff.kShort (by decide))
       (fun x hx => hAccPreClk x (by have := (legPtrAt_inSpan_pfl hfV hSlotLt hx).1; have := hfV.1; omega))
-      hSRecPfl hSRecMkt hSRecIdx hSRecSide hSRecRaw hSRecEK hSRecKS hSRecPp hSRecLm
+      hSRecPfl hSRecMkt hSRecIdx hSRecSide hSRecRaw hSRecEK hSRecKS hSRecPp
+      (by rw [hSRecFc, hClkP PflOff.capital (by decide), hPreP PflOff.capital (by decide)]; rfl) hSRecLm
+  have hLiqLinkedFn : ∀ (liqObj : CompiledLiqTriggerAndFee) (rawClose : UInt64),
+      LiqSvmLinked mData fData slotIdx rawClose sClk sSet liqObj →
+      liqObj.shortfall = shortfall.toNat →
+      liqObj.linkedToChain df.percProgId c pKey mKey slotIdx.toNat sRec := by
+    rintro liqObj rawClose ⟨hRawP, hRawL, hRawFull, hLiqRc, hLiqAdl, hLiqMp, hLiqFb, hLiqFc, hLiqLl, hLiqPp, hLiqMm⟩ hLiqSf
+    have hPreLeg := leg_chain_read_eq_svm hfV hSlotLt hPSz1 fun o ho => by
+      have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o
+        (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR.symm
+    have hClkSide : sClk.readU8 (lp + LegOff.side) = acctLegSide pAcct1 slotIdx.toNat := by
+      rw [hPreLeg.2.1]
+      exact hLpV.memEqOutside_readU8 (off := LegOff.side) (R := fun _ => False) (by decide) hAccPreClk.to_memStackOr (fun h => h)
+    have hClkRaw : sClk.readU64 (lp + LegOff.rawBasis) = acctLegRawBasis pAcct1 slotIdx.toNat := by
+      rw [hPreLeg.2.2.2.1]
+      exact hLpV.memEqOutside_readU64 (off := LegOff.rawBasis) (R := fun _ => False) (by decide) hAccPreClk.to_memStackOr (fun _ _ h => h)
+    have hCap1Eq : (acctPflCapital pAcct1).toNat = (sClk.readU64 (fData + PflOff.capital)).toNat := by
+      unfold acctPflCapital; rw [hClkP PflOff.capital (by decide), hPreP PflOff.capital (by decide)]
+    have hSetMConst : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat →
+        (o.toNat + 8 ≤ 4 ∨ 5 ≤ o.toNat) → (o.toNat + 8 ≤ 96 ∨ 104 ≤ o.toNat) →
+        (o.toNat + 8 ≤ 176 ∨ 200 ≤ o.toNat) → (o.toNat + 8 ≤ 360 ∨ 368 ≤ o.toNat) →
+        (o.toNat + 8 ≤ 400 ∨ 408 ≤ o.toNat) → o.toNat + 8 ≤ 440 →
+        sSet.readU64 (mData + o) = byteArrayReadU64 mAcct1.data o.toNat := fun o hf' h4 h96 h176 h360 h400 h440 => by
+      rw [← hPreM o hf', ← hClkM o hf']
+      exact readU64_eq_of_memEqRange (hmV.off_noWrap hf' (by decide)).2.1 fun _ hx =>
+        settleRefresh_mkt_mem_eq hdV hmV hfV hSlotLt hDisjDM hDisjMF hSetSpec.1 hf' (by decide)
+          (fun _ h1 h2 => by have : (8 : UInt64).toNat = 8 := rfl; exact ⟨Or.inr ⟨by omega, by omega, by omega, by omega⟩, by omega, by omega, by omega⟩) hx
+    have hAdlChain : liqObj.adlSide =
+        (if acctLegSide pAcct1 slotIdx.toNat = SIDE_LONG then acctMktAdlLong mAcct1 else acctMktAdlShort mAcct1).toNat := by
+      rw [hLiqAdl, hClkSide]
+      by_cases hSL : acctLegSide pAcct1 slotIdx.toNat = SIDE_LONG
+      · simp only [hSL, beq_self_eq_true, ↓reduceIte]
+        rw [hSetMConst MktOff.adlLong (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; rfl
+      · have hBf : (acctLegSide pAcct1 slotIdx.toNat == SIDE_LONG) = false := beq_false_of_ne hSL
+        simp only [hSL, hBf, Bool.false_eq_true, ↓reduceIte]
+        rw [hSetMConst MktOff.adlShort (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; rfl
+    have hMpChain : liqObj.markPrice = (acctMktMarkPrice mAcct1).toNat := by
+      rw [hLiqMp, hSetMConst MktOff.markPrice (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; rfl
+    have hFbChain : liqObj.liqFeeBps = (acctMktLiqFeeBps mAcct1).toNat := by
+      rw [hLiqFb, hSetMConst MktOff.liqFeeBps (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; rfl
+    have hMmChain : liqObj.legMm = marginWithFloorActiveNat (acctLegSide pAcct1 slotIdx.toNat) (acctLegRawBasis pAcct1 slotIdx.toNat).toNat
+        (mulDivNat (acctLegRawBasis pAcct1 slotIdx.toNat).toNat liqObj.adlSide ADL_ONE.toNat)
+        liqObj.markPrice (acctMktMmBps mAcct1).toNat (acctMktMinMm mAcct1).toNat := by
+      rw [hLiqMm, hLegMm2, hClkSide, hClkRaw, hMpChain, hAdlChain]
+      unfold acctMktMarkPrice acctMktMmBps acctMktMinMm acctMktAdlLong acctMktAdlShort
+      rw [← hPreM MktOff.markPrice (by decide), ← hClkM MktOff.markPrice (by decide),
+          ← hPreM MktOff.mmBps (by decide), ← hClkM MktOff.mmBps (by decide),
+          ← hPreM MktOff.minMm (by decide), ← hClkM MktOff.minMm (by decide)]
+      by_cases hSL : acctLegSide pAcct1 slotIdx.toNat = SIDE_LONG
+      · simp only [hSL, beq_self_eq_true, ↓reduceIte]
+        rw [← hPreM MktOff.adlLong (by decide), ← hClkM MktOff.adlLong (by decide)]
+      · have hBf : (acctLegSide pAcct1 slotIdx.toNat == SIDE_LONG) = false := beq_false_of_ne hSL
+        simp only [hSL, hBf, Bool.false_eq_true, ↓reduceIte]
+        rw [← hPreM MktOff.adlShort (by decide), ← hClkM MktOff.adlShort (by decide)]
+    refine ⟨hSlotLt, pAcct1, mAcct1, hP1, hM1, hLiveP1, hLiveM1, hLegAct, hLegMkt,
+      by rw [hLiqRc]; exact hRawP, by rw [hLiqRc, ← hClkRaw]; exact hRawL,
+      fun hC => by rw [hLiqRc, ← hClkRaw]; exact hRawFull hC,
+      hAdlChain, hMpChain, hFbChain, hLiqSf.trans hSRecSf.symm, hMmChain,
+      by rw [hLiqLl, hLiqMm]; exact hLegLock2Le,
+      by rw [hLiqLl, hLiqMm, hLiqFc]; exact hLegLock2Max,
+      fun hPos => by rw [hLiqFc, hLiqLl, hLiqPp]; exact hBkZero2 (by rw [← hLiqSf]; exact hPos),
+      by rw [hLiqPp]; exact hPosPnl2Le,
+      by rw [hLiqFc, hLiqLl, hCap1Eq, hSRecLm]; exact hPflFwSet,
+      by rw [hLiqFc, hLiqLl, hLiqPp, hLiqSf, hCap1Eq, hSRecLm]; exact hCap2Upper⟩
   have hExtraCommit : ∀ e, extra = some e →
       ∃ lAcct2 : ChainAcct,
         (commitTx c metas signers sPost).accts (metas[7]'e.h7).key = some lAcct2 ∧
@@ -10432,11 +12173,60 @@ private theorem op12_commit_base
     exact ⟨lAcct2, hL2, hLiveL2, hLDex2, hLOwn2Pk, hLMatch2,
       fun o ho => hLU64_2 o (by rw [e.hLiveL1.2.1]; exact ho),
       fun o ho => hLByte2 o (by rw [e.hLiveL1.2.1]; exact ho)⟩
+  have hPflExactBase : (sFee.readU8 (lp + LegOff.active) ≠ 0 →
+      SvmPflTotalLockedMmExact fData sFee → SvmPflTotalLockedMmExact fData sPost) →
+      PflTotalLockedMmExact pAcct1 → PflTotalLockedMmExact pAcct2 := fun hFeePost hEx1 => by
+    have hPre8 : ∀ o : Nat, o < PflOff.size.toNat → sPre.readU8 (fData + UInt64.ofNat o) = byteArrayRead pAcct1.data o := fun o ho => by
+      have hR := serializeTx_slot_readU8 c metas signers ix df.percProgId hB h2 hnd2 o (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR
+    have hPre64 : ∀ o : Nat, o + 8 ≤ PflOff.size.toNat → sPre.readU64 (fData + UInt64.ofNat o) = byteArrayReadU64 pAcct1.data o := fun o ho => by
+      have hR := serializeTx_slot_readU64 c metas signers ix df.percProgId hB h2 hnd2 o (by unfold Chain.acctOrEmpty; rw [hP1, hPSz1]; exact ho)
+      unfold Chain.acctOrEmpty at hR; rw [hP1] at hR; exact hR
+    have hHdrPre : sPre.readU64 (fData + PflOff.totalLockedMm) = acctPflTotalLockedMm pAcct1 := by
+      have h := hPre64 PflOff.totalLockedMm.toNat (by decide)
+      rwa [show UInt64.ofNat PflOff.totalLockedMm.toNat = PflOff.totalLockedMm from rfl] at h
+    have hSPre : SvmPflTotalLockedMmExact fData sPre :=
+      (svmPflTotalLockedMmExact_iff_chain_bytes hfV hPSz1 hHdrPre fun o ho => (hPre8 o ho).symm).mpr hEx1
+    have hSClk : SvmPflTotalLockedMmExact fData sClk := svmPflTotalLockedMmExact_of_accMemUnchanged hfV hAccPreClk hSPre
+    have hPreAct : sPre.readU8 (lp + LegOff.active) ≠ 0 := by
+      have hPflSz : PflOff.size.toNat = 976 := rfl
+      have hMax8 : MAX_LEGS.toNat = 8 := rfl
+      have hAct0 : LegOff.active.toNat = 0 := rfl
+      have hStr104 : PflOff.legStride.toNat = 104 := rfl
+      have hLOff : legOffNat slotIdx.toNat = 144 + slotIdx.toNat * 104 := rfl
+      have hActU8 := hPre8 (legOffNat slotIdx.toNat + LegOff.active.toNat) (by omega)
+      have hPtr : fData + UInt64.ofNat (legOffNat slotIdx.toNat + LegOff.active.toNat) = lp + LegOff.active := by
+        have hFNW : fData.toNat + PflOff.size.toNat < 2 ^ 64 := hfV.2
+        have hLpNW : lp.toNat + PflOff.legStride.toNat < 2 ^ 64 := hLpV.2
+        have hLpN : lp.toNat = fData.toNat + 144 + slotIdx.toNat * 104 := legPtrAt_toNat hfV hSlotLt
+        apply UInt64.toNat_inj.mp
+        rw [u64_add_ofNat_toNat_noWrap (by omega),
+            u64_add_toNat_noWrap (by omega), hLpN]; omega
+      rw [← hPtr]
+      intro h0; apply hLegAct; unfold acctLegActive; rw [← h0, hActU8]
+    have hClkAct : sClk.readU8 (lp + LegOff.active) ≠ 0 := by
+      have hfV' : PflPtrValid fData := hfV
+      have hLpV' : SpanValid lp PflOff.legStride := hLpV
+      have hInA := legPtrAt_inSpan_pfl hfV' hSlotLt (hLpV'.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _))
+      have hInA1 := hInA.1
+      have hFLo : STACK_MEM_HI.toNat ≤ fData.toNat := hfV'.1
+      have hNotSt : ¬ (lp + LegOff.active).toNat < STACK_MEM_HI.toNat := by omega
+      change sClk.mem (lp + LegOff.active) ≠ 0
+      rw [hAccPreClk _ hNotSt]; exact hPreAct
+    have hSSet := (kernel_settleAndRefreshLeg_preserves_totalLockedMmExact dData mData fData slotIdx curSlot shortfall extra.isNone
+      sClk sSet hdV hmV hfV hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hClkAct hSet).1 hSClk
+    have hSPreFee : SvmPflTotalLockedMmExact fData sPreFee := svmPflTotalLockedMmExact_of_accMemUnchanged hfV hAccSetPre hSSet
+    have hSPost : SvmPflTotalLockedMmExact fData sPost := hFeePost hActFee (hFeePflLock hSPreFee)
+    have hHdrPost : sPost.readU64 (fData + PflOff.totalLockedMm) = acctPflTotalLockedMm pAcct2 := by
+      have h := hPU64_2 PflOff.totalLockedMm.toNat (by rw [hPSz1]; decide)
+      rw [show UInt64.ofNat PflOff.totalLockedMm.toNat = PflOff.totalLockedMm from rfl] at h; exact h.symm
+    exact (svmPflTotalLockedMmExact_iff_chain_bytes hfV (hPSz2.trans hPSz1) hHdrPost
+      fun o ho => hPByte2 o (by rw [hPSz1]; exact ho)).mp hSPost
   exact ⟨dAcct2, mAcct2, pAcct2, sRec, haircut, hD2, hM2, hP2, hLiveD2, hLiveM2, hLiveP2,
     hDFrozen, hMFrozen, hPDex2, hPOwn2Pk, hPMatch2, hMktOracleEq, hM2NotRes, hMaxEq, hOtherLegs,
     (fun hPos => ⟨(hSplCommit hPos).2.2.1, (hSplCommit hPos).2.2.2.1, (hSplCommit hPos).2.2.2.2.1, (hSplCommit hPos).2.2.2.2.2.1⟩),
     hDexCons, hPflFw, hPreM, hClkM, hPostM, hPreMSt, hClkMSt, hPostMSt, hSetStEq, hClkMax, hFeeSetM, hMktFieldUnch,
-    hSRecPfl, hSRecMkt, hSRecIdx, hSRecSf, hSRecVal, hSRecLink, (by rw [hSRecSf] at hP4Eq; exact hP4Eq), hUnt, hExist, hNoNew, hExtraCommit⟩
+    hSRecPfl, hSRecMkt, hSRecIdx, hSRecSf, hSRecVal, hSRecLink, (by rw [hSRecSf] at hP4Eq; exact hP4Eq), hUnt, hExist, hNoNew, hExtraCommit, hLiqLinkedFn, hPflExactBase⟩
 
 /-- Op 12 Mode 0 commit wrapper: thin specialization of `op12_commit_base` (`extra = none`) + `liq_build_summary`. -/
 private theorem op12_commit_mode0
@@ -10449,7 +12239,11 @@ private theorem op12_commit_mode0
     (h3 : 3 < metas.length) (h5 : 5 < metas.length)
     (hCtx : LiqCommitHyps df vaultBump c metas signers ix sClk sSet sPreFee sFee sPost
       dAcct1 mAcct1 pAcct1 slotIdx curSlot liqFee shortfall true h0 h1 h2 h3 h5)
-    (liqObj : CompiledLiqTriggerAndFee) (hSfPos : 0 < shortfall.toNat) (hLiqVal : liqObj.valid)
+    (rawClose : UInt64) (liqObj : CompiledLiqTriggerAndFee) (hSfPos : 0 < shortfall.toNat)
+    (hLiqSf : liqObj.shortfall = shortfall.toNat)
+    (hLiqSvm : LiqSvmLinked (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1))
+      (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx rawClose sClk sSet liqObj)
+    (hLiqVal : liqObj.valid)
     (hMode0Out : memEqOutside sPost.mem sFee.mem (MemStackOr (LiqMode0TailW
       (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1))
       (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx)))
@@ -10458,11 +12252,14 @@ private theorem op12_commit_mode0
       (sFee.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2) + PflOff.capital)).toNat +
       (sFee.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2) + PflOff.totalLockedMm)).toNat)
     (hMode0Adl : SvmMktAdlProRataInv (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1)) sFee →
-      SvmMktAdlProRataInv (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1)) sPost) :
+      SvmMktAdlProRataInv (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1)) sPost)
+    (hMode0PflLock : sFee.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.active) ≠ 0 →
+      SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) sFee →
+      SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) sPost) :
     StepSummaryPost df c (commitTx c metas signers sPost) signers := by
   have ⟨_, hB, _, hnd1, hnd2, hnd3, hnd5, _, _, _, hD1, hM1, hP1, hLiveD1, hLiveM1, hLiveP1, _, hStAct,
     hdV, hmV, hfV, hDisjDM, hDisjDF, hDisjMF, hSlotLt, hLegAct, hLegMkt, hAccPreClk, hSpClk, hSet, hAccSetPre,
-    _, _, _, hFeeFrame, _, _⟩ := hCtx
+    _, _, _, hFeeFrame, _, _, _, _, _, _⟩ := hCtx
   let sPre := serializeTx c metas signers ix df.percProgId
   let specs := txAccSpecs c metas signers
   let dex := accPtr ACC_MEM_LO specs 0; let mkt := accPtr ACC_MEM_LO specs 1
@@ -10560,11 +12357,12 @@ private theorem op12_commit_mode0
   obtain ⟨dAcct2, mAcct2, pAcct2, sRec, haircut, hD2, hM2, hP2, hLiveD2, hLiveM2, hLiveP2,
     hDFrozen, hMFrozen, hPDex2, hPOwn2Pk, hPMatch2, hMktOracleEq, hM2NotRes, hMaxEq, hOtherLegs, hSplOwners,
     hDexCons, hPflFw, hPreM, hClkM, hPostM, hPreMSt, hClkMSt, _, hSetStEq, hClkMax, hFeeSetM, _,
-    hSRecPfl, hSRecMkt, hSRecIdx, hSRecSf, hSRecVal, hSRecLink, hP4Eq, hUnt, hExist, hNoNew, _⟩ :=
+    hSRecPfl, hSRecMkt, hSRecIdx, hSRecSf, hSRecVal, hSRecLink, hP4Eq, hUnt, hExist, hNoNew, _, hLiqLinkedFn, hPflExactBase⟩ :=
     op12_commit_base tcb none hCtx hMem (hPostAgreeSpl 5 h5 hnd5 (by decide) (by decide)) (hPostAgreeSpl 3 h3 hnd3 (by decide) (by decide))
       (by rw [hPostFeeD DexOff.totalCapital (by decide), hPostFeeD DexOff.totalInsurance (by decide),
               hPostFeeD DexOff.totalResidual (by decide), hPostFeeD DexOff.totalBuffer (by decide)])
       (hPostFeeD DexOff.vaultBalance (by decide)) hPostFeeSt hMode0Cap
+  have hLiqLink := hLiqLinkedFn liqObj rawClose hLiqSvm hLiqSf
   have hMPostSet : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat →
       (o = MktOff.realizedPool ∨ o = MktOff.totalPosPnl ∨ o = MktOff.insurance ∨ o = MktOff.insFronted ∨
        o = MktOff.buffer ∨ o = MktOff.cumFronted ∨ o = MktOff.cumRepaid) →
@@ -10625,7 +12423,7 @@ private theorem op12_commit_mode0
   have hMktBufStep : MktBufferStepLaw df.percProgId signers [sRec] (metas[1]'h1).key mAcct1 mAcct2 :=
     mktBufferStepLaw_of_charge
       (mktBirthFrozen_preserves_fields hMFrozen).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
-      sRec (by simp) hSRecMkt
+      sRec (by simp) hSRecMkt (fun _ hr _ _ => List.mem_singleton.mp hr)
       (by have hMB := hSetSpec.2.2.2.2.2.2.1; rw [hSRecSf, hBuf2Eq, ← hBuf1Eq]; omega)
       (fun _ hB0 => by
         rw [hSetStEq]
@@ -10684,7 +12482,19 @@ private theorem op12_commit_mode0
     (mktActiveTransitionLaw_of_shortfall_pos hM2 hLiveM2 (Or.inr ⟨sRec, by simp, hSRecMkt, by rw [hSRecSf]; exact hSfPos⟩))
     ev rfl (Nat.le_of_eq hSRecSf.symm) (fun _ => hSfPos) (Nat.min_le_left _ _) hEvEq
     (fun h0 _ => absurd h0 (by dsimp only [ev]; omega))
-    liqObj hLiqVal _
+    (fun h => by rw [hStAct] at h; cases h)
+    (fun h => by rw [hStAct] at h; cases h)
+    (fun hWd2 => by dsimp only [ev]; rw [← hSetStEq, hWd2]; decide)
+    (fun _ =>
+      have hBufDeath : acctMktBuffer mAcct2 = 0 → acctMktStatus mAcct2 = STATUS_WINDDOWN := fun hB0 => by
+        rw [hSetStEq]
+        exact hSetSpec.2.2.2.2.2.2.2.2.2.2.2.1 hSfNe0 (by rw [hClkMSt, hPreMSt]; exact hStAct)
+          (by rw [← hBuf2Eq, hB0]; rfl)
+      ⟨by dsimp only [ev, bufChg]; have hMB := hSetSpec.2.2.2.2.2.2.1; rw [hBuf2Eq, ← hBuf1Eq]; omega,
+       rfl,
+       fun hB0 => ⟨hBufDeath hB0, by dsimp only [ev]; rw [← hSetStEq, hBufDeath hB0]; decide⟩⟩)
+    (hPflExactBase hMode0PflLock)
+    liqObj hLiqVal hLiqLink _
     (fun k =>
       ⟨fun h => h.elim Or.inl fun h => h.elim (Or.inr ∘ Or.inl) fun h => h.elim (Or.inr ∘ Or.inr ∘ Or.inl)
           fun h => h.elim (fun ⟨_, hE, _⟩ => nomatch hE) (Or.inr ∘ Or.inr ∘ Or.inr ∘ Or.inr),
@@ -10737,6 +12547,7 @@ private theorem liq_mode1_mkt_post
     acctMktStatus mAcct2 = acctMktStatus mAcct1 ∧
     ∃ ev : MktValueEvent,
       ev.mktKey = mKey ∧ ev.shortfall = 0 ∧ ev.bufCharge = 0 ∧ (ev.adlTriggered = true → 0 < ev.shortfall) ∧
+      ev.adlTriggered = false ∧
       ev.haircut + ev.frontWriteOff + (acctMktTotalPosPnl mAcct2).toNat + (acctMktRealizedPool mAcct1).toNat +
         (acctMktInsFronted mAcct2).toNat + ev.loss + ev.bufCharge =
         (acctMktTotalPosPnl mAcct1).toNat + (acctMktRealizedPool mAcct2).toNat +
@@ -10862,7 +12673,7 @@ private theorem liq_mode1_mkt_post
     rw [hMidM MktOff.realizedPool (by decide), hMidM MktOff.totalPosPnl (by decide), hMidM MktOff.insFronted (by decide)] at hValEq2
     dsimp only [loss1, loss2, lp, liqLp] at hValEq1 hValEq2 ⊢
     have : (0 : UInt64).toNat = 0 := rfl; rw [this, Nat.zero_min] at hValEq1 hValEq2; omega
-  exact ⟨hAdlPres, hMktMaxFront, hMktPotMutex, hMktFrontCounter, hMktInsStep, hBufEq, hStEq, ev, rfl, rfl, rfl, (fun h => by cases h), hEvEq⟩
+  exact ⟨hAdlPres, hMktMaxFront, hMktPotMutex, hMktFrontCounter, hMktInsStep, hBufEq, hStEq, ev, rfl, rfl, rfl, (fun h => by cases h), rfl, hEvEq⟩
 
 /-- Op 12 Mode 1 commit wrapper: thin specialization of `op12_commit_base` (`extra = some ...`) + `liq_mode1_mkt_post` + `liq_build_summary`. -/
 private theorem op12_commit_mode1
@@ -10881,7 +12692,11 @@ private theorem op12_commit_mode1
     (hLDexEq1 : acctPflDex e1.lAcct1 = (metas[0]'h0).key)
     (hLOwnEq1 : acctPflOwner e1.lAcct1 = oLiqKey) (hOwnLiqSig : oLiqKey ∈ signers)
     (liqSlot rawClose : UInt64) (liqObj : CompiledLiqTriggerAndFee)
-    (hLSlotLt : liqSlot.toNat < MAX_LEGS.toNat) (hRawClosePos : 0 < rawClose.toNat) (hLiqVal : liqObj.valid)
+    (hLSlotLt : liqSlot.toNat < MAX_LEGS.toNat) (hRawClosePos : 0 < rawClose.toNat)
+    (hLiqSf : liqObj.shortfall = 0)
+    (hLiqSvm : LiqSvmLinked (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1))
+      (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx rawClose sClk sSet liqObj)
+    (hLiqVal : liqObj.valid)
     (hSpPre2 : StackRoom sPreSet2 56)
     (hSet2 : Program.settleAndRefreshLeg
       (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0))
@@ -10933,11 +12748,18 @@ private theorem op12_commit_mode1
         sFee.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1) + MktOff.marketId) →
       ∀ off : UInt64, off.toNat < PflOff.legStride.toNat →
         sPost.mem (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) j + off) =
-          sFee.mem (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) j + off)) :
+          sFee.mem (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) j + off))
+    (hLiqImPost : (sPost.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7) + PflOff.totalIm)).toNat ≤
+      svmPflTotalCap (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) sPost)
+    (hMode1PflLock : sFee.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.active) ≠ 0 →
+      SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) sFee →
+      SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) sPost)
+    (hMode1LiqLock : SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) sFee →
+      SvmPflTotalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) sPost) :
     StepSummaryPost df c (commitTx c metas signers sPost) signers := by
-  have ⟨_, hB, hnd0, hnd1, hnd2, hnd3, hnd5, _, _, _, hD1, hM1, hP1, hLiveD1, hLiveM1, hLiveP1, _, _,
+  have ⟨_, hB, hnd0, hnd1, hnd2, hnd3, hnd5, _, _, _, hD1, hM1, hP1, hLiveD1, hLiveM1, hLiveP1, _, hStAct,
     hdV, hmV, hfV, hDisjDM, hDisjDF, hDisjMF, hSlotLt, hLegAct, hLegMkt, hAccPreClk, hSpClk, hSet1, hAccSetPre,
-    _, _, _, hFeeFrame, _, _⟩ := hCtx
+    _, _, _, hFeeFrame, _, _, _, _, _, _⟩ := hCtx
   rcases e1 with ⟨h7, hnd7, hLWrit, lAcct1, hL1, hLiveL1, hlV, hDisjDL, hDisjML, hDisjFL⟩
   let sPre := serializeTx c metas signers ix df.percProgId
   let specs := txAccSpecs c metas signers
@@ -11049,12 +12871,13 @@ private theorem op12_commit_mode1
   obtain ⟨dAcct2, mAcct2, pAcct2, sRec1, _, hD2, hM2, hP2, hLiveD2, hLiveM2, hLiveP2,
     hDFrozen, hMFrozen, hPDex2, hPOwn2Pk, hPMatch2, hMktOracleEq, hM2NotRes, hMaxEq, hOtherLegs, hSplOwners,
     hDexCons, hPflFw, hPreM, hClkM, hPostM, hPreMSt, hClkMSt, hPostMSt, _, hClkMax, hFeeSetM, hMktFieldUnch,
-    hSRec1Pfl, hSRec1Mkt, hSRec1Idx, _, hSRec1Val, hSRec1Link, _, hUnt, hExist, hNoNew, hExtraCommit⟩ :=
+    hSRec1Pfl, hSRec1Mkt, hSRec1Idx, hSRec1Sf, hSRec1Val, hSRec1Link, _, hUnt, hExist, hNoNew, hExtraCommit, hLiqLinkedFn, hPflExactBase⟩ :=
     op12_commit_base tcb (some e1) hCtx hMem (hPostAgreeSpl 5 h5 hnd5 (by decide) (by decide) (by decide) (by decide))
       (hPostAgreeSpl 3 h3 hnd3 (by decide) (by decide) (by decide) (by decide))
       hMode1Dex hPostFeeVB hPostFeeSt hMode1Cap
+  have hLiqLink := hLiqLinkedFn liqObj rawClose hLiqSvm hLiqSf
   obtain ⟨lAcct2, hL2, hLiveL2, hLDex2, hLOwn2Pk, hLMatch2, hLU64_2, hLByte2⟩ := hExtraCommit e1 rfl
-  obtain ⟨hAdlPres, hMktMaxFront, hMktPotMutex, hMktFrontCounter, hMktInsStep, hBufEq, hMStEq, ev, hEvMkt, hEvSf0, hEvBuf0, hEvAdl, hEvEq⟩ :=
+  obtain ⟨hAdlPres, hMktMaxFront, hMktPotMutex, hMktFrontCounter, hMktInsStep, hBufEq, hMStEq, ev, hEvMkt, hEvSf0, hEvBuf0, hEvAdl, hEvAdlFalse, hEvEq⟩ :=
     liq_mode1_mkt_post df.percProgId (metas[1]'h1).key signers mAcct1 mAcct2 dData mData fData lData slotIdx liqSlot curSlot
       sPre sClk sSet sFee sPreSet2 sSet2 sPost hLiveM1 hM2NotRes hMaxEq hdV hmV hfV hlV hSlotLt hLSlotLt
       hDisjDM hDisjDF hDisjDL hDisjMF hDisjML hSpClk hSpPre2 hSet1 hSet2 hFeeSetM
@@ -11062,7 +12885,9 @@ private theorem op12_commit_mode1
   have hLiqBridge : (∃ liqSettleLoss : Nat,
       acctPflTotalCap lAcct1 ≤ acctPflTotalCap lAcct2 + liqSettleLoss ∧
       liqSettleLoss ≤ acctPflMktLossSum mAcct1 lAcct1) ∧
-      otherMktIdLegsBytesEq lAcct1 lAcct2 (acctMktMarketId mAcct1) := by
+      (acctPflTotalIm lAcct2).toNat ≤ acctPflTotalCap lAcct2 ∧
+      otherMktIdLegsBytesEq lAcct1 lAcct2 (acctMktMarketId mAcct1) ∧
+      (PflTotalLockedMmExact lAcct1 → PflTotalLockedMmExact lAcct2) := by
     have hLPre8 : ∀ o : Nat, o < 976 → sFee.readU8 (lData + UInt64.ofNat o) = byteArrayRead lAcct1.data o := fun o ho => by
       have hOf : (lData + UInt64.ofNat o).toNat = lData.toNat + o := u64_add_ofNat_toNat_noWrap (by have := hlV.2; have : PflOff.size.toNat = 976 := rfl; dsimp only [lData, liqPfl, specs]; omega)
       have hAg : sFee.readU8 (lData + UInt64.ofNat o) = sPre.readU8 (lData + UInt64.ofNat o) :=
@@ -11113,29 +12938,48 @@ private theorem op12_commit_mode1
       have hC := hLU64_2 PflOff.capital.toNat (by decide)
       have hL := hLU64_2 PflOff.totalLockedMm.toNat (by decide)
       rw [UInt64.ofNat_toNat] at hC hL; rw [hC, hL]
+    have hPostImL : (acctPflTotalIm lAcct2).toNat ≤ acctPflTotalCap lAcct2 := by
+      unfold acctPflTotalIm
+      have hI := hLU64_2 PflOff.totalIm.toNat (by decide)
+      rw [UInt64.ofNat_toNat] at hI
+      rw [hI, hPostCapL]; exact hLiqImPost
     rcases hLiqCap with ⟨liqLoss, hCapL, hLossL⟩
+    have hLiqExact : PflTotalLockedMmExact lAcct1 → PflTotalLockedMmExact lAcct2 := fun hEx1 => by
+      have hHdrFee : sFee.readU64 (lData + PflOff.totalLockedMm) = acctPflTotalLockedMm lAcct1 := by
+        have h := hLPre64 PflOff.totalLockedMm.toNat (by decide)
+        rwa [show UInt64.ofNat PflOff.totalLockedMm.toNat = PflOff.totalLockedMm from rfl] at h
+      have hFeeL : SvmPflTotalLockedMmExact lData sFee :=
+        (svmPflTotalLockedMmExact_iff_chain_bytes hlV hLiveL1.2.1 hHdrFee fun o ho => (hLPre8 o ho).symm).mpr hEx1
+      have hPostL : SvmPflTotalLockedMmExact lData sPost := hMode1LiqLock hFeeL
+      have hHdrPost : sPost.readU64 (lData + PflOff.totalLockedMm) = acctPflTotalLockedMm lAcct2 := by
+        have h := hLU64_2 PflOff.totalLockedMm.toNat (by decide)
+        rw [show UInt64.ofNat PflOff.totalLockedMm.toNat = PflOff.totalLockedMm from rfl] at h; exact h.symm
+      exact (svmPflTotalLockedMmExact_iff_chain_bytes hlV hLiveL2.2.1 hHdrPost fun o ho => hLByte2 o ho).mp hPostL
     exact ⟨⟨liqLoss, by rw [← hBr1.1, hPostCapL]; exact hCapL, by rw [← hLossEq]; exact hLossL⟩,
+      hPostImL,
       otherMktIdLegsBytesEq_of_svm hlV hLPre8 hLPre64 hLByte2
-        (fun j hj hA hM => hLiqOther j hj hA (by rw [hMidFeeEq]; exact hM))⟩
-  rcases hLiqBridge with ⟨⟨liqSettleLoss, hLiqCapBnd, hLiqLossBnd⟩, hLiqOtherChain⟩
+        (fun j hj hA hM => hLiqOther j hj hA (by rw [hMidFeeEq]; exact hM)),
+      hLiqExact⟩
+  rcases hLiqBridge with ⟨⟨liqSettleLoss, hLiqCapBnd, hLiqLossBnd⟩, hLiqImChain, hLiqOtherChain, hLiqExact⟩
   exact liq_build_summary df c (commitTx c metas signers sPost) metas signers
     (metas[0]'h0).key (metas[1]'h1).key (metas[2]'h2).key (metas[5]'h5).key (metas[3]'h3).key slotIdx liqFee
     dAcct1 dAcct2 mAcct1 mAcct2 pAcct1 pAcct2 (some ((metas[7]'h7).key, lAcct1, lAcct2))
     hD1 hD2 hM1 hM2 hP1 hP2 hLiveD1 hLiveD2 hLiveM1 hLiveM2 hLiveP1 hLiveP2
     (fun lKey l1 l2 hEq => by
       cases hEq
-      refine ⟨hL1, hL2, hLiveL1, hLiveL2, hLDex2, hLOwn2Pk, hLMatch2, fun u hdex hown => ?_⟩
+      refine ⟨hL1, hL2, hLiveL1, hLiveL2, hLDex2, hLOwn2Pk, hLMatch2, hLiqExact, fun u hdex hown => ?_⟩
       have hSigU : u ∈ signers := by rw [← hown, hLOwnEq1]; exact hOwnLiqSig
       have hMDexDf : acctMktDex mAcct1 = df.dexKey := hMDexEq1.trans (hLDexEq1.symm.trans hdex)
       exact ⟨.signedTrade (metas[1]'h1).key 0 rawClose.toNat 0 liqSettleLoss 0 0 0,
         hSigU, hRawClosePos, Or.inl rfl, lAcct1, lAcct2, hL1, hL2, hLiveL1, hLiveL2,
         hLDex2.trans hdex, hLOwn2Pk.trans hown, mAcct1, hM1, hLiveM1, hMDexDf,
-        Nat.zero_le _, Nat.zero_le _, Nat.zero_le _, fun _ h0 => absurd rfl h0, by omega, fun _ => hLiqLossBnd, hLiqOtherChain⟩)
+        Nat.zero_le _, Nat.zero_le _, Nat.zero_le _, fun _ h0 => absurd rfl h0, fun _ => hLiqImChain, by omega, fun _ => hLiqLossBnd, hLiqOtherChain, hLiqExact⟩)
     hSplOwners hDFrozen hMFrozen hPDex2 hPOwn2Pk hPMatch2
     hMktOracleEq hMktMaxFront hMktPotMutex hMktFrontCounter hMktInsStep hSlotLt hLegAct hLegMkt hOtherLegs hPflFw hDexCons
     hAdlPres
     sRec1 hSRec1Pfl hSRec1Mkt hSRec1Idx hSRec1Val hSRec1Link
-    (mktBufferStepLaw_of_unchanged (mktBirthFrozen_preserves_fields hMFrozen).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hBufEq)
+    (mktBufferStepLaw_of_unchanged (mktBirthFrozen_preserves_fields hMFrozen).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hBufEq
+      fun r hr _ => by simp only [List.mem_singleton] at hr; rw [hr]; exact hSRec1Sf)
     (mktActiveTransitionLaw_of_status_eq hM2 hLiveM2 hMStEq)
     ev hEvMkt (by omega) hEvAdl (by omega) hEvEq
     (fun _ _ => by
@@ -11143,7 +12987,12 @@ private theorem op12_commit_mode1
       rw [hMktFieldUnch rfl MktOff.adlLong (by decide) (by decide),
           hMktFieldUnch rfl MktOff.adlShort (by decide) (by decide)]
       exact ⟨Nat.le_refl _, Nat.le_refl _⟩)
-    liqObj hLiqVal _
+    (fun h => by rw [hStAct] at h; cases h)
+    (fun h => by rw [hStAct] at h; cases h)
+    (fun _ => hEvAdlFalse)
+    (fun h => absurd h (by rw [hEvSf0]; exact Nat.lt_irrefl 0))
+    (hPflExactBase hMode1PflLock)
+    liqObj hLiqVal hLiqLink _
     (fun k =>
       ⟨fun h => h.elim Or.inl fun h => h.elim (Or.inr ∘ Or.inl) fun h => h.elim (Or.inr ∘ Or.inr ∘ Or.inl)
           fun h => h.elim (fun ⟨e, hE, hEq⟩ => by cases hE; exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, _, _, rfl, hEq⟩))))
@@ -11553,7 +13402,11 @@ private theorem liq_op12_mode1
     (hOrP : (c.acctOrEmpty (metas[2]'h2).key).data.size = PflOff.size.toNat)
     (hMDexEq1 : acctMktDex mAcct1 = (metas[0]'h0).key)
     (rawClose remRaw freshCtx : UInt64) (liqObj : CompiledLiqTriggerAndFee)
-    (hRawClosePos : 0 < rawClose.toNat) (hLiqVal : liqObj.valid)
+    (hRawClosePos : 0 < rawClose.toNat)
+    (hLiqSf : liqObj.shortfall = 0)
+    (hLiqSvm : LiqSvmLinked (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1))
+      (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx rawClose sClk sSet liqObj)
+    (hLiqVal : liqObj.valid)
     (hSpClkBig : StackRoom sClk 3900) (hSpFee : StackRoom sFee 3052)
     (hN9 : 9 ≤ (UInt64.ofNat (txAccSpecs c metas signers).length).toNat)
     (hMode1 : liqMode1Prog (UInt64.ofNat (txAccSpecs c metas signers).length)
@@ -11567,7 +13420,7 @@ private theorem liq_op12_mode1
     StepSummaryPost df c (commitTx c metas signers sPost) signers := by
   have ⟨_, hB, hnd0, hnd1, hnd2, hnd3, hnd5, _, _, _, _, _, _, _, _, _, _, _,
     hdV, hmV, hfV, hDisjDM, hDisjDF, hDisjMF, hSlotLt, _, _, hAccPreClk, _, hSet, hAccSetPre,
-    _, _, _, hFeeFrame, _, _⟩ := hCtx
+    _, _, _, hFeeFrame, _, _, _, _, _, _⟩ := hCtx
   have hSpClk := hSpClkBig
   let sPre := serializeTx c metas signers ix df.percProgId
   have hv := hB.valid_input df.percProgId
@@ -11625,7 +13478,7 @@ private theorem liq_op12_mode1
     have hDP7 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7) (by have := hI7.2.1; omega)
     exact ⟨by rw [hDP7]; have := stack_le_accLo; have := hI7.1; omega,
       by rw [hDP7]; have := hI7.2.1; have : PflOff.size.toNat = 976 := rfl; have : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl; omega⟩
-  obtain ⟨liqSlot, sPreSet2, hLSlotLt, hSpPS2, hOiPos, hM7, hM8, hSig8, hWr7, hChk7, hLDexRaw, hLOwnRaw, hMAlloc, ⟨hActP2, hMidP2Raw, hReuse⟩, hCore⟩ :=
+  obtain ⟨liqSlot, sPreSet2, hLSlotLt, hSpPS2, hOiPos, hM7, hM8, hSig8, hWr7, hChk7, hLDexRaw, hLOwnRaw, hMAlloc, ⟨hActP2, hMidP2Raw, hReuse⟩, hAllocLock, hCore⟩ :=
     liq_mode1_peel (UInt64.ofNat (txAccSpecs c metas signers).length) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1)
       (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 6) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 8)
       (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat ix.size) curSlot slotIdx
@@ -11688,7 +13541,7 @@ private theorem liq_op12_mode1
     have hDP7 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7) (by have := hI7.2.1; omega)
     exact hFeeAgreeGe6 x (by unfold inSpan at hx; rw [hDP7] at hx; omega)
   have hSpPre2 : StackRoom sPreSet2 400 := by unfold StackRoom at hSpFee ⊢; rw [hSpPS2]; exact ⟨by have := hSpFee.1; omega, hSpFee.2⟩
-  obtain ⟨sSet2, hSet2, hMode1Out, hMode1Dex, hMode1Cap, hPostSet2M, hPreSet2FeeM, hPreSet2FeeMax, hPreSet2FeeSt, hPostSet2St, hLiqCap, hLiqOther⟩ :=
+  obtain ⟨sSet2, hSet2, hMode1Out, hMode1Dex, hMode1Cap, hPostSet2M, hPreSet2FeeM, hPreSet2FeeMax, hPreSet2FeeSt, hPostSet2St, hLiqCap, hLiqOther, hLiqImPost, hMode1PflLock, hMode1LiqLock⟩ :=
     liq_mode1_core_tail (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)) (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1))
       (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7))
       curSlot slotIdx liqSlot (sClk.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1) + MktOff.marketId))
@@ -11696,13 +13549,13 @@ private theorem liq_op12_mode1
       (sClk.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.side))
       (sPreSet2.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) liqSlot + LegOff.side))
       sFee sPreSet2 sPost hdV hmV hfV hlV hSlotLt hLSlotLt
-      hDisjDM hDisjDF hDisjDL hDisjMF hDisjML hDisjFL hSpPre2 hMAlloc hActP2 (hMidP2Raw.trans hMidFeeEqClk.symm) hReuse hCore
+      hDisjDM hDisjDF hDisjDL hDisjMF hDisjML hDisjFL hSpPre2 hMAlloc hActP2 (hMidP2Raw.trans hMidFeeEqClk.symm) hReuse hAllocLock hCore
   exact op12_commit_mode1 tcb h0 h1 h2 h3 h5 hCtx
     ⟨h7, hnd7, hLWrit, lAcct1, hL1, hLiveL1, hlV, hDisjDL, hDisjML, hDisjFL⟩
     (metas[8]'h8).key sPreSet2 sSet2 hMDexEq1 hLDexEq1 hLOwnEq1 hOwnLiqSig
     liqSlot rawClose
-    liqObj hLSlotLt hRawClosePos hLiqVal (hSpPre2.mono (by omega)) hSet2 hMode1Out hMode1Dex hMode1Cap
-    hPostSet2M hPreSet2FeeM hPreSet2FeeMax hPreSet2FeeSt hPostSet2St hFeeAgreeL hLiqCap hLiqOther
+    liqObj hLSlotLt hRawClosePos hLiqSf hLiqSvm hLiqVal (hSpPre2.mono (by omega)) hSet2 hMode1Out hMode1Dex hMode1Cap
+    hPostSet2M hPreSet2FeeM hPreSet2FeeMax hPreSet2FeeSt hPostSet2St hFeeAgreeL hLiqCap hLiqOther hLiqImPost hMode1PflLock hMode1LiqLock
 
 
 /-- **Op 12 (`Liquidate` — S1(a) centerpiece!)**: Unified `ChainStepSummary` on compiled
@@ -11810,7 +13663,7 @@ theorem op12_liquidate_summary
   have hSpClk : StackRoom sClk 3900 := hStPreClk.room_after (need := 3900) (hSpPre.mono (by omega))
   obtain ⟨sSet, sPreFee, shortfall, freeCap, legLock, rawClose, remRaw, liqFee, freshCtx, liqObj,
     hSet, hAccSetPre, hStClkPreFee, hMetaClkPreFee, hFreeEq, hLockEq, hRawClosePos, _, _,
-    hFeeLe, hS1a, _, _, _, hLiqValidFn, hAfterRem⟩ :=
+    hFeeLe, hS1a, _, hLiqSfEq, _, hLiqSvm, hLiqValidFn, hAfterRem⟩ :=
     liq_settle_trigger_spec (UInt64.ofNat (txAccSpecs c metas signers).length) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1)
       (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 3) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 4)
       (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 5) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 6)
@@ -11879,7 +13732,7 @@ theorem op12_liquidate_summary
     rw [hLockEq]; symm
     exact readU64_eq_of_memEqRange (hLpV.off_noWrap (off := LegOff.lockedMm) (w := 8) (by decide) (by decide)).2.1
       fun x hx => hAccSetPre x (by have := (hLpV.inSpan_sub (by decide) hx).1; have := legPtrAt_toNat hfV hSlotLt; have := hfV.1; omega)
-  obtain ⟨hFeeSt, hFeeDC, hFeeVB, hFeeLock, hFeeFrame, hFeeSpl⟩ :=
+  obtain ⟨hFeeSt, hFeeDC, hFeeVB, hFeeLock, hFeeFrame, hFeeSpl, hFeePflLockRaw, hFeeActEq⟩ :=
     liq_fee_block_spec (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 3)
       (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 4) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 5) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 6)
       slotIdx freeCap legLock liqFee sPreFee sFee hdV hfV
@@ -11899,12 +13752,26 @@ theorem op12_liquidate_summary
       ⟨hInfo6.1, by have := hInfo6.2.1; omega⟩ ⟨by rw [hK0NW]; have := hInfo0.1; omega, by rw [hK0NW]; have := hInfo0.2.1; omega⟩
       (hDisj35.elim (fun h => Or.inr (by omega)) (fun h => Or.inl (by omega)))
       hFreePreFee hLockPreFee hFeeLe hFeeBlk
+  have hActClk : sClk.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.active) ≠ 0 :=
+    (findLegLoop_found_active (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) _ 0 hFindLeg hSlotLt).2.1
+  have hActSet : sSet.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.active) ≠ 0 := by
+    have hSetP := kernel_settleAndRefreshLeg_preserves_totalLockedMmExact (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0))
+      (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1)) (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2))
+      slotIdx curSlot shortfall (mode == 0) sClk sSet hdV hmV hfV hSlotLt hDisjDM hDisjDF hDisjMF (hSpClk.mono (by omega)) hActClk hSet
+    rw [hSetP.2]; exact hActClk
+  have hActPreFee : sPreFee.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.active) ≠ 0 := by
+    have hInA := legPtrAt_inSpan_pfl hfV hSlotLt (hLpV.inSpan_sub (off := LegOff.active) (w := 1) (by decide) (inSpan_self_one _))
+    change sPreFee.mem (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.active) ≠ 0
+    rw [hAccSetPre _ (by have := hInA.1; have := hfV.1; omega)]; exact hActSet
+  have hFeePflLock := hFeePflLockRaw hActPreFee
+  have hActFee : sFee.readU8 (Program.legPtrAt (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2)) slotIdx + LegOff.active) ≠ 0 := by
+    rw [hFeeActEq]; exact hActPreFee
   have hSpFee : StackRoom sFee 3052 := hFeeSt.room_after (need := 3052) hSpPreFee
   -- 4. Branch on `mode = 0` (S1(a) Bankruptcy) vs `mode = 1` (Solvent Takeover)
   rcases hMode01 with rfl | rfl
   · -- Mode 0: S1(a) enforces `0 < shortfall.toNat` (`allowBankrupt = true`)
     have hSfPos : 0 < shortfall.toNat := hS1a.resolve_left (by decide)
-    obtain ⟨hMode0Out, hMode0Cap, hMode0Adl⟩ :=
+    obtain ⟨hMode0Out, hMode0Cap, hMode0Adl, hMode0PflLock⟩ :=
       liq_mode0_tail_spec (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1)) (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 2))
         slotIdx curSlot (sClk.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 1) + MktOff.marketId))
         rawClose remRaw liqFee shortfall
@@ -11913,15 +13780,15 @@ theorem op12_liquidate_summary
     exact op12_commit_mode0 tcb h0 h1 h2 h3 h5 ⟨hVaultNotSig, hB, hnd0, hnd1, hnd2, hnd3, hnd5, hDWrit, hMWrit, hPWrit,
         hD1, hM1, hP1, hLiveD1, hLiveM1, hLiveP1, hDVaultKey, hStAct, hdV, hmV, hfV, hDisjDM, hDisjDF, hDisjMF,
         hSlotLt, hLegAct, hLegMkt, hAccPreClk, hSpClk.mono (by omega), hSet, hAccSetPre,
-        hFeeDC, hFeeVB, hFeeLock, hFeeFrame, hFeeSpl, hMetaClkPreFee.2.1.trans hCallerClk⟩
-      liqObj hSfPos (hLiqValidFn (fun h => by cases h)) hMode0Out hMode0Cap hMode0Adl
+        hFeeDC, hFeeVB, hFeeLock, hFeeFrame, hFeeSpl, hFeePflLock, hActFee, hMetaClkPreFee.2.1.trans hCallerClk, hSideNe, hRawPos⟩
+      rawClose liqObj hSfPos hLiqSfEq hLiqSvm (hLiqValidFn (fun h => by cases h)) hMode0Out hMode0Cap hMode0Adl hMode0PflLock
   · -- Mode 1: Solvent Takeover (`allowBankrupt = false`, `shortfall = 0`, `9 ≤ metas.length`)
     obtain ⟨hSf0, hN9, hMode1⟩ := hMode1Fn rfl
     subst hSf0
     exact liq_op12_mode1 tcb h0 h1 h2 h3 h5 ⟨hVaultNotSig, hB, hnd0, hnd1, hnd2, hnd3, hnd5, hDWrit, hMWrit, hPWrit,
         hD1, hM1, hP1, hLiveD1, hLiveM1, hLiveP1, hDVaultKey, hStAct, hdV, hmV, hfV, hDisjDM, hDisjDF, hDisjMF,
         hSlotLt, hLegAct, hLegMkt, hAccPreClk, hSpClk.mono (by omega), hSet, hAccSetPre,
-        hFeeDC, hFeeVB, hFeeLock, hFeeFrame, hFeeSpl, hMetaClkPreFee.2.1.trans hCallerClk⟩
+        hFeeDC, hFeeVB, hFeeLock, hFeeFrame, hFeeSpl, hFeePflLock, hActFee, hMetaClkPreFee.2.1.trans hCallerClk, hSideNe, hRawPos⟩
       h6 hnd6 hDKeyEq hProgIdEq hOrD hOrM hOrP hMDexEq1 rawClose remRaw freshCtx liqObj
-      hRawClosePos (hLiqValidFn (fun _ => rfl)) hSpClk hSpFee hN9 hMode1
+      hRawClosePos (hLiqSfEq.trans rfl) hLiqSvm (hLiqValidFn (fun _ => rfl)) hSpClk hSpFee hN9 hMode1
 end Percolator.Verify.HandlerFramesB

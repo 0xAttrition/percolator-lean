@@ -34,7 +34,7 @@ def EventTargetsOnlyMkt (mktE : Pubkey) : BoundedStepEvent → Prop
   | .noop | .deposit _ | .withdraw _ => True
   | .refreshLeg m _ _ _ | .signedTrade m _ _ _ _ _ _ _ | .liquidation m _ _ _
   | .clearDeadLeg m _ _ _ | .claimResolved m _ _ _ _ _ => m = mktE
-  | .matcherTrade legs _ => ∀ l ∈ legs, l.mktKey = mktE
+  | .matcherTrade _ _ legs _ => ∀ l ∈ legs, l.mktKey = mktE
   | .closedFlat => False
 
 /-- Explicit hostile-market-only step predicate: all Core market accounts touched by `w` are at most `mktE`. -/
@@ -135,23 +135,23 @@ theorem boundedEvent_mktE_preserves_bob_legG
   | deposit _ => rcases hVal with ⟨_, a1, a2, h1, h2, _, hL2, hD2, hO2, _, _, hLegs⟩; rw [hP1] at h1; cases h1; exact ⟨a2, h2, hL2, hD2, hO2, hLegs slotG hSlotG⟩
   | withdraw _ => rcases hVal with ⟨_, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, _, hLegs⟩; rw [hP1] at h1; cases h1; exact ⟨a2, h2, hL2, hD2, hO2, hLegs slotG hSlotG⟩
   | refreshLeg m _ _ _ =>
-    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, hLM, hOth, _, _⟩
+    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, hLM, hOth, _, _, _⟩
     rw [hP1] at h1; cases h1; exact ⟨a2, h2, hL2, hD2, hO2, hOth slotG hSlotG fun h => hMktNe (hLM.symm.trans (h ▸ hMktG))⟩
   | signedTrade m _ _ _ _ _ _ _ =>
-    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, m1, hm1, _, _, _, _, _, _, _, _, hOthMid⟩
+    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, m1, hm1, _, _, _, _, _, _, _, _, _, hOthMid, _⟩
     rw [hP1] at h1; cases h1; rw [hE1] at hm1; cases hm1; exact ⟨a2, h2, hL2, hD2, hO2, hOthMid slotG hSlotG hActG (by rw [hMidG]; exact hMidNe.symm)⟩
-  | matcherTrade legs _ =>
-    dsimp only [EventTargetsOnlyMkt] at hOnly; rcases hVal with ⟨_, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, _, _, _, hOthMids⟩
+  | matcherTrade _ _ legs _ =>
+    dsimp only [EventTargetsOnlyMkt] at hOnly; rcases hVal with ⟨_, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, _, _, _, _, hOthMids, _⟩
     rw [hP1] at h1; cases h1; refine ⟨a2, h2, hL2, hD2, hO2, hOthMids slotG hSlotG hActG fun l hl m1 hm1 => ?_⟩
     rw [hOnly l hl, hE1] at hm1; cases hm1; rw [hMidG]; exact hMidNe.symm
   | liquidation m _ _ _ =>
-    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, hLM, hOth, _⟩
+    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, _, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, hLM, hOth, _⟩
     rw [hP1] at h1; cases h1; exact ⟨a2, h2, hL2, hD2, hO2, hOth slotG hSlotG fun h => hMktNe (hLM.symm.trans (h ▸ hMktG))⟩
   | clearDeadLeg m _ _ _ =>
-    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, hLM, hOth, _, _⟩
+    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, hLM, hOth, _⟩
     rw [hP1] at h1; cases h1; exact ⟨a2, h2, hL2, hD2, hO2, hOth slotG hSlotG fun h => hMktNe (hLM.symm.trans (h ▸ hMktG))⟩
   | claimResolved m _ _ _ _ _ =>
-    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, _, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, hLM, hOth, _, _⟩
+    dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨_, _, _, _, _, _, _, _, a1, a2, h1, h2, _, hL2, hD2, hO2, _, hLM, _, _, _, hOth, _⟩
     rw [hP1] at h1; cases h1; exact ⟨a2, h2, hL2, hD2, hO2, hOth slotG hSlotG fun h => hMktNe (hLM.symm.trans (h ▸ hMktG))⟩
   | closedFlat => exact False.elim hOnly
 
@@ -169,11 +169,11 @@ theorem boundedEvent_mktE_preserves_pureG_alice
   | noop => rcases hVal with ⟨p1, p2, h1, h2, _, hL2, hD2, hO2, hCap, hLk, hLegs⟩; rw [hA1] at h1; cases h1; exact ⟨p2, h2, hL2, hD2, hO2, by rw [hCap]; exact Nat.le_refl _, hLk, hLegs⟩
   | deposit _ => rcases hVal with ⟨_, p1, p2, h1, h2, _, hL2, hD2, hO2, hCap, hLk, hLegs⟩; rw [hA1] at h1; cases h1; exact ⟨p2, h2, hL2, hD2, hO2, by omega, hLk, hLegs⟩
   | withdraw _ | signedTrade _ _ _ _ _ _ _ _ => exact absurd hVal.1 hNoSig
-  | matcherTrade _ isTaker =>
-    rcases hVal with ⟨_, _, p1, _, h1, _, _, _, _, _, hTak, hLp, _⟩; rw [hA1] at h1; cases h1
-    cases isTaker; exact absurd hNoMatcher (hLp rfl); exact absurd (hTak rfl) hNoSig
+  | matcherTrade _ _ _ isTaker =>
+    rcases hVal with ⟨_, _, _, _, _, p1, _, h1, _, _, _, _, _, hTak, hLp, _⟩; rw [hA1] at h1; cases h1
+    cases isTaker; exact absurd hNoMatcher (hLp rfl).2; exact absurd (hTak rfl) hNoSig
   | refreshLeg m s _ _ => dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨hLt, _, _, _, _, _, p1, _, h1, _, _, _, _, _, hAct, hLM, _⟩; rw [hA1] at h1; cases h1; exact absurd hLM (hNoLegE s hLt hAct)
-  | liquidation m s _ _ => dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨hLt, _, _, _, _, _, _, p1, _, h1, _, _, _, _, _, hAct, hLM, _⟩; rw [hA1] at h1; cases h1; exact absurd hLM (hNoLegE s hLt hAct)
+  | liquidation m s _ _ => dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨hLt, _, _, _, _, _, _, _, p1, _, h1, _, _, _, _, _, hAct, hLM, _⟩; rw [hA1] at h1; cases h1; exact absurd hLM (hNoLegE s hLt hAct)
   | clearDeadLeg m s _ _ => dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨hLt, _, _, _, _, _, p1, _, h1, _, _, _, _, _, hAct, hLM, _⟩; rw [hA1] at h1; cases h1; exact absurd hLM (hNoLegE s hLt hAct)
   | claimResolved m s _ _ _ _ => dsimp only [EventTargetsOnlyMkt] at hOnly; subst hOnly; rcases hVal with ⟨hLt, _, _, _, _, _, _, _, p1, _, h1, _, _, _, _, _, hAct, hLM, _⟩; rw [hA1] at h1; cases h1; exact absurd hLM (hNoLegE s hLt hAct)
   | closedFlat => exact False.elim hOnly
@@ -191,7 +191,12 @@ theorem hostile_market_E_step_preserves_good_market_G
       c1.accts pKey = some p1 → isLivePflAcct df.percProgId p1 → acctPflDex p1 = df.dexKey → acctPflOwner p1 = bob →
       slotG < MAX_LEGS.toNat → acctLegActive p1 slotG ≠ 0 → acctLegMarket p1 slotG = mktG →
       acctLegMarketId p1 slotG = acctMktMarketId mG1 →
-      ∃ p2, c2.accts pKey = some p2 ∧ isLivePflAcct df.percProgId p2 ∧ BobLegGFieldsEq p1 p2 slotG) ∧
+      ∃ p2, c2.accts pKey = some p2 ∧ isLivePflAcct df.percProgId p2 ∧ BobLegGFieldsEq p1 p2 slotG ∧
+        (PflTotalLockedMmExact p1 →
+          PflTotalLockedMmExact p2 ∧
+          (acctLegLockedMm p2 slotG).toNat ≤ (acctPflTotalLockedMm p2).toNat ∧
+          (acctPflTotalLockedMm p2).toNat ≤ acctPflTotalCap p2 ∧
+          (acctLegLockedMm p2 slotG).toNat ≤ acctPflTotalCap p2)) ∧
     (∀ (alicePfl : Pubkey), ¬ w.dirtyKeys alicePfl →
       c2.accts alicePfl = c1.accts alicePfl ∧ chainPflCapital c2 alicePfl = chainPflCapital c1 alicePfl ∧
       chainPflTotalLockedMm c2 alicePfl = chainPflTotalLockedMm c1 alicePfl ∧
@@ -208,7 +213,13 @@ theorem hostile_market_E_step_preserves_good_market_G
     obtain ⟨ev, hVal, hEvOnly⟩ := hOnly.2.2.2 bob pKey ⟨p1, hP1, hLiveP1, hDexP1, hOwnP1⟩
     obtain ⟨p2, hP2, hLiveP2, _, _, hLegEq⟩ :=
       boundedEvent_mktE_preserves_bob_legG hMktNe hE1 hMidNe hP1 hSlotG hActG hMktG hMidG hVal hEvOnly
-    exact ⟨p2, hP2, hLiveP2, bobLegGFieldsEq_of_legBytesEq hLegEq⟩
+    have hBob := bobLegGFieldsEq_of_legBytesEq hLegEq
+    refine ⟨p2, hP2, hLiveP2, hBob, fun hEx1 => ?_⟩
+    have hEx2 := w.pflTotalLockedMmPres pKey p2 hP2 hLiveP2 fun a1 ha1 _ => by
+      rw [hP1] at ha1; cases ha1; exact hEx1
+    have hAct2 : acctLegActive p2 slotG ≠ 0 := by rw [hBob.2.2.2.2.2.2]; exact hActG
+    have ⟨hLe1, hLe2⟩ := pflTotalLockedMmExact_ge_leg hEx2 hSlotG hAct2
+    exact ⟨hEx2, hLe1, Nat.le_add_left _ _, hLe2⟩
   · intro alicePfl hNotDirty
     have hAEq := w.untouchedPres alicePfl hNotDirty
     have hAOr : c2.acctOrEmpty alicePfl = c1.acctOrEmpty alicePfl := by unfold Chain.acctOrEmpty; rw [hAEq]
@@ -262,6 +273,44 @@ theorem hostile_E_only_trace_preserves_G_and_bob_leg
   exact ⟨mktGFieldsEq_of_acctEq (congrArg Prod.fst hInvN), pN, hPN, hLivePN,
     bobLegGFieldsEq_of_legBytesEq (legBytesEq_of_chainLegBytes_eq hP0 hPN (congrArg (fun x => x.2.1) hInvN))⟩
 
+/-- Companion to `hostile_E_only_trace_preserves_G_and_bob_leg` adding the Issue #41 sibling-leg
+    backing floor on Bob's portfolio `pN` over any `mktE`-only `PercolatorAgaveTrace` prefix starting
+    from `ChainGlobalInv df c0`. -/
+theorem hostile_E_only_trace_preserves_G_bob_leg_and_backing_floor
+    {df : DeploymentFacts} {vaultBump : UInt8}
+    {tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vaultBump}
+    {allowedSigners allowedInboundPdas : Pubkey → Prop}
+    (hDisp : PercolatorDispatchStepSummary df tcb) (hAvoid : InboundPdasAvoidVault df allowedInboundPdas)
+    {mktE mktG bob bobPfl : Pubkey} {mE0 mG0 p0 : ChainAcct} {slotG : Nat} {c0 cN : Chain}
+    (hInv0 : ChainGlobalInv df c0)
+    (hMktNe : mktE ≠ mktG) (hG0 : c0.accts mktG = some mG0) (hLiveG0 : isLiveMktAcct df.percProgId mG0)
+    (hMidNe : acctMktMarketId mE0 ≠ acctMktMarketId mG0) (hP0 : c0.accts bobPfl = some p0)
+    (hLiveP0 : isLivePflAcct df.percProgId p0) (hDexP0 : acctPflDex p0 = df.dexKey) (hOwnP0 : acctPflOwner p0 = bob)
+    (hSlotG : slotG < MAX_LEGS.toNat) (hActG : acctLegActive p0 slotG ≠ 0)
+    (hMktG : acctLegMarket p0 slotG = mktG) (hMidG : acctLegMarketId p0 slotG = acctMktMarketId mG0)
+    (hTr : RelTrace (fun c1 c2 signers =>
+      AgaveStepTargetsOnly df tcb allowedSigners allowedInboundPdas mktE c1 c2 signers ∧
+      ∃ mE1, c1.accts mktE = some mE1 ∧ isLiveMktAcct df.percProgId mE1 ∧
+        acctMktMarketId mE1 = acctMktMarketId mE0) c0 cN) :
+    MktGFieldsEq c0 cN mktG ∧
+    ∃ pN, cN.accts bobPfl = some pN ∧ isLivePflAcct df.percProgId pN ∧ BobLegGFieldsEq p0 pN slotG ∧
+      PflTotalLockedMmExact pN ∧
+      (acctLegLockedMm pN slotG).toNat ≤ (acctPflTotalLockedMm pN).toNat ∧
+      (acctPflTotalLockedMm pN).toNat ≤ acctPflTotalCap pN ∧
+      (acctLegLockedMm pN slotG).toNat ≤ acctPflTotalCap pN := by
+  have hAg : PercolatorAgaveTrace df tcb allowedSigners allowedInboundPdas c0 cN := by
+    clear hInv0
+    induction hTr with
+    | nil => exact ProgramAgaveTrace.refl _
+    | snoc _ hS ih => exact ProgramAgaveTrace.step ih hS.1.1
+  have hInvN := hAg.preserves_globalInv hDisp hAvoid hInv0
+  obtain ⟨hMktEq, pN, hPN, hLivePN, hBob⟩ :=
+    hostile_E_only_trace_preserves_G_and_bob_leg hMktNe hG0 hLiveG0 hMidNe hP0 hLiveP0 hDexP0 hOwnP0 hSlotG hActG hMktG hMidG hTr
+  have hExN := hInvN.pflTotalLockedMmExact hPN hLivePN
+  have hActN : acctLegActive pN slotG ≠ 0 := by rw [hBob.2.2.2.2.2.2]; exact hActG
+  have ⟨hLe1, hLe2⟩ := pflTotalLockedMmExact_ge_leg hExN hSlotG hActN
+  exact ⟨hMktEq, pN, hPN, hLivePN, hBob, hExN, hLe1, Nat.le_add_left _ _, hLe2⟩
+
 /-! ### Section 4: All-Sequences Two-Market Isolation (`E` vs `G`) & Mainnet / W4 Frozen Lifts -/
 
 /-- Shared conclusion bundle for explicit two-market `mktE` vs `mktG` trace isolation (`mktE ≠ mktG`). -/
@@ -280,7 +329,12 @@ abbrev TwoMarketIsolationBundle (df : DeploymentFacts) {vaultBump : UInt8}
       c1.accts pKey = some p1 → isLivePflAcct df.percProgId p1 → acctPflDex p1 = df.dexKey → acctPflOwner p1 = bob →
       slotG < MAX_LEGS.toNat → acctLegActive p1 slotG ≠ 0 → acctLegMarket p1 slotG = mktG →
       acctLegMarketId p1 slotG = acctMktMarketId mG1 →
-      ∃ p2, c2.accts pKey = some p2 ∧ isLivePflAcct df.percProgId p2 ∧ BobLegGFieldsEq p1 p2 slotG) ∧
+      ∃ p2, c2.accts pKey = some p2 ∧ isLivePflAcct df.percProgId p2 ∧ BobLegGFieldsEq p1 p2 slotG ∧
+        (PflTotalLockedMmExact p1 →
+          PflTotalLockedMmExact p2 ∧
+          (acctLegLockedMm p2 slotG).toNat ≤ (acctPflTotalLockedMm p2).toNat ∧
+          (acctPflTotalLockedMm p2).toNat ≤ acctPflTotalCap p2 ∧
+          (acctLegLockedMm p2 slotG).toNat ≤ acctPflTotalCap p2)) ∧
     (∀ (alicePfl : Pubkey), ¬ w.dirtyKeys alicePfl → c2.accts alicePfl = c1.accts alicePfl)) ∧
   (∃ L : MktTraceLedger df mktG c0 cN,
     (∀ r ∈ L.settleRecords, r.mktKey = mktG ∧ r.mktKey ≠ mktE) ∧
@@ -316,7 +370,14 @@ abbrev TwoMarketIsolationBundle (df : DeploymentFacts) {vaultBump : UInt8}
     acctPflMatcherCtx a0 = Pubkey.zero → (∀ i < MAX_LEGS.toNat, acctLegActive a0 i = 0) →
     ∃ aN, cN.accts alicePfl = some aN ∧ isLivePflAcct df.percProgId aN ∧ acctPflOwner aN = alice ∧
       acctPflDex aN = df.dexKey ∧ acctPflMatcherCtx aN = Pubkey.zero ∧
-      (acctPflCapital a0).toNat ≤ (acctPflCapital aN).toNat ∧ (∀ i < MAX_LEGS.toNat, acctLegActive aN i = 0))
+      (acctPflCapital a0).toNat ≤ (acctPflCapital aN).toNat ∧ (∀ i < MAX_LEGS.toNat, acctLegActive aN i = 0)) ∧
+  (∀ (pKey : Pubkey) (p : ChainAcct) (slotG : Nat),
+    cN.accts pKey = some p → isLivePflAcct df.percProgId p →
+    slotG < MAX_LEGS.toNat → acctLegActive p slotG ≠ 0 → acctLegMarket p slotG = mktG →
+    PflTotalLockedMmExact p ∧
+    (acctLegLockedMm p slotG).toNat ≤ (acctPflTotalLockedMm p).toNat ∧
+    (acctPflTotalLockedMm p).toNat ≤ acctPflTotalCap p ∧
+    (acctLegLockedMm p slotG).toNat ≤ acctPflTotalCap p)
 
 /-- **PROOF B HEADLINE — ALL-SEQUENCES TWO-MARKET ISOLATION (`two_market_isolation_E_vs_G_trace`)**:
     On ANY mixed `PercolatorAgaveTrace c0 cN`, explicitly naming BOTH `mktE` and `mktG` (`mktE ≠ mktG`). -/
@@ -343,16 +404,19 @@ theorem two_market_isolation_E_vs_G_trace
         · right; intro hInv1 a2 h2; cases h1 : c1.accts mktG with
           | none => have hNL := w.noNoneToLiveMkt mktG a2 h1 h2; exact ⟨fun h => absurd h hNL, fun h => absurd h hNL, fun h => absurd h hNL, fun h => absurd h hNL⟩
           | some a1 => have ⟨h1a, h1b, h1c, h1d⟩ := hInv1 a1 h1; exact ⟨w.core.mktAdlProRataPres mktG a1 a2 h1 h2 h1a, w.core.mktMaxFrontPres mktG a1 a2 h1 h2 h1b, w.core.mktPotMutexPres mktG a1 a2 h1 h2 h1c, w.core.mktFrontCounterPres mktG a1 a2 h1 h2 h1d⟩)
-      (hGPres := fun _ _ h h1 => h h1) (percolatorAgaveTrace_to_relTrace hTr) (fun a h => hInv0.2 mktG a h)
+      (hGPres := fun _ _ h h1 => h h1) (percolatorAgaveTrace_to_relTrace hTr) (fun a h => hInv0.2.1 mktG a h)
+  have hInvN := hTr.preserves_globalInv hDisp hAvoid hInv0
   have ⟨hAdlGN, hMaxGN, hPotGN, hFcGN⟩ := hMktGInvN aGN hGN
   have ⟨hConsN, hIdleAlice⟩ := deposit_credited_and_vault_solvent hDisp hAvoid hTr hInv0
   obtain ⟨L, hFwLe, hZeroCont, _⟩ := cross_market_rug_isolation hDisp hAvoid hTr hInv0 hG0 hLiveG0 hDexG0 hGN hLiveGN
   obtain ⟨⟨steps, hBufLed, hBufAll, hBufTrace⟩, _⟩ := buffer_law_only_auth_or_own_market_shortfall hDisp hAvoid hTr
   have ⟨hBufAuthEq, hBufMono⟩ := hBufTrace mktG aG0 aGN hG0 hLiveG0 hGN hLiveGN
-  refine ⟨⟨hConsN, hAdlGN, hMaxGN, hPotGN hLiveGN, hFcGN hLiveGN⟩, ?_, ?_, ?_, ?_, hIdleAlice⟩
+  refine ⟨⟨hConsN, hAdlGN, hMaxGN, hPotGN hLiveGN, hFcGN hLiveGN⟩, ?_, ?_, ?_, ?_, hIdleAlice, ?_⟩
   · intro c1 c2 _ w mE1 mG1 hE1 hG1 hLiveG1 hMidNe hOnly
     have hS := hostile_market_E_step_preserves_good_market_G w hMktNe hE1 hG1 hLiveG1 hMidNe hOnly
-    exact ⟨hS.1, hS.2.1, fun alicePfl hND => (hS.2.2.1 alicePfl hND).1⟩
+    exact ⟨hS.1, fun bob pKey p1 slotG hP1 hLP1 hDP1 hOP1 hSG hAG hMG hMidG =>
+      hS.2.1 bob pKey p1 slotG hP1 hLP1 hDP1 hOP1 hSG hAG hMG hMidG,
+      fun alicePfl hND => (hS.2.2.1 alicePfl hND).1⟩
   · refine ⟨L, fun r hr => ?_, L.bufChargeLe, hFwLe, hZeroCont⟩
     have hMktEq : r.mktKey = mktG := (L.recordsOk r hr).1
     exact ⟨hMktEq, fun hEqE => hMktNe (hEqE.symm.trans hMktEq)⟩
@@ -360,6 +424,10 @@ theorem two_market_isolation_E_vs_G_trace
   · intro hNoInsSig
     have hLp := (lp_no_dilution_or_self_trade_drain hDisp hAvoid hTr hInv0 hNoInsSig hG0 hLiveG0 hGN hLiveGN).1
     exact ⟨hLp.1, hLp.2.1, hLp.2.2.2.1, hLp.2.2.2.2.1⟩
+  · intro pKey p slotG hP hLP hSG hAG _
+    have hEx := hInvN.pflTotalLockedMmExact hP hLP
+    have ⟨hLe1, hLe2⟩ := pflTotalLockedMmExact_ge_leg hEx hSG hAG
+    exact ⟨hEx, hLe1, Nat.le_add_left _ _, hLe2⟩
 
 /-! ### Section 5: Proof B Step 3 — Keeper-Hypothesis Corollary (Change 4) -/
 
@@ -432,8 +500,11 @@ private theorem fold_mktG_joint_ledger_or_closed
     refine ⟨aG0, hG0, hLiveG0, hDexG0, rfl,
       { linkedRecords := []
         events := []
+        stepEvents := []
+        stepEventsMap := rfl
         linkedOk := fun _ h => by cases h
         eventsOk := fun _ h => by cases h
+        stepEventsLaw := fun _ h => by cases h
         shortfallLe := Nat.le_refl 0
         bufChargeLe := Nat.le_refl 0
         valueIdentity := fun a0' aN' h1 h2 => by
@@ -455,8 +526,8 @@ private theorem fold_mktG_joint_ledger_or_closed
         have hLaw12 := w.core.mktBufferStep mktG a1 a2 h1 h2
         have hAuth2 : acctMktBufferAuth a2 = acctMktBufferAuth aG0 :=
           (hLaw12 hLive1 hLive2).1.trans hAuth1
-        have ⟨hAdl1, hMaxFr1, _, _⟩ := hInv1.2 mktG a1 h1
-        obtain ⟨e, heSrc, heMkt, heValid⟩ :=
+        have ⟨hAdl1, hMaxFr1, _, _⟩ := hInv1.2.1 mktG a1 h1
+        obtain ⟨e, heSrc, heMkt, heValid, heWd, heSf⟩ :=
           w.core.mktValueConserved mktG a1 a2 h1 h2 hLive1 hLive2 hDex1 hAdl1 hMaxFr1
         let stepRecs := w.core.settleRecords.filter (fun r => r.mktKey == mktG)
         let stepPairs := stepRecs.map (fun r => (c1, r))
@@ -480,6 +551,8 @@ private theorem fold_mktG_joint_ledger_or_closed
         let L2 : MktTraceLedger df mktG c0 c2 := {
           linkedRecords := L1.linkedRecords ++ stepPairs
           events := L1.events ++ [e]
+          stepEvents := L1.stepEvents ++ [(c1, c2, e)]
+          stepEventsMap := by simp [L1.stepEventsMap]
           linkedOk := fun p hp => by
             rcases List.mem_append.mp hp with hL | hR
             · exact L1.linkedOk p hL
@@ -489,6 +562,12 @@ private theorem fold_mktG_joint_ledger_or_closed
             · exact L1.eventsOk ev hL
             · have hEq : ev = e := List.mem_singleton.mp hR
               subst hEq; exact ⟨heMkt, heValid.1⟩
+          stepEventsLaw := fun x hx a1' a2' ha1 ha2 hL1 hL2 => by
+            rcases List.mem_append.mp hx with hL | hR
+            · exact L1.stepEventsLaw x hL a1' a2' ha1 ha2 hL1 hL2
+            · have hEq := List.mem_singleton.mp hR; subst hEq
+              rw [h1] at ha1; cases ha1; rw [h2] at ha2; cases ha2
+              exact ⟨heMkt, heWd, heSf⟩
           shortfallLe := by
             simp only [List.map_append, hStepPairsMap, listSum_append, List.map_cons, List.map_nil, listSum, Nat.add_zero]
             exact Nat.add_le_add L1.shortfallLe heShortLe
@@ -637,7 +716,7 @@ theorem keeper_hypothesis_zero_bad_debt_zero_buffer_charge_zero_adl_trace
       have hStepSf0 : ∀ s ∈ steps, ∀ r ∈ s.settleRecords, r.mktKey = mktG → r.shortfall = 0 :=
         fun s hs r hr hMktEq => hRecSf0 r (hSync s hs r hr hMktEq)
       have ⟨hAdlLGe, hAdlSGe⟩ := L.adlNoDilute hG0 hGN (hInv0.mktAdlScaleBound hG0 hLiveG0) hEvSum0
-      have hAdlInvN := (hInvN.2 mktG aGN hGN).1
+      have hAdlInvN := (hInvN.2.1 mktG aGN hGN).1
       have hAdlN := hAdlInvN hLiveGN
       refine ⟨⟨hEvSum0, hEvSf0, hRecSf0⟩,
         ⟨hBufSum0, hEvBuf0, hStepSf0, fun hNoSig hGuard => hBufMono hNoSig hGuard hRecSf0⟩,
@@ -652,7 +731,7 @@ theorem keeper_hypothesis_zero_bad_debt_zero_buffer_charge_zero_adl_trace
         · have h0 := hStepSf0 s hs r hr hMktEq
           rw [h0, Nat.zero_min] at hPos
           exact Nat.lt_irrefl 0 hPos
-        · rcases hLaw.2 hLt with hAuthW | hOrph | ⟨r, hr, hMktEq, hSub, _⟩
+        · rcases hLaw.2.2 hLt with hAuthW | hOrph | ⟨r, hr, hMktEq, hSub, _⟩
           · exact Or.inl hAuthW
           · exact Or.inr hOrph
           · have h0 := hStepSf0 s hs r hr hMktEq
@@ -932,9 +1011,9 @@ theorem realTrace_honestKeeper_zero_bad_debt_zero_buffer_charge_ins5000_noloss
   have hSt0 : chainMktStatus c0 mktG = STATUS_ACTIVE := by unfold chainMktStatus; rw [e0]; exact hAct0
   have hDex0 : chainMktDex c0 mktG = df.dexKey := by unfold chainMktDex; rw [e0]; exact hDexG0
   have hAdl0 : ∀ m0, c0.accts mktG = some m0 → ChainMktAdlProRataInv df.percProgId m0 :=
-    fun m0 hm0 => (hInv0.2 mktG m0 hm0).1
+    fun m0 hm0 => (hInv0.2.1 mktG m0 hm0).1
   have hMaxFr0 : ∀ m0, c0.accts mktG = some m0 → ChainMktMaxFrontValid df.percProgId m0 :=
-    fun m0 hm0 => (hInv0.2 mktG m0 hm0).2.1
+    fun m0 hm0 => (hInv0.2.1 mktG m0 hm0).2.1
   obtain ⟨hRulesN, hBuf, hStN, hInsEq, _, hAdlL, hAdlS, hAdlL1, hAdlS1, _, _, _⟩ :=
     keeper_real_trace_zero_shortfall_buffer_ins_equity hKTr hRules0 hSt0 hDex0 hAdl0 hMaxFr0
   have hLiveG0 : isLiveMktAcct df.percProgId aG0 := by
@@ -949,7 +1028,7 @@ theorem realTrace_honestKeeper_zero_bad_debt_zero_buffer_charge_ins5000_noloss
   simp only [chainMktStatus, eN] at hStN
   refine ⟨hInvN, hRulesN, hStN, hBuf, ⟨hAdlL, hAdlS, hAdlL1, hAdlS1⟩, hInsEq, ?_⟩
   intro pflKeys hSolvN hFlatL hFlatS
-  obtain ⟨_, _, hMutexN, hFrontInvN⟩ := hInvN.2 mktG aGN hGN
+  obtain ⟨_, _, hMutexN, hFrontInvN⟩ := hInvN.2.1 mktG aGN hGN
   obtain ⟨_, hIF, hPnl, hCum, hIns, _⟩ :=
     keeper_and_pnlSolvent_real_trace_ins5000_noloss_and_full_pot hKTr hG0 hLiveG0 hDexG0 hAct0
       hRules0 (hAdl0 aG0 hG0) (hMaxFr0 aG0 hG0) hF0 hGN hLiveGN hDexGN hSolvN hFlatL hFlatS
@@ -1119,9 +1198,9 @@ private theorem keeperSolventTrace_preserves_pnlSolvent
       have hKAg1 := keeperSolventTrace_to_keeperGuardedAgaveTrace hTr1
       have hK1 := percolatorKeeperGuardedAgaveTrace_to_keeperRelTrace hKAg1
       have hAdl0 : ∀ m0, c0.accts mktG = some m0 → ChainMktAdlProRataInv df.percProgId m0 :=
-        fun m0 hm0 => (hInv0.2 mktG m0 hm0).1
+        fun m0 hm0 => (hInv0.2.1 mktG m0 hm0).1
       have hMaxFr0 : ∀ m0, c0.accts mktG = some m0 → ChainMktMaxFrontValid df.percProgId m0 :=
-        fun m0 hm0 => (hInv0.2 mktG m0 hm0).2.1
+        fun m0 hm0 => (hInv0.2.1 mktG m0 hm0).2.1
       have hRules1 := (keeper_real_trace_zero_shortfall_buffer_ins_equity hK1 hRules0 hSt0 hDex0 hAdl0 hMaxFr0).1
       rcases hRules1 with ⟨m1, hm1, hLive1, _, _, _⟩
       exact RelTrace.snoc ih ⟨hS.1, ⟨m1, hm1, hLive1⟩, hS.2.2⟩
@@ -1218,9 +1297,9 @@ theorem realTrace_from_createMarket_honestKeeper_ins5000_noloss
   have hDexGN : acctMktDex aGN = df.dexKey := by
     have hKTr := percolatorKeeperGuardedAgaveTrace_to_keeperRelTrace hKAgTr
     have hD := keeperRelTrace_preserves_dex hKTr hRules0 hSt0 hDex0
-      (fun m0 hm0 => (hInv0.2 mktG m0 hm0).1) (fun m0 hm0 => (hInv0.2 mktG m0 hm0).2.1)
+      (fun m0 hm0 => (hInv0.2.1 mktG m0 hm0).1) (fun m0 hm0 => (hInv0.2.1 mktG m0 hm0).2.1)
     unfold chainMktDex Chain.acctOrEmpty at hD; rw [hGN] at hD; exact hD
-  obtain ⟨_, _, hMutexN, hCounterN⟩ := hInvN.2 mktG aGN hGN
+  obtain ⟨_, _, hMutexN, hCounterN⟩ := hInvN.2.1 mktG aGN hGN
   refine ⟨hInvN, hRulesN, hStN, hBufN, hAdlN, hInsEqN,
     ⟨pflKeysN, hPnlN, hCohN, ?_, ?_, fun hFL hFS => hFlatFn hPnlN hFL hFS⟩⟩
   · intro hFPos

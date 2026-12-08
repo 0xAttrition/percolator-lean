@@ -893,6 +893,158 @@ theorem legBytesEq_preserves_fields {a1 a2 : ChainAcct} {i : Nat} (h : legBytesE
     byteArrayReadU64_eq_of_bytes (fun j hj => by rw [Nat.add_assoc]; exact h (80 + j) (by omega)),
     byteArrayReadU64_eq_of_bytes (fun j hj => by rw [Nat.add_assoc]; exact h (96 + j) (by omega))⟩
 
+/-- Per-slot locked-MM contribution (`lockedMm` when `active ≠ 0`, `0` otherwise). -/
+def pflLegLockedContribution (a : ChainAcct) (j : Nat) : Nat :=
+  if acctLegActive a j ≠ 0 then (acctLegLockedMm a j).toNat else 0
+
+/-- Sum of `lockedMm` across all `MAX_LEGS = 8` active leg slots of portfolio `a`. -/
+def pflSumLegLockedMm (a : ChainAcct) : Nat :=
+  (List.range MAX_LEGS.toNat).foldl (fun acc j => acc + pflLegLockedContribution a j) 0
+
+/-- **Portfolio `totalLockedMm` Sum Exactness (`PflTotalLockedMmExact` — Issue #41)**:
+    `acctPflTotalLockedMm a` equals the exact sum of `acctLegLockedMm a j` over all
+    active leg slots `j < MAX_LEGS`, proving every active leg's `lockedMm` firewall is
+    explicitly backed by `acctPflTotalLockedMm` and `acctPflTotalCap`! -/
+def PflTotalLockedMmExact (a : ChainAcct) : Prop :=
+  (acctPflTotalLockedMm a).toNat = pflSumLegLockedMm a
+
+theorem pflSumLegLockedMm_eq_sum8 (a : ChainAcct) :
+    pflSumLegLockedMm a =
+      pflLegLockedContribution a 0 + pflLegLockedContribution a 1 +
+      pflLegLockedContribution a 2 + pflLegLockedContribution a 3 +
+      pflLegLockedContribution a 4 + pflLegLockedContribution a 5 +
+      pflLegLockedContribution a 6 + pflLegLockedContribution a 7 := by
+  unfold pflSumLegLockedMm
+  rw [show MAX_LEGS.toNat = 8 from rfl]
+  simp only [List.range_succ, List.range_zero, List.nil_append, List.append_assoc,
+    List.foldl_append, List.foldl_cons, List.foldl_nil, Nat.zero_add]
+
+/-- Every active leg's `lockedMm` is bounded by `acctPflTotalLockedMm` and `acctPflTotalCap`. -/
+theorem pflTotalLockedMmExact_ge_leg {a : ChainAcct} (hEx : PflTotalLockedMmExact a)
+    {j : Nat} (hj : j < MAX_LEGS.toNat) (hAct : acctLegActive a j ≠ 0) :
+    (acctLegLockedMm a j).toNat ≤ (acctPflTotalLockedMm a).toNat ∧
+    (acctLegLockedMm a j).toNat ≤ acctPflTotalCap a := by
+  have h8 : MAX_LEGS.toNat = 8 := rfl
+  have hSum := hEx.trans (pflSumLegLockedMm_eq_sum8 a)
+  have hContrib : pflLegLockedContribution a j = (acctLegLockedMm a j).toNat := by
+    unfold pflLegLockedContribution; simp only [ne_eq, hAct, not_false_eq_true, ↓reduceIte]
+  have hLe : (acctLegLockedMm a j).toNat ≤ (acctPflTotalLockedMm a).toNat := by
+    rw [hSum, ← hContrib]
+    rcases Nat.lt_trichotomy j 0 with h0 | rfl | h0
+    · omega
+    · omega
+    · rcases Nat.lt_trichotomy j 1 with h1 | rfl | h1
+      · omega
+      · omega
+      · rcases Nat.lt_trichotomy j 2 with h2 | rfl | h2
+        · omega
+        · omega
+        · rcases Nat.lt_trichotomy j 3 with h3 | rfl | h3
+          · omega
+          · omega
+          · rcases Nat.lt_trichotomy j 4 with h4 | rfl | h4
+            · omega
+            · omega
+            · rcases Nat.lt_trichotomy j 5 with h5 | rfl | h5
+              · omega
+              · omega
+              · rcases Nat.lt_trichotomy j 6 with h6 | rfl | h6
+                · omega
+                · omega
+                · have hj7 : j = 7 := by omega
+                  subst hj7; omega
+  refine ⟨hLe, Nat.le_trans hLe (Nat.le_add_left _ _)⟩
+
+theorem pflTotalLockedMmExact_of_data_eq {a1 a2 : ChainAcct}
+    (hData : a2.data = a1.data) (h1 : PflTotalLockedMmExact a1) : PflTotalLockedMmExact a2 := by
+  unfold PflTotalLockedMmExact pflSumLegLockedMm pflLegLockedContribution
+    acctPflTotalLockedMm acctLegActive acctLegLockedMm at h1 ⊢
+  rw [hData]; exact h1
+
+theorem pflTotalLockedMmExact_of_allLegsBytesEq {a1 a2 : ChainAcct}
+    (hLock : acctPflTotalLockedMm a2 = acctPflTotalLockedMm a1)
+    (hLegs : allLegsBytesEq a1 a2) (h1 : PflTotalLockedMmExact a1) :
+    PflTotalLockedMmExact a2 := by
+  have hCon : ∀ j < MAX_LEGS.toNat, pflLegLockedContribution a2 j = pflLegLockedContribution a1 j := by
+    intro j hj
+    have hF := legBytesEq_preserves_fields (hLegs j hj)
+    unfold pflLegLockedContribution
+    rw [← hF.1, ← hF.2.2.2.2.2.2.2.2.2]
+  have h8 : MAX_LEGS.toNat = 8 := rfl
+  unfold PflTotalLockedMmExact at h1 ⊢
+  rw [hLock, h1, pflSumLegLockedMm_eq_sum8, pflSumLegLockedMm_eq_sum8,
+      hCon 0 (by omega), hCon 1 (by omega), hCon 2 (by omega), hCon 3 (by omega),
+      hCon 4 (by omega), hCon 5 (by omega), hCon 6 (by omega), hCon 7 (by omega)]
+
+theorem pflTotalLockedMmExact_of_otherLegsBytesEq {a1 a2 : ChainAcct} {slotIdx : Nat}
+    (hSlot : slotIdx < MAX_LEGS.toNat) (hOther : otherLegsBytesEq a1 a2 slotIdx)
+    (hDelta : (acctPflTotalLockedMm a2).toNat + pflLegLockedContribution a1 slotIdx =
+      (acctPflTotalLockedMm a1).toNat + pflLegLockedContribution a2 slotIdx)
+    (h1 : PflTotalLockedMmExact a1) : PflTotalLockedMmExact a2 := by
+  have hCon : ∀ j < MAX_LEGS.toNat, j ≠ slotIdx →
+      pflLegLockedContribution a2 j = pflLegLockedContribution a1 j := by
+    intro j hj hNe
+    have hF := legBytesEq_preserves_fields (hOther j hj hNe)
+    unfold pflLegLockedContribution
+    rw [← hF.1, ← hF.2.2.2.2.2.2.2.2.2]
+  have hSum1 := h1.trans (pflSumLegLockedMm_eq_sum8 a1)
+  have hSum2 := pflSumLegLockedMm_eq_sum8 a2
+  unfold PflTotalLockedMmExact
+  rw [hSum2]
+  have h8 : MAX_LEGS.toNat = 8 := rfl
+  by_cases h0 : 0 = slotIdx
+  · subst h0
+    rw [hCon 1 (by omega) (by omega), hCon 2 (by omega) (by omega), hCon 3 (by omega) (by omega),
+        hCon 4 (by omega) (by omega), hCon 5 (by omega) (by omega), hCon 6 (by omega) (by omega),
+        hCon 7 (by omega) (by omega)]; omega
+  · by_cases h1' : 1 = slotIdx
+    · subst h1'
+      rw [hCon 0 (by omega) (by omega), hCon 2 (by omega) (by omega), hCon 3 (by omega) (by omega),
+          hCon 4 (by omega) (by omega), hCon 5 (by omega) (by omega), hCon 6 (by omega) (by omega),
+          hCon 7 (by omega) (by omega)]; omega
+    · by_cases h2 : 2 = slotIdx
+      · subst h2
+        rw [hCon 0 (by omega) (by omega), hCon 1 (by omega) (by omega), hCon 3 (by omega) (by omega),
+            hCon 4 (by omega) (by omega), hCon 5 (by omega) (by omega), hCon 6 (by omega) (by omega),
+            hCon 7 (by omega) (by omega)]; omega
+      · by_cases h3 : 3 = slotIdx
+        · subst h3
+          rw [hCon 0 (by omega) (by omega), hCon 1 (by omega) (by omega), hCon 2 (by omega) (by omega),
+              hCon 4 (by omega) (by omega), hCon 5 (by omega) (by omega), hCon 6 (by omega) (by omega),
+              hCon 7 (by omega) (by omega)]; omega
+        · by_cases h4 : 4 = slotIdx
+          · subst h4
+            rw [hCon 0 (by omega) (by omega), hCon 1 (by omega) (by omega), hCon 2 (by omega) (by omega),
+                hCon 3 (by omega) (by omega), hCon 5 (by omega) (by omega), hCon 6 (by omega) (by omega),
+                hCon 7 (by omega) (by omega)]; omega
+          · by_cases h5 : 5 = slotIdx
+            · subst h5
+              rw [hCon 0 (by omega) (by omega), hCon 1 (by omega) (by omega), hCon 2 (by omega) (by omega),
+                  hCon 3 (by omega) (by omega), hCon 4 (by omega) (by omega), hCon 6 (by omega) (by omega),
+                  hCon 7 (by omega) (by omega)]; omega
+            · by_cases h6 : 6 = slotIdx
+              · subst h6
+                rw [hCon 0 (by omega) (by omega), hCon 1 (by omega) (by omega), hCon 2 (by omega) (by omega),
+                    hCon 3 (by omega) (by omega), hCon 4 (by omega) (by omega), hCon 5 (by omega) (by omega),
+                    hCon 7 (by omega) (by omega)]; omega
+              · have h7 : 7 = slotIdx := by omega
+                subst h7
+                rw [hCon 0 (by omega) (by omega), hCon 1 (by omega) (by omega), hCon 2 (by omega) (by omega),
+                    hCon 3 (by omega) (by omega), hCon 4 (by omega) (by omega), hCon 5 (by omega) (by omega),
+                    hCon 6 (by omega) (by omega)]; omega
+
+theorem pflTotalLockedMmExact_of_zero {a : ChainAcct}
+    (hLock : acctPflTotalLockedMm a = 0)
+    (hAllZero : ∀ j < MAX_LEGS.toNat, acctLegActive a j = 0) : PflTotalLockedMmExact a := by
+  have hCon : ∀ j < MAX_LEGS.toNat, pflLegLockedContribution a j = 0 := fun j hj => by
+    unfold pflLegLockedContribution; simp [hAllZero j hj]
+  have h8 : MAX_LEGS.toNat = 8 := rfl
+  unfold PflTotalLockedMmExact
+  rw [hLock, pflSumLegLockedMm_eq_sum8,
+      hCon 0 (by omega), hCon 1 (by omega), hCon 2 (by omega), hCon 3 (by omega),
+      hCon 4 (by omega), hCon 5 (by omega), hCon 6 (by omega), hCon 7 (by omega)]
+  rfl
+
 /-! ===========================================================================
     SECTION 3: BIRTH-FROZEN BYTE PREDICATES (Z1 IMMUTABILITY)
     =========================================================================== -/
@@ -1401,6 +1553,7 @@ structure SettleRecord where
   entryK    : Nat
   kSide     : Nat
   posPnl    : Nat
+  freeCap   : Nat
   lockedMm  : Nat
   loss      : Nat
   gain      : Nat
@@ -1408,13 +1561,17 @@ structure SettleRecord where
   deriving DecidableEq, Repr
 
 /-- Validity of a `SettleRecord`: exact `Program.settleAndRefreshLeg` `loss` formula,
-    saturated `gain` upper bound, and per-leg `lockedMm` firewall shortfall upper bound. -/
+    saturated `gain` upper bound, and per-leg `freeCap` + `lockedMm` firewall shortfall upper bound. -/
 def SettleRecord.valid (r : SettleRecord) : Prop :=
   r.loss = (if r.side ≠ SIDE_FLAT ∧ 0 < r.rawB ∧ r.kSide < r.entryK
     then mulDivCeilSatNat r.rawB (r.entryK - r.kSide) (POS_SCALE * K_SCALE).toNat else 0) ∧
   r.gain ≤ (if r.side ≠ SIDE_FLAT ∧ 0 < r.rawB ∧ r.entryK < r.kSide
     then mulDivSatNat r.rawB (r.kSide - r.entryK) (POS_SCALE * K_SCALE).toNat else 0) ∧
-  r.shortfall ≤ r.loss - r.posPnl - r.lockedMm
+  r.shortfall ≤ r.loss - r.posPnl - r.freeCap - r.lockedMm
+
+theorem SettleRecord.shortfall_le_lockedMm {r : SettleRecord} (hv : r.valid) :
+    r.shortfall ≤ r.loss - r.posPnl - r.lockedMm := by
+  have := hv.2.2; omega
 
 /-- **Item 1 Byte Linkage (`SettleRecord.linkedToChain`)**:
     Ties EVERY witness field of `SettleRecord` directly to pre-state chain bytes (`c1.accts`)
@@ -1434,20 +1591,21 @@ def SettleRecord.linkedToChain (progId : Pubkey) (c1 : Chain) (r : SettleRecord)
     r.rawB = (acctLegRawBasis p1 r.slotIdx).toNat ∧
     r.entryK = (acctLegEntryK p1 r.slotIdx).toNat ∧
     r.posPnl = (acctLegPosPnl p1 r.slotIdx).toNat ∧
+    r.freeCap = (acctPflCapital p1).toNat ∧
     r.lockedMm = (acctLegLockedMm p1 r.slotIdx).toNat ∧
     r.kSide = (if r.side = SIDE_LONG then acctMktKLong m1 else acctMktKShort m1).toNat
 
 /-- Zero (no-loss, no-gain) `SettleRecord` for flat or untouched legs. -/
 def SettleRecord.zero (pflKey mktKey : Pubkey) (slotIdx : Nat) (side : UInt8)
-    (rawB entryK kSide posPnl lockedMm : Nat) : SettleRecord :=
-  ⟨pflKey, mktKey, slotIdx, side, rawB, entryK, kSide, posPnl, lockedMm,
+    (rawB entryK kSide posPnl freeCap lockedMm : Nat) : SettleRecord :=
+  ⟨pflKey, mktKey, slotIdx, side, rawB, entryK, kSide, posPnl, freeCap, lockedMm,
    if side ≠ SIDE_FLAT ∧ 0 < rawB ∧ kSide < entryK
      then mulDivCeilSatNat rawB (entryK - kSide) (POS_SCALE * K_SCALE).toNat else 0,
    0, 0⟩
 
 theorem SettleRecord.zero_valid (pflKey mktKey : Pubkey) (slotIdx : Nat) (side : UInt8)
-    (rawB entryK kSide posPnl lockedMm : Nat) :
-    (SettleRecord.zero pflKey mktKey slotIdx side rawB entryK kSide posPnl lockedMm).valid := by
+    (rawB entryK kSide posPnl freeCap lockedMm : Nat) :
+    (SettleRecord.zero pflKey mktKey slotIdx side rawB entryK kSide posPnl freeCap lockedMm).valid := by
   unfold SettleRecord.valid SettleRecord.zero
   exact ⟨rfl, Nat.zero_le _, Nat.zero_le _⟩
 
@@ -1568,14 +1726,20 @@ def MktValueEvent.valid (e : MktValueEvent) (a1 a2 : ChainAcct) : Prop :=
     AdlScaleBound a2) ∧
   (e.shortfall = 0 → AdlScaleBound a1 →
     (acctMktAdlLong a1).toNat ≤ (acctMktAdlLong a2).toNat ∧
-    (acctMktAdlShort a1).toNat ≤ (acctMktAdlShort a2).toNat)
+    (acctMktAdlShort a1).toNat ≤ (acctMktAdlShort a2).toNat) ∧
+  (acctMktStatus a1 = STATUS_WINDDOWN →
+    (acctMktStatus a2 = STATUS_WINDDOWN ∨ acctMktStatus a2 = STATUS_RESOLVED) ∧
+    e.adlTriggered = false) ∧
+  (acctMktStatus a1 = STATUS_RESOLVED →
+    acctMktStatus a2 = STATUS_RESOLVED ∧ e.adlTriggered = false)
 
 theorem MktValueEvent.zero_valid (mktKey : Pubkey) (a : ChainAcct) :
     (MktValueEvent.zero mktKey).valid a a := by
   unfold MktValueEvent.valid MktValueEvent.zero
   dsimp only
   refine ⟨(fun h => by cases h), Nat.le_refl _, by omega, fun h => h, fun h => ?_,
-    fun _ _ => ⟨Nat.le_refl _, Nat.le_refl _⟩⟩
+    fun _ _ => ⟨Nat.le_refl _, Nat.le_refl _⟩,
+    fun hW => ⟨Or.inl hW, rfl⟩, fun hR => ⟨hR, rfl⟩⟩
   rcases h with hL | hS
   · exact absurd rfl hL
   · exact absurd rfl hS
@@ -1585,10 +1749,10 @@ theorem MktValueEvent.compose_valid {e1 e2 : MktValueEvent} {a1 a2 a3 : ChainAcc
     (e1.compose e2).valid a1 a3 := by
   unfold MktValueEvent.valid MktValueEvent.compose at *
   dsimp only at *
-  rcases h1 with ⟨hAdl1, hBuf1, hEq1, hPres1, hChg1, hMono1⟩
-  rcases h2 with ⟨hAdl2, hBuf2, hEq2, hPres2, hChg2, hMono2⟩
+  rcases h1 with ⟨hAdl1, hBuf1, hEq1, hPres1, hChg1, hMono1, hWd1, hRes1⟩
+  rcases h2 with ⟨hAdl2, hBuf2, hEq2, hPres2, hChg2, hMono2, hWd2, hRes2⟩
   refine ⟨fun hOr => ?_, Nat.add_le_add hBuf1 hBuf2, by omega, fun hB => hPres2 (hPres1 hB),
-    fun hNe => ?_, fun hSf0 hB1 => ?_⟩
+    fun hNe => ?_, fun hSf0 hB1 => ?_, fun hW1 => ?_, fun hR1 => ?_⟩
   · rw [Bool.or_eq_true] at hOr
     rcases hOr with h | h
     · have := hAdl1 h; omega
@@ -1606,6 +1770,14 @@ theorem MktValueEvent.compose_valid {e1 e2 : MktValueEvent} {a1 a2 a3 : ChainAcc
     have ⟨hL1, hS1⟩ := hMono1 hSf1 hB1
     have ⟨hL2, hS2⟩ := hMono2 hSf2 (hPres1 hB1)
     exact ⟨Nat.le_trans hL1 hL2, Nat.le_trans hS1 hS2⟩
+  · rcases hWd1 hW1 with ⟨hW2 | hR2, hA1⟩
+    · rcases hWd2 hW2 with ⟨hSt3, hA2⟩
+      exact ⟨hSt3, by simp [hA1, hA2]⟩
+    · rcases hRes2 hR2 with ⟨hR3, hA2⟩
+      exact ⟨Or.inr hR3, by simp [hA1, hA2]⟩
+  · rcases hRes1 hR1 with ⟨hR2, hA1⟩
+    rcases hRes2 hR2 with ⟨hR3, hA2⟩
+    exact ⟨hR3, by simp [hA1, hA2]⟩
 
 /-- **Core Bad-Debt Buffer Step Law (`MktBufferStepLaw`)**:
     Captures EVERY possible Core transition on a live market's bad-debt buffer `B₁ → B₂`:
@@ -1622,6 +1794,10 @@ def MktBufferStepLaw (progId : Pubkey) (signers : List Pubkey)
     (settleRecords : List SettleRecord) (mKey : Pubkey) (a1 a2 : ChainAcct) : Prop :=
   isLiveMktAcct progId a1 → isLiveMktAcct progId a2 →
     acctMktBufferAuth a2 = acctMktBufferAuth a1 ∧
+    (∀ r ∈ settleRecords, r.mktKey = mKey → 0 < r.shortfall →
+      (acctMktBuffer a1).toNat - (acctMktBuffer a2).toNat =
+        min r.shortfall (acctMktBuffer a1).toNat ∧
+      (acctMktBuffer a2 = 0 → acctMktStatus a2 = STATUS_WINDDOWN)) ∧
     ((acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat →
       (acctMktBufferAuth a1 ≠ Pubkey.zero ∧ acctMktBufferAuth a1 ∈ signers) ∨
       (acctMktStatus a2 = STATUS_RESOLVED ∧ acctMktBufferAuth a1 = Pubkey.zero) ∨
@@ -1635,47 +1811,55 @@ def MktBufferStepLaw (progId : Pubkey) (signers : List Pubkey)
 theorem mktBufferStepLaw_of_nondec {progId : Pubkey} {signers : List Pubkey}
     {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
     (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
-    (hGe : (acctMktBuffer a1).toNat ≤ (acctMktBuffer a2).toNat) :
+    (hGe : (acctMktBuffer a1).toNat ≤ (acctMktBuffer a2).toNat)
+    (hNoSf : ∀ r ∈ rs, r.mktKey = mKey → r.shortfall = 0 := by intro _ h; cases h) :
     MktBufferStepLaw progId signers rs mKey a1 a2 := fun _ _ =>
-  ⟨hAuth, fun hLt => absurd hLt (Nat.not_lt.mpr hGe)⟩
+  ⟨hAuth, fun r hr hm hPos => absurd (hNoSf r hr hm) (by omega), fun hLt => absurd hLt (Nat.not_lt.mpr hGe)⟩
 
 /-- 1-line constructor for `MktBufferStepLaw` when `bufferAuth` and `buffer` are unchanged. -/
 theorem mktBufferStepLaw_of_unchanged {progId : Pubkey} {signers : List Pubkey}
     {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
     (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
-    (hBuf : acctMktBuffer a2 = acctMktBuffer a1) :
+    (hBuf : acctMktBuffer a2 = acctMktBuffer a1)
+    (hNoSf : ∀ r ∈ rs, r.mktKey = mKey → r.shortfall = 0 := by intro _ h; cases h) :
     MktBufferStepLaw progId signers rs mKey a1 a2 :=
-  mktBufferStepLaw_of_nondec hAuth (by rw [hBuf]; exact Nat.le_refl _)
+  mktBufferStepLaw_of_nondec hAuth (by rw [hBuf]; exact Nat.le_refl _) hNoSf
 
 /-- 1-line constructor for `MktBufferStepLaw` on `Op 25 WithdrawBuffer`. -/
 theorem mktBufferStepLaw_of_withdraw {progId : Pubkey} {signers : List Pubkey}
     {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
     (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
     (hNZ : acctMktBufferAuth a1 ≠ Pubkey.zero)
-    (hSig : acctMktBufferAuth a1 ∈ signers) :
+    (hSig : acctMktBufferAuth a1 ∈ signers)
+    (hNoSf : ∀ r ∈ rs, r.mktKey = mKey → r.shortfall = 0 := by intro _ h; cases h) :
     MktBufferStepLaw progId signers rs mKey a1 a2 := fun _ _ =>
-  ⟨hAuth, fun _ => Or.inl ⟨hNZ, hSig⟩⟩
+  ⟨hAuth, fun r hr hm hPos => absurd (hNoSf r hr hm) (by omega), fun _ => Or.inl ⟨hNZ, hSig⟩⟩
 
 /-- 1-line constructor for `MktBufferStepLaw` on `STATUS_RESOLVED` orphan buffer sweep (`Op 16` / `Op 17`). -/
 theorem mktBufferStepLaw_of_resolved_orphan {progId : Pubkey} {signers : List Pubkey}
     {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
     (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
     (hRes : acctMktStatus a2 = STATUS_RESOLVED)
-    (hOrph : (acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat → acctMktBufferAuth a1 = Pubkey.zero) :
+    (hOrph : (acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat → acctMktBufferAuth a1 = Pubkey.zero)
+    (hNoSf : ∀ r ∈ rs, r.mktKey = mKey → r.shortfall = 0 := by intro _ h; cases h) :
     MktBufferStepLaw progId signers rs mKey a1 a2 := fun _ _ =>
-  ⟨hAuth, fun hLt => Or.inr (Or.inl ⟨hRes, hOrph hLt⟩)⟩
+  ⟨hAuth, fun r hr hm hPos => absurd (hNoSf r hr hm) (by omega), fun hLt => Or.inr (Or.inl ⟨hRes, hOrph hLt⟩)⟩
 
 /-- 1-line constructor for `MktBufferStepLaw` on a bad-debt buffer charge (`Op 12` / `Op 13`). -/
 theorem mktBufferStepLaw_of_charge {progId : Pubkey} {signers : List Pubkey}
     {rs : List SettleRecord} {mKey : Pubkey} {a1 a2 : ChainAcct}
     (hAuth : acctMktBufferAuth a2 = acctMktBufferAuth a1)
     (r : SettleRecord) (hMem : r ∈ rs) (hMkt : r.mktKey = mKey)
+    (hOnly : ∀ r' ∈ rs, r'.mktKey = mKey → 0 < r'.shortfall → r' = r)
     (hSub : (acctMktBuffer a1).toNat - (acctMktBuffer a2).toNat =
               min r.shortfall (acctMktBuffer a1).toNat)
-    (hDeath : (acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat →
+    (hDeath : ((acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat ∨ 0 < r.shortfall) →
               acctMktBuffer a2 = 0 → acctMktStatus a2 = STATUS_WINDDOWN) :
     MktBufferStepLaw progId signers rs mKey a1 a2 := fun _ _ =>
-  ⟨hAuth, fun hLt => Or.inr (Or.inr ⟨r, hMem, hMkt, hSub, hDeath hLt⟩)⟩
+  ⟨hAuth, fun r' hr' hm' hPos' => by
+     have hEq := hOnly r' hr' hm' hPos'; subst hEq
+     exact ⟨hSub, hDeath (Or.inr hPos')⟩,
+   fun hLt => Or.inr (Or.inr ⟨r, hMem, hMkt, hSub, hDeath (Or.inl hLt)⟩)⟩
 
 /-- Corollary: if `bufferAuth ∉ signers`, `mKey` is not resolved (or `bufferAuth ≠ 0`), and no
     settlement record on `mKey` has positive shortfall, then `mKey`'s buffer NEVER decreases! -/
@@ -1690,7 +1874,7 @@ theorem mktBufferStepLaw_nondec_of_no_auth_no_sf
     (acctMktBuffer a1).toNat ≤ (acctMktBuffer a2).toNat :=
   Classical.byContradiction fun hNotLe => by
     have hLt : (acctMktBuffer a2).toNat < (acctMktBuffer a1).toNat := Nat.lt_of_not_ge hNotLe
-    rcases (hLaw hL1 hL2).2 hLt with ⟨_, hSig⟩ | ⟨hRes, hZero⟩ | ⟨r, hMem, hMkt, hSub, _⟩
+    rcases (hLaw hL1 hL2).2.2 hLt with ⟨_, hSig⟩ | ⟨hRes, hZero⟩ | ⟨r, hMem, hMkt, hSub, _⟩
     · exact hNoSig hSig
     · rcases hGuard with hNe | hNZ
       · exact hNe hRes
@@ -1731,6 +1915,55 @@ def CompiledLiqTriggerAndFee.valid (l : CompiledLiqTriggerAndFee) : Prop :=
   l.liqFee ≤ maxFee ∧
   l.liqFee ≤ l.freeCap + l.legLock
 
+/-- **Issue #26 Byte Linkage (`CompiledLiqTriggerAndFee.linkedToChain`)**:
+    Ties EVERY chain-linked field of `CompiledLiqTriggerAndFee` (`rawClose`, `adlSide`,
+    `markPrice`, `liqFeeBps`, `shortfall`, `legMm`, `legLock`, `posPnl`, `freeCap`)
+    directly to `rec` and `c1.accts pKey` / `c1.accts mktKey` (matching
+    `handleLiquidate` after `settleAndRefreshLeg`). -/
+def CompiledLiqTriggerAndFee.linkedToChain (progId : Pubkey) (c1 : Chain)
+    (pKey mktKey : Pubkey) (slotIdx : Nat) (rec : SettleRecord)
+    (l : CompiledLiqTriggerAndFee) : Prop :=
+  slotIdx < MAX_LEGS.toNat ∧
+  ∃ p1 m1,
+    c1.accts pKey = some p1 ∧
+    c1.accts mktKey = some m1 ∧
+    isLivePflAcct progId p1 ∧
+    isLiveMktAcct progId m1 ∧
+    acctLegActive p1 slotIdx ≠ 0 ∧
+    acctLegMarket p1 slotIdx = mktKey ∧
+    0 < l.rawClose ∧ l.rawClose ≤ (acctLegRawBasis p1 slotIdx).toNat ∧
+    (0 < l.shortfall ∨ (l.freeCap = 0 ∧ l.legLock = 0) →
+      l.rawClose = (acctLegRawBasis p1 slotIdx).toNat) ∧
+    l.adlSide = (if acctLegSide p1 slotIdx = SIDE_LONG then acctMktAdlLong m1 else acctMktAdlShort m1).toNat ∧
+    l.markPrice = (acctMktMarkPrice m1).toNat ∧
+    l.liqFeeBps = (acctMktLiqFeeBps m1).toNat ∧
+    l.shortfall = rec.shortfall ∧
+    l.legMm = marginWithFloorActiveNat (acctLegSide p1 slotIdx) (acctLegRawBasis p1 slotIdx).toNat
+      (mulDivNat (acctLegRawBasis p1 slotIdx).toNat l.adlSide ADL_ONE.toNat)
+      l.markPrice (acctMktMmBps m1).toNat (acctMktMinMm m1).toNat ∧
+    l.legLock ≤ l.legMm ∧ (l.legLock = l.legMm ∨ l.freeCap = 0) ∧
+    (0 < l.shortfall → l.freeCap = 0 ∧ l.legLock = 0 ∧ l.posPnl = 0) ∧
+    l.posPnl ≤ rec.posPnl + rec.gain ∧
+    (acctPflCapital p1).toNat + rec.lockedMm ≤ l.freeCap + l.legLock + rec.loss ∧
+    l.freeCap + l.legLock + l.posPnl + rec.loss ≤
+      (acctPflCapital p1).toNat + rec.lockedMm + rec.posPnl + rec.gain + l.shortfall
+
+/-- Exact net-opening / side-flip predicate on market `m1` for portfolio transition `a1 → a2`
+    (faithful to `tradeCore` `mode ∈ {2,3}` and `tradeNettedCore` `mode = 4`):
+    true whenever post-state `a2` holds a non-flat leg on `m1.marketId` that was NOT
+    solely a strict same-side position reduction from pre-state `a1`. -/
+def MktTradeNetOpened (m1 a1 a2 : ChainAcct) : Prop :=
+  ∃ j < MAX_LEGS.toNat,
+    acctLegActive a2 j ≠ 0 ∧ acctLegMarketId a2 j = acctMktMarketId m1 ∧
+    acctLegSide a2 j ≠ SIDE_FLAT ∧
+    (∀ slot < MAX_LEGS.toNat,
+      acctLegActive a1 slot ≠ 0 → acctLegMarketId a1 slot = acctMktMarketId m1 →
+      (∀ k < slot, acctLegActive a1 k ≠ 0 → acctLegMarketId a1 k ≠ acctMktMarketId m1) →
+      (j = slot ∨ acctLegActive a1 j = 0 ∨ acctLegMarketId a1 j ≠ acctMktMarketId m1) ∧
+      (acctLegSide a1 slot = SIDE_FLAT ∨
+       acctLegSide a2 j ≠ acctLegSide a1 slot ∨
+       (acctLegRawBasis a1 slot).toNat ≤ (acctLegRawBasis a2 j).toNat))
+
 /-- **M1–M3 Compiled External Matcher Fill Bounds (`MatcherFillBounds`)**:
     Matches `validateMatcherLeg` + `applyExecSpread` verbatim. -/
 structure MatcherFillBounds where
@@ -1756,7 +1989,8 @@ def MatcherFillBounds.valid (m : MatcherFillBounds) : Prop :=
 /-- **Item 2 Per-Leg External Matcher Trade Record (`MatcherTradeLeg`)**:
     Supports both single-market (`k = 1`) and multi-market basket (`k ∈ [1..8]`)
     `TradeWithMatcher` fills, tying every leg's `fee`, `spreadPaid`, `spreadRecv`,
-    `settleLoss`, `markPrice`, and `openCapBps` directly to `c1.accts mktKey`. -/
+    `settleLoss`, `markPrice`, and `openCapBps` directly to `c1.accts mktKey`, plus
+    mandatory `clampSpread` on `mode = 0 ∨ limitPrice = 0` and net-open spread cap on `mode = 4`. -/
 structure MatcherTradeLeg where
   mktKey     : Pubkey
   mode       : UInt8
@@ -1767,12 +2001,16 @@ structure MatcherTradeLeg where
   spreadRecv : Nat
   deriving DecidableEq, Repr
 
-def MatcherTradeLeg.valid (df : DeploymentFacts) (c1 : Chain) (a1 : ChainAcct) (l : MatcherTradeLeg) : Prop :=
+def MatcherTradeLeg.valid (df : DeploymentFacts) (c1 : Chain) (a1 a2 : ChainAcct) (l : MatcherTradeLeg) : Prop :=
   (l.mode = 0 ∨ l.mode = 1 ∨ l.mode = 4) ∧
+  ((l.mode = 0 ∨ l.bounds.limitPrice = 0) → l.bounds.clampSpread = true) ∧
   l.bounds.valid ∧
   ∃ m1, c1.accts l.mktKey = some m1 ∧ isLiveMktAcct df.percProgId m1 ∧ acctMktDex m1 = df.dexKey ∧
     l.bounds.markPrice = (acctMktMarkPrice m1).toNat ∧
     l.bounds.openCapBps = (acctMktOpenSpreadCapBps m1).toNat ∧
+    (l.mode = 4 → MktTradeNetOpened m1 a1 a2 → l.bounds.execPrice ≠ 0 →
+      natAbsDiff l.bounds.execPrice (acctMktMarkPrice m1).toNat ≤
+        mulDivNat (acctMktMarkPrice m1).toNat (acctMktOpenSpreadCapBps m1).toNat BPS_DEN.toNat) ∧
     l.fee ≤ maxTradeFeeNat l.mode l.bounds.fillQty (acctMktMarkPrice m1).toNat (acctMktTradeFeeBps m1).toNat ∧
     l.spreadPaid ≤ maxTradeSpreadNat l.mode l.bounds.fillQty l.bounds.execPrice (acctMktMarkPrice m1).toNat ∧
     l.spreadRecv ≤ maxTradeSpreadNat l.mode l.bounds.fillQty l.bounds.execPrice (acctMktMarkPrice m1).toNat ∧
@@ -1795,7 +2033,7 @@ inductive BoundedStepEvent where
   | withdraw (amount : Nat)
   | refreshLeg (mktKey : Pubkey) (slotIdx : Nat) (rec : SettleRecord) (realizedPay : Nat)
   | signedTrade (mktKey : Pubkey) (mode : UInt8) (qty execPrice settleLoss fee spreadPaid spreadRecv : Nat)
-  | matcherTrade (legs : List MatcherTradeLeg) (isTaker : Bool)
+  | matcherTrade (matcherCtx matcherProg : Pubkey) (legs : List MatcherTradeLeg) (isTaker : Bool)
   | liquidation (mktKey : Pubkey) (slotIdx : Nat) (rec : SettleRecord) (liq : CompiledLiqTriggerAndFee)
   | clearDeadLeg (mktKey : Pubkey) (slotIdx : Nat) (rec : SettleRecord) (realizedPay : Nat)
   | claimResolved (mktKey : Pubkey) (slotIdx : Nat) (posPnl resNum resDen payout : Nat)
@@ -1839,7 +2077,20 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
       otherLegsBytesEq a1 a2 slotIdx ∧
       -- P1 firewall bound: totalCap loss bounded by `min(loss, freeCap + legLock)` plus realizedPay
       acctPflTotalCap a1 + realizedPay ≤ acctPflTotalCap a2 + rec.loss ∧
-      acctPflTotalCap a1 - ((acctPflCapital a1).toNat + (acctLegLockedMm a1 slotIdx).toNat) ≤ acctPflTotalCap a2
+      acctPflTotalCap a1 - ((acctPflCapital a1).toNat + (acctLegLockedMm a1 slotIdx).toNat) ≤ acctPflTotalCap a2 ∧
+      -- Issue #26: post-state touched leg bytes (live settle / probeBankrupt vs `freeLegIfEmpty`)
+      ((acctLegActive a2 slotIdx = 0 ∧
+        acctLegSide a1 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a1 slotIdx = 0 ∧
+        acctLegSide a2 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a2 slotIdx = 0 ∧
+        acctLegPosPnl a2 slotIdx = 0 ∧ acctLegLockedMm a2 slotIdx = 0) ∨
+       (acctLegActive a2 slotIdx ≠ 0 ∧
+        acctLegMarket a2 slotIdx = mktKey ∧
+        acctLegSide a2 slotIdx = acctLegSide a1 slotIdx ∧
+        acctLegRawBasis a2 slotIdx = acctLegRawBasis a1 slotIdx ∧
+        (acctLegEntryK a2 slotIdx = acctLegEntryK a1 slotIdx ∨
+         (acctLegSide a1 slotIdx ≠ SIDE_FLAT ∧ 0 < (acctLegRawBasis a1 slotIdx).toNat ∧
+          (acctLegEntryK a2 slotIdx).toNat = rec.kSide)))) ∧
+      (PflTotalLockedMmExact a1 → PflTotalLockedMmExact a2)
   | .signedTrade mktKey mode qty execPrice settleLoss fee spreadPaid spreadRecv =>
     u ∈ signers ∧ 0 < qty ∧
     (mode = 0 ∨ mode = 1 ∨ mode = 2 ∨ mode = 3 ∨ mode = 4) ∧
@@ -1850,34 +2101,47 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
         fee ≤ maxTradeFeeNat mode qty (acctMktMarkPrice m1).toNat (acctMktTradeFeeBps m1).toNat ∧
         spreadPaid ≤ maxTradeSpreadNat mode qty execPrice (acctMktMarkPrice m1).toNat ∧
         spreadRecv ≤ maxTradeSpreadNat mode qty execPrice (acctMktMarkPrice m1).toNat ∧
-        ((mode = 0 ∨ mode = 2 ∨ mode = 3) → execPrice ≠ 0 →
+        ((mode = 0 ∨ mode = 2 ∨ mode = 3 ∨ (mode = 4 ∧ MktTradeNetOpened m1 a1 a2)) →
+          execPrice ≠ 0 →
           natAbsDiff execPrice (acctMktMarkPrice m1).toNat ≤
             mulDivNat (acctMktMarkPrice m1).toNat (acctMktOpenSpreadCapBps m1).toNat BPS_DEN.toNat) ∧
+        ((mode = 0 ∨ ((mode = 2 ∨ mode = 3 ∨ mode = 4) ∧ MktTradeNetOpened m1 a1 a2)) →
+          (acctPflTotalIm a2).toNat ≤ acctPflTotalCap a2) ∧
         acctPflTotalCap a1 ≤ acctPflTotalCap a2 + settleLoss + fee + spreadPaid ∧
         ((mode ≠ 4 ∨ PflLegsClean a1) → settleLoss ≤ acctPflMktLossSum m1 a1) ∧
-        otherMktIdLegsBytesEq a1 a2 (acctMktMarketId m1)
-  | .matcherTrade legs isTaker =>
+        otherMktIdLegsBytesEq a1 a2 (acctMktMarketId m1) ∧
+        (PflTotalLockedMmExact a1 → PflTotalLockedMmExact a2)
+  | .matcherTrade matcherCtx matcherProg legs isTaker =>
     legs ≠ [] ∧ legs.length ≤ MAX_LEGS.toNat ∧
+    matcherProg ≠ df.percProgId ∧
+    (∃ mp, c1.accts matcherProg = some mp ∧ mp.executable = true) ∧
+    (∃ mc, c1.accts matcherCtx = some mc ∧ mc.owner = matcherProg) ∧
     ∃ a1 a2, c1.accts pKey = some a1 ∧ c2.accts pKey = some a2 ∧
       isLivePflAcct df.percProgId a1 ∧ isLivePflAcct df.percProgId a2 ∧
       acctPflDex a2 = df.dexKey ∧ acctPflOwner a2 = u ∧
       (isTaker = true → u ∈ signers) ∧
-      (isTaker = false → acctPflMatcherCtx a1 ≠ Pubkey.zero) ∧
-      (∀ l ∈ legs, l.valid df c1 a1) ∧
+      (isTaker = false → matcherCtx = acctPflMatcherCtx a1 ∧ acctPflMatcherCtx a1 ≠ Pubkey.zero) ∧
+      (∀ l ∈ legs, l.valid df c1 a1 a2) ∧
+      (∀ lLast, legs.getLast? = some lLast → ∀ mLast, c1.accts lLast.mktKey = some mLast →
+        (lLast.mode = 0 ∨ ((lLast.mode = 2 ∨ lLast.mode = 3 ∨ lLast.mode = 4) ∧ MktTradeNetOpened mLast a1 a2)) →
+        (acctPflTotalIm a2).toNat ≤ acctPflTotalCap a2) ∧
       acctPflTotalCap a1 ≤ acctPflTotalCap a2 +
         listSum (legs.map (·.settleLoss)) +
         listSum (legs.map (·.fee)) +
         listSum (legs.map (·.spreadPaid)) ∧
-      otherMktIdsLegsBytesEq c1 a1 a2 legs
+      otherMktIdsLegsBytesEq c1 a1 a2 legs ∧
+      (PflTotalLockedMmExact a1 → PflTotalLockedMmExact a2)
   | .liquidation mktKey slotIdx rec liq =>
     slotIdx < MAX_LEGS.toNat ∧ rec.pflKey = pKey ∧ rec.mktKey = mktKey ∧ rec.slotIdx = slotIdx ∧
-    rec.valid ∧ rec.linkedToChain df.percProgId c1 ∧ liq.valid ∧
+    rec.valid ∧ rec.linkedToChain df.percProgId c1 ∧
+    liq.valid ∧ liq.linkedToChain df.percProgId c1 pKey mktKey slotIdx rec ∧
     ∃ a1 a2, c1.accts pKey = some a1 ∧ c2.accts pKey = some a2 ∧
       isLivePflAcct df.percProgId a1 ∧ isLivePflAcct df.percProgId a2 ∧
       acctPflDex a2 = df.dexKey ∧ acctPflOwner a2 = u ∧
       acctLegActive a1 slotIdx ≠ 0 ∧ acctLegMarket a1 slotIdx = mktKey ∧
       otherLegsBytesEq a1 a2 slotIdx ∧
-      acctPflTotalCap a1 - ((acctPflCapital a1).toNat + (acctLegLockedMm a1 slotIdx).toNat) ≤ acctPflTotalCap a2
+      acctPflTotalCap a1 - ((acctPflCapital a1).toNat + (acctLegLockedMm a1 slotIdx).toNat) ≤ acctPflTotalCap a2 ∧
+      (PflTotalLockedMmExact a1 → PflTotalLockedMmExact a2)
   | .clearDeadLeg mktKey slotIdx rec realizedPay =>
     slotIdx < MAX_LEGS.toNat ∧ rec.pflKey = pKey ∧ rec.mktKey = mktKey ∧ rec.slotIdx = slotIdx ∧
     rec.valid ∧ rec.linkedToChain df.percProgId c1 ∧
@@ -1887,7 +2151,15 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
       acctLegActive a1 slotIdx ≠ 0 ∧ acctLegMarket a1 slotIdx = mktKey ∧
       otherLegsBytesEq a1 a2 slotIdx ∧
       acctPflTotalCap a1 + realizedPay ≤ acctPflTotalCap a2 + rec.loss ∧
-      acctPflTotalCap a1 - ((acctPflCapital a1).toNat + (acctLegLockedMm a1 slotIdx).toNat) ≤ acctPflTotalCap a2
+      acctPflTotalCap a1 - ((acctPflCapital a1).toNat + (acctLegLockedMm a1 slotIdx).toNat) ≤ acctPflTotalCap a2 ∧
+      (∃ m1, c1.accts mktKey = some m1 ∧ isLiveMktAcct df.percProgId m1 ∧ acctMktDex m1 = df.dexKey ∧
+        (acctMktStatus m1 = STATUS_WINDDOWN ∨
+         (acctMktStatus m1 = STATUS_ACTIVE ∧
+          (if acctLegSide a1 slotIdx = SIDE_LONG then acctMktOiLong m1 else acctMktOiShort m1) = 0))) ∧
+      acctLegSide a2 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a2 slotIdx = 0 ∧
+      acctLegLockedMm a2 slotIdx = 0 ∧
+      (acctLegActive a2 slotIdx ≠ 0 → acctLegMarket a2 slotIdx = mktKey) ∧
+      (PflTotalLockedMmExact a1 → PflTotalLockedMmExact a2)
   | .claimResolved mktKey slotIdx posPnl resNum resDen payout =>
     slotIdx < MAX_LEGS.toNat ∧
     payout = (if resDen = 0 ∨ posPnl = 0 then 0 else mulDivNat posPnl resNum resDen) ∧
@@ -1899,9 +2171,17 @@ def BoundedEventValid (df : DeploymentFacts) (u pKey : Pubkey)
       isLivePflAcct df.percProgId a1 ∧ isLivePflAcct df.percProgId a2 ∧
       acctPflDex a2 = df.dexKey ∧ acctPflOwner a2 = u ∧
       acctLegActive a1 slotIdx ≠ 0 ∧ acctLegMarket a1 slotIdx = mktKey ∧
+      acctLegSide a1 slotIdx = SIDE_FLAT ∧ acctLegRawBasis a1 slotIdx = 0 ∧
+      (acctLegPosPnl a1 slotIdx).toNat = posPnl ∧
       otherLegsBytesEq a1 a2 slotIdx ∧
       (acctPflCapital a2).toNat = (acctPflCapital a1).toNat + payout ∧
-      acctPflTotalLockedMm a2 = acctPflTotalLockedMm a1
+      acctPflTotalLockedMm a2 = acctPflTotalLockedMm a1 ∧
+      acctLegPosPnl a2 slotIdx = 0 ∧ acctLegSide a2 slotIdx = SIDE_FLAT ∧
+      acctLegRawBasis a2 slotIdx = 0 ∧
+      ((acctLegActive a2 slotIdx = 0 ∧ acctLegLockedMm a1 slotIdx = 0 ∧ acctLegLockedMm a2 slotIdx = 0) ∨
+       (acctLegActive a2 slotIdx = acctLegActive a1 slotIdx ∧ acctLegMarket a2 slotIdx = mktKey ∧
+        acctLegLockedMm a2 slotIdx ≠ 0)) ∧
+      (PflTotalLockedMmExact a1 → PflTotalLockedMmExact a2)
   | .closedFlat =>
     u ∈ signers ∧
     ∃ a1 a2, c1.accts pKey = some a1 ∧ c2.accts pKey = some a2 ∧
@@ -2069,11 +2349,20 @@ structure ChainStepSummary (df : DeploymentFacts) (c1 c2 : Chain) (signers : Lis
       ChainMktAdlProRataInv df.percProgId a1 →
       ChainMktMaxFrontValid df.percProgId a1 →
       ∃ e : MktValueEvent, (e ∈ mktEvents ∨ e = MktValueEvent.zero mKey) ∧
-        e.mktKey = mKey ∧ e.valid a1 a2
-  -- 8. P10 / P12 per-portfolio bounded step event
+        e.mktKey = mKey ∧ e.valid a1 a2 ∧
+        (acctMktStatus a2 = STATUS_WINDDOWN → e.adlTriggered = false) ∧
+        (0 < e.shortfall →
+          e.bufCharge = (acctMktBuffer a1).toNat - (acctMktBuffer a2).toNat ∧
+          e.bufCharge = min e.shortfall (acctMktBuffer a1).toNat ∧
+          (acctMktBuffer a2 = 0 → acctMktStatus a2 = STATUS_WINDDOWN ∧ e.adlTriggered = false))
+  -- 8. P10 / P12 per-portfolio bounded step event + Issue #41 `totalLockedMm` exactness
   pflBoundedEvent :
     ∀ u pKey, ChainActivePflOk df u pKey c1 →
       ∃ ev : BoundedStepEvent, BoundedEventValid df u pKey c1 c2 signers ev
+  pflTotalLockedMmPres :
+    ∀ pKey a2, c2.accts pKey = some a2 → isLivePflAcct df.percProgId a2 →
+      (∀ a1, c1.accts pKey = some a1 → isLivePflAcct df.percProgId a1 → PflTotalLockedMmExact a1) →
+      PflTotalLockedMmExact a2
 
 /-- Reflexive (no-op / tick) `ChainStepSummary` for any state `c` whose accounts did not change. -/
 def ChainStepSummary.ofAcctsEq (df : DeploymentFacts) {c1 c2 : Chain} (signers : List Pubkey)
@@ -2118,10 +2407,13 @@ def ChainStepSummary.ofAcctsEq (df : DeploymentFacts) {c1 c2 : Chain} (signers :
     rw [hAccts] at h2; rw [h1] at h2; cases h2; exact hInv
   mktValueConserved := fun mKey a1 a2 h1 h2 _ _ _ _ _ => by
     rw [hAccts] at h2; rw [h1] at h2; cases h2
-    exact ⟨MktValueEvent.zero mKey, Or.inr rfl, rfl, MktValueEvent.zero_valid mKey a1⟩
+    exact ⟨MktValueEvent.zero mKey, Or.inr rfl, rfl, MktValueEvent.zero_valid mKey a1,
+      fun _ => rfl, fun h => absurd h (Nat.lt_irrefl 0)⟩
   pflBoundedEvent := fun u pKey hOk => by
     rcases hOk with ⟨a1, h1, hlive, hdex, hown⟩
     exact ⟨.noop, ⟨a1, a1, h1, by rw [hAccts]; exact h1, hlive, hlive, hdex, hown, rfl, rfl, allLegsBytesEq_refl a1⟩⟩
+  pflTotalLockedMmPres := fun pKey a2 h2 hLive2 hPre =>
+    hPre a2 ((hAccts pKey).symm.trans h2) hLive2
 
 /-- **Idle Non-Signer Portfolio Monotonicity (Prize 3 / U5)**:
     If `u ∉ signers`, `matcherCtx = 0`, and all 8 leg slots are inactive (`active = 0`),
@@ -2161,21 +2453,21 @@ theorem boundedEvent_idle_nonSigner_capital_mono
     rcases hValid with ⟨hLt, _, _, _, _, _, a1, _, h1, _, _, _, _, _, hAct, _, _, _, _⟩
     exact False.elim (hIdleAt a1 slotIdx h1 hLt hAct)
   | signedTrade _ _ _ _ _ _ _ _ => exact absurd hValid.1 hNoSig
-  | matcherTrade _ isTaker =>
-    rcases hValid with ⟨_, _, a1, _, h1, _, _, _, _, _, hTak, hLp, _⟩
+  | matcherTrade _ _ _ isTaker =>
+    rcases hValid with ⟨_, _, _, _, _, a1, _, h1, _, _, _, _, _, hTak, hLp, _⟩
     cases isTaker
-    · have hNe := hLp rfl
+    · have hNe := (hLp rfl).2
       unfold chainPflMatcherCtx Chain.acctOrEmpty at hNoMatcher
       rw [h1] at hNoMatcher; exact absurd hNoMatcher hNe
     · exact absurd (hTak rfl) hNoSig
   | liquidation _ slotIdx _ _ =>
-    rcases hValid with ⟨hLt, _, _, _, _, _, _, a1, _, h1, _, _, _, _, _, hAct, _, _, _⟩
+    rcases hValid with ⟨hLt, _, _, _, _, _, _, _, a1, _, h1, _, _, _, _, _, hAct, _⟩
     exact False.elim (hIdleAt a1 slotIdx h1 hLt hAct)
   | clearDeadLeg _ slotIdx _ _ =>
-    rcases hValid with ⟨hLt, _, _, _, _, _, a1, _, h1, _, _, _, _, _, hAct, _, _, _, _⟩
+    rcases hValid with ⟨hLt, _, _, _, _, _, a1, _, h1, _, _, _, _, _, hAct, _⟩
     exact False.elim (hIdleAt a1 slotIdx h1 hLt hAct)
   | claimResolved _ slotIdx _ _ _ _ =>
-    rcases hValid with ⟨hLt, _, _, _, _, _, _, _, a1, _, h1, _, _, _, _, _, hAct, _, _, _, _⟩
+    rcases hValid with ⟨hLt, _, _, _, _, _, _, _, a1, _, h1, _, _, _, _, _, hAct, _⟩
     exact False.elim (hIdleAt a1 slotIdx h1 hLt hAct)
   | closedFlat => exact absurd hValid.1 hNoSig
 

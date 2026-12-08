@@ -461,7 +461,7 @@ private theorem step_honestKeeper_mktEvent_zero_sf_adl
       (acctMktAdlLong m1).toNat ≤ (acctMktAdlLong m2).toNat ∧
       (acctMktAdlShort m1).toNat ≤ (acctMktAdlShort m2).toNat := by
   have hNoSf := step_honestKeeper_zero_shortfall w hKeeper
-  obtain ⟨e, heSrc, heMkt, heValid⟩ :=
+  obtain ⟨e, heSrc, heMkt, heValid, _, _⟩ :=
     w.mktValueConserved mktKey m1 m2 h1 h2 hLive1 hLive2 hDex1 hAdl1 hMaxFr1
   have heSf0 : e.shortfall = 0 := by
     rcases heSrc with heIn | heZero
@@ -486,7 +486,7 @@ private theorem step_honestKeeper_mktEvent_zero_sf_adl
       have hPos := heValid.1 hTrig
       omega
   have hBnd1 : AdlScaleBound m1 := adlScaleBound_of_inv hLive1 hAdl1
-  have ⟨hAdlL, hAdlS⟩ := heValid.2.2.2.2.2 heSf0 hBnd1
+  have ⟨hAdlL, hAdlS⟩ := heValid.2.2.2.2.2.1 heSf0 hBnd1
   exact ⟨e, heSrc, heMkt, heValid, heSf0, heBuf0, heNoAdl, hAdlL, hAdlS⟩
 
 /-- **Single-Step Buffer & ADL Preservation (without `StepMktActiveTransitionLaw`)**:
