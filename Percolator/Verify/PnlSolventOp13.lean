@@ -2,6 +2,7 @@
    Pure Lean 4 kernel (`[propext, Classical.choice, Quot.sound]` only): 0 `sorry`, 0 `axiom`, 0 warnings. -/
 import Percolator.Verify.PnlSolventKernels
 import Percolator.Verify.CoreKernelClose
+import Percolator.Verify.SvmProofKit
 
 namespace Percolator.Verify.PnlSolventOp13
 
@@ -9,6 +10,7 @@ open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritabl
 open LeanSVM.Verify LeanSVM.Verify.ChainLegSum LeanSVM.Verify.DoStep LeanSVM.Verify.ChainLiveness
 open LeanSVM.Input Percolator Percolator.Verify Percolator.Verify.Spec Percolator.Verify.KernelSpecs
 open Percolator.Verify.ChainPnlSolvent Percolator.Verify.PnlSolventKernels
+open Percolator.Verify.SvmProofKit hiding ite_sol_cases
 open Percolator.Verify.ProofC_WindDownLiveness hiding legSideRawBasis isLiveDexPflBool isLiveDexPflBool_eq_true_iff svmLegSideRaw
 
 private abbrev sideOiOff  (isLong : Bool) : UInt64 := if isLong then MktOff.oiLong       else MktOff.oiShort
@@ -26,8 +28,6 @@ private def ClearDeadLegW (dData mData fData slotIdx : Ptr) (x : UInt64) : Prop 
 private theorem pnl_slack_close {r0 f0 r1 f1 net0 net1 cL0 cL1 cS0 cS1 uL0 uL1 uS0 uS1 D : Int}
     (hn0 : net0 = r0 * D - f0 * D) (hn1 : net1 = r1 * D - f1 * D) (h0 : r0 * D + cL0 + cS0 ≥ f0 * D)
     (hSl : net1 + uL1 + uS1 ≥ net0 + uL0 + uS0) (hL : cL1 = cL0 - uL0 + uL1) (hS : cS1 = cS0 - uS0 + uS1) : r1 * D + cL1 + cS1 ≥ f1 * D := by omega
-
-private theorem ofNat_lt8 {j : Nat} (hj : j < 8) : (UInt64.ofNat j).toNat < 8 := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; exact hj
 
 private theorem fSpan_disj {a b wa wb : UInt64} (h : a.toNat + wa.toNat ≤ b.toNat ∨ b.toNat + wb.toNat ≤ a.toNat) :
     ({ off := a, size := wa } : FieldSpan).disjoint { off := b, size := wb } = true := by

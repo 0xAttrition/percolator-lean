@@ -9693,40 +9693,6 @@ private theorem tradeCorePost_of_findOrAllocL (dData mData fLData fSData mktKeyP
     (memEqOutside_weaken hM fun _ h => Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (legPtrAt_inSpan_legs hfL hIdx h)))))))
     (by unfold StackStep; rw [hSp]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩) hOL hOS, hMid'⟩
 
-private theorem tradeCorePost_of_syncL (dData mData fLData fSData slot curSlot : UInt64) (s s' : SvmState)
-    (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
-    (hIdx : slot.toNat < 8)
-    (hDFL : spansDisjoint dData DexOff.size fLData PflOff.size)
-    (hDFS : spansDisjoint dData DexOff.size fSData PflOff.size)
-    (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size)
-    (hMFS : spansDisjoint mData MktOff.size fSData PflOff.size)
-    (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
-    (hSp : StackRoom s 40)
-    (hSlot : s.readU8 (Program.legPtrAt fLData slot + LegOff.active) = 0 ∨
-             s.readU64 (Program.legPtrAt fLData slot + LegOff.marketId) = s.readU64 (mData + MktOff.marketId))
-    (hok : Program.syncLegMargins mData fLData slot curSlot s = .ok () s') :
-    TradeCoreCorePost dData mData fLData fSData 40 s s' := by
-  have ⟨hM, hSt, _⟩ := kernel_syncLegMargins_spec mData fLData slot curSlot s s' hfL hIdx hSp hok
-  have hId := kernel_syncLegMargins_preserves_leg_id mData fLData slot curSlot s s' hfL hIdx hSp hok
-  have hHdrVL : SpanValid fLData PflOff.headerSize :=
-    ⟨hfL.1, by have := hfL.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
-  have hOL : OtherMktLegsPres fLData (s.readU64 (mData + MktOff.marketId)) s s' :=
-    OtherMktLegsPres.of_singleSlot hfL hIdx hM
-      (fun j hj hne x hx hr => by
-        rcases hr with h | h | h | h | h
-        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
-        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
-        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
-        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hfL hj) hx (hHdrVL.inSpan_sub (by decide) h)
-        · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_other hfL hj hIdx hne) h hx)
-      hSlot (by rw [hId.1, hId.2.2.1]; exact hSlot)
-  have hOS : OtherMktLegsPres fSData (s.readU64 (mData + MktOff.marketId)) s s' :=
-    OtherMktLegsPres.of_allLegsUnchanged hfS hM fun j hj x hx hr =>
-      not_inSpan_of_spansDisjoint hLS (legPtrAt_inSpan_pfl hfS hj hx) ((syncLegFootprint_sub_pflMut hfL hIdx hr).subset_pfl hfL)
-  exact TradeCoreCorePost.of_pflOnly hd hm hfL hfS hDFL hDFS hMFL hMFS
-    (memEqOutside_weaken hM fun _ h => h.elim Or.inl (fun hp => Or.inr (Or.inl (syncLegFootprint_sub_pflMut hfL hIdx hp))))
-    hSt hOL hOS
-
 private theorem tradeCorePost_of_freeL (dData mData fLData fSData slot : UInt64) (s s' : SvmState)
     (hd : DexPtrValid dData) (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData)
     (hIdx : slot.toNat < 8)
@@ -12889,24 +12855,6 @@ private theorem svmMktTradeNetOpened_acc_pre_iff {mData fData : Ptr} {s0 s1 s2 :
       · exact Or.inr (Or.inl (by rw [← ps.2.1]; exact hNeSd))
       · exact Or.inr (Or.inr (by rw [← ps.2.2.2.1]; exact hLeR))
 
-private theorem svmMktTradeNetOpened_acc_post_iff {mData fData : Ptr} {s0 s1 s2 : SvmState}
-    (hf : PflPtrValid fData) (hAcc : AccMemUnchanged s1 s2) :
-    SvmMktTradeNetOpened mData fData s0 s2 ↔ SvmMktTradeNetOpened mData fData s0 s1 := by
-  have hL : ∀ k : UInt64, k.toNat < 8 → _ := fun k hk => accMem_preserves_leg_fields hf hk hAcc
-  constructor <;> rintro ⟨j, hj, hAj', hMj', hSj', hForAll⟩ <;> refine ⟨j, hj, ?_, ?_, ?_, fun slot hsl hAs hMs hMin => ?_⟩
-  · exact (hL j hj).1 ▸ hAj'
-  · exact (hL j hj).2.2.1 ▸ hMj'
-  · exact (hL j hj).2.1 ▸ hSj'
-  · obtain ⟨h1, h2⟩ := hForAll slot hsl hAs hMs hMin
-    have pj := hL j hj
-    exact ⟨h1, by rcases h2 with h | h | h; exact Or.inl h; exact Or.inr (Or.inl (by rw [← pj.2.1]; exact h)); exact Or.inr (Or.inr (by rw [← pj.2.2.2.1]; exact h))⟩
-  · rw [(hL j hj).1]; exact hAj'
-  · rw [(hL j hj).2.2.1]; exact hMj'
-  · rw [(hL j hj).2.1]; exact hSj'
-  · obtain ⟨h1, h2⟩ := hForAll slot hsl hAs hMs hMin
-    have pj := hL j hj
-    exact ⟨h1, by rcases h2 with h | h | h; exact Or.inl h; exact Or.inr (Or.inl (by rw [pj.2.1]; exact h)); exact Or.inr (Or.inr (by rw [pj.2.2.2.1]; exact h))⟩
-
 private theorem svmMktPureReduce_of_single_slot {mData fData slotX : Ptr} {s s' : SvmState}
     (hIdx : slotX.toNat < 8)
     (hMidMkt : s'.readU64 (mData + MktOff.marketId) = s.readU64 (mData + MktOff.marketId))
@@ -13445,43 +13393,6 @@ private theorem settleAndRefreshLeg_cap_helper {dData mData fX slotX curSlot sf 
             hMktField MktOff.mmBps (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)],
      hMktField MktOff.rewardAccrued (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)⟩,
     hMemW, hSt⟩
-
-/-- Helper for `syncLegMargins`: preserves `totalCap`, `SvmPflLegsClean`, `svmPflMktLossSum`,
-    all leg identity fields of ALL slots (including `slotX`), and all `mData` fields. -/
-private theorem syncLegMargins_cap_helper {mData fX slotX curSlot : UInt64} {s s' : SvmState}
-    (hm : MktPtrValid mData) (hf : PflPtrValid fX) (hIdx : slotX.toNat < 8)
-    (hMF : spansDisjoint mData MktOff.size fX PflOff.size)
-    (hSp : StackRoom s 40)
-    (hok : Program.syncLegMargins mData fX slotX curSlot s = .ok () s') :
-    svmPflTotalCap fX s' = svmPflTotalCap fX s ∧
-    (∀ j : UInt64, j.toNat < 8 →
-      let lp := Program.legPtrAt fX j
-      s'.readU8 (lp + LegOff.active) = s.readU8 (lp + LegOff.active) ∧
-      s'.readU8 (lp + LegOff.side) = s.readU8 (lp + LegOff.side) ∧
-      s'.readU64 (lp + LegOff.marketId) = s.readU64 (lp + LegOff.marketId) ∧
-      s'.readU64 (lp + LegOff.rawBasis) = s.readU64 (lp + LegOff.rawBasis) ∧
-      s'.readU64 (lp + LegOff.entryK) = s.readU64 (lp + LegOff.entryK)) ∧
-    (∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat → s'.readU64 (mData + o) = s.readU64 (mData + o)) ∧
-    memEqOutside s'.mem s.mem (MemStackOr (fun x => inSpan fX PflOff.size x)) ∧
-    StackStep s s' 40 := by
-  have ⟨hMem, hSt, hCap⟩ := kernel_syncLegMargins_spec mData fX slotX curSlot s s' hf hIdx hSp hok
-  have hId := kernel_syncLegMargins_preserves_leg_id mData fX slotX curSlot s s' hf hIdx hSp hok
-  have hMemF : memEqOutside s'.mem s.mem (MemStackOr (fun x => inSpan fX PflOff.size x)) :=
-    memEqOutside_weaken hMem fun _ hx => hx.elim Or.inl fun hr => Or.inr ((syncLegFootprint_sub_pflMut hf hIdx hr).subset_pfl hf)
-  have hMkt : ∀ o : UInt64, o.toNat + 8 ≤ MktOff.size.toNat → s'.readU64 (mData + o) = s.readU64 (mData + o) := fun o hf' =>
-    hm.memEqOutside_readU64 hf' hMemF fun x hx hr => not_inSpan_of_spansDisjoint hMF hr (hm.inSpan_sub hf' hx)
-  have hHdrV : SpanValid fX PflOff.headerSize :=
-    ⟨hf.1, by have := hf.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
-  refine ⟨hCap, fun j hj => ?_, hMkt, hMemF, hSt⟩
-  by_cases hEq : j = slotX
-  · subst hEq; exact hId
-  · exact memEqOutside_leg_fields_eq hf hj hMem fun x hx hr => by
-      rcases hr with h | h | h | h | h
-      · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hf hj) hx (hHdrV.inSpan_sub (by decide) h)
-      · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hf hj) hx (hHdrV.inSpan_sub (by decide) h)
-      · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hf hj) hx (hHdrV.inSpan_sub (by decide) h)
-      · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_hdr hf hj) hx (hHdrV.inSpan_sub (by decide) h)
-      · exact not_inSpan_of_spansDisjoint (legPtrAt_disj_slots hf hj hIdx hEq) h hx
 
 /-- Helper for `freeLegIfEmpty`: preserves `totalCap`, preserves `SvmPflLegsClean` and
     `svmLegLossAt slotX = 0`, preserves all other slots `j ≠ slotX` and all `mData` fields. -/

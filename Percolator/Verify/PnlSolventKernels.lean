@@ -8,6 +8,7 @@
 import Percolator.Verify.ChainPnlSolvent
 import Percolator.Verify.KernelSpecs
 import Percolator.Verify.ProofC_WindDownLiveness
+import Percolator.Verify.SvmProofKit
 
 namespace Percolator.Verify.PnlSolventKernels
 
@@ -16,6 +17,7 @@ open LeanSVM.Verify LeanSVM.Verify.ChainLegSum LeanSVM.Verify.DoStep LeanSVM.Ver
 open LeanSVM.Input Percolator Percolator.Verify Percolator.Verify.Spec Percolator.Verify.KernelSpecs
 open Percolator.Verify.ChainPnlSolvent
 open Percolator.Verify.ProofC_WindDownLiveness hiding legSideRawBasis isLiveDexPflBool isLiveDexPflBool_eq_true_iff
+open Percolator.Verify.SvmProofKit hiding ite_sol_cases
 
 /-! ===========================================================================
     SECTION 1: NON-SATURATION LOSS PREDICATE & BOUNDED-DRIFT HELPERS
@@ -89,10 +91,7 @@ private abbrev Slot5Eq (fData slotIdx : Ptr) (s s' : SvmState) : Prop :=
   let lp := Program.legPtrAt fData slotIdx; s'.readU8 (lp + LegOff.active) = s.readU8 (lp + LegOff.active) ∧ s'.readU8 (lp + LegOff.side) = s.readU8 (lp + LegOff.side) ∧
   readPubkey s' (lp + LegOff.market) = readPubkey s (lp + LegOff.market) ∧ s'.readU64 (lp + LegOff.rawBasis) = s.readU64 (lp + LegOff.rawBasis) ∧ s'.readU64 (lp + LegOff.entryK) = s.readU64 (lp + LegOff.entryK)
 private abbrev Leg5FieldsEq (fData : Ptr) (s s' : SvmState) (j : Nat) : Prop := Slot5Eq fData (UInt64.ofNat j) s s'
-private theorem ofNat_lt8 {j : Nat} (hj : j < 8) : (UInt64.ofNat j).toNat < 8 := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; exact hj
 private theorem kSide_eq_of_long_short {mData : Ptr} {s s' : SvmState} {side : UInt8} (hKL : s'.readU64 (mData + MktOff.kLong) = s.readU64 (mData + MktOff.kLong)) (hKS : s'.readU64 (mData + MktOff.kShort) = s.readU64 (mData + MktOff.kShort)) : s'.readU64 (mData + if side == SIDE_LONG then MktOff.kLong else MktOff.kShort) = s.readU64 (mData + if side == SIDE_LONG then MktOff.kLong else MktOff.kShort) := by split <;> assumption
-private theorem pfl_hdrValid {fData : Ptr} (hf : PflPtrValid fData) : SpanValid fData PflOff.headerSize :=
-  ⟨hf.1, by have := hf.2; have : PflOff.headerSize.toNat = 144 := rfl; have : PflOff.size.toNat = 976 := rfl; omega⟩
 private theorem slot5_of_memEq {fData slotIdx : Ptr} {s s' : SvmState} (hf : PflPtrValid fData) (hIdx : slotIdx.toNat < 8) (hMem : ∀ x, inSpan (Program.legPtrAt fData slotIdx) PflOff.legStride x → s'.mem x = s.mem x) : Slot5Eq fData slotIdx s s' := by
   have hLpV := legPtrAt_spanValid hf hIdx; have h1N : (1 : UInt64).toNat = 1 := rfl; have hStr : PflOff.legStride.toNat = 104 := rfl; have hLp2 : (Program.legPtrAt fData slotIdx).toNat + 104 < 2 ^ 64 := by have := hLpV.2; rw [hStr] at this; exact this
   have hIn1 : ∀ o : UInt64, o.toNat + 1 ≤ 104 → inSpan (Program.legPtrAt fData slotIdx) PflOff.legStride (Program.legPtrAt fData slotIdx + o) := fun o ho =>
@@ -169,14 +168,6 @@ theorem OtherPubkeyLegsEq.preserves_noSatLoss {mktK m' : Pubkey} {mOth fData : P
 private abbrev SvmChainLegReads (fData : Ptr) (s : SvmState) (p : ChainAcct) : Prop :=
   ∀ idx < 8, let lp := Program.legPtrAt fData (UInt64.ofNat idx); s.readU8 (lp + LegOff.active) = acctLegActive p idx ∧ s.readU8 (lp + LegOff.side) = acctLegSide p idx ∧
     readPubkey s (lp + LegOff.market) = acctLegMarket p idx ∧ s.readU64 (lp + LegOff.rawBasis) = acctLegRawBasis p idx ∧ s.readU64 (lp + LegOff.entryK) = acctLegEntryK p idx
-private theorem txSlot_legOff_eq {fData : Ptr} (hf : PflPtrValid fData) {j : Nat} (hj : j < 8) {o : UInt64} (ho : o.toNat < 104) :
-    Program.legPtrAt fData (UInt64.ofNat j) + o = fData + UInt64.ofNat (legOffNat j + o.toNat) := by
-  have hHdrP : PflOff.headerSize.toNat = 144 := rfl; have hStrP : PflOff.legStride.toNat = 104 := rfl; have hSzP : PflOff.size.toNat = 976 := rfl; have hf2 : fData.toNat + 976 < 2 ^ 64 := by have := hf.2; rw [hSzP] at this; exact this
-  apply UInt64.toNat_inj.mp
-  have hLpE : (Program.legPtrAt fData (UInt64.ofNat j)).toNat = fData.toNat + 144 + j * 104 := by
-    unfold Program.legPtrAt; have hm1 : (UInt64.ofNat j * PflOff.legStride).toNat = j * 104 := by rw [UInt64.toNat_mul, UInt64.toNat_ofNat', hStrP, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-    rw [u64_add_toNat_noWrap (by rw [u64_add_toNat_noWrap (by rw [hHdrP]; omega), hm1, hHdrP]; omega), u64_add_toNat_noWrap (by rw [hHdrP]; omega), hm1, hHdrP]
-  rw [u64_add_toNat_noWrap (by omega), hLpE, u64_add_ofNat_toNat_noWrap (by unfold legOffNat; rw [hHdrP, hStrP]; omega)]; unfold legOffNat; rw [hHdrP, hStrP]; omega
 private theorem pfl_unreal_of_reads {df : DeploymentFacts} {c : Chain} {pKey : Pubkey} {p : ChainAcct} {fData : Ptr} {s : SvmState} (hGet : c.accts pKey = some p) (hLiveB : isLiveDexPflBool df p = true) (hRds : SvmChainLegReads fData s p) : (∀ mktK sd i, i < 8 → svmLegSideRaw mktK sd fData s i = legSideRawBasis df c mktK sd pKey i) ∧ (∀ mktK sd i, i < 8 → svmLegSideEntryK mktK sd fData s i = legSideEntryK df c mktK sd pKey i) ∧
     (∀ mktK sd kSide i, i < 8 → svmLegSideUnreal mktK sd kSide fData s i = legSideUnrealInt df c mktK sd kSide pKey i) ∧ (∀ mktK sd kSide, svmPflSideUnreal mktK sd kSide fData s = sumListInt (legSideUnrealInt df c mktK sd kSide pKey) (List.range MAX_LEGS.toNat)) ∧ (∀ mktK sd, svmPflSideRaw mktK sd fData s = sumN (legSideRawBasis df c mktK sd pKey) MAX_LEGS.toNat) := by
   have hRaw : ∀ mktK sd i, i < 8 → svmLegSideRaw mktK sd fData s i = legSideRawBasis df c mktK sd pKey i := fun _ _ i hi => by
@@ -467,8 +458,6 @@ theorem settleAndRefreshLeg_otherMkt_frame (dData mData fData slotIdx curSlot sf
   · by_cases hjs : j = slotIdx.toNat
     · intro hA' hM'; subst hjs; rw [hU] at hA' hM'; rcases hNotMkt with h0 | hNe; exact absurd h0 (by rwa [← hSlot.1]); exact absurd (by rwa [← hSlot.2.2.1] : readPubkey s _ = mktKey) hNe
     · exact leg_noSatLoss_of_eq hKL hKS (hOthJ j hj hjs) (hNS j hj)
-private theorem bind_storeU64_ok {α : Type} {p off v : UInt64} {f : Unit → SolanaM α} {r : α} {s s' : SvmState} (h : (storeU64 p off v >>= f) s = .ok r s') : f () (s.writeU64 (p + off) v) = .ok r s' := by rw [bind_ok_iff] at h; rcases h with ⟨_, s1, hw, h⟩; rw [storeU64_ok_iff] at hw; subst s1; exact h
-private theorem bind_storeU8_ok {α : Type} {p off : UInt64} {v : UInt8} {f : Unit → SolanaM α} {r : α} {s s' : SvmState} (h : (storeU8 p off v >>= f) s = .ok r s') : f () (s.writeU8 (p + off) v) = .ok r s' := by rw [bind_ok_iff] at h; rcases h with ⟨_, s1, hw, h⟩; rw [storeU8_ok_iff] at hw; subst s1; exact h
 private theorem debitLegRaw_preserves_leg_market {mData fData slotIdx rawSub curSlot : UInt64} {s s' : SvmState} (hm : MktPtrValid mData) (hf : PflPtrValid fData) (hIdx : slotIdx.toNat < 8) (hMF : spansDisjoint mData MktOff.size fData PflOff.size) (hSp : StackRoom s 40)
     (hok : Program.debitLegRaw mData fData slotIdx rawSub curSlot s = .ok () s') : readPubkey s' (Program.legPtrAt fData slotIdx + LegOff.market) = readPubkey s (Program.legPtrAt fData slotIdx + LegOff.market) := by
   let lp := Program.legPtrAt fData slotIdx; have hLpV := legPtrAt_spanValid hf hIdx; have hHdrV := pfl_hdrValid hf; have hNW_F := fun o hf' => (hf.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1; have hNW_L := fun o hf' => (hLpV.off_noWrap (off := o) (w := 8) hf' (by decide)).2.1
@@ -799,11 +788,6 @@ private theorem im_acc_step (mktK : Pubkey) {mData fLData fSData fX freshCtx cur
   ⟨hA, hSt, TradeCorePnlDelta.of_accMem mktK hm hfL hfS hA hSt hOi⟩
 private theorem slot5_acc {fX slotIdx : Ptr} {s s' : SvmState} (hfX : PflPtrValid fX) (hIdx : slotIdx.toNat < 8) (hAcc : AccMemUnchanged s s') : Slot5Eq fX slotIdx s s' :=
   slot5_of_pflMemEq hfX hIdx fun _ hx => hAcc _ fun hlt => by have := Nat.le_trans hfX.1 hx.1; omega
-private theorem im_cond_step (mktK : Pubkey) {mData fLData fSData fX freshCtx curSlot : Ptr} {c : Bool} {s s' : SvmState} (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData) (hfX : PflPtrValid fX) (hSp : StackRoom s 192) (hOi : (s.readU64 (mData + MktOff.oiLong)).toNat ≤ (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∧ (s.readU64 (mData + MktOff.oiShort)).toNat ≤ (s.readU64 (mData + MktOff.rawBasisShort)).toNat)
-    (hIm : (if c = true then Program.requirePortfolioIm fX freshCtx curSlot else pure ()) s = .ok () s') : AccMemUnchanged s s' ∧ StackStep s s' 192 ∧ TradeCorePnlDelta mktK mData fLData fSData 192 s s' := by
-  cases c
-  · simp only [Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hIm; rcases hIm with ⟨_, hs'⟩; subst s'; exact ⟨AccMemUnchanged.refl s, StackStep.refl s 192, TradeCorePnlDelta.refl mktK mData fLData fSData 192 s hOi⟩
-  · simp only [↓reduceIte] at hIm; exact im_acc_step mktK hm hfL hfS hfX hSp hOi hIm
 private theorem tradeCorePnlDelta_of_findOrAllocL (mktK : Pubkey) {mData fLData fSData mktKeyPtr slotL : Ptr} {s s' : SvmState} (hm : MktPtrValid mData) (hfL : PflPtrValid fLData) (hfS : PflPtrValid fSData) (hmNW : mktKeyPtr.toNat + 32 ≤ 2 ^ 64) (hDisjMK : spansDisjoint fLData PflOff.size mktKeyPtr 32) (hMFL : spansDisjoint mData MktOff.size fLData PflOff.size) (hLS : spansDisjoint fLData PflOff.size fSData PflOff.size)
     (hOi : (s.readU64 (mData + MktOff.oiLong)).toNat ≤ (s.readU64 (mData + MktOff.rawBasisLong)).toNat ∧ (s.readU64 (mData + MktOff.oiShort)).toNat ≤ (s.readU64 (mData + MktOff.rawBasisShort)).toNat) (hok : Program.findOrAllocLegSlot fLData mktKeyPtr (s.readU64 (mData + MktOff.marketId)) s = .ok slotL s') :
     slotL.toNat < 8 ∧ readPubkey s' (Program.legPtrAt fLData slotL + LegOff.market) = readPubkey s mktKeyPtr ∧ s'.readU8 (Program.legPtrAt fLData slotL + LegOff.active) ≠ 0 ∧ (∀ x, inSpan fSData PflOff.size x → s'.mem x = s.mem x) ∧ TradeCorePnlDelta mktK mData fLData fSData 0 s s' := by

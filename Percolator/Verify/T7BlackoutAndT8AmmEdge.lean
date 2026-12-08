@@ -2036,11 +2036,6 @@ private theorem ra_last {α β : Type} {m : SolanaM α} {K : α → SolanaM β} 
     (h : (m >>= K) s0 = .ok r s') : ReachesAny K r s' :=
   let ⟨x, st1, _, hk⟩ := (bind_ok_iff ..).mp h; ⟨x, st1, hk⟩
 
-private theorem ra_bind {α γ β : Type} {m : SolanaM γ} {f : γ → SolanaM β} {K : α → SolanaM β}
-    {s0 s' : SvmState} {r : β} (hf : ∀ x st1, f x st1 = .ok r s' → ReachesAny K r s')
-    (h : (m >>= f) s0 = .ok r s') : ReachesAny K r s' :=
-  let ⟨x, st1, _, hk⟩ := (bind_ok_iff ..).mp h; hf x st1 hk
-
 private theorem ra_ite {α β : Type} {c : Prop} [Decidable c] {a b : SolanaM β} {K : α → SolanaM β}
     {s0 s' : SvmState} {r : β}
     (ha : c → a s0 = .ok r s' → ReachesAny K r s')

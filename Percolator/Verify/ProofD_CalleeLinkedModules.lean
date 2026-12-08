@@ -144,10 +144,6 @@ private theorem safe_bind0 {W : UInt64 → Prop} {α β : Type} {m : SolanaM α}
     (h1 : SafeStep W 0 m) (h2 : ∀ a, SafeStep W 0 (f a)) : SafeStep W 0 (m >>= f) :=
   safe_bind h1 h2
 
-private theorem safe_mono {W : UInt64 → Prop} {d1 d2 : Nat} {α : Type} {m : SolanaM α} (h : SafeStep W d1 m) (hd : d1 ≤ d2) :
-    SafeStep W d2 m := fun s r s' hc hLo hHi hOk => by
-  have ⟨a, b, c, d, e⟩ := h s r s' hc (by omega) hHi hOk; exact ⟨a, b, by omega, d, e⟩
-
 private theorem safe_of_pure {W : UInt64 → Prop} {α : Type} {m : SolanaM α}
     (hp : PureM m) (hci : ∀ s r s' h2, m s = .ok r s' → m { s with cpiHandler := h2 } = .ok r { s' with cpiHandler := h2 }) :
     SafeStep W 0 m := fun s r s' h2 _ _ hOk => by

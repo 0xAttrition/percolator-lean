@@ -5,6 +5,7 @@
   Strictly pure Lean 4 Core (`[propext, Classical.choice, Quot.sound]`, 0 warnings).
 -/
 import Percolator.Verify.PnlSolventKernels
+import Percolator.Verify.SvmProofKit
 
 namespace Percolator.Verify.PnlSolventOp10
 
@@ -12,6 +13,7 @@ open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritabl
 open LeanSVM.Verify LeanSVM.Verify.ChainLegSum LeanSVM.Verify.DoStep LeanSVM.Verify.ChainLiveness
 open LeanSVM.Input Percolator Percolator.Verify Percolator.Verify.Spec Percolator.Verify.KernelSpecs
 open Percolator.Verify.ChainPnlSolvent Percolator.Verify.PnlSolventKernels
+open Percolator.Verify.SvmProofKit hiding ite_sol_cases
 open Percolator.Verify.ProofC_WindDownLiveness hiding legSideRawBasis isLiveDexPflBool isLiveDexPflBool_eq_true_iff svmLegSideRaw
 
 /-! ### 1. Compact SVM & Slot Coherence Helpers -/
@@ -24,9 +26,6 @@ private abbrev Leg5Eq (fData : Ptr) (s s' : SvmState) (j : Nat) : Prop :=
   s'.readU8 (lp + LegOff.active) = s.readU8 (lp + LegOff.active) ∧ s'.readU8 (lp + LegOff.side) = s.readU8 (lp + LegOff.side) ∧
   readPubkey s' (lp + LegOff.market) = readPubkey s (lp + LegOff.market) ∧
   s'.readU64 (lp + LegOff.rawBasis) = s.readU64 (lp + LegOff.rawBasis) ∧ s'.readU64 (lp + LegOff.entryK) = s.readU64 (lp + LegOff.entryK)
-
-private theorem ofNat_lt8 {j : Nat} (hj : j < 8) : (UInt64.ofNat j).toNat < 8 := by
-  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; exact hj
 
 private theorem fSpan_disj {a b wa wb : UInt64} (h : a.toNat + wa.toNat ≤ b.toNat ∨ b.toNat + wb.toNat ≤ a.toNat) :
     ({ off := a, size := wa } : FieldSpan).disjoint { off := b, size := wb } = true := by
@@ -70,17 +69,6 @@ private theorem freeLegIfEmpty_preserves_pnl {fData slotIdx : Ptr} {s s' : SvmSt
     · by_cases hjs : j = slotIdx.toNat; · subst hjs; rw [hU, hAct0] at hAct; exact absurd rfl hAct
       · obtain ⟨h1, h2, h3, h4, _⟩ := hOth j hj hjs; rw [h2, h4]; exact hCoh j hj (by rwa [← h1]) (by rwa [← h3])
 
-private theorem txSlot_legOff_eq' {fData : Ptr} (hf : PflPtrValid fData) {j : Nat} (hj : j < 8) {o : UInt64} (ho : o.toNat < 104) :
-    Program.legPtrAt fData (UInt64.ofNat j) + o = fData + UInt64.ofNat (legOffNat j + o.toNat) := by
-  have hHdrP : PflOff.headerSize.toNat = 144 := rfl; have hStrP : PflOff.legStride.toNat = 104 := rfl
-  have hSzP : PflOff.size.toNat = 976 := rfl; have hf2 : fData.toNat + 976 < 2 ^ 64 := by have := hf.2; rw [hSzP] at this; exact this
-  apply UInt64.toNat_inj.mp
-  have hLpE : (Program.legPtrAt fData (UInt64.ofNat j)).toNat = fData.toNat + 144 + j * 104 := by
-    unfold Program.legPtrAt
-    have hm1 : (UInt64.ofNat j * PflOff.legStride).toNat = j * 104 := by rw [UInt64.toNat_mul, UInt64.toNat_ofNat', hStrP, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-    rw [u64_add_toNat_noWrap (by rw [u64_add_toNat_noWrap (by rw [hHdrP]; omega), hm1, hHdrP]; omega), u64_add_toNat_noWrap (by rw [hHdrP]; omega), hm1, hHdrP]
-  rw [u64_add_toNat_noWrap (by omega), hLpE, u64_add_ofNat_toNat_noWrap (by unfold legOffNat; rw [hHdrP, hStrP]; omega)]; unfold legOffNat; rw [hHdrP, hStrP]; omega
-
 private theorem svm_coh_pre {df : DeploymentFacts} {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
     (hB : AgaveTxBounds c metas signers ix) {j : Nat} (hj : j < metas.length) (hNDj : ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false)
     {p : ChainAcct} (hGet : c.accts (metas[j]'hj).key = some p) (hLiveP : isLivePflAcct df.percProgId p) (hDexP : acctPflDex p = df.dexKey)
@@ -94,15 +82,15 @@ private theorem svm_coh_pre {df : DeploymentFacts} {c : Chain} {metas : List TxA
     fun off w hFit _ x hx => hAgree x (hf.inSpan_sub (off := UInt64.ofNat off) (w := w) (by rw [hMod off (by omega), hSzP]; exact hFit) hx)
   have hRd8 : ∀ idx < 8, ∀ o : UInt64, o.toNat < 104 → s.readU8 (Program.legPtrAt fData (UInt64.ofNat idx) + o) = byteArrayRead p.data (legOffNat idx + o.toNat) := fun idx hi o ho => by
     have hFit : legOffNat idx + o.toNat < 976 := by unfold legOffNat; rw [hHdrP, hStrP]; omega
-    rw [txSlot_legOff_eq' hf hi ho]; change s.mem _ = _; rw [hAgrOff _ 1 (by change _ + 1 ≤ 976; omega) (by decide) _ ⟨Nat.le_refl _, by rw [u64_add_ofNat_toNat_noWrap (by omega), show (1 : UInt64).toNat = 1 from rfl]; omega⟩]
+    rw [txSlot_legOff_eq hf hi ho]; change s.mem _ = _; rw [hAgrOff _ 1 (by change _ + 1 ≤ 976; omega) (by decide) _ ⟨Nat.le_refl _, by rw [u64_add_ofNat_toNat_noWrap (by omega), show (1 : UInt64).toNat = 1 from rfl]; omega⟩]
     have hS := serializeTx_slot_readU8_at c metas signers ix df.percProgId hB hj hNDj hGet (UInt64.ofNat (legOffNat idx + o.toNat)) (by rw [hLiveP.2.1, hMod _ hFit]; exact hFit); rwa [hMod _ hFit] at hS
   have hRd64 : ∀ idx < 8, ∀ o : UInt64, o.toNat + 8 ≤ 104 → s.readU64 (Program.legPtrAt fData (UInt64.ofNat idx) + o) = byteArrayReadU64 p.data (legOffNat idx + o.toNat) := fun idx hi o ho => by
     have hFit : legOffNat idx + o.toNat + 8 ≤ 976 := by unfold legOffNat; rw [hHdrP, hStrP]; omega
-    rw [txSlot_legOff_eq' hf hi (by omega), readU64_eq_of_memEqRange (by rw [u64_add_ofNat_toNat_noWrap (by omega)]; omega) (hAgrOff _ 8 (by change _ + 8 ≤ 976; omega) (by decide))]
+    rw [txSlot_legOff_eq hf hi (by omega), readU64_eq_of_memEqRange (by rw [u64_add_ofNat_toNat_noWrap (by omega)]; omega) (hAgrOff _ 8 (by change _ + 8 ≤ 976; omega) (by decide))]
     have hS := serializeTx_slot_readU64_at c metas signers ix df.percProgId hB hj hNDj hGet (UInt64.ofNat (legOffNat idx + o.toNat)) (by rw [hLiveP.2.1, hMod _ (by omega)]; exact hFit); rwa [hMod _ (by omega)] at hS
   have hRdPk : ∀ idx < 8, readPubkey s (Program.legPtrAt fData (UInt64.ofNat idx) + LegOff.market) = acctLegMarket p idx := fun idx hi => by
     have hMO : LegOff.market.toNat = 16 := rfl; have hFit : legOffNat idx + LegOff.market.toNat + 32 ≤ 976 := by unfold legOffNat; rw [hHdrP, hStrP, hMO]; omega
-    rw [txSlot_legOff_eq' hf hi (by decide), readPubkey_eq_of_memEqRange (by rw [u64_add_ofNat_toNat_noWrap (by omega)]; omega) (hAgrOff _ 32 (by change _ + 32 ≤ 976; omega) (by decide))]
+    rw [txSlot_legOff_eq hf hi (by decide), readPubkey_eq_of_memEqRange (by rw [u64_add_ofNat_toNat_noWrap (by omega)]; omega) (hAgrOff _ 32 (by change _ + 32 ≤ 976; omega) (by decide))]
     have hS := serializeTx_slot_readPubkey_at c metas signers ix df.percProgId hB hj hNDj hGet (UInt64.ofNat (legOffNat idx + LegOff.market.toNat)) (by rw [hLiveP.2.1, hMod _ (by omega)]; exact hFit); rwa [hMod _ (by omega)] at hS
   intro idx hi; dsimp only; intro hAct hMkt; rw [hRd8 idx hi LegOff.active (by decide)] at hAct; rw [hRdPk idx hi] at hMkt
   rw [hRd8 idx hi LegOff.side (by decide), hRd64 idx hi LegOff.rawBasis (by decide)]; exact hCoh (metas[j]'hj).key p idx hGet hLiveP hDexP hi hAct hMkt
@@ -118,10 +106,10 @@ private theorem coh_mkt_post {df : DeploymentFacts} {c : Chain} {metas : List Tx
     ((acctLegSide p' slotIdx = SIDE_FLAT ∧ acctLegRawBasis p' slotIdx = 0) ∨ ((acctLegSide p' slotIdx = SIDE_LONG ∨ acctLegSide p' slotIdx = SIDE_SHORT) ∧ 0 < (acctLegRawBasis p' slotIdx).toNat)) := by
   have hi8 : slotIdx < 8 := hi; have hf := txSlot_spanValid df.percProgId hB hj hND hGet (sz := PflOff.size) hLive.2.1
   have hHdrP : PflOff.headerSize.toNat = 144 := rfl; have hStrP : PflOff.legStride.toNat = 104 := rfl; have hSzP : p.data.size = 976 := hLive.2.1; have hMO : LegOff.market.toNat = 16 := rfl; let fData := opData c metas signers j
-  have hA : acctLegActive p' slotIdx = sPost.readU8 (Program.legPtrAt fData (UInt64.ofNat slotIdx) + LegOff.active) := by unfold acctLegActive; have : LegOff.active.toNat = 0 := rfl; rw [hByte' _ (by unfold legOffNat; rw [hSzP, hHdrP, hStrP]; omega), txSlot_legOff_eq' hf hi8 (by decide)]; rfl
-  have hS : acctLegSide p' slotIdx = sPost.readU8 (Program.legPtrAt fData (UInt64.ofNat slotIdx) + LegOff.side) := by unfold acctLegSide; have : LegOff.side.toNat = 1 := rfl; rw [hByte' _ (by unfold legOffNat; rw [hSzP, hHdrP, hStrP]; change _ + 1 < _; omega), txSlot_legOff_eq' hf hi8 (by decide)]; rfl
-  have hM : acctLegMarket p' slotIdx = readPubkey sPost (Program.legPtrAt fData (UInt64.ofNat slotIdx) + LegOff.market) := by unfold acctLegMarket; rw [hPk' _ (by unfold legOffNat; rw [hSzP, hHdrP, hStrP, hMO]; omega), txSlot_legOff_eq' hf hi8 (by decide)]
-  have hR : acctLegRawBasis p' slotIdx = sPost.readU64 (Program.legPtrAt fData (UInt64.ofNat slotIdx) + LegOff.rawBasis) := by unfold acctLegRawBasis; rw [hU64' _ (by unfold legOffNat; rw [hSzP, hHdrP, hStrP]; change _ + 48 + 8 ≤ _; omega), txSlot_legOff_eq' hf hi8 (by decide)]
+  have hA : acctLegActive p' slotIdx = sPost.readU8 (Program.legPtrAt fData (UInt64.ofNat slotIdx) + LegOff.active) := by unfold acctLegActive; have : LegOff.active.toNat = 0 := rfl; rw [hByte' _ (by unfold legOffNat; rw [hSzP, hHdrP, hStrP]; omega), txSlot_legOff_eq hf hi8 (by decide)]; rfl
+  have hS : acctLegSide p' slotIdx = sPost.readU8 (Program.legPtrAt fData (UInt64.ofNat slotIdx) + LegOff.side) := by unfold acctLegSide; have : LegOff.side.toNat = 1 := rfl; rw [hByte' _ (by unfold legOffNat; rw [hSzP, hHdrP, hStrP]; change _ + 1 < _; omega), txSlot_legOff_eq hf hi8 (by decide)]; rfl
+  have hM : acctLegMarket p' slotIdx = readPubkey sPost (Program.legPtrAt fData (UInt64.ofNat slotIdx) + LegOff.market) := by unfold acctLegMarket; rw [hPk' _ (by unfold legOffNat; rw [hSzP, hHdrP, hStrP, hMO]; omega), txSlot_legOff_eq hf hi8 (by decide)]
+  have hR : acctLegRawBasis p' slotIdx = sPost.readU64 (Program.legPtrAt fData (UInt64.ofNat slotIdx) + LegOff.rawBasis) := by unfold acctLegRawBasis; rw [hU64' _ (by unfold legOffNat; rw [hSzP, hHdrP, hStrP]; change _ + 48 + 8 ≤ _; omega), txSlot_legOff_eq hf hi8 (by decide)]
   rw [hS, hR]; exact hSvmCoh slotIdx hi8 (by rwa [← hA]) (by rwa [← hM])
 
 /-! ### 2. Parsed Op 10 Execution & Clean/Dirty Account Lifting -/

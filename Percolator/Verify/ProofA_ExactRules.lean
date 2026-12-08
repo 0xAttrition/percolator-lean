@@ -563,26 +563,6 @@ private theorem u64_min_ite_toNat (a b : UInt64) : (if a < b then a else b).toNa
   · have := UInt64.lt_iff_toNat_lt.mp h; omega
   · have : ¬ a.toNat < b.toNat := fun h' => h (UInt64.lt_iff_toNat_lt.mpr h'); omega
 
-private theorem u64_max_ite_toNat (a b : UInt64) : (if a > b then a else b).toNat = max a.toNat b.toNat := by
-  by_cases h : a > b <;> simp only [h, ↓reduceIte]
-  · have := UInt64.lt_iff_toNat_lt.mp h; omega
-  · have : ¬ b.toNat < a.toNat := fun h' => h (UInt64.lt_iff_toNat_lt.mpr h'); omega
-
-private theorem stackAlloc_bounds {n : UInt64} {p : Ptr} {s s1 : SvmState}
-    (hAlign : ((n + 7) &&& 0xFFFFFFFFFFFFFFF8) = n) (hSp : StackRoom s n.toNat) (hAl : stackAlloc n s = .ok p s1) :
-    p.toNat + n.toNat ≤ STACK_MEM_HI.toNat ∧ AccMemUnchanged s s1 ∧ StackStep s s1 n.toNat := by
-  rw [stackAlloc_ok_iff] at hAl; rcases hAl with ⟨hEq, hs1⟩; rw [hAlign] at hEq; subst hEq hs1
-  have hSub := u64_sub_toNat_noWrap hSp.1; have := hSp.1; have := hSp.2
-  exact ⟨by omega, fun _ _ => rfl, ⟨by change s.stackSp.toNat - n.toNat ≤ (s.stackSp - n).toNat; omega,
-    by change (s.stackSp - n).toNat ≤ s.stackSp.toNat; omega⟩⟩
-
-private theorem stackWrite_accMemUnchanged {s : SvmState} {b o v : UInt64} {sz : Nat}
-    (hb : b.toNat + sz ≤ STACK_MEM_HI.toNat) (ho : o.toNat + 8 ≤ sz) : AccMemUnchanged s (s.writeU64 (b + o) v) := fun x hx => by
-  have hAccLo : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
-  have hHi64 : STACK_MEM_HI.toNat < 2 ^ 64 := STACK_MEM_HI.toNat_lt; have h8n : (8 : UInt64).toNat = 8 := rfl
-  exact mem_writeU64_outside_span _ _ x _ (by rw [u64_add_toNat_noWrap (by omega)]; omega)
-    (fun hi => by unfold inSpan at hi; rw [u64_add_toNat_noWrap (by omega)] at hi; omega)
-
 private theorem do_if_req_pure_req_jp_ok {α β : Type} {c : Prop} [Decidable c]
     {m1 : SolanaM Unit} {m2 : SolanaM β} {m3 : β → SolanaM Unit} {jp : Unit → SolanaM α} {r : α} {s s' : SvmState}
     (h1 : PureM m1) (h2 : PureM m2) (h3 : ∀ b, PureM (m3 b))

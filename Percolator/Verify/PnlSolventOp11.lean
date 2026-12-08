@@ -10,6 +10,7 @@
 import Percolator.Verify.PnlSolventDispatchC
 import Percolator.Verify.PnlSolventKernels
 import Percolator.Verify.ProofC_WindDownLiveness
+import Percolator.Verify.SvmProofKit
 
 namespace Percolator.Verify.PnlSolventOp11
 
@@ -19,6 +20,7 @@ open LeanSVM.Input Percolator Percolator.Verify Percolator.Verify.Spec Percolato
 open Percolator.Verify.ChainPnlSolvent
 open Percolator.Verify.PnlSolventKernels
 open Percolator.Verify.PnlSolventDispatchC
+open Percolator.Verify.SvmProofKit hiding ite_sol_cases
 open Percolator.Verify.ProofC_WindDownLiveness hiding legSideRawBasis isLiveDexPflBool isLiveDexPflBool_eq_true_iff svmLegSideRaw
 
 /-! ### Section 1: Compact Footprint, Commit, & Leg-Coherence Helpers -/
@@ -122,20 +124,6 @@ private theorem tradeCoreFootprint_preserves_hdr_fields
     hPNo fLData fSData hfL hfS hDFL hMFL hLS PflOff.dex 32 (Or.inr ⟨by decide, by decide⟩),
     fun x hx ht => hPNo fSData fLData hfS hfL hDFS hMFS hLS.symm 0 4 (Or.inl (by decide)) x hx ht.symm_pfl,
     fun x hx ht => hPNo fSData fLData hfS hfL hDFS hMFS hLS.symm PflOff.dex 32 (Or.inr ⟨by decide, by decide⟩) x hx ht.symm_pfl⟩
-
-private theorem txSlot_legOff_eq {fData : Ptr} (hf : PflPtrValid fData) {j : Nat} (hj : j < 8) {o : UInt64} (ho : o.toNat < 104) :
-    Program.legPtrAt fData (UInt64.ofNat j) + o = fData + UInt64.ofNat (legOffNat j + o.toNat) := by
-  have hHdrP : PflOff.headerSize.toNat = 144 := rfl; have hStrP : PflOff.legStride.toNat = 104 := rfl
-  have hSzP : PflOff.size.toNat = 976 := rfl; have hf2 : fData.toNat + 976 < 2 ^ 64 := by have := hf.2; rw [hSzP] at this; exact this
-  apply UInt64.toNat_inj.mp
-  have hLpE : (Program.legPtrAt fData (UInt64.ofNat j)).toNat = fData.toNat + 144 + j * 104 := by
-    unfold Program.legPtrAt
-    have hm1 : (UInt64.ofNat j * PflOff.legStride).toNat = j * 104 := by
-      rw [UInt64.toNat_mul, UInt64.toNat_ofNat', hStrP, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-    rw [u64_add_toNat_noWrap (by rw [u64_add_toNat_noWrap (by rw [hHdrP]; omega), hm1, hHdrP]; omega),
-      u64_add_toNat_noWrap (by rw [hHdrP]; omega), hm1, hHdrP]
-  rw [u64_add_toNat_noWrap (by omega), hLpE, u64_add_ofNat_toNat_noWrap (by unfold legOffNat; rw [hHdrP, hStrP]; omega)]
-  unfold legOffNat; rw [hHdrP, hStrP]; omega
 
 private theorem svm_coh_of_pre
     {df : DeploymentFacts} {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}

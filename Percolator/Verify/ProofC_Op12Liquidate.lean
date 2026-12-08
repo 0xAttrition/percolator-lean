@@ -7,6 +7,7 @@
 -/
 import Percolator.Verify.ProofC_WindDownLiveness
 import Percolator.Verify.CoreKernelClose
+import Percolator.Verify.SvmProofKit
 
 namespace Percolator.Verify.ProofC_WindDownLiveness
 
@@ -14,6 +15,7 @@ open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritabl
 open LeanSVM.Verify LeanSVM.Verify.ChainLegSum LeanSVM.Verify.DoStep LeanSVM.Verify.ChainLiveness
 open LeanSVM.Input Percolator Percolator.Verify Percolator.Verify.Spec Percolator.Verify.KernelSpecs
 open Percolator.Verify.Liveness
+open Percolator.Verify.SvmProofKit hiding ite_sol_cases
 
 private theorem svmPfl_eq_of_mem_eq {fData : Ptr} {s s' : SvmState}
     (hf : PflPtrValid fData) (hEq : ∀ x, inSpan fData PflOff.size x → s'.mem x = s.mem x) :
@@ -459,314 +461,33 @@ private theorem pureM_checkDexVaultAndMint (dexData : Ptr) (mint vaultPda tokPro
     PureM (Program.checkDexVaultAndMint dexData mint vaultPda tokProg) := fun s _ s' h =>
   ((prog_checkDexVaultAndMint_ok_iff dexData mint vaultPda tokProg s s').mp h).2.2.2.2.2.2
 
-private def SvmCpiPres {α : Type} (m : SolanaM α) : Prop := ∀ s r s', m s = .ok r s' → s'.cpiHandler = s.cpiHandler
-
-private theorem SvmCpiPres.of_pm {α} {m : SolanaM α} (hp : PreservesMeta m) : SvmCpiPres m :=
-  fun s r s' h => (hp s r s' h).2.2.2.2.2.2.2
-private theorem SvmCpiPres.pure {α} (a : α) : SvmCpiPres (Pure.pure a) := fun _ _ _ h => by cases h; rfl
-private theorem SvmCpiPres.of_pureM {α} {m : SolanaM α} (hp : PureM m) : SvmCpiPres m :=
-  fun s r s' h => by rw [hp s r s' h]
-private theorem SvmCpiPres.bind {α β} {m : SolanaM α} {f : α → SolanaM β}
-    (hm : SvmCpiPres m) (hf : ∀ a, SvmCpiPres (f a)) : SvmCpiPres (m >>= f) :=
-  fun s b s' h => by rcases (bind_ok_iff _ _ _ _ _).mp h with ⟨a, s1, h1, h2⟩; exact (hf a _ _ _ h2).trans (hm _ _ _ h1)
-private theorem SvmCpiPres.ite {α} (p : Prop) [Decidable p] {a b : SolanaM α}
-    (ha : SvmCpiPres a) (hb : SvmCpiPres b) : SvmCpiPres (if p then a else b) := by split <;> assumption
-private theorem SvmCpiPres.dite {α} (p : Prop) [Decidable p] {a : p → SolanaM α} {b : ¬p → SolanaM α}
-    (ha : ∀ h, SvmCpiPres (a h)) (hb : ∀ h, SvmCpiPres (b h)) : SvmCpiPres (if h : p then a h else b h) := by
-  split
-  · exact ha ‹_›
-  · exact hb ‹_›
-private theorem SvmCpiPres.storeU64 (p o v : UInt64) : SvmCpiPres (storeU64 p o v) := fun _ _ _ h => by cases h; rfl
-private theorem SvmCpiPres.storeU8 (p o : UInt64) (v : UInt8) : SvmCpiPres (storeU8 p o v) := fun _ _ _ h => by cases h; rfl
-private theorem SvmCpiPres.loadU64 (p o : UInt64) : SvmCpiPres (loadU64 p o) := SvmCpiPres.of_pureM (PureM.loadU64 p o)
-private theorem SvmCpiPres.loadU32 (p o : UInt64) : SvmCpiPres (loadU32 p o) := SvmCpiPres.of_pureM (PureM.loadU32 p o)
-private theorem SvmCpiPres.loadU8 (p o : UInt64) : SvmCpiPres (loadU8 p o) := SvmCpiPres.of_pureM (PureM.loadU8 p o)
-private theorem SvmCpiPres.require (c : Bool) (e : UInt64) : SvmCpiPres (SolanaM.require c e) := SvmCpiPres.of_pureM (PureM.require c e)
-private theorem SvmCpiPres.cadd (a b : UInt64) : SvmCpiPres (checkedAdd64 a b) := SvmCpiPres.of_pureM (PureM.checkedAdd64 a b)
-private theorem SvmCpiPres.csub (a b : UInt64) : SvmCpiPres (checkedSub64 a b) := SvmCpiPres.of_pureM (PureM.checkedSub64 a b)
-private theorem SvmCpiPres.md (a b d : UInt64) : SvmCpiPres (Math.mulDiv64 a b d) := SvmCpiPres.of_pm (MathSpecs.mulDiv64_preservesMeta a b d)
-private theorem SvmCpiPres.mdc (a b d : UInt64) : SvmCpiPres (Math.mulDiv64Ceil a b d) := SvmCpiPres.of_pm (MathSpecs.mulDiv64Ceil_preservesMeta a b d)
-private theorem SvmCpiPres.add64 (b o d : UInt64) : SvmCpiPres (Program.addU64At b o d) :=
-  SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.cadd _ _) fun _ => SvmCpiPres.storeU64 _ _ _
-private theorem SvmCpiPres.sub64 (b o d : UInt64) : SvmCpiPres (Program.subU64At b o d) :=
-  SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.csub _ _) fun _ => SvmCpiPres.storeU64 _ _ _
-
-private theorem getClockSlot_cpiHandler {curSlot : UInt64} {s s' : SvmState}
-    (h : Program.getClockSlot s = .ok curSlot s') : s'.cpiHandler = s.cpiHandler := by
-  unfold Program.getClockSlot at h
-  rw [bind_ok_iff] at h; rcases h with ⟨buf, s1, hAl, h⟩; rw [stackAlloc_ok_iff] at hAl; rcases hAl with ⟨_, rfl⟩
-  rw [bind_ok_iff] at h; rcases h with ⟨rc, s2, hSys, h⟩
-  rcases bind_require_ok h with ⟨_, hLd⟩; rw [loadU64_ok_iff] at hLd; rcases hLd with ⟨_, rfl⟩
-  unfold sysGetClock at hSys; split at hSys <;> cases hSys <;> rfl
-
-private theorem mulDiv64Sat_cpiPres (a b denom : UInt64) : SvmCpiPres (Program.mulDiv64Sat a b denom) :=
-  SvmCpiPres.ite _ (SvmCpiPres.pure _) (SvmCpiPres.md _ _ _)
-
-private theorem mulDiv64CeilSat_cpiPres (a b denom : UInt64) : SvmCpiPres (Program.mulDiv64CeilSat a b denom) :=
-  SvmCpiPres.ite _ (SvmCpiPres.pure _) <| SvmCpiPres.bind (SvmCpiPres.md _ _ _) fun _ =>
-    SvmCpiPres.ite _ (SvmCpiPres.pure _) <| SvmCpiPres.ite _
-      (SvmCpiPres.ite _ (SvmCpiPres.pure _) (SvmCpiPres.pure _))
-      (SvmCpiPres.ite _ (SvmCpiPres.pure _) (SvmCpiPres.pure _))
-
-private theorem computeMarginWithFloor_cpiPres (effQty markPrice bps floor : UInt64) :
-    SvmCpiPres (Program.computeMarginWithFloor effQty markPrice bps floor) :=
-  SvmCpiPres.ite _ (SvmCpiPres.pure _) <| SvmCpiPres.bind
-    (SvmCpiPres.ite _ (SvmCpiPres.pure _) (SvmCpiPres.bind (SvmCpiPres.mdc _ _ _) fun _ => SvmCpiPres.mdc _ _ _))
-    fun _ => SvmCpiPres.pure _
-
-private theorem settleAndRefreshLeg_cpiHandler (dData mData fData slotIdx curSlot sf : UInt64)
-    (allowBankrupt : Bool) (s s' : SvmState)
-    (h : Program.settleAndRefreshLeg dData mData fData slotIdx curSlot allowBankrupt s = .ok sf s') :
-    s'.cpiHandler = s.cpiHandler := by
-  have hSync : SvmCpiPres (Program.syncLegMargins mData fData slotIdx curSlot) := by
-    unfold Program.syncLegMargins Program.legEffectiveQty
-    refine SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.loadU8 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.bind (SvmCpiPres.loadU8 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-        SvmCpiPres.ite _ (SvmCpiPres.pure _) (SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.md _ _ _)) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (computeMarginWithFloor_cpiPres _ _ _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (computeMarginWithFloor_cpiPres _ _ _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.cadd _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.cadd _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.storeU8 _ _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.storeU8 _ _ _) fun _ =>
-      SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-      SvmCpiPres.ite _ (SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.sub64 _ _ _) fun _ => SvmCpiPres.add64 _ _ _)
-        (SvmCpiPres.ite _ (SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.ite _
-          (SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.add64 _ _ _) fun _ => SvmCpiPres.storeU64 _ _ _)
-          (SvmCpiPres.pure _)) (SvmCpiPres.pure _))
-  have hCr : ∀ a, SvmCpiPres (Program.creditMarketFromLoser dData mData a) := fun a st r st' hr => by
-    unfold Program.creditMarketFromLoser at hr
-    have hr := bind_loadU64_ok hr; dsimp only at hr
-    have hAfter : ∀ (s1 : SvmState), (let toR := a - (if a < st.readU64 (mData + MktOff.insFronted) then a else st.readU64 (mData + MktOff.insFronted));
-        if toR > 0 then do Program.addU64At mData MktOff.realizedPool toR; Program.addU64At dData DexOff.totalResidual toR else pure ()) s1 = .ok r st' →
-        st'.cpiHandler = s1.cpiHandler := fun s1 hA => by
-      dsimp only at hA; rcases ite_sol_cases hA with ha | hb
-      · rcases (bind_ok_iff ..).mp ha with ⟨_, s2, h1, h2⟩
-        exact (SvmCpiPres.add64 _ _ _ _ _ _ h2).trans (SvmCpiPres.add64 _ _ _ _ _ _ h1)
-      · rw [pure_ok_iff] at hb; rw [hb.2]
-    rcases ite_sol_cases hr with hRep | hNoRep
-    · rcases (bind_ok_iff ..).mp hRep with ⟨_, s1, h1, hRep⟩
-      rcases (bind_ok_iff ..).mp hRep with ⟨_, s2, h2, hRep⟩
-      rcases (bind_ok_iff ..).mp hRep with ⟨_, s3, h3, hRep⟩
-      have hRep := bind_loadU64_ok hRep
-      rcases (bind_ok_iff ..).mp hRep with ⟨_, s4, h4, hA⟩
-      exact (hAfter s4 hA).trans ((SvmCpiPres.storeU64 _ _ _ _ _ _ h4).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h3).trans
-        ((SvmCpiPres.add64 _ _ _ _ _ _ h2).trans (SvmCpiPres.sub64 _ _ _ _ _ _ h1))))
-    · exact hAfter st hNoRep
-  have hWo : ∀ u, SvmCpiPres (Program.writeOffShortfall dData mData u allowBankrupt) := fun u st r st' hr => by
-    unfold Program.writeOffShortfall at hr
-    rcases ite_sol_cases hr with h0 | h1
-    · rw [pure_ok_iff] at h0; rw [h0.2]
-    · dsimp only at h1
-      have hBody : ∀ s1 : SvmState, (do
-          let buf ← loadU64 mData MktOff.buffer
-          let c := if u < buf then u else buf
-          if c > 0 then
-            Program.subU64At mData MktOff.buffer c; Program.subU64At dData DexOff.totalBuffer c
-            storeU64 mData MktOff.cumBadDebtPaid ((← loadU64 mData MktOff.cumBadDebtPaid) + c)
-            Program.creditMarketFromLoser dData mData c
-          pure u) s1 = .ok r st' → st'.cpiHandler = s1.cpiHandler := fun s1 hb => by
-        have hb := bind_loadU64_ok hb; dsimp only at hb
-        rcases ite_sol_cases hb with hc | hnc
-        · rcases (bind_ok_iff ..).mp hc with ⟨_, sa, ha, hc⟩
-          rcases (bind_ok_iff ..).mp hc with ⟨_, sb, hb2, hc⟩
-          have hc := bind_loadU64_ok hc
-          rcases (bind_ok_iff ..).mp hc with ⟨_, sc, hc2, hc⟩
-          rcases (bind_ok_iff ..).mp hc with ⟨_, sd, hd, hP⟩
-          rw [pure_ok_iff] at hP; rw [hP.2]
-          exact (hCr _ _ _ _ hd).trans ((SvmCpiPres.storeU64 _ _ _ _ _ _ hc2).trans
-            ((SvmCpiPres.sub64 _ _ _ _ _ _ hb2).trans (SvmCpiPres.sub64 _ _ _ _ _ _ ha)))
-        · rw [pure_ok_iff] at hnc; rw [hnc.2]
-      rcases ite_sol_cases h1 with hFail | hOk
-      · rcases (bind_ok_iff ..).mp hFail with ⟨_, _, hf, _⟩; exact False.elim (by cases hf)
-      · exact hBody st hOk
-  have hFw : ∀ lp pp loss, SvmCpiPres (Program.settleFirewallLoss dData mData fData lp pp loss allowBankrupt) := fun lp pp loss st r st' hr => by
-    unfold Program.settleFirewallLoss at hr; dsimp only at hr
-    have hK3 : ∀ (pp1 capDeb sf' : UInt64) (s3 : SvmState),
-        (if capDeb > 0 then (do Program.subU64At dData DexOff.totalCapital capDeb; Program.creditMarketFromLoser dData mData capDeb; pure (pp1, sf'))
-         else pure (pp1, sf')) s3 = .ok r st' → st'.cpiHandler = s3.cpiHandler := fun pp1 capDeb sf' s3 h3 => by
-      rcases ite_sol_cases h3 with ha | hb
-      · rcases (bind_ok_iff ..).mp ha with ⟨_, sa, h1, ha⟩
-        rcases (bind_ok_iff ..).mp ha with ⟨_, sb, h2, hP⟩
-        rw [pure_ok_iff] at hP; rw [hP.2]
-        exact (hCr _ _ _ _ h2).trans (SvmCpiPres.sub64 _ _ _ _ _ _ h1)
-      · rw [pure_ok_iff] at hb; rw [hb.2]
-    have hK2 : ∀ (pp1 freeDeb rem2 legLock : UInt64) (s2 : SvmState),
-        (let lockDeb := if rem2 < legLock then rem2 else legLock
-         do
-           if lockDeb > 0 then storeU64 lp LegOff.lockedMm (legLock - lockDeb); Program.subU64At fData PflOff.totalLockedMm lockDeb
-           let sf ← Program.writeOffShortfall dData mData (rem2 - lockDeb) allowBankrupt
-           let capDeb := freeDeb + lockDeb
-           if capDeb > 0 then Program.subU64At dData DexOff.totalCapital capDeb; Program.creditMarketFromLoser dData mData capDeb
-           pure (pp1, sf)) s2 = .ok r st' → st'.cpiHandler = s2.cpiHandler := fun pp1 freeDeb rem2 legLock s2 h2 => by
-      dsimp only at h2
-      have hAfterLock : ∃ s3 : SvmState, s3.cpiHandler = s2.cpiHandler ∧
-          (do
-            let sf ← Program.writeOffShortfall dData mData (rem2 - (if rem2 < legLock then rem2 else legLock)) allowBankrupt
-            let capDeb := freeDeb + (if rem2 < legLock then rem2 else legLock)
-            if capDeb > 0 then Program.subU64At dData DexOff.totalCapital capDeb; Program.creditMarketFromLoser dData mData capDeb
-            pure (pp1, sf)) s3 = .ok r st' := by
-        rcases ite_sol_cases h2 with ha | hb
-        · rcases (bind_ok_iff ..).mp ha with ⟨_, sa, h1, ha⟩
-          rcases (bind_ok_iff ..).mp ha with ⟨_, s3, h2', h3⟩
-          exact ⟨s3, (SvmCpiPres.sub64 _ _ _ _ _ _ h2').trans (SvmCpiPres.storeU64 _ _ _ _ _ _ h1), h3⟩
-        · exact ⟨s2, rfl, hb⟩
-      rcases hAfterLock with ⟨s3, hC3, h3⟩
-      rw [bind_ok_iff] at h3; rcases h3 with ⟨sf', s4, hWos, hK⟩
-      exact (hK3 pp1 _ sf' s4 hK).trans ((hWo _ _ _ _ hWos).trans hC3)
-    have hS1Ex : ∃ (pp1 freeDeb rem2 : UInt64) (s1 : SvmState), s1.cpiHandler = st.cpiHandler ∧
-        (do
-          if freeDeb > 0 then storeU64 fData PflOff.capital (s1.readU64 (fData + PflOff.capital) - freeDeb)
-          let legLock ← loadU64 lp LegOff.lockedMm
-          let lockDeb := if rem2 < legLock then rem2 else legLock
-          if lockDeb > 0 then storeU64 lp LegOff.lockedMm (legLock - lockDeb); Program.subU64At fData PflOff.totalLockedMm lockDeb
-          let sf ← Program.writeOffShortfall dData mData (rem2 - lockDeb) allowBankrupt
-          let capDeb := freeDeb + lockDeb
-          if capDeb > 0 then Program.subU64At dData DexOff.totalCapital capDeb; Program.creditMarketFromLoser dData mData capDeb
-          pure (pp1, sf)) s1 = .ok r st' := by
-      rcases ite_sol_cases hr with ha | hb
-      · rcases (bind_ok_iff ..).mp ha with ⟨_, s1, h1, ha⟩
-        have ha := bind_loadU64_ok ha
-        exact ⟨_, _, _, s1, SvmCpiPres.sub64 _ _ _ _ _ _ h1, ha⟩
-      · exact ⟨_, _, _, st, rfl, bind_loadU64_ok hb⟩
-    rcases hS1Ex with ⟨pp1, freeDeb, rem2, s1, hC1, hr1⟩
-    rcases ite_sol_cases hr1 with ha | hb
-    · rcases (bind_ok_iff ..).mp ha with ⟨_, s2, h1, ha⟩
-      have ha := bind_loadU64_ok ha
-      exact (hK2 pp1 freeDeb rem2 _ s2 ha).trans ((SvmCpiPres.storeU64 _ _ _ _ _ _ h1).trans hC1)
-    · have hb := bind_loadU64_ok hb
-      exact (hK2 pp1 freeDeb rem2 _ s1 hb).trans hC1
-  have hRf : ∀ pp rp tp av, SvmCpiPres (Program.realizeFrontedPnl dData mData fData pp rp tp av) := fun _ _ _ _ st r st' hr => by
-    unfold Program.realizeFrontedPnl at hr
-    rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hr with ⟨_, _, hr⟩
-    rcases ite_sol_cases hr with hDo | hRet
-    · rcases ite_sol_cases hDo with hS | hN
-      · rcases (bind_ok_iff ..).mp hS with ⟨_, s1, h1, hS⟩; rcases (bind_ok_iff ..).mp hS with ⟨_, s2, h2, hS⟩
-        rcases ite_sol_cases hS with hI | hN2
-        · rcases (bind_ok_iff ..).mp hI with ⟨_, s3, h3, hI⟩; rcases (bind_ok_iff ..).mp hI with ⟨_, s4, h4, hI⟩
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s5, h5, hI⟩; have hI := bind_loadU64_ok hI
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s6, h6, hI⟩
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s7, h7, hI⟩; rcases (bind_ok_iff ..).mp hI with ⟨_, s8, h8, hI⟩
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s9, h9, hP⟩; rw [pure_ok_iff] at hP; rcases hP with ⟨_, rfl⟩
-          exact (SvmCpiPres.sub64 _ _ _ _ _ _ h9).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h8).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h7).trans
-            ((SvmCpiPres.storeU64 _ _ _ _ _ _ h6).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h5).trans ((SvmCpiPres.sub64 _ _ _ _ _ _ h4).trans
-            ((SvmCpiPres.sub64 _ _ _ _ _ _ h3).trans ((SvmCpiPres.sub64 _ _ _ _ _ _ h2).trans (SvmCpiPres.sub64 _ _ _ _ _ _ h1))))))))
-        · rcases (bind_ok_iff ..).mp hN2 with ⟨_, s7, h7, hI⟩; rcases (bind_ok_iff ..).mp hI with ⟨_, s8, h8, hI⟩
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s9, h9, hP⟩; rw [pure_ok_iff] at hP; rcases hP with ⟨_, rfl⟩
-          exact (SvmCpiPres.sub64 _ _ _ _ _ _ h9).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h8).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h7).trans
-            ((SvmCpiPres.sub64 _ _ _ _ _ _ h2).trans (SvmCpiPres.sub64 _ _ _ _ _ _ h1))))
-      · rcases ite_sol_cases hN with hI | hN2
-        · rcases (bind_ok_iff ..).mp hI with ⟨_, s3, h3, hI⟩; rcases (bind_ok_iff ..).mp hI with ⟨_, s4, h4, hI⟩
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s5, h5, hI⟩; have hI := bind_loadU64_ok hI
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s6, h6, hI⟩
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s7, h7, hI⟩; rcases (bind_ok_iff ..).mp hI with ⟨_, s8, h8, hI⟩
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s9, h9, hP⟩; rw [pure_ok_iff] at hP; rcases hP with ⟨_, rfl⟩
-          exact (SvmCpiPres.sub64 _ _ _ _ _ _ h9).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h8).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h7).trans
-            ((SvmCpiPres.storeU64 _ _ _ _ _ _ h6).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h5).trans ((SvmCpiPres.sub64 _ _ _ _ _ _ h4).trans
-            (SvmCpiPres.sub64 _ _ _ _ _ _ h3))))))
-        · rcases (bind_ok_iff ..).mp hN2 with ⟨_, s7, h7, hI⟩; rcases (bind_ok_iff ..).mp hI with ⟨_, s8, h8, hI⟩
-          rcases (bind_ok_iff ..).mp hI with ⟨_, s9, h9, hP⟩; rw [pure_ok_iff] at hP; rcases hP with ⟨_, rfl⟩
-          exact (SvmCpiPres.sub64 _ _ _ _ _ _ h9).trans ((SvmCpiPres.add64 _ _ _ _ _ _ h8).trans (SvmCpiPres.add64 _ _ _ _ _ _ h7))
-    · rw [pure_ok_iff] at hRet; rcases hRet with ⟨_, rfl⟩; rfl
-  have hRw : ∀ pp, SvmCpiPres (Program.realizeWinnerPnl dData mData fData pp) := fun pp st r st' hr => by
-    unfold Program.realizeWinnerPnl at hr
-    rcases ite_sol_cases hr with h0 | h1
-    · rw [pure_ok_iff] at h0; rcases h0 with ⟨_, rfl⟩; rfl
-    · have h1 := bind_loadU64_ok h1
-      have h1 := bind_loadU64_ok h1
-      have h1 := bind_loadU8_ok h1
-      rcases ite_sol_cases h1 with hNA | hN
-      · rw [pure_ok_iff] at hNA; rcases hNA with ⟨_, rfl⟩; rfl
-      · rcases ite_sol_cases hN with hF | hFr
-        · rcases (bind_ok_iff ..).mp hF with ⟨_, a, ha, hF⟩; rcases (bind_ok_iff ..).mp hF with ⟨_, b, hb, hF⟩
-          rcases (bind_ok_iff ..).mp hF with ⟨_, c, hc, hF⟩; rcases (bind_ok_iff ..).mp hF with ⟨_, d, hd, hF⟩
-          rcases (bind_ok_iff ..).mp hF with ⟨_, e, he, hP⟩; rw [pure_ok_iff] at hP; rcases hP with ⟨_, rfl⟩
-          exact (SvmCpiPres.sub64 _ _ _ _ _ _ he).trans ((SvmCpiPres.add64 _ _ _ _ _ _ hd).trans
-            ((SvmCpiPres.add64 _ _ _ _ _ _ hc).trans ((SvmCpiPres.sub64 _ _ _ _ _ _ hb).trans (SvmCpiPres.sub64 _ _ _ _ _ _ ha))))
-        · have hFr := bind_loadU16_ok hFr
-          rcases ite_sol_cases hFr with hF2 | hPd
-          · have hF2 := bind_loadU64_ok hF2
-            have hF2 := bind_loadU64_ok hF2
-            rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hF2 with ⟨_, _, hF2⟩
-            rcases ite_sol_cases hF2 with hP0 | hMd
-            · rw [bind_ok_iff] at hP0; rcases hP0 with ⟨_, _, hP, hRF⟩; rw [pure_ok_iff] at hP; rcases hP with ⟨_, rfl⟩
-              exact hRf _ _ _ _ _ _ _ hRF
-            · rw [bind_ok_iff] at hMd; rcases hMd with ⟨_, s1, hM, hRF⟩
-              exact (hRf _ _ _ _ _ _ _ hRF).trans (SvmCpiPres.md _ _ _ _ _ _ hM)
-          · rw [pure_ok_iff] at hPd; rcases hPd with ⟨_, rfl⟩; rfl
-  have hCg : ∀ pp rg, SvmCpiPres (Program.creditSatGain mData pp rg) := fun _ _ =>
-    SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ => SvmCpiPres.pure _
-  have hTail : ∀ pp sh : UInt64, SvmCpiPres (do
-      let pp' ← Program.realizeWinnerPnl dData mData fData pp
-      storeU64 (Program.legPtrAt fData slotIdx) LegOff.posPnl pp'
-      Program.syncLegMargins mData fData slotIdx curSlot
-      pure sh) := fun _ _ => SvmCpiPres.bind (hRw _) fun _ => SvmCpiPres.bind (SvmCpiPres.storeU64 _ _ _) fun _ => SvmCpiPres.bind hSync fun _ => SvmCpiPres.pure _
-  unfold Program.settleAndRefreshLeg at h
-  have h := bind_loadU8_ok h; have h := bind_loadU64_ok h; have h := bind_loadU64_ok h
-  rcases ite_sol_cases h with hOpen | hSkip
-  · have hOpen := bind_loadU64_ok hOpen; have hOpen := bind_loadU64_ok hOpen; dsimp only at hOpen
-    rcases ite_sol_cases hOpen with hWin | hNW
-    · rcases (bind_ok_iff ..).mp hWin with ⟨rawGain, s1, hMul, hWin⟩
-      rcases (bind_ok_iff ..).mp hWin with ⟨pp', s2, hCgOk, hWin⟩
-      rcases (bind_ok_iff ..).mp hWin with ⟨_, s3, hStoK, hT⟩
-      exact (hTail _ 0 _ _ _ hT).trans ((SvmCpiPres.storeU64 _ _ _ _ _ _ hStoK).trans
-        ((hCg _ _ _ _ _ hCgOk).trans (mulDiv64Sat_cpiPres _ _ _ _ _ _ hMul)))
-    · rcases ite_sol_cases hNW with hLoss | hEqK
-      · rcases (bind_ok_iff ..).mp hLoss with ⟨loss, s1, hCeil, hLoss⟩
-        rcases (bind_ok_iff ..).mp hLoss with ⟨⟨pp', sf'⟩, s2, hF, hLoss⟩
-        have hAfterWd : ∀ (s3 : SvmState), (do
-            storeU64 (Program.legPtrAt fData slotIdx) LegOff.entryK (s.readU64 (mData + if s.readU8 (Program.legPtrAt fData slotIdx + LegOff.side) == SIDE_LONG then MktOff.kLong else MktOff.kShort))
-            let pp'' ← Program.realizeWinnerPnl dData mData fData pp'
-            storeU64 (Program.legPtrAt fData slotIdx) LegOff.posPnl pp''
-            Program.syncLegMargins mData fData slotIdx curSlot
-            pure sf') s3 = .ok sf s' → s'.cpiHandler = s3.cpiHandler := fun s3 h3 => by
-          rcases (bind_ok_iff ..).mp h3 with ⟨_, s4, hStoK, hT⟩
-          exact (hTail pp' sf' _ _ _ hT).trans (SvmCpiPres.storeU64 _ _ _ _ _ _ hStoK)
-        rcases ite_sol_cases hLoss with hSf | hNoSf
-        · have hSf := bind_loadU8_ok hSf
-          have hSf := bind_loadU64_ok hSf
-          rcases ite_sol_cases hSf with hWd | hNoWd
-          · rcases (bind_ok_iff ..).mp hWd with ⟨_, s3, hStoWd, h3⟩
-            exact (hAfterWd s3 h3).trans ((SvmCpiPres.storeU8 _ _ _ _ _ _ hStoWd).trans ((hFw _ _ _ _ _ _ hF).trans (mulDiv64CeilSat_cpiPres _ _ _ _ _ _ hCeil)))
-          · exact (hAfterWd s2 hNoWd).trans ((hFw _ _ _ _ _ _ hF).trans (mulDiv64CeilSat_cpiPres _ _ _ _ _ _ hCeil))
-        · exact (hAfterWd s2 hNoSf).trans ((hFw _ _ _ _ _ _ hF).trans (mulDiv64CeilSat_cpiPres _ _ _ _ _ _ hCeil))
-      · rcases (bind_ok_iff ..).mp hEqK with ⟨_, s1, hStoK, hT⟩
-        exact (hTail _ 0 _ _ _ hT).trans (SvmCpiPres.storeU64 _ _ _ _ _ _ hStoK)
-  · exact hTail _ 0 _ _ _ hSkip
-
 private theorem checkAllLegsFreshLoop_cpiHandler (fData freshCtx curSlot idx : UInt64) (requireLocked : Bool)
     (s s' : SvmState) (h : Program.checkAllLegsFreshLoop fData freshCtx curSlot idx requireLocked s = .ok () s') :
     s'.cpiHandler = s.cpiHandler := by
-  have hDL : ∀ a, SvmCpiPres (AccountView.dataLen a) := fun _ _ _ _ hdl => by
-    unfold AccountView.dataLen rawLoadU64 at hdl; cases hdl; rfl
   have hVerMkt : ∀ lp mkt progId, SvmCpiPres (Program.verifyLegFreshAgainstMkt fData lp mkt progId curSlot requireLocked) := fun _ _ _ =>
     SvmCpiPres.bind (SvmCpiPres.of_pureM (pureM_prog_requireKeyEq _ _ _)) fun _ =>
-    SvmCpiPres.bind (hDL _) fun _ => SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ =>
-    SvmCpiPres.bind (SvmCpiPres.loadU32 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ =>
-    SvmCpiPres.bind (SvmCpiPres.loadU8 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-    SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU8 _ _) fun _ =>
+    SvmCpiPres.bind (SvmCpiPres.dlen _) fun _ => SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ =>
+    SvmCpiPres.bind (SvmCpiPres.ld32 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ =>
+    SvmCpiPres.bind (SvmCpiPres.ld8 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ =>
+    SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld8 _ _) fun _ =>
     SvmCpiPres.ite _
-      (SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ =>
-       SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU8 _ _) fun _ =>
-       SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-       SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-       SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-       SvmCpiPres.bind (SvmCpiPres.md _ _ _) fun _ => SvmCpiPres.bind (computeMarginWithFloor_cpiPres _ _ _ _) fun _ =>
-       SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.require _ _)
-      (SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-       SvmCpiPres.bind (mulDiv64CeilSat_cpiPres _ _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-       SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.cadd _ _) fun _ =>
-       SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.cadd _ _) fun _ =>
-       SvmCpiPres.require _ _)
+      (SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld8 _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.md _ _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.cmf _ _ _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.req _ _)
+      (SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.mulCeilSat _ _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ca _ _) fun _ =>
+       SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ca _ _) fun _ =>
+       SvmCpiPres.req _ _)
   have hVerCtx : ∀ lp, SvmCpiPres (Program.verifyLegMktFresh fData lp freshCtx curSlot requireLocked) := fun lp =>
-    SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun progId => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun mktArr =>
-    SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun nArr => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun trailStart =>
-    SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun trailCnt =>
-    let hJp2 : ∀ mFound : UInt64, SvmCpiPres _ := fun mFound => SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ => hVerMkt lp mFound progId
+    SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun progId => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun mktArr =>
+    SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun nArr => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun trailStart =>
+    SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun trailCnt =>
+    let hJp2 : ∀ mFound : UInt64, SvmCpiPres _ := fun mFound => SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ => hVerMkt lp mFound progId
     let hJp1 : ∀ m1 : UInt64, SvmCpiPres _ := fun m1 =>
       SvmCpiPres.ite _ (SvmCpiPres.bind (SvmCpiPres.pure m1) hJp2)
         (SvmCpiPres.ite _ (SvmCpiPres.bind (SvmCpiPres.of_pureM (findMktInTrailLoop_pure trailStart (lp + LegOff.market) trailCnt)) hJp2)
@@ -792,12 +513,12 @@ private theorem checkAllLegsFreshLoop_cpiHandler (fData freshCtx curSlot idx : U
           have h1 : (1 : UInt64).toNat = 1 := rfl; have h8 : MAX_LEGS.toNat = 8 := rfl
           have hAdd : (i + 1).toNat = i.toNat + 1 := u64_add_toNat_noWrap (by omega)
           rw [u64_sub_toNat_noWrap (by omega)] at hn; rw [u64_sub_toNat_noWrap (by omega), hAdd]; omega
-        refine SvmCpiPres.bind (SvmCpiPres.loadU8 _ _) fun _ => SvmCpiPres.dite _
-          (fun _ => SvmCpiPres.bind (SvmCpiPres.loadU8 _ _) fun _ => SvmCpiPres.dite _
-            (fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ =>
+        refine SvmCpiPres.bind (SvmCpiPres.ld8 _ _) fun _ => SvmCpiPres.dite _
+          (fun _ => SvmCpiPres.bind (SvmCpiPres.ld8 _ _) fun _ => SvmCpiPres.dite _
+            (fun _ => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ =>
               SvmCpiPres.dite _
-                (fun _ => SvmCpiPres.bind (SvmCpiPres.loadU8 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ =>
-                  SvmCpiPres.bind (SvmCpiPres.loadU64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.require _ _) fun _ =>
+                (fun _ => SvmCpiPres.bind (SvmCpiPres.ld8 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ =>
+                  SvmCpiPres.bind (SvmCpiPres.ld64 _ _) fun _ => SvmCpiPres.bind (SvmCpiPres.req _ _) fun _ =>
                   SvmCpiPres.dite _ (fun _ => SvmCpiPres.bind (hVerCtx _) fun _ => ih (i + 1) hSub) (fun _ => ih (i + 1) hSub))
                 (fun _ => SvmCpiPres.dite _ (fun _ => SvmCpiPres.bind (hVerCtx _) fun _ => ih (i + 1) hSub) (fun _ => ih (i + 1) hSub)))
             (fun _ => ih (i + 1) hSub))
@@ -1350,7 +1071,7 @@ private theorem handleLiquidate_fee_section
       rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hRem with ⟨postEq, _, hRem⟩
       rw [bind_ok_iff] at hRem; rcases hRem with ⟨_, sr3, hReqR, hJp⟩
       have hCpiSr2 : sr2.cpiHandler = s2.cpiHandler :=
-        (computeMarginWithFloor_cpiPres _ _ _ _ sr1 remMm sr2 hR2).trans ((SvmCpiPres.md _ _ _ _ _ _ hR1).trans hCpiM3)
+        (SvmCpiPres.cmf _ _ _ _ sr1 remMm sr2 hR2).trans ((SvmCpiPres.md _ _ _ _ _ _ hR1).trans hCpiM3)
       rw [require_ok_iff] at hReqR; rcases hReqR with ⟨_, hEqR⟩
       rw [hEqR] at hJp
       exact ⟨sr2, AccMemUnchanged.trans hAccR1 hAccR2, stackStep_mono (hStR1.trans hStR2) (by decide), hCpiSr2, hJp⟩

@@ -1258,25 +1258,6 @@ private theorem settleRefresh_maxFrontBps_eq
         have : MktOff.maxFrontBps.toNat = 6 := rfl; have : (2 : UInt64).toNat = 2 := rfl
         exact ⟨Or.inr (by omega), by omega, by omega, by omega⟩) hx
 
-/-- `SettleRefreshFootprint` never writes `mData.kLong@256` or `mData.kShort@264`. -/
-private theorem settleRefresh_mkt_k_eq
-    {dData mData fData slotIdx : Ptr} {ab : Bool} {s1 s2 : SvmState}
-    (hdV : DexPtrValid dData) (hmV : MktPtrValid mData) (hfV : PflPtrValid fData)
-    (hIdx : slotIdx.toNat < MAX_LEGS.toNat)
-    (hDisjDM : spansDisjoint dData DexOff.size mData MktOff.size)
-    (hDisjMF : spansDisjoint mData MktOff.size fData PflOff.size)
-    (hOut : memEqOutside s2.mem s1.mem (MemStackOr (SettleRefreshFootprint dData mData fData slotIdx ab))) :
-    ∀ x, (inSpan (mData + MktOff.kLong) 8 x ∨ inSpan (mData + MktOff.kShort) 8 x) → s2.mem x = s1.mem x :=
-  fun _ hx => hx.elim
-    (settleRefresh_mkt_mem_eq hdV hmV hfV hIdx hDisjDM hDisjMF hOut (by decide) (by decide)
-      (fun _ h1 h2 => by
-        have : MktOff.kLong.toNat = 256 := rfl; have : (8 : UInt64).toNat = 8 := rfl
-        exact ⟨Or.inr (by omega), by omega, by omega, by omega⟩))
-    (settleRefresh_mkt_mem_eq hdV hmV hfV hIdx hDisjDM hDisjMF hOut (by decide) (by decide)
-      (fun _ h1 h2 => by
-        have : MktOff.kShort.toNat = 264 := rfl; have : (8 : UInt64).toNat = 8 := rfl
-        exact ⟨Or.inr (by omega), by omega, by omega, by omega⟩))
-
 /-- Unified byte-exclusion bundle for `SettleRefreshFootprint` on `dex`, `mkt`, `pfl` frozen/matcherCtx, and other legs. -/
 private theorem settleRefreshFootprint_disj_all
     {dData mData fData slotIdx : Ptr} {ab : Bool}
@@ -1426,8 +1407,6 @@ private theorem dex_off_bounds_vb_ins_rew {b : Nat} (hb : b < 8) :
     (DexOff.totalRewards.toNat + b < DexOff.size.toNat ∧ (DexOff.totalRewards.toNat + b < 96 ∨ 104 ≤ DexOff.totalRewards.toNat + b) ∧ (DexOff.totalRewards.toNat + b < 112 ∨ 120 ≤ DexOff.totalRewards.toNat + b)) := by
   have : DexOff.vaultBalance.toNat = 88 := rfl; have : DexOff.totalInsurance.toNat = 104 := rfl
   have : DexOff.totalRewards.toNat = 120 := rfl; have : DexOff.size.toNat = 136 := rfl; omega
-
-private theorem off_u64_byte_disj {off a b k : Nat} (h : off + 8 ≤ a ∨ b ≤ off) (hk : k < 8) : off + k < a ∨ b ≤ off + k := by omega
 
 /-- Shared helper: lift a written `Portfolio` slot's frozen bytes into liveness + `dex`/`owner`/`matcherCtx` preservation. -/
 private theorem commit_pfl_live_and_fields

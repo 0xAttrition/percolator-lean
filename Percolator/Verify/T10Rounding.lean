@@ -812,13 +812,6 @@ private theorem readU64_above_stack (sA sB : SvmState) (a : UInt64)
   readU64_eq_of_memEqRange hHi fun i hi =>
     hMem i (Or.inr (UInt64.le_iff_toNat_le.mpr (by unfold inSpan at hi; omega)))
 
-private theorem readU64_writeU8_disj (s : SvmState) (a b : UInt64) (v : UInt8)
-    (hNW : a.toNat + 8 ≤ 2 ^ 64) (hDisj : b.toNat < a.toNat ∨ a.toNat + 8 ≤ b.toNat) :
-    (s.writeU8 b v).readU64 a = s.readU64 a := by
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  exact readU64_eq_of_memEqRange hNW fun i hi =>
-    mem_writeU8_ne s b i v (fun heq => by subst heq; unfold inSpan at hi; omega)
-
 /-- **Gap 6 (`compiled_mulDiv64Sat_exact`)**:
     Directly on compiled `Program.mulDiv64Sat`, the returned value equals exact
     `min (2^64 - 1) (mulDivNat a b denom)` — and whenever `mulDivNat a b denom < 2^64`,
