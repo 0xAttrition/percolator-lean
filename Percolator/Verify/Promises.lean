@@ -20,7 +20,7 @@
         * Item 5: Exact 1-ULP per-user ADL scaling bracket (`AdlScaleBound`,
                   `perUser_adl_chain_bounds`, `perUser_adl_effQty_bounds`).
 
-    - All 15 Headline User Product-Action Promises:
+    - All 18 Headline User Product-Action Promises:
         1.  `deposit_credited_and_vault_solvent`                          (Deposit / P7 + Prize 3)
         2.  `withdraw_above_im_in_one_tx`                                 (Withdraw / P7 + T2)
         3.  `only_you_or_your_opted_in_matcher_can_trade`                 (Trade / P10 + Item 2)
@@ -44,7 +44,7 @@
 
   Pure Lean 4 kernel: `[propext, Classical.choice, Quot.sound]` ONLY —
   0 `sorry`, 0 `bv_decide`, 0 `native_decide`, 0 heartbeat bumps, 0 warnings,
-  0 unconstrained existentials, 0 `UserSecurity.*` references.
+  0 unconstrained existentials.
 -/
 import LeanSVM.Verify.ProgramTrace
 import Percolator.Verify.Spec
@@ -965,46 +965,6 @@ private theorem initDex_writeHeader_spec (dData kMint kVault : Ptr)
             hPre5Out x (by omega)]
         exact hZBytes x (by rw [u64_add_0, hZW136]; unfold inSpanNat; omega)
     rw [hEq0]; simp [SvmState.readU64, SvmState.readU32, SvmState.empty]
-
-private theorem serializeTx_ix_readU64 (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
-    (ix : ByteArray) (progId : Pubkey) (hB : AgaveTxBounds c metas signers ix) (off : Nat)
-    (hFit : off + 8 ≤ ix.size) :
-    (serializeTx c metas signers ix progId).readU64
-      (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat off) =
-    byteArrayReadU64 ix off := by
-  have hB8 : ∀ k : Nat, k < 8 →
-      (serializeTx c metas signers ix progId).mem
-        (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat off + UInt64.ofNat k) =
-      byteArrayRead ix (off + k) := fun k hk => by
-    have hEq : afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat off + UInt64.ofNat k =
-        afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat (off + k) := by
-      rw [u64_add_assoc, UInt64.ofNat_add]
-    rw [hEq]
-    exact serializeTx_ix_byte c metas signers ix progId hB.2.2 (i := off + k) (by omega)
-  have hB4 : ∀ k : Nat, k < 4 →
-      (serializeTx c metas signers ix progId).mem
-        (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat off + 4 + UInt64.ofNat k) =
-      byteArrayRead ix (off + 4 + k) := fun k hk => by
-    have hEq : afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat off + 4 + UInt64.ofNat k =
-        afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat (off + 4 + k) := by
-      rw [show (4 : UInt64) = UInt64.ofNat 4 from rfl, u64_add_assoc, u64_add_assoc,
-          ← UInt64.ofNat_add, ← UInt64.ofNat_add, Nat.add_assoc]
-    rw [hEq]
-    exact serializeTx_ix_byte c metas signers ix progId hB.2.2 (i := off + 4 + k) (by omega)
-  unfold SvmState.readU64 SvmState.readU32 byteArrayReadU64 byteArrayReadU32
-  have h0 := hB8 0 (by decide); rw [show UInt64.ofNat 0 = 0 from rfl, u64_add_0] at h0
-  have h1 := hB8 1 (by decide); change _ = _ at h1
-  have h2 := hB8 2 (by decide); change _ = _ at h2
-  have h3 := hB8 3 (by decide); change _ = _ at h3
-  have h4 := hB4 0 (by decide); rw [show UInt64.ofNat 0 = 0 from rfl, u64_add_0] at h4
-  have h5 := hB4 1 (by decide); change _ = _ at h5
-  have h6 := hB4 2 (by decide); change _ = _ at h6
-  have h7 := hB4 3 (by decide); change _ = _ at h7
-  have hN1 : UInt64.ofNat 1 = 1 := rfl
-  have hN2 : UInt64.ofNat 2 = 2 := rfl
-  have hN3 : UInt64.ofNat 3 = 3 := rfl
-  rw [hN1] at h1 h5; rw [hN2] at h2 h6; rw [hN3] at h3 h7
-  rw [h0, h1, h2, h3, h4, h5, h6, h7]; rfl
 
 /-- **ITEM 4 — Compiled `Program.dispatch` Op 0 (`InitDex`) Establishes `ChainGlobalInv`
     (`initDex_establishes_chainGlobalInv`)**:
@@ -4126,15 +4086,7 @@ theorem change1_winddown_bounded_termination_promise :
         (s'.readU64 (mData + MktOff.oiShort)).toNat ≤ (s'.readU64 (mData + MktOff.rawBasisShort)).toNat ∧
         (s.readU64 (lp + LegOff.rawBasis) = s.readU64 (mData + rOff) →
           (s'.readU64 (mData + oiOff)).toNat = 0 ∧ (s'.readU64 (mData + rOff)).toNat = 0)) :=
-  ⟨fun Inv activeLegs Step hProg s0 hInv0 =>
-     Liveness.p8_winddown_activeLegs_bounded_termination Inv activeLegs Step hProg s0 hInv0,
-   fun h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22
-       h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42
-       h43 h44 h45 h46 h47 h48 h49 =>
-     Liveness.change1_winddown_step_progress
-       h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22
-       h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42
-       h43 h44 h45 h46 h47 h48 h49⟩
+  ⟨Liveness.p8_winddown_activeLegs_bounded_termination, Liveness.change1_winddown_step_progress⟩
 
 /-! ===========================================================================
     SECTION 6: W1 (`SanitizedTx` / `execMultiIxTx`) & W4 (FROZEN `LoaderLinkedTrace`)

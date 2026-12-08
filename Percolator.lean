@@ -43,6 +43,11 @@ import Percolator.Verify.PnlSolventDispatch
 import Percolator.Verify.KeeperCadenceBridge
 import Percolator.Verify.ResolveToWithdrawBridge
 import Percolator.Verify.KeeperTraceAlgebra
+import Percolator.Verify.ProofA.Shared
+import Percolator.Verify.ProofA.Op10Gain
+import Percolator.Verify.ProofA.Op12Liquidate
+import Percolator.Verify.ProofA.Op11Op23Trade
+import Percolator.Verify.ProofA.Op4Op2OracleAndMargin
 import Percolator.Verify.ProofA_ExactRules
 import Percolator.Verify.ProofB_MarketIsolation
 import Percolator.Verify.ProofC_WindDownLiveness
