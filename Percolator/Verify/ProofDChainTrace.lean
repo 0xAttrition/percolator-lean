@@ -7,6 +7,7 @@
 import Percolator.Verify.ProofD_CalleeLinkedModules
 import Percolator.Verify.HandlerFrames
 import Percolator.Verify.PnlSolventDispatch
+import Percolator.Verify.T11InsLateFloor
 
 namespace Percolator.Verify.ProofDChainTrace
 
@@ -707,7 +708,9 @@ private theorem ins_sync_of_core {df : DeploymentFacts} {insProgId poolKey mktKe
 private theorem handleDeposit_chain_commit {df : DeploymentFacts} {insProgId poolKey mktKey : Pubkey} {c1 : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {sPost : SvmState}
     (hB : AgaveTxBounds c1 metas signers ix) (hSync : ChainInsPoolSynced df insProgId poolKey mktKey c1) (hGlob : ChainMktGlobalInv df c1) (hPoolKey : ∀ h10 : 10 ≤ metas.length, (metas[0]'(by omega)).key = poolKey) (hExec : InsuranceModule.handleDeposit ACC_MEM_LO (serializeTxWithCpi c1 metas signers ix insProgId (coreLinkedCpiHandler df.percProgId)) = .ok () sPost) :
     let c2 := commitTx c1 metas signers sPost; let I1 := (chainMktInsurance c1 mktKey).toNat; let F1 := (chainMktInsFronted c1 mktKey).toNat; let S1 := (chainInsPoolTotalShares c1 poolKey).toNat; let I2 := (chainMktInsurance c2 mktKey).toNat; let F2 := (chainMktInsFronted c2 mktKey).toNat; let S2 := (chainInsPoolTotalShares c2 poolKey).toNat
-    ChainInsPoolSynced df insProgId poolKey mktKey c2 ∧ ChainMktGlobalInv df c2 ∧ (F2 = F1 ∧ chainMktStatus c2 mktKey = chainMktStatus c1 mktKey ∧ chainMktMaxFrontBps c2 mktKey = chainMktMaxFrontBps c1 mktKey ∧ 0 < S2 ∧ (I1 + F1) * S2 ≤ (I2 + F2) * S1 ∧ I1 * S2 ≤ I2 * S1) ∧ (∀ pflKeys, ChainMktPnlSolventInv df c1 mktKey pflKeys → ChainMktLegCoherent df c1 mktKey → ChainMktPnlSolventInv df c2 mktKey pflKeys ∧ ChainMktLegCoherent df c2 mktKey) := by
+    let depAmt := (byteArrayReadU64 ix 1).toNat; let minted := (depAmt * S1) / (I1 + F1)
+    ChainInsPoolSynced df insProgId poolKey mktKey c2 ∧ ChainMktGlobalInv df c2 ∧ (F2 = F1 ∧ chainMktStatus c2 mktKey = chainMktStatus c1 mktKey ∧ chainMktMaxFrontBps c2 mktKey = chainMktMaxFrontBps c1 mktKey ∧ 0 < S2 ∧ (I1 + F1) * S2 ≤ (I2 + F2) * S1 ∧ I1 * S2 ≤ I2 * S1) ∧ (∀ pflKeys, ChainMktPnlSolventInv df c1 mktKey pflKeys → ChainMktLegCoherent df c1 mktKey → ChainMktPnlSolventInv df c2 mktKey pflKeys ∧ ChainMktLegCoherent df c2 mktKey) ∧
+    (chainMktStatus c1 mktKey = STATUS_ACTIVE ∧ F1 * 10_000 ≤ (I1 + F1) * (chainMktMaxFrontBps c1 mktKey).toNat ∧ 0 < depAmt ∧ 0 < I1 + F1 ∧ 0 < minted ∧ I2 = I1 + depAmt ∧ S2 = S1 + minted) := by
   obtain ⟨h10, hM4, hP9, hMW4, _, hIxSz, hnd, hROwn, hRLen, hMW0, hMem, hDisjM⟩ := handleDeposit_mem_frame hB hSync.toHdrOk hPoolKey hExec; have hPost : InsModMemPost df insProgId c1 metas signers ix h10 sPost := ⟨hIxSz, hnd, hROwn, hRLen, hMW0, hMem, hDisjM⟩
   rcases hSync with ⟨hNeP, hNeS, hPKZ, hNePM, p1, m1, hP1, hPL, hPPr, hPDx, hPMk, hPQm, hS1Pos, hM1, hML1, hMDx1, hMAu1⟩; have hHdr1 : ChainInsPoolHdrOk df insProgId poolKey mktKey c1 := ⟨hNeP, hNeS, hPKZ, hNePM, p1, hP1, hPL, hPPr, hPDx, hPMk, hPQm⟩
   have hPLen : InsPoolOff.size.toNat ≤ (c1.acctOrEmpty (metas[0]'(by omega)).key).data.size := (by unfold Chain.acctOrEmpty; rw [hPoolKey h10, hP1]; exact hPL.2.1); have hMLen : MktOff.size.toNat ≤ (c1.acctOrEmpty (metas[4]'(by omega)).key).data.size := (by unfold Chain.acctOrEmpty; rw [hM4, hM1]; exact Nat.le_of_eq hML1.2.1.symm)
@@ -716,12 +719,42 @@ private theorem handleDeposit_chain_commit {df : DeploymentFacts} {insProgId poo
   have hv := serializeTxWithCpi_valid_input_of_bounds c1 metas signers ix insProgId (coreLinkedCpiHandler df.percProgId) hB; rw [hv.parseIxOnly_valid] at hP0'; cases hP0'; have hNx := fun k (hk : k + 1 < metas.length) => hv.nextCursor_at (k := k) (by rw [txAccSpecs_length]; exact Nat.lt_of_succ_lt hk)
   rw [hNx 0 (by omega)] at hC1'; cases hC1'; rw [hNx 1 (by omega)] at hC2'; cases hC2'; rw [hNx 2 (by omega)] at hC3'; cases hC3'; rw [hNx 3 (by omega)] at hC4'; cases hC4'; rw [hNx 4 (by omega)] at hC5'; cases hC5'; rw [hNx 5 (by omega)] at hC6'; cases hC6'; rw [hNx 6 (by omega)] at hC7'; cases hC7'; rw [hNx 7 (by omega)] at hC8'; cases hC8'; rw [hNx 8 (by omega)] at hC9'; cases hC9'
   have hPercK : accKey s0 (a 9) = df.percProgId := (ins_accs_chain_readbacks (progId := insProgId) (hCpi := coreLinkedCpiHandler df.percProgId) hB (by omega : 9 < metas.length) (hnd 9 (by decide))).1.trans hP9
-  obtain ⟨minted, newTotSh, _, _, hF', _, hS', _, hCases⟩ := hPostEx (by change s0.cpiHandler = _; rw [hPercK]; exact hRst.2.2) (callee_layouts_of_bounds (insProgId := insProgId) (hCpi := coreLinkedCpiHandler df.percProgId) hB h10 hnd hPLen hRLen hMLen).1
+  obtain ⟨minted, newTotSh, hAmtPos, hI', hF', _, hS', _, hCases⟩ := hPostEx (by change s0.cpiHandler = _; rw [hPercK]; exact hRst.2.2) (callee_layouts_of_bounds (insProgId := insProgId) (hCpi := coreLinkedCpiHandler df.percProgId) hB h10 hnd hPLen hRLen hMLen).1
+  obtain ⟨_, _, _, _, _, mkt'', _, _, _, _, _, ix'', _, hP0'', _, _, hC1'', hC2'', hC3'', hC4'', _, _, _, _, _, hAct'', _, hCap'', _⟩ :=
+    T11LateFloor.compiled_handleDeposit_rejects_nonActive_and_overCap (s := s0) ⟨by rw [hRst.1]; decide, by rw [hRst.1]; exact Nat.le_refl _⟩ hExec
+  rw [hv.parseIxOnly_valid] at hP0''; cases hP0''; rw [hNx 0 (by omega)] at hC1''; cases hC1''; rw [hNx 1 (by omega)] at hC2''; cases hC2''; rw [hNx 2 (by omega)] at hC3''; cases hC3''; rw [hNx 3 (by omega)] at hC4''; cases hC4''
   obtain ⟨hHdr2, hGlob2, hPfl2, hPflKeep2, ⟨m2, hM2Eq, _, _, hML2, _, hM2Fr⟩, _⟩ := ins_commit_core hB hHdr1 hPoolKey hGlob hM4 hPost hM1 (Or.inl hML1); have hML2' := hML2 hML1; have hP0K := hPoolKey h10; rw [hP0K] at hMW0
-  have ⟨rS1, rI1, rF1, _, rS2, rI2⟩ := insPost_readbacks_disj (h10 := h10) hB hnd hP0K hM4 hMW0 hRLen hMem hDisjM ⟨p1, hP1, hPL⟩ ⟨m1, hM1, hML1⟩
+  have ⟨rS1, rI1, rF1, rSt1, rS2, rI2⟩ := insPost_readbacks_disj (h10 := h10) hB hnd hP0K hM4 hMW0 hRLen hMem hDisjM ⟨p1, hP1, hPL⟩ ⟨m1, hM1, hML1⟩
   have hS1Pos' : 0 < (s0.readU64 (AccountView.dataPtr (a 0) + InsPoolOff.totalShares)).toNat := (by rw [← rS1]; unfold chainInsPoolTotalShares Chain.acctOrEmpty; rw [hP1]; exact hS1Pos); have hF2Eq : (chainMktInsFronted (commitTx c1 metas signers sPost) mktKey).toNat = (chainMktInsFronted c1 mktKey).toNat := (by unfold chainMktInsFronted acctMktInsFronted Chain.acctOrEmpty; rw [hM2Eq, hM1, LeanSVM.Verify.byteArrayReadU64_eq_of_bytes fun k hk => hM2Fr _ (by rw [show MktOff.insFronted.toNat = 360 from rfl]; omega)])
-  have ⟨hS2Pos, hComb, hCash⟩ : 0 < (chainInsPoolTotalShares (commitTx c1 metas signers sPost) poolKey).toNat ∧ ((chainMktInsurance c1 mktKey).toNat + (chainMktInsFronted c1 mktKey).toNat) * (chainInsPoolTotalShares (commitTx c1 metas signers sPost) poolKey).toNat ≤ ((chainMktInsurance (commitTx c1 metas signers sPost) mktKey).toNat + (chainMktInsFronted (commitTx c1 metas signers sPost) mktKey).toNat) * (chainInsPoolTotalShares c1 poolKey).toNat ∧ (chainMktInsurance c1 mktKey).toNat * (chainInsPoolTotalShares (commitTx c1 metas signers sPost) poolKey).toNat ≤ (chainMktInsurance (commitTx c1 metas signers sPost) mktKey).toNat * (chainInsPoolTotalShares c1 poolKey).toNat := by dsimp only [a, s0] at hS1Pos' rS1 rI1 rF1 rS2 hF'; rcases hCases with ⟨hS0', _⟩ | ⟨_, _, hMntPos, _, hS2Eq, _, hComb', hCash'⟩; { exact absurd hS0' (by omega) }; { have rI2' := congrArg UInt64.toNat (rI2 hMW4); dsimp only [a, s0] at rI2'; rw [show (3 + 1 : Nat) = 4 from rfl] at hF' hComb' hCash'; rw [hF'] at hComb'; rw [rS2, rI2', hF2Eq, rI1, rF1, rS1]; exact ⟨by rw [hS2Eq]; omega, hComb', hCash'⟩ }
-  obtain ⟨hSync2, _, hSt2Eq, hBps2Eq⟩ := ins_sync_of_core hHdr2 hS2Pos hM1 hM2Eq hML2' hMDx1 hMAu1 hM2Fr; exact ⟨hSync2, hGlob2, ⟨hF2Eq, hSt2Eq, hBps2Eq, hS2Pos, hComb, hCash⟩, fun pflKeys hInv hCoh => ins_commit_pnl_preserves hInv hCoh hPfl2 hPflKeep2 ⟨m1, m2, hM1, hM2Eq, hML1, hML2', hM2Fr⟩⟩
+  have hIx1Eq : s0.readU64 (afterAccsPtr ACC_MEM_LO (txAccSpecs c1 metas signers) + 8 + 1) = byteArrayReadU64 ix 1 :=
+    (by unfold SvmState.readU64 SvmState.readU32; rfl : s0.readU64 _ = (serializeTx c1 metas signers ix insProgId).readU64 _).trans (serializeTx_ix_readU64_at c1 metas signers ix insProgId hB 1 (by omega))
+  have hBps1Rd : s0.readU16 (AccountView.dataPtr (a 4) + MktOff.maxFrontBps) = chainMktMaxFrontBps c1 mktKey := by
+    have hOrM : c1.acctOrEmpty (metas[4]'(by omega)).key = m1 := (by unfold Chain.acctOrEmpty; rw [hM4, hM1])
+    have h16 := serializeTx_slot_readU16 c1 metas signers ix insProgId hB (by omega : 4 < metas.length) (hnd 4 (by decide)) (off := MktOff.maxFrontBps.toNat) (by rw [hOrM]; have := hML1.2.1; have : MktOff.size.toNat = 464 := rfl; have : MktOff.maxFrontBps.toNat = 6 := rfl; omega)
+    rw [hOrM] at h16
+    unfold chainMktMaxFrontBps acctMktMaxFrontBps Chain.acctOrEmpty; rw [hM1]; dsimp only
+    change (serializeTx c1 metas signers ix insProgId).readU16 (AccountView.dataPtr (a 4) + UInt64.ofNat MktOff.maxFrontBps.toNat) = _
+    exact h16
+  have ⟨hS2Pos, hComb, hCash, hLateEx⟩ : 0 < (chainInsPoolTotalShares (commitTx c1 metas signers sPost) poolKey).toNat ∧ ((chainMktInsurance c1 mktKey).toNat + (chainMktInsFronted c1 mktKey).toNat) * (chainInsPoolTotalShares (commitTx c1 metas signers sPost) poolKey).toNat ≤ ((chainMktInsurance (commitTx c1 metas signers sPost) mktKey).toNat + (chainMktInsFronted (commitTx c1 metas signers sPost) mktKey).toNat) * (chainInsPoolTotalShares c1 poolKey).toNat ∧ (chainMktInsurance c1 mktKey).toNat * (chainInsPoolTotalShares (commitTx c1 metas signers sPost) poolKey).toNat ≤ (chainMktInsurance (commitTx c1 metas signers sPost) mktKey).toNat * (chainInsPoolTotalShares c1 poolKey).toNat ∧ (0 < (byteArrayReadU64 ix 1).toNat ∧ 0 < (chainMktInsurance c1 mktKey).toNat + (chainMktInsFronted c1 mktKey).toNat ∧ 0 < ((byteArrayReadU64 ix 1).toNat * (chainInsPoolTotalShares c1 poolKey).toNat) / ((chainMktInsurance c1 mktKey).toNat + (chainMktInsFronted c1 mktKey).toNat) ∧ (chainMktInsurance (commitTx c1 metas signers sPost) mktKey).toNat = (chainMktInsurance c1 mktKey).toNat + (byteArrayReadU64 ix 1).toNat ∧ (chainInsPoolTotalShares (commitTx c1 metas signers sPost) poolKey).toNat = (chainInsPoolTotalShares c1 poolKey).toNat + ((byteArrayReadU64 ix 1).toNat * (chainInsPoolTotalShares c1 poolKey).toNat) / ((chainMktInsurance c1 mktKey).toNat + (chainMktInsFronted c1 mktKey).toNat)) := by
+    dsimp only [a, s0] at hS1Pos' rS1 rI1 rF1 rS2 hAmtPos hI' hF'; rcases hCases with ⟨hS0', _⟩ | ⟨_, hNavPos', hMntPos, hMntEq, hS2Eq, _, hComb', hCash'⟩
+    · exact absurd hS0' (by omega)
+    · have rI2' := congrArg UInt64.toNat (rI2 hMW4); dsimp only [a, s0] at rI2'; rw [show (3 + 1 : Nat) = 4 from rfl] at hI' hF' hNavPos' hMntEq hComb' hCash'; rw [hF'] at hComb'
+      rw [hIx1Eq] at hAmtPos hI' hMntEq
+      have hMntPos' : 0 < ((byteArrayReadU64 ix 1).toNat * (s0.readU64 (AccountView.dataPtr (a 0) + InsPoolOff.totalShares)).toNat) /
+          ((s0.readU64 (AccountView.dataPtr (a 4) + MktOff.insurance)).toNat +
+           (s0.readU64 (AccountView.dataPtr (a 4) + MktOff.insFronted)).toNat) := by
+        dsimp only [a, s0] at hMntEq ⊢; rw [← hMntEq]; exact hMntPos
+      have hS2Eq' : (sPost.readU64 (AccountView.dataPtr (a 0) + InsPoolOff.totalShares)).toNat =
+          (s0.readU64 (AccountView.dataPtr (a 0) + InsPoolOff.totalShares)).toNat +
+          ((byteArrayReadU64 ix 1).toNat * (s0.readU64 (AccountView.dataPtr (a 0) + InsPoolOff.totalShares)).toNat) /
+          ((s0.readU64 (AccountView.dataPtr (a 4) + MktOff.insurance)).toNat +
+           (s0.readU64 (AccountView.dataPtr (a 4) + MktOff.insFronted)).toNat) := by
+        dsimp only [a, s0] at hS2Eq hMntEq ⊢; rw [hS2Eq, hMntEq]
+      rw [rS2, rI2', hF2Eq, rI1, rF1, rS1]
+      exact ⟨by rw [hS2Eq]; omega, hComb', hCash', hAmtPos, hNavPos', hMntPos', hI', hS2Eq'⟩
+  obtain ⟨hSync2, _, hSt2Eq, hBps2Eq⟩ := ins_sync_of_core hHdr2 hS2Pos hM1 hM2Eq hML2' hMDx1 hMAu1 hM2Fr
+  exact ⟨hSync2, hGlob2, ⟨hF2Eq, hSt2Eq, hBps2Eq, hS2Pos, hComb, hCash⟩, fun pflKeys hInv hCoh => ins_commit_pnl_preserves hInv hCoh hPfl2 hPflKeep2 ⟨m1, m2, hM1, hM2Eq, hML1, hML2', hM2Fr⟩,
+    ⟨by rw [rSt1]; exact hAct'', by dsimp only [a, s0] at rI1 rF1 hBps1Rd hCap''; rw [rI1, rF1, ← hBps1Rd]; exact hCap'', hLateEx⟩⟩
 private theorem handleWithdraw_chain_commit {df : DeploymentFacts} {insProgId poolKey mktKey : Pubkey} {c1 : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {sPost : SvmState}
     (hB : AgaveTxBounds c1 metas signers ix) (hSync : ChainInsPoolSynced df insProgId poolKey mktKey c1) (hGlob : ChainMktGlobalInv df c1) (hPoolKey : ∀ h10 : 10 ≤ metas.length, (metas[0]'(by omega)).key = poolKey) (hBurnLt : (byteArrayReadU64 ix 1).toNat < (chainInsPoolTotalShares c1 poolKey).toNat) (hExec : InsuranceModule.handleWithdraw ACC_MEM_LO (serializeTxWithCpi c1 metas signers ix insProgId (coreLinkedCpiHandler df.percProgId)) = .ok () sPost) :
     let c2 := commitTx c1 metas signers sPost; let I1 := (chainMktInsurance c1 mktKey).toNat; let F1 := (chainMktInsFronted c1 mktKey).toNat; let S1 := (chainInsPoolTotalShares c1 poolKey).toNat; let I2 := (chainMktInsurance c2 mktKey).toNat; let F2 := (chainMktInsFronted c2 mktKey).toNat; let S2 := (chainInsPoolTotalShares c2 poolKey).toNat
@@ -812,7 +845,7 @@ private theorem chainInsTrace_inv_fold {df : DeploymentFacts} {vb : UInt8} {tcb 
           exact Or.inl ⟨⟨hNeP, hNeS, hPKZ, hNePM, p1, m2, by rw [hPoolUnch]; exact hP1, hPL, hPPr, hPDx, hPMk, hPQm, hS1P, hM2, hL2, hFrz.2.2.1.trans hMDx1, hFrz.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hMAu1⟩, hBps2Eq, fun h => by rw [hI2E, hF2E, hS2Eq]; exact hNav2 (hSt2E ▸ h), by rw [hI2E, hS2Eq, ← hB1E]; exact hFlr2⟩
         · exact Or.inr ⟨⟨hNeP, hNeS, hPKZ, hNePM, p1, by rw [hPoolUnch]; exact hP1, hPL, hPPr, hPDx, hPMk, hPQm⟩, m2, hM2, hCl2⟩
       · obtain ⟨m2, hM2, hCl2⟩ := w.core.closedAbsorbing mktKey m1 hM1 hCl1; exact Or.inr ⟨⟨hHdr1.1, hHdr1.2.1, hHdr1.2.2.1, hHdr1.2.2.2.1, by rcases hHdr1.2.2.2.2 with ⟨p, hP, hp⟩; exact ⟨p, by rw [hPoolUnch]; exact hP, hp⟩⟩, m2, hM2, hCl2⟩
-    | modDeposit hB hPK hExec => rcases hDisj1 with ⟨hSync1, hBps1Eq, hNav1, hFlr1⟩ | ⟨hHdr1, hCl1⟩; { obtain ⟨hSync2, hGlob2, hMth, _⟩ := handleDeposit_chain_commit hB hSync1 hGlob1 hPK hExec; exact hModStep hS1Pos hBps1Eq hNav1 hFlr1 hSync2 hGlob2 hMth }; { exact absurd hExec (fun h => ins_closed_modDeposit_absurd hB hHdr1 hCl1 hPK h) }
+    | modDeposit hB hPK hExec => rcases hDisj1 with ⟨hSync1, hBps1Eq, hNav1, hFlr1⟩ | ⟨hHdr1, hCl1⟩; { obtain ⟨hSync2, hGlob2, hMth, _, _⟩ := handleDeposit_chain_commit hB hSync1 hGlob1 hPK hExec; exact hModStep hS1Pos hBps1Eq hNav1 hFlr1 hSync2 hGlob2 hMth }; { exact absurd hExec (fun h => ins_closed_modDeposit_absurd hB hHdr1 hCl1 hPK h) }
     | modWithdraw hB hPK hBurnLt hExec => rcases hDisj1 with ⟨hSync1, hBps1Eq, hNav1, hFlr1⟩ | ⟨hHdr1, hCl1⟩; { obtain ⟨hSync2, hGlob2, hMth, _⟩ := handleWithdraw_chain_commit hB hSync1 hGlob1 hPK hBurnLt hExec; exact hModStep hS1Pos hBps1Eq hNav1 hFlr1 hSync2 hGlob2 hMth }; { obtain ⟨hS2Pos, hHdr2, hGlob2, hCl2⟩ := ins_closed_modWithdraw_preserves hB hHdr1 hGlob1 hCl1 hPK hBurnLt hExec; exact ⟨hBps0, hS2Pos, hGlob2, Or.inr ⟨hHdr2, hCl2⟩⟩ }
 private theorem chainInsTrace_pnl_fold {df : DeploymentFacts} {vb : UInt8} {tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vb} {insProgId poolKey mktKey : Pubkey} {allowedSigners allowedInboundPdas : Pubkey → Prop} {c0 cN : Chain} {pflKeys0 : List Pubkey} (hGlob0 : ChainMktGlobalInv df c0) (hSync0 : ChainInsPoolSynced df insProgId poolKey mktKey c0) (hPnl0 : ChainMktPnlSolventInv df c0 mktKey pflKeys0) (hCoh0 : ChainMktLegCoherent df c0 mktKey) (hTr : ChainInsLinkedTrace df tcb insProgId poolKey mktKey allowedSigners allowedInboundPdas c0 cN) :
     ChainInsPoolHdrOk df insProgId poolKey mktKey cN ∧ ChainMktGlobalInv df cN ∧ ((ChainInsPoolSynced df insProgId poolKey mktKey cN ∧ ∃ pflKeysN, ChainMktPnlSolventInv df cN mktKey pflKeysN ∧ ChainMktLegCoherent df cN mktKey) ∨ (∃ m, cN.accts mktKey = some m ∧ isClosedAcct df.percProgId m)) := by
@@ -827,7 +860,7 @@ private theorem chainInsTrace_pnl_fold {df : DeploymentFacts} {vb : UInt8} {tcb 
         · have ⟨pflKeys2, hPnl2, hCoh2⟩ := agaveStep_preserves_pnlSolvent hAg hPnl1 hCoh1 ⟨m1, hM1, hL1⟩ hNoSat; have hFrz := Spec.mktBirthFrozen_preserves_fields (w.core.mktBirthFrozen mktKey m1 m2 hM1 hM2 hL1 hL2); exact Or.inl ⟨⟨hNeP, hNeS, hPKZ, hNePM, p1, m2, by rw [hPoolUnch]; exact hP1, hPL, hPPr, hPDx, hPMk, hPQm, hS1P, hM2, hL2, hFrz.2.2.1.trans hMDx1, hFrz.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hMAu1⟩, pflKeys2, hPnl2, hCoh2⟩
         · exact Or.inr ⟨m2, hM2, hCl2⟩
       · obtain ⟨m2, hM2, hCl2⟩ := w.core.closedAbsorbing mktKey m1 hM1 hCl1; exact Or.inr ⟨m2, hM2, hCl2⟩
-    | modDeposit hB hPK hExec => rcases hDisj1 with ⟨hSync1, pflKeys1, hPnl1, hCoh1⟩ | hCl1; { obtain ⟨hSync2, hGlob2, _, hPnlF⟩ := handleDeposit_chain_commit hB hSync1 hGlob1 hPK hExec; have ⟨hPnl2, hCoh2⟩ := hPnlF pflKeys1 hPnl1 hCoh1; exact ⟨hSync2.toHdrOk, hGlob2, Or.inl ⟨hSync2, pflKeys1, hPnl2, hCoh2⟩⟩ }; { exact absurd hExec (fun h => ins_closed_modDeposit_absurd hB hHdr1 hCl1 hPK h) }
+    | modDeposit hB hPK hExec => rcases hDisj1 with ⟨hSync1, pflKeys1, hPnl1, hCoh1⟩ | hCl1; { obtain ⟨hSync2, hGlob2, _, hPnlF, _⟩ := handleDeposit_chain_commit hB hSync1 hGlob1 hPK hExec; have ⟨hPnl2, hCoh2⟩ := hPnlF pflKeys1 hPnl1 hCoh1; exact ⟨hSync2.toHdrOk, hGlob2, Or.inl ⟨hSync2, pflKeys1, hPnl2, hCoh2⟩⟩ }; { exact absurd hExec (fun h => ins_closed_modDeposit_absurd hB hHdr1 hCl1 hPK h) }
     | modWithdraw hB hPK hBurnLt hExec => rcases hDisj1 with ⟨hSync1, pflKeys1, hPnl1, hCoh1⟩ | hCl1; { obtain ⟨hSync2, hGlob2, _, hPnlF⟩ := handleWithdraw_chain_commit hB hSync1 hGlob1 hPK hBurnLt hExec; have ⟨hPnl2, hCoh2⟩ := hPnlF pflKeys1 hPnl1 hCoh1; exact ⟨hSync2.toHdrOk, hGlob2, Or.inl ⟨hSync2, pflKeys1, hPnl2, hCoh2⟩⟩ }; { obtain ⟨_, hHdr2, hGlob2, hCl2⟩ := ins_closed_modWithdraw_preserves hB hHdr1 hGlob1 hCl1 hPK hBurnLt hExec; exact ⟨hHdr2, hGlob2, Or.inr hCl2⟩ }
 
 /-- **Proof D Part 2 — Theorem 1 (`proofD_chainTrace_unconditional_cash_floor`)**:
@@ -895,5 +928,173 @@ theorem proofD_chainTrace_ins5000_zero_loss_per_share_when_refreshed
   have hDexN : acctMktDex mN = df.dexKey := by rcases hSyncN with ⟨_, _, _, _, _, m', _, _, _, _, _, _, _, hM', _, hDx', _⟩; rw [hMN] at hM'; cases hM'; exact hDx'
   have ⟨hFN0, hPosLe, hLe, hSh⟩ := ChainPnlSolvent.active_refreshed_multi_lp_zero_loss_per_share hS0 hSN hPnlN hMN hLN hDexN hActN (fun pKey _ p => hRefL pKey p) (fun pKey _ p => hRefS pKey p) (hGlobN mktKey mN hMN).2.2.1 hNav0
   have hIE : chainMktInsurance cN mktKey = acctMktInsurance mN := (by unfold chainMktInsurance Chain.acctOrEmpty; rw [hMN]); exact ⟨hFN0, hPosLe, by change _ ≤ (chainMktInsurance cN mktKey).toNat * _; rw [hIE]; exact hLe, fun sh => by change _ ≤ (_ * (chainMktInsurance cN mktKey).toNat) / _; rw [hIE]; exact hSh sh⟩
+
+/-- **Proof D Part 2 — Theorem 4 (H7: `proofD_chainTrace_late_depositor_unconditional_cash_floor`)**:
+    End-to-end `Chain → Chain` theorem wiring `T11InsLateFloor` directly into `ChainInsLinkedTrace`:
+    starting from ANY mid-trace synced state `c0` (**ZERO assumed `hCap0`!**) followed by an accepted
+    `InsuranceModule.handleDeposit` step `c0 → c1` and ANY subsequent interleaved Core + `InsuranceModule`
+    `ChainInsLinkedTrace` `c1 →* cN` reaching a live market snapshot `cN`:
+    1. Compiled `handleDeposit` discharges `chainMktStatus c0 mktKey = STATUS_ACTIVE` and
+       `F0 * 10_000 ≤ (I0 + F0) * maxFrontBps` at deposit time,
+    2. `T11LateFloor.ins35_guarded_deposit_preserves_cap` & `late_depositor_unconditional_cash_floor`
+       preserve the cap at `c1` and establish the entry `(10_000 - maxFrontBps) / 10_000` cash floor,
+    3. The late depositor's minted shares `minted = (depAmt * S0) / (I0 + F0)` unconditionally keep
+       the `(10_000 - maxFrontBps) / 10_000` cash floor `(minted * (I0 + F0) * (10_000 - maxFrontBps)) / (10_000 * S0) ≤ (minted * IN) / SN`
+       (plus exact 1-share truncation bound) at ANY later reachable `cN`! -/
+theorem proofD_chainTrace_late_depositor_unconditional_cash_floor
+    {df : DeploymentFacts} {vb : UInt8} {tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vb}
+    {insProgId poolKey mktKey : Pubkey} {allowedSigners allowedInboundPdas : Pubkey → Prop}
+    {c0 cN : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {sPost : SvmState}
+    (hGlob0 : ChainMktGlobalInv df c0) (hSync0 : ChainInsPoolSynced df insProgId poolKey mktKey c0)
+    (hB0 : AgaveTxBounds c0 metas signers ix)
+    (hPoolKey0 : ∀ h10 : 10 ≤ metas.length, (metas[0]'(by omega)).key = poolKey)
+    (hExec0 : InsuranceModule.handleDeposit ACC_MEM_LO
+      (serializeTxWithCpi c0 metas signers ix insProgId (coreLinkedCpiHandler df.percProgId)) = .ok () sPost)
+    (hTr : ChainInsLinkedTrace df tcb insProgId poolKey mktKey allowedSigners allowedInboundPdas
+      (commitTx c0 metas signers sPost) cN)
+    (hLiveN : ∃ mN, cN.accts mktKey = some mN ∧ isLiveMktAcct df.percProgId mN) :
+    let c1 := commitTx c0 metas signers sPost
+    let I0 := (chainMktInsurance c0 mktKey).toNat
+    let F0 := (chainMktInsFronted c0 mktKey).toNat
+    let S0 := (chainInsPoolTotalShares c0 poolKey).toNat
+    let depAmt := (byteArrayReadU64 ix 1).toNat
+    let minted := (depAmt * S0) / (I0 + F0)
+    let I1 := (chainMktInsurance c1 mktKey).toNat
+    let F1 := (chainMktInsFronted c1 mktKey).toNat
+    let S1 := (chainInsPoolTotalShares c1 poolKey).toNat
+    let IN := (chainMktInsurance cN mktKey).toNat
+    let FN := (chainMktInsFronted cN mktKey).toNat
+    let SN := (chainInsPoolTotalShares cN poolKey).toNat
+    let maxFrontBps := (chainMktMaxFrontBps c0 mktKey).toNat
+    chainMktStatus c0 mktKey = STATUS_ACTIVE ∧
+    maxFrontBps ≤ 10_000 ∧
+    F0 * 10_000 ≤ (I0 + F0) * maxFrontBps ∧
+    0 < depAmt ∧ 0 < I0 + F0 ∧ 0 < minted ∧
+    I1 = I0 + depAmt ∧ F1 = F0 ∧ S1 = S0 + minted ∧
+    F1 * 10_000 ≤ (I1 + F1) * maxFrontBps ∧
+    (10_000 - maxFrontBps) * (minted * (I0 + F0)) * S1 ≤ 10_000 * (minted * I1) * S0 ∧
+    (minted * (I0 + F0) * (10_000 - maxFrontBps)) / (10_000 * S0) ≤ (minted * I1) / S1 ∧
+    0 < SN ∧
+    (chainMktStatus cN mktKey ≠ STATUS_RESOLVED → (I0 + F0) * SN ≤ (IN + FN) * S0) ∧
+    (10_000 - maxFrontBps) * (minted * (I0 + F0)) * SN ≤ 10_000 * (minted * IN) * S0 ∧
+    (minted * (I0 + F0) * (10_000 - maxFrontBps)) / (10_000 * S0) ≤ (minted * IN) / SN ∧
+    (10_000 - maxFrontBps) * (depAmt * S0) * SN ≤
+      10_000 * (minted * IN) * S0 + (10_000 - maxFrontBps) * (I0 + F0) * SN := by
+  intro c1 I0 F0 S0 depAmt minted I1 F1 S1 IN FN SN maxFrontBps
+  obtain ⟨hSync1, hGlob1, ⟨hF1Eq, _, hBps1Eq, hS1Pos, hComb01, _⟩, _,
+    ⟨hAct0, hCap0, hDepPos, hNav0Pos, hMntPos, hI1Eq, hS1Eq⟩⟩ :=
+    handleDeposit_chain_commit hB0 hSync0 hGlob0 hPoolKey0 hExec0
+  have hS0Pos : 0 < S0 := by
+    rcases hSync0 with ⟨_, _, _, _, p0, _, hP0, _, _, _, _, _, hSp, _⟩
+    change 0 < (acctInsPoolTotalShares (c0.acctOrEmpty poolKey)).toNat
+    unfold Chain.acctOrEmpty; rw [hP0]; exact hSp
+  have hBps0 : maxFrontBps ≤ 10_000 := by
+    rcases hSync0 with ⟨_, _, _, _, _, m0, _, _, _, _, _, _, _, hM0, hL0, _, _⟩
+    change (acctMktMaxFrontBps (c0.acctOrEmpty mktKey)).toNat ≤ 10_000
+    unfold Chain.acctOrEmpty; rw [hM0]; exact ((hGlob0 mktKey m0 hM0).2.1 hL0).1
+  obtain ⟨hCap1', _, _, _, hMul1, hDiv1, hDivUpper, _, _⟩ :=
+    T11LateFloor.late_depositor_unconditional_cash_floor I0 F0 S0 depAmt maxFrontBps hBps0 hCap0 hS0Pos hNav0Pos
+  have hCap1 : F1 * 10_000 ≤ (I1 + F1) * (chainMktMaxFrontBps c1 mktKey).toNat := by
+    dsimp only [F1, I1]; rw [hF1Eq, hI1Eq, hBps1Eq]; exact hCap1'
+  obtain ⟨_, hSN, _, hDisjN⟩ := chainInsTrace_inv_fold hGlob1 hSync1 hCap1 hTr
+  rcases hDisjN with ⟨_, _, hNav1N, hFlr1N⟩ | ⟨_, mCl, hMCl, hCl⟩
+  · have hComb0N : chainMktStatus cN mktKey ≠ STATUS_RESOLVED → (I0 + F0) * SN ≤ (IN + FN) * S0 := fun hNe =>
+      mul_ratio_trans hS1Pos hComb01 (hNav1N hNe)
+    have hFlr0N : (I0 + F0) * (10_000 - maxFrontBps) * SN ≤ IN * 10_000 * S0 := by
+      have h1 : (I0 + F0) * (10_000 - maxFrontBps) * S1 ≤ (I1 + F1) * (10_000 - maxFrontBps) * S0 := by
+        calc (I0 + F0) * (10_000 - maxFrontBps) * S1
+            = (I0 + F0) * S1 * (10_000 - maxFrontBps) := by ac_rfl
+          _ ≤ (I1 + F1) * S0 * (10_000 - maxFrontBps) := Nat.mul_le_mul_right _ hComb01
+          _ = (I1 + F1) * (10_000 - maxFrontBps) * S0 := by ac_rfl
+      have hFlr1N' : (I1 + F1) * (10_000 - maxFrontBps) * SN ≤ IN * 10_000 * S1 := by
+        simpa [hBps1Eq] using hFlr1N
+      exact mul_ratio_trans hS1Pos h1 hFlr1N'
+    have hMntMulN : (10_000 - maxFrontBps) * (minted * (I0 + F0)) * SN ≤ 10_000 * (minted * IN) * S0 := by
+      calc (10_000 - maxFrontBps) * (minted * (I0 + F0)) * SN
+          = minted * ((I0 + F0) * (10_000 - maxFrontBps) * SN) := by ac_rfl
+        _ ≤ minted * (IN * 10_000 * S0) := Nat.mul_le_mul_left minted hFlr0N
+        _ = 10_000 * (minted * IN) * S0 := by ac_rfl
+    have hDivN : (minted * (I0 + F0) * (10_000 - maxFrontBps)) / (10_000 * S0) ≤ (minted * IN) / SN := by
+      calc (minted * (I0 + F0) * (10_000 - maxFrontBps)) / (10_000 * S0)
+          = (minted * (I0 + F0) * (10_000 - maxFrontBps) * SN) / ((10_000 * S0) * SN) :=
+            (Nat.mul_div_mul_right _ _ hSN).symm
+        _ ≤ (10_000 * (minted * IN) * S0) / ((10_000 * S0) * SN) :=
+            Nat.div_le_div_right (by simpa [Nat.mul_comm, Nat.mul_left_comm, Nat.mul_assoc] using hMntMulN)
+        _ = (minted * IN) / SN := by
+            rw [show 10_000 * (minted * IN) * S0 = (10_000 * S0) * (minted * IN) by ac_rfl]
+            exact Nat.mul_div_mul_left _ _ (by omega)
+    have hTruncN : (10_000 - maxFrontBps) * (depAmt * S0) * SN ≤
+        10_000 * (minted * IN) * S0 + (10_000 - maxFrontBps) * (I0 + F0) * SN := by
+      have hUp : (10_000 - maxFrontBps) * (depAmt * S0) * SN ≤
+          (10_000 - maxFrontBps) * ((minted + 1) * (I0 + F0)) * SN :=
+        Nat.mul_le_mul_right SN (Nat.mul_le_mul_left _ (Nat.le_of_lt hDivUpper))
+      have hDist : (10_000 - maxFrontBps) * ((minted + 1) * (I0 + F0)) * SN =
+          (10_000 - maxFrontBps) * (minted * (I0 + F0)) * SN + (10_000 - maxFrontBps) * (I0 + F0) * SN := by
+        rw [Nat.add_mul minted 1, Nat.one_mul, Nat.mul_add (10_000 - maxFrontBps), Nat.add_mul _ _ SN]
+      omega
+    exact ⟨hAct0, hBps0, hCap0, hDepPos, hNav0Pos, hMntPos, hI1Eq, hF1Eq, hS1Eq,
+      by dsimp only [F1, I1]; rw [hF1Eq, hI1Eq]; exact hCap1',
+      by dsimp only [I1, S1]; rw [hI1Eq, hS1Eq]; exact hMul1,
+      by dsimp only [I1, S1]; rw [hI1Eq, hS1Eq]; exact hDiv1,
+      hSN, hComb0N, hMntMulN, hDivN, hTruncN⟩
+  · rcases hLiveN with ⟨mN, hMN, hLN⟩; rw [hMCl] at hMN; cases hMN; exact absurd (hCl.2.2.symm.trans hLN.2.2) (by decide)
+
+/-- **Proof D Part 2 — Theorem 5 (H7: `proofD_chainTrace_late_depositor_ins5000_floor`)**:
+    At `maxFrontBps ≤ 5000`, any mid-trace late depositor via compiled `handleDeposit`
+    unconditionally preserves at least a **50% cash floor** `(minted * (I0 + F0)) / (2 * S0) ≤ (minted * IN) / SN`
+    across ALL subsequent interleaved Core + `InsuranceModule` steps! -/
+theorem proofD_chainTrace_late_depositor_ins5000_floor
+    {df : DeploymentFacts} {vb : UInt8} {tcb : PercolatorTCB df.percProgId df.dexKey df.vaultPdaKey vb}
+    {insProgId poolKey mktKey : Pubkey} {allowedSigners allowedInboundPdas : Pubkey → Prop}
+    {c0 cN : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {sPost : SvmState}
+    (hGlob0 : ChainMktGlobalInv df c0) (hSync0 : ChainInsPoolSynced df insProgId poolKey mktKey c0)
+    (hBps : (chainMktMaxFrontBps c0 mktKey).toNat ≤ 5000)
+    (hB0 : AgaveTxBounds c0 metas signers ix)
+    (hPoolKey0 : ∀ h10 : 10 ≤ metas.length, (metas[0]'(by omega)).key = poolKey)
+    (hExec0 : InsuranceModule.handleDeposit ACC_MEM_LO
+      (serializeTxWithCpi c0 metas signers ix insProgId (coreLinkedCpiHandler df.percProgId)) = .ok () sPost)
+    (hTr : ChainInsLinkedTrace df tcb insProgId poolKey mktKey allowedSigners allowedInboundPdas
+      (commitTx c0 metas signers sPost) cN)
+    (hLiveN : ∃ mN, cN.accts mktKey = some mN ∧ isLiveMktAcct df.percProgId mN) :
+    let I0 := (chainMktInsurance c0 mktKey).toNat
+    let F0 := (chainMktInsFronted c0 mktKey).toNat
+    let S0 := (chainInsPoolTotalShares c0 poolKey).toNat
+    let depAmt := (byteArrayReadU64 ix 1).toNat
+    let minted := (depAmt * S0) / (I0 + F0)
+    let IN := (chainMktInsurance cN mktKey).toNat
+    let SN := (chainInsPoolTotalShares cN poolKey).toNat
+    0 < minted ∧ 0 < SN ∧
+    (minted * (I0 + F0)) * SN ≤ 2 * (minted * IN) * S0 ∧
+    (minted * (I0 + F0)) / (2 * S0) ≤ (minted * IN) / SN ∧
+    (depAmt * S0) * SN ≤ 2 * (minted * IN) * S0 + (I0 + F0) * SN := by
+  intro I0 F0 S0 depAmt minted IN SN
+  have ⟨_, _, _, _, hNav0Pos, hMntPos, _, _, _, _, _, _, hSN, _, hMulN, _, _⟩ :=
+    proofD_chainTrace_late_depositor_unconditional_cash_floor hGlob0 hSync0 hB0 hPoolKey0 hExec0 hTr hLiveN
+  have hS0Pos : 0 < S0 := by
+    rcases hSync0 with ⟨_, _, _, _, p0, _, hP0, _, _, _, _, _, hSp, _⟩
+    change 0 < (acctInsPoolTotalShares (c0.acctOrEmpty poolKey)).toNat
+    unfold Chain.acctOrEmpty; rw [hP0]; exact hSp
+  have hHalf : 5000 ≤ 10_000 - (chainMktMaxFrontBps c0 mktKey).toNat := by omega
+  have hMul5000 : (minted * (I0 + F0)) * SN ≤ 2 * (minted * IN) * S0 := by
+    have h1 := Nat.le_trans (Nat.mul_le_mul_right SN (Nat.mul_le_mul_right (minted * (I0 + F0)) hHalf)) hMulN
+    exact Nat.le_of_mul_le_mul_right (calc (minted * (I0 + F0)) * SN * 5000
+        = 5000 * (minted * (I0 + F0)) * SN := by ac_rfl
+      _ ≤ 10_000 * (minted * IN) * S0 := h1
+      _ = 2 * (minted * IN) * S0 * 5000 := by rw [show (10_000 : Nat) = 2 * 5000 by decide]; ac_rfl) (by decide)
+  have hDiv5000 : (minted * (I0 + F0)) / (2 * S0) ≤ (minted * IN) / SN := by
+    calc (minted * (I0 + F0)) / (2 * S0)
+        = ((minted * (I0 + F0)) * SN) / ((2 * S0) * SN) := (Nat.mul_div_mul_right _ _ hSN).symm
+      _ ≤ (2 * (minted * IN) * S0) / ((2 * S0) * SN) := Nat.div_le_div_right hMul5000
+      _ = (minted * IN) / SN := by
+          rw [show 2 * (minted * IN) * S0 = (2 * S0) * (minted * IN) by ac_rfl]
+          exact Nat.mul_div_mul_left _ _ (by omega)
+  have hTrunc5000 : (depAmt * S0) * SN ≤ 2 * (minted * IN) * S0 + (I0 + F0) * SN := by
+    have hLt := Nat.lt_div_mul_add (a := depAmt * S0) hNav0Pos
+    change depAmt * S0 < minted * (I0 + F0) + (I0 + F0) at hLt
+    have h2 : (depAmt * S0) * SN ≤ (minted * (I0 + F0)) * SN + (I0 + F0) * SN := by
+      calc (depAmt * S0) * SN ≤ (minted * (I0 + F0) + (I0 + F0)) * SN := Nat.mul_le_mul_right SN (Nat.le_of_lt hLt)
+        _ = (minted * (I0 + F0)) * SN + (I0 + F0) * SN := Nat.add_mul _ _ _
+    omega
+  exact ⟨hMntPos, hSN, hMul5000, hDiv5000, hTrunc5000⟩
 
 end Percolator.Verify.ProofDChainTrace

@@ -233,14 +233,284 @@ theorem op9_withdrawInsurance_outflow_authorized {input : Ptr} {s s' : SvmState}
     UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hPosB),
     UInt64.le_iff_toNat_le.mp (of_decide_eq_true hLeB)⟩
 
-/-- **Op 12 (`Liquidate`) Outflow Authorization + S1(a) Mode/Shortfall Separation**:
+/-- **Op 12 (`Liquidate`) Outflow Authorization + S1(a) Mode/Shortfall Separation + Exact Fee Cap**:
     Directly on compiled `Program.handleLiquidate`:
     proves `mkt.status = STATUS_ACTIVE`, `mkt.dex = dex.key`, `pfl.dex = dex.key`,
     `vaultPda.key = dex.vaultPda`, `tokProg.key = splTokenProgId`, `liqTok.key ≠ vaultPda.key`,
-    `pfl` holds an active nonzero leg in `mkt`, AND **S1(a)**:
+    `pfl` holds an active nonzero leg in `mkt`, **S1(a)**:
       - `mode ≤ 1`,
       - `mode = 0 → 0 < shortfall.toNat` (Pure ADL is strictly bankruptcy-only!),
-      - `mode = 1 → shortfall = 0` (counterparty takeover is strictly solvent-only!). -/
+      - `mode = 1 → shortfall = 0` (counterparty takeover is strictly solvent-only!),
+    AND exact liquidation fee cap:
+      - `availCap = freeCap + legLock` (`availCap.toNat = freeCap.toNat + legLock.toNat`),
+      - `liqFee = (if maxFee < availCap then maxFee else availCap)`,
+      - `liqFee.toNat = min maxFee.toNat availCap.toNat`,
+      - `liqFee.toNat ≤ maxFee.toNat ∧ liqFee.toNat ≤ availCap.toNat`,
+      - plus exact `mulDiv64` / `mulDiv64Ceil` / `specLiqPenaltyMax` linkage! -/
+theorem op12_liquidate_outflow_authorized_exact {input : Ptr} {s s' : SvmState}
+    (hSpLo : 64 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : Program.handleLiquidate input s = .ok () s') :
+    ∃ (n : UInt64) (dex mkt pfl liqTok mint vaultPda tokProg : AccountView)
+      (ix : LeanSVM.ByteSlice) (progId : Ptr) (slotIdx : UInt64)
+      (mode : UInt8) (curSlot shortfall freeCap legLock availCap maxFee liqFee : UInt64)
+      (rawClose adlSide closeEff markP notional liqFeeBps : UInt64)
+      (sClk sSettle sFee sC1 sC2 sC3 : SvmState),
+      parseIxOnly input s = .ok (n, dex, ix, progId) s ∧
+      AccountView.nextCursor dex s = .ok mkt s ∧
+      AccountView.nextCursor mkt s = .ok pfl s ∧
+      AccountView.nextCursor pfl s = .ok liqTok s ∧
+      AccountView.nextCursor liqTok s = .ok mint s ∧
+      AccountView.nextCursor mint s = .ok vaultPda s ∧
+      AccountView.nextCursor vaultPda s = .ok tokProg s ∧
+      Program.loadOptU8 ix.ptr ix.len 1 s = .ok mode s ∧
+      Program.getClockSlot s = .ok curSlot sClk ∧
+      Program.settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
+        (AccountView.dataPtr pfl) slotIdx curSlot (mode == 0) sClk = .ok shortfall sSettle ∧
+      mode ≤ 1 ∧
+      (mode = 0 → 0 < shortfall.toNat) ∧
+      (mode = 1 → shortfall = 0) ∧
+      freeCap = sSettle.readU64 (AccountView.dataPtr pfl + PflOff.capital) ∧
+      legLock = sSettle.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.lockedMm) ∧
+      availCap = freeCap + legLock ∧
+      availCap.toNat = freeCap.toNat + legLock.toNat ∧
+      markP = sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice) ∧
+      adlSide = sFee.readU64 (AccountView.dataPtr mkt +
+        (if sClk.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.side) == SIDE_LONG
+         then MktOff.adlLong else MktOff.adlShort)) ∧
+      Math.mulDiv64 rawClose adlSide ADL_ONE sFee = .ok closeEff sC1 ∧
+      Math.mulDiv64Ceil closeEff markP POS_SCALE sC1 = .ok notional sC2 ∧
+      liqFeeBps = sC2.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps) ∧
+      Math.mulDiv64 notional liqFeeBps BPS_DEN sC2 = .ok maxFee sC3 ∧
+      liqFee = (if maxFee < availCap then maxFee else availCap) ∧
+      liqFee.toNat = min maxFee.toNat availCap.toNat ∧
+      liqFee.toNat ≤ maxFee.toNat ∧
+      liqFee.toNat ≤ availCap.toNat ∧
+      (24 ≤ sFee.stackSp.toNat →
+        maxFee.toNat = specLiqPenaltyMax true closeEff.toNat markP.toNat liqFeeBps.toNat ∧
+        liqFee.toNat ≤ specLiqPenaltyMax true closeEff.toNat markP.toNat liqFeeBps.toNat) ∧
+      accKey s dex = readPubkey s (AccountView.dataPtr mkt + MktOff.dex) ∧
+      accKey s dex = readPubkey s (AccountView.dataPtr pfl + PflOff.dex) ∧
+      accKey s tokProg = splTokenProgId ∧
+      accKey s mint = readPubkey s (AccountView.dataPtr dex + DexOff.quoteMint) ∧
+      accKey s vaultPda = readPubkey s (AccountView.dataPtr dex + DexOff.vaultPda) ∧
+      accKey s liqTok ≠ accKey s vaultPda ∧
+      s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE ∧
+      slotIdx.toNat < MAX_LEGS.toNat ∧
+      (STACK_MEM_HI.toNat ≤ (AccountView.dataPtr mkt).toNat →
+       (AccountView.dataPtr mkt).toNat + MktOff.size.toNat < 2 ^ 64 →
+       STACK_MEM_HI.toNat ≤ (AccountView.dataPtr pfl).toNat →
+       (AccountView.dataPtr pfl).toNat + PflOff.size.toNat < 2 ^ 64 →
+       s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.active) ≠ 0 ∧
+       s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.marketId) =
+         s.readU64 (AccountView.dataPtr mkt + MktOff.marketId) ∧
+       s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.side) ≠ SIDE_FLAT ∧
+       0 < (s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.rawBasis)).toNat) := by
+  unfold Program.handleLiquidate at h
+  rcases (do_bind_pure_ok_iff (PureM.parseIxOnly _) ..).mp h with ⟨⟨n, dex, ix, progId⟩, h0, k⟩
+  rcases (do_require_bind_ok ..).mp k with ⟨_, k⟩
+  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨mkt, h2, k⟩
+  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨pfl, h3, k⟩
+  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨liqTok, h4, k⟩
+  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨mint, h5, k⟩
+  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨vaultPda, h6, k⟩
+  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨tokProg, h7, k⟩
+  iterate 7 (rcases (do_bind_pure_ok_iff (pureM_prog_requireNonDup _) ..).mp k with ⟨_, _, k⟩)
+  rcases (do_bind_pure_ok_iff (pureM_loadOptU8 _ _ _) ..).mp k with ⟨mode, h15, k⟩
+  rcases (do_require_bind_ok ..).mp k with ⟨hModeB, k⟩
+  have hModeLe : mode ≤ 1 := of_decide_eq_true hModeB
+  rcases (do_bind_pure_ok_iff (pureM_loadOptU64 _ _ _) ..).mp k with ⟨reqQty, _, k⟩
+  iterate 3 (rcases (do_bind_pure_ok_iff (pureM_prog_requireWritable _) ..).mp k with ⟨_, _, k⟩)
+  iterate 3 (rcases (do_bind_pure_ok_iff (pureM_prog_checkOwnedMagic _ _ _ _) ..).mp k with ⟨_, _, k⟩)
+  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, hDexM, k⟩
+  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, hDexP, k⟩
+  rcases (do_bind_pure_ok_iff (pureM_prog_checkDexVaultAndMint _ _ _ _) ..).mp k with ⟨_, hVM, k⟩
+  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyNe _ _ _) ..).mp k with ⟨_, hNe, k⟩
+  have k := peel_ld8 k
+  rcases (do_require_bind_ok ..).mp k with ⟨hStB, k⟩
+  rcases (do_bind_ok_iff ..).mp k with ⟨curSl, a1, ha1, k⟩
+  have ⟨_, _, _, hClkOut, _⟩ := do_getSlot_ok (by omega) hSpHi ((prog_getClockSlot_ok_iff_leanSVM ..).mp ha1)
+  rcases (do_bind_pure_ok_iff (pureM_checkOracleFresh _ _) ..).mp k with ⟨_, _, k⟩
+  have k := peel_ld64 k
+  rcases (do_bind_ok_iff ..).mp k with ⟨slotIdx, a4, ha4, k⟩
+  rcases (do_require_bind_ok ..).mp k with ⟨hSlB, k⟩
+  have hSlLt : slotIdx.toNat < MAX_LEGS.toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hSlB)
+  have ⟨ha4Eq, hAct, hMidEq⟩ := findLegLoop_found_active _ _ _ ha4 hSlLt; subst a4
+  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, _, k⟩
+  have k := peel_ld64 (peel_ld8 k)
+  rcases (do_require_bind_ok ..).mp k with ⟨hSRB, k⟩
+  rcases Bool.and_eq_true _ _ |>.mp hSRB with ⟨hSideB, hRawB⟩
+  -- Walk through `settleAndRefreshLeg`, `availCap`, S1(a) mode/shortfall guards, and `liqFee`:
+  rcases (do_bind_ok_iff ..).mp k with ⟨shortfall, sSettle, hSettle, kSet⟩
+  have kSet := peel_ld64 kSet
+  have kSet := peel_ld64 kSet
+  have kSet := peel_ld64 kSet
+  have kSet := peel_ld64 kSet
+  rcases (do_bind_ok_iff ..).mp kSet with ⟨_, _, _, kSet⟩
+  rcases (do_bind_ok_iff ..).mp kSet with ⟨_, _, _, kSet⟩
+  let freeCap := sSettle.readU64 (AccountView.dataPtr pfl + PflOff.capital)
+  let legLock := sSettle.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.lockedMm)
+  let side := a1.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.side)
+  let rawB := a1.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.rawBasis)
+  let rawClose := if shortfall > 0 || (freeCap == 0 && legLock == 0) || reqQty == 0 || reqQty >= rawB then rawB else reqQty
+  have hPeelBranch : ∀ {c : Prop} [Decidable c] {t e : SolanaM UInt64} {s0 : SvmState}
+      {jp : UInt64 → SolanaM Unit},
+      (if c then (do let ts ← t; jp ts) else (do let ts ← e; jp ts)) s0 = .ok () s' →
+      ∃ ts s1, jp ts s1 = .ok () s' := by
+    intro c _ t e s0 jp hIf
+    rcases (do_ite_ok_iff ..).mp hIf with ⟨_, hT⟩ | ⟨_, hE⟩
+    · rcases (do_bind_ok_iff ..).mp hT with ⟨ts, s1, _, hJ⟩; exact ⟨ts, s1, hJ⟩
+    · rcases (do_bind_ok_iff ..).mp hE with ⟨ts, s1, _, hJ⟩; exact ⟨ts, s1, hJ⟩
+  suffices hPost :
+      ∃ (availCap maxFee liqFee closeEff markP notional liqFeeBps adlSide : UInt64)
+        (sFee sC1 sC2 sC3 : SvmState),
+        (mode = 0 → 0 < shortfall.toNat) ∧
+        (mode = 1 → shortfall = 0) ∧
+        availCap = freeCap + legLock ∧
+        availCap.toNat = freeCap.toNat + legLock.toNat ∧
+        markP = sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice) ∧
+        adlSide = sFee.readU64 (AccountView.dataPtr mkt +
+          (if side == SIDE_LONG then MktOff.adlLong else MktOff.adlShort)) ∧
+        Math.mulDiv64 rawClose adlSide ADL_ONE sFee = .ok closeEff sC1 ∧
+        Math.mulDiv64Ceil closeEff markP POS_SCALE sC1 = .ok notional sC2 ∧
+        liqFeeBps = sC2.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps) ∧
+        Math.mulDiv64 notional liqFeeBps BPS_DEN sC2 = .ok maxFee sC3 ∧
+        liqFee = (if maxFee < availCap then maxFee else availCap) ∧
+        liqFee.toNat = min maxFee.toNat availCap.toNat ∧
+        liqFee.toNat ≤ maxFee.toNat ∧
+        liqFee.toNat ≤ availCap.toNat ∧
+        (24 ≤ sFee.stackSp.toNat →
+          maxFee.toNat = specLiqPenaltyMax true closeEff.toNat markP.toNat liqFeeBps.toNat ∧
+          liqFee.toNat ≤ specLiqPenaltyMax true closeEff.toNat markP.toNat liqFeeBps.toNat) by
+    obtain ⟨availCap, maxFee, liqFee, closeEff, markP, notional, liqFeeBps, adlSide,
+      sFee, sC1, sC2, sC3, hMode0, hMode1, hAvailEq, hAvailNat, hMark, hAdl, hC1, hC2, hLfb, hC3,
+      hLiqEq, hLiqMin, hLeMax, hLeAvail, hSpecCap⟩ := hPost
+    refine ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, slotIdx,
+      mode, curSl, shortfall, freeCap, legLock, availCap, maxFee, liqFee,
+      rawClose, adlSide, closeEff, markP, notional, liqFeeBps,
+      a1, sSettle, sFee, sC1, sC2, sC3,
+      h0, h2, h3, h4, h5, h6, h7, h15, ha1, hSettle, hModeLe, hMode0, hMode1,
+      rfl, rfl, hAvailEq, hAvailNat, hMark, hAdl, hC1, hC2, hLfb, hC3, hLiqEq, hLiqMin,
+      hLeMax, hLeAvail, hSpecCap,
+      ((prog_requireKeyEq_ok_iff ..).mp hDexM).1, ((prog_requireKeyEq_ok_iff ..).mp hDexP).1,
+      ((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.1,
+      ((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.2.1,
+      ((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.2.2.1,
+      ((prog_requireKeyNe_ok_iff ..).mp hNe).1,
+      beq_iff_eq.mp hStB, hSlLt, fun hmHi hmNW hpHi hpNW => ?_⟩
+    have hLpB : (AccountView.dataPtr pfl).toNat + 144 + slotIdx.toNat * 104 = (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx).toNat ∧
+        (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx).toNat + 104 ≤ (AccountView.dataPtr pfl).toNat + PflOff.size.toNat := by
+      unfold Program.legPtrAt
+      have hH : PflOff.headerSize.toNat = 144 := rfl; have hS : PflOff.legStride.toNat = 104 := rfl
+      have hSz : PflOff.size.toNat = 976 := rfl; have h8 : MAX_LEGS.toNat = 8 := rfl
+      have hMul : (slotIdx * PflOff.legStride).toNat = slotIdx.toNat * 104 := by
+        rw [UInt64.toNat_mul, hS, Nat.mod_eq_of_lt (by omega)]
+      have h1 := u64_add_toNat_noWrap (a := AccountView.dataPtr pfl) (b := PflOff.headerSize) (by omega)
+      have h2 := u64_add_toNat_noWrap (a := AccountView.dataPtr pfl + PflOff.headerSize) (b := slotIdx * PflOff.legStride) (by omega)
+      omega
+    have hU8P : ∀ off : UInt64, off.toNat < 104 →
+        a1.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + off) =
+        s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + off) := fun off ho =>
+      readU8_eq_of_mem_eq_outside hClkOut (by rw [u64_add_toNat_noWrap (by omega)]; omega)
+    have hU64P : ∀ off : UInt64, off.toNat + 8 ≤ 104 →
+        a1.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + off) =
+        s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + off) := fun off ho => by
+      have ha := u64_add_toNat_noWrap (a := Program.legPtrAt (AccountView.dataPtr pfl) slotIdx) (b := off) (by omega)
+      exact readU64_eq_of_mem_eq_outside (by omega) hClkOut (fun x hx => by unfold inSpan at hx; omega)
+    have hU64M : a1.readU64 (AccountView.dataPtr mkt + MktOff.marketId) =
+        s.readU64 (AccountView.dataPtr mkt + MktOff.marketId) := by
+      have : MktOff.marketId.toNat = 8 := rfl; have : MktOff.size.toNat = 464 := rfl
+      have ha := u64_add_toNat_noWrap (a := AccountView.dataPtr mkt) (b := MktOff.marketId) (by omega)
+      exact readU64_eq_of_mem_eq_outside (by omega) hClkOut (fun x hx => by unfold inSpan at hx; omega)
+    refine ⟨by rw [← hU8P LegOff.active (by decide)]; exact hAct,
+      by rw [← hU64P LegOff.marketId (by decide), ← hU64M]; exact hMidEq,
+      by rw [← hU8P LegOff.side (by decide)]; exact bne_iff_ne.mp hSideB,
+      by rw [← hU64P LegOff.rawBasis (by decide)]; exact UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hRawB)⟩
+  rcases (do_ite_ok_iff ..).mp kSet with ⟨_, kSet⟩ | ⟨_, kSet⟩
+  all_goals
+    (try iterate 3 (rcases (do_bind_ok_iff ..).mp kSet with ⟨_, _, _, kSet⟩))
+    obtain ⟨_, _, kSet⟩ := hPeelBranch kSet
+    rcases (do_bind_pure_ok_iff (PureM.pure _) ..).mp kSet with ⟨⟨_, _⟩, _, kCont⟩
+    iterate 7 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
+    rcases (do_bind_pure_ok_iff (PureM.checkedAdd64 _ _) ..).mp kCont with ⟨availCap, hAvailOk, kCont⟩
+    have ⟨_, hAvailEq, hAvailNat, _⟩ := (checkedAdd64_ok_iff _ _ _ _ _).mp hAvailOk
+    rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩
+    rcases (do_require_bind_ok ..).mp kCont with ⟨_, kCont⟩
+    rcases (do_require_bind_ok ..).mp kCont with ⟨hS1a, kCont⟩
+    have hMode0 : mode = 0 → 0 < shortfall.toNat := by
+      intro hm0; subst hm0
+      exact UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true (by simpa using hS1a))
+    have kCont := peel_ld64 kCont
+    rcases (do_bind_ok_iff ..).mp kCont with ⟨adlSide, sFee, hAdl, kCont⟩
+    rcases do_readU64_ok hAdl with ⟨hAdlVal, hAdlSt⟩
+    subst hAdlSt; rw [hAdlVal] at kCont
+    rcases (do_bind_ok_iff ..).mp kCont with ⟨closeEff, sC1, hC1, kCont⟩
+    rcases (do_bind_ok_iff ..).mp kCont with ⟨notional, sC2, hC2, kCont⟩
+    have kCont := peel_ld64 kCont
+    rcases (do_bind_ok_iff ..).mp kCont with ⟨maxFee, sC3, hC3, kCont⟩
+    let liqFee := if maxFee < availCap then maxFee else availCap
+    have hLiqMin : liqFee.toNat = min maxFee.toNat availCap.toNat := by
+      dsimp only [liqFee]
+      by_cases hlt : maxFee < availCap
+      · simp only [hlt, ↓reduceIte]
+        exact (Nat.min_eq_left (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hlt))).symm
+      · simp only [hlt, ↓reduceIte]
+        exact (Nat.min_eq_right (Nat.le_of_not_lt (fun h => hlt (UInt64.lt_iff_toNat_lt.mpr h)))).symm
+    have hSpecCap : 24 ≤ sFee.stackSp.toNat →
+        maxFee.toNat = specLiqPenaltyMax true closeEff.toNat (sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat (sC2.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps)).toNat ∧
+        liqFee.toNat ≤ specLiqPenaltyMax true closeEff.toNat (sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat (sC2.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps)).toNat := by
+      intro hSpFee
+      have ⟨_, _, hSp1, _⟩ := Math.mulDiv64_ok_spec rawClose _ ADL_ONE closeEff sFee sC1 (by omega) hC1
+      have hSp1Ge : 16 ≤ sC1.stackSp.toNat := by
+        rcases hSp1 with hEq | hSub
+        · rw [hEq]; omega
+        · rw [hSub, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by have : (8 : UInt64).toNat = 8 := rfl; omega))]
+          have : (8 : UInt64).toNat = 8 := rfl; omega
+      have ⟨_, hNotEq, hSp2, _⟩ := Math.mulDiv64Ceil_ok_spec closeEff _ POS_SCALE notional sC1 sC2 (by omega) hC2
+      have hSp2Ge : 8 ≤ sC2.stackSp.toNat := by
+        rcases hSp2 with hEq | hSub
+        · rw [hEq]; omega
+        · rw [hSub, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by have : (8 : UInt64).toNat = 8 := rfl; omega))]
+          have : (8 : UInt64).toNat = 8 := rfl; omega
+      have ⟨_, hMaxEq, _, _⟩ := Math.mulDiv64_ok_spec notional _ BPS_DEN maxFee sC2 sC3 hSp2Ge hC3
+      have hCeilMatch : ceilDivNat (closeEff.toNat * (sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat) POS_SCALE.toNat =
+          (closeEff.toNat * (sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat + POS_SCALE.toNat - 1) / POS_SCALE.toNat := by
+        unfold ceilDivNat
+        have hPos : POS_SCALE.toNat ≠ 0 := by decide
+        by_cases hZ : closeEff.toNat * (sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat = 0
+        · simp [hPos, hZ]
+          exact (Nat.div_eq_of_lt (by decide : POS_SCALE.toNat - 1 < POS_SCALE.toNat)).symm
+        · simp [hPos, hZ]
+      have hSpecEq : maxFee.toNat = specLiqPenaltyMax true closeEff.toNat (sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice)).toNat (sC2.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps)).toNat := by
+        unfold specLiqPenaltyMax; simp only [↓reduceIte]
+        rw [hMaxEq, hNotEq, hCeilMatch]
+      exact ⟨hSpecEq, by rw [← hSpecEq, hLiqMin]; exact Nat.min_le_left _ _⟩
+    have hMode1 : mode = 1 → shortfall = 0 := by
+      intro hm1; subst hm1
+      rcases ite_or_elim kCont with kCont | kCont
+      all_goals
+        (try iterate 6 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩))
+        rcases ite_or_elim kCont with kCont | kCont
+        · rcases ite_or_elim kCont with kCont | kCont
+          all_goals
+            (try rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
+            rcases ite_or_elim kCont with kCont | kCont
+            · iterate 7 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
+              rcases (do_require_bind_ok ..).mp (ite_true_elim (by decide : ((1 : UInt8) == 1) = true) kCont) with ⟨hReq, _⟩
+              exact beq_iff_eq.mp hReq
+            · iterate 5 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
+              rcases (do_require_bind_ok ..).mp (ite_true_elim (by decide : ((1 : UInt8) == 1) = true) kCont) with ⟨hReq, _⟩
+              exact beq_iff_eq.mp hReq
+        · rcases (do_require_bind_ok ..).mp (ite_true_elim (by decide : ((1 : UInt8) == 1) = true) kCont) with ⟨hReq, _⟩
+          exact beq_iff_eq.mp hReq
+    exact ⟨availCap, maxFee, liqFee, closeEff,
+      sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice), notional,
+      sC2.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps),
+      sFee.readU64 (AccountView.dataPtr mkt + (if side == SIDE_LONG then MktOff.adlLong else MktOff.adlShort)),
+      sFee, sC1, sC2, sC3,
+      hMode0, hMode1, hAvailEq, hAvailNat, rfl, rfl, hC1, hC2, rfl, hC3, rfl, hLiqMin,
+      by rw [hLiqMin]; exact Nat.min_le_left _ _, by rw [hLiqMin]; exact Nat.min_le_right _ _, hSpecCap⟩
+
+/-- Backward-compatible `Op 12` authorization corollary (preserves exact legacy signature). -/
 theorem op12_liquidate_outflow_authorized {input : Ptr} {s s' : SvmState}
     (hSpLo : 64 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : Program.handleLiquidate input s = .ok () s') :
@@ -278,110 +548,17 @@ theorem op12_liquidate_outflow_authorized {input : Ptr} {s s' : SvmState}
          s.readU64 (AccountView.dataPtr mkt + MktOff.marketId) ∧
        s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.side) ≠ SIDE_FLAT ∧
        0 < (s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.rawBasis)).toNat) := by
-  unfold Program.handleLiquidate at h
-  rcases (do_bind_pure_ok_iff (PureM.parseIxOnly _) ..).mp h with ⟨⟨n, dex, ix, progId⟩, h0, k⟩
-  rcases (do_require_bind_ok ..).mp k with ⟨_, k⟩
-  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨mkt, h2, k⟩
-  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨pfl, h3, k⟩
-  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨liqTok, h4, k⟩
-  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨mint, h5, k⟩
-  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨vaultPda, h6, k⟩
-  rcases (do_bind_pure_ok_iff (PureM.nextCursor _) ..).mp k with ⟨tokProg, h7, k⟩
-  iterate 7 (rcases (do_bind_pure_ok_iff (pureM_prog_requireNonDup _) ..).mp k with ⟨_, _, k⟩)
-  rcases (do_bind_pure_ok_iff (pureM_loadOptU8 _ _ _) ..).mp k with ⟨mode, h15, k⟩
-  rcases (do_require_bind_ok ..).mp k with ⟨hModeB, k⟩
-  have hModeLe : mode ≤ 1 := of_decide_eq_true hModeB
-  rcases (do_bind_pure_ok_iff (pureM_loadOptU64 _ _ _) ..).mp k with ⟨_, _, k⟩
-  iterate 3 (rcases (do_bind_pure_ok_iff (pureM_prog_requireWritable _) ..).mp k with ⟨_, _, k⟩)
-  iterate 3 (rcases (do_bind_pure_ok_iff (pureM_prog_checkOwnedMagic _ _ _ _) ..).mp k with ⟨_, _, k⟩)
-  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, hDexM, k⟩
-  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, hDexP, k⟩
-  rcases (do_bind_pure_ok_iff (pureM_prog_checkDexVaultAndMint _ _ _ _) ..).mp k with ⟨_, hVM, k⟩
-  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyNe _ _ _) ..).mp k with ⟨_, hNe, k⟩
-  have k := peel_ld8 k
-  rcases (do_require_bind_ok ..).mp k with ⟨hStB, k⟩
-  rcases (do_bind_ok_iff ..).mp k with ⟨curSl, a1, ha1, k⟩
-  have ⟨_, _, _, hClkOut, _⟩ := do_getSlot_ok (by omega) hSpHi ((prog_getClockSlot_ok_iff_leanSVM ..).mp ha1)
-  rcases (do_bind_pure_ok_iff (pureM_checkOracleFresh _ _) ..).mp k with ⟨_, _, k⟩
-  have k := peel_ld64 k
-  rcases (do_bind_ok_iff ..).mp k with ⟨slotIdx, a4, ha4, k⟩
-  rcases (do_require_bind_ok ..).mp k with ⟨hSlB, k⟩
-  have hSlLt : slotIdx.toNat < MAX_LEGS.toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hSlB)
-  have ⟨ha4Eq, hAct, hMidEq⟩ := findLegLoop_found_active _ _ _ ha4 hSlLt; subst a4
-  rcases (do_bind_pure_ok_iff (pureM_prog_requireKeyEq _ _ _) ..).mp k with ⟨_, _, k⟩
-  have k := peel_ld64 (peel_ld8 k)
-  rcases (do_require_bind_ok ..).mp k with ⟨hSRB, k⟩
-  rcases Bool.and_eq_true _ _ |>.mp hSRB with ⟨hSideB, hRawB⟩
-  -- Walk through `settleAndRefreshLeg` and S1(a) mode/shortfall guards:
-  rcases (do_bind_ok_iff ..).mp k with ⟨shortfall, sSettle, hSettle, kSet⟩
-  iterate 6 (rcases (do_bind_ok_iff ..).mp kSet with ⟨_, _, _, kSet⟩)
-  have hMode0 : mode = 0 → 0 < shortfall.toNat := by
-    intro hm0; subst hm0
-    have kSet := ite_false_elim (by decide : ¬ (((0 : UInt8) == 1) = true)) kSet
-    obtain ⟨_, _, kCont⟩ := if_bind_both_elim kSet
-    iterate 11 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
-    rcases (do_require_bind_ok ..).mp kCont with ⟨hS1a, _⟩
-    exact UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true (by simpa using hS1a))
-  have hMode1 : mode = 1 → shortfall = 0 := by
-    intro hm1; subst hm1
-    have kSet := ite_true_elim (by decide : ((1 : UInt8) == 1) = true) kSet
-    iterate 3 (rcases (do_bind_ok_iff ..).mp kSet with ⟨_, _, _, kSet⟩)
-    obtain ⟨_, _, kCont⟩ := if_bind_both_elim kSet
-    iterate 18 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
-    -- Peel `if remRaw > 0`, `if liqFee > 0`, `if feeFree > 0`, `if feeLock > 0` in O(1) per branch:
-    rcases ite_or_elim kCont with kCont | kCont
-    all_goals
-      (try iterate 6 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩))
-      rcases ite_or_elim kCont with kCont | kCont
-      · rcases ite_or_elim kCont with kCont | kCont
-        all_goals
-          (try rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
-          rcases ite_or_elim kCont with kCont | kCont
-          · iterate 7 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
-            rcases (do_require_bind_ok ..).mp (ite_true_elim (by decide : ((1 : UInt8) == 1) = true) kCont) with ⟨hReq, _⟩
-            exact beq_iff_eq.mp hReq
-          · iterate 5 (rcases (do_bind_ok_iff ..).mp kCont with ⟨_, _, _, kCont⟩)
-            rcases (do_require_bind_ok ..).mp (ite_true_elim (by decide : ((1 : UInt8) == 1) = true) kCont) with ⟨hReq, _⟩
-            exact beq_iff_eq.mp hReq
-      · rcases (do_require_bind_ok ..).mp (ite_true_elim (by decide : ((1 : UInt8) == 1) = true) kCont) with ⟨hReq, _⟩
-        exact beq_iff_eq.mp hReq
-  refine ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, slotIdx,
-    mode, curSl, shortfall, a1, sSettle,
+  obtain ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, slotIdx,
+    mode, curSlot, shortfall, _, _, _, _, _, _, _, _, _, _, _,
+    sClk, sSettle, _, _, _, _,
     h0, h2, h3, h4, h5, h6, h7, h15, ha1, hSettle, hModeLe, hMode0, hMode1,
-    ((prog_requireKeyEq_ok_iff ..).mp hDexM).1, ((prog_requireKeyEq_ok_iff ..).mp hDexP).1,
-    ((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.1,
-    ((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.2.1,
-    ((prog_checkDexVaultAndMint_ok_iff ..).mp hVM).2.2.2.2.2.1,
-    ((prog_requireKeyNe_ok_iff ..).mp hNe).1,
-    beq_iff_eq.mp hStB, hSlLt, fun hmHi hmNW hpHi hpNW => ?_⟩
-  have hLpB : (AccountView.dataPtr pfl).toNat + 144 + slotIdx.toNat * 104 = (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx).toNat ∧
-      (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx).toNat + 104 ≤ (AccountView.dataPtr pfl).toNat + PflOff.size.toNat := by
-    unfold Program.legPtrAt
-    have hH : PflOff.headerSize.toNat = 144 := rfl; have hS : PflOff.legStride.toNat = 104 := rfl
-    have hSz : PflOff.size.toNat = 976 := rfl; have h8 : MAX_LEGS.toNat = 8 := rfl
-    have hMul : (slotIdx * PflOff.legStride).toNat = slotIdx.toNat * 104 := by
-      rw [UInt64.toNat_mul, hS, Nat.mod_eq_of_lt (by omega)]
-    have h1 := u64_add_toNat_noWrap (a := AccountView.dataPtr pfl) (b := PflOff.headerSize) (by omega)
-    have h2 := u64_add_toNat_noWrap (a := AccountView.dataPtr pfl + PflOff.headerSize) (b := slotIdx * PflOff.legStride) (by omega)
-    omega
-  have hU8P : ∀ off : UInt64, off.toNat < 104 →
-      a1.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + off) =
-      s.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + off) := fun off ho =>
-    readU8_eq_of_mem_eq_outside hClkOut (by rw [u64_add_toNat_noWrap (by omega)]; omega)
-  have hU64P : ∀ off : UInt64, off.toNat + 8 ≤ 104 →
-      a1.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + off) =
-      s.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + off) := fun off ho => by
-    have ha := u64_add_toNat_noWrap (a := Program.legPtrAt (AccountView.dataPtr pfl) slotIdx) (b := off) (by omega)
-    exact readU64_eq_of_mem_eq_outside (by omega) hClkOut (fun x hx => by unfold inSpan at hx; omega)
-  have hU64M : a1.readU64 (AccountView.dataPtr mkt + MktOff.marketId) =
-      s.readU64 (AccountView.dataPtr mkt + MktOff.marketId) := by
-    have : MktOff.marketId.toNat = 8 := rfl; have : MktOff.size.toNat = 464 := rfl
-    have ha := u64_add_toNat_noWrap (a := AccountView.dataPtr mkt) (b := MktOff.marketId) (by omega)
-    exact readU64_eq_of_mem_eq_outside (by omega) hClkOut (fun x hx => by unfold inSpan at hx; omega)
-  refine ⟨by rw [← hU8P LegOff.active (by decide)]; exact hAct,
-    by rw [← hU64P LegOff.marketId (by decide), ← hU64M]; exact hMidEq,
-    by rw [← hU8P LegOff.side (by decide)]; exact bne_iff_ne.mp hSideB,
-    by rw [← hU64P LegOff.rawBasis (by decide)]; exact UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hRawB)⟩
+    _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+    hDexM, hDexP, hTok, hM, hV, hNe, hAct, hSl, hLegs⟩ :=
+    op12_liquidate_outflow_authorized_exact hSpLo hSpHi h
+  exact ⟨n, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId, slotIdx,
+    mode, curSlot, shortfall, sClk, sSettle,
+    h0, h2, h3, h4, h5, h6, h7, h15, ha1, hSettle, hModeLe, hMode0, hMode1,
+    hDexM, hDexP, hTok, hM, hV, hNe, hAct, hSl, hLegs⟩
 
 /-- **Op 17 (`ClaimResolved`) Authorization**:
     Directly on compiled `Program.handleClaimResolved`:
@@ -555,10 +732,11 @@ inductive VaultOutflowClass (input : Ptr) (s s' : SvmState) : Prop where
       (hNe : accKey s destTok ≠ accKey s vaultPda)
       (hBound : 0 < amount.toNat ∧
                 amount.toNat ≤ (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat)
-  /-- Op 12 (`Liquidate`): strictly active market + nonzero active leg + S1(a) mode/shortfall separation! -/
+  /-- Op 12 (`Liquidate`): strictly active market + nonzero active leg + S1(a) mode/shortfall separation
+      + exact liquidation fee cap `liqFee = min maxFee (freeCap + legLock)` (`liqFee ≤ maxFee ∧ liqFee ≤ availCap`)! -/
   | liquidate
       (dex mkt pfl liqTok mint vaultPda tokProg : AccountView) (slotIdx : UInt64)
-      (mode : UInt8) (shortfall : UInt64)
+      (mode : UInt8) (shortfall freeCap legLock availCap maxFee liqFee : UInt64)
       (hActive : s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE)
       (hVault : accKey s vaultPda = readPubkey s (AccountView.dataPtr dex + DexOff.vaultPda))
       (hTok : accKey s tokProg = splTokenProgId)
@@ -566,6 +744,29 @@ inductive VaultOutflowClass (input : Ptr) (s s' : SvmState) : Prop where
       (hMode : mode ≤ 1)
       (hMode0 : mode = 0 → 0 < shortfall.toNat)
       (hMode1 : mode = 1 → shortfall = 0)
+      (hAvail : availCap = freeCap + legLock ∧ availCap.toNat = freeCap.toNat + legLock.toNat)
+      (hLiqFee : liqFee = (if maxFee < availCap then maxFee else availCap) ∧
+                 liqFee.toNat = min maxFee.toNat availCap.toNat ∧
+                 liqFee.toNat ≤ maxFee.toNat ∧
+                 liqFee.toNat ≤ availCap.toNat)
+      (hFeeCompiled : ∃ (sClk sSettle sFee sC1 sC2 sC3 : SvmState)
+          (curSlot rawClose adlSide closeEff markP notional liqFeeBps : UInt64),
+        Program.getClockSlot s = .ok curSlot sClk ∧
+        Program.settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
+          (AccountView.dataPtr pfl) slotIdx curSlot (mode == 0) sClk = .ok shortfall sSettle ∧
+        freeCap = sSettle.readU64 (AccountView.dataPtr pfl + PflOff.capital) ∧
+        legLock = sSettle.readU64 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.lockedMm) ∧
+        markP = sFee.readU64 (AccountView.dataPtr mkt + MktOff.markPrice) ∧
+        adlSide = sFee.readU64 (AccountView.dataPtr mkt +
+          (if sClk.readU8 (Program.legPtrAt (AccountView.dataPtr pfl) slotIdx + LegOff.side) == SIDE_LONG
+           then MktOff.adlLong else MktOff.adlShort)) ∧
+        Math.mulDiv64 rawClose adlSide ADL_ONE sFee = .ok closeEff sC1 ∧
+        Math.mulDiv64Ceil closeEff markP POS_SCALE sC1 = .ok notional sC2 ∧
+        liqFeeBps = sC2.readU64 (AccountView.dataPtr mkt + MktOff.liqFeeBps) ∧
+        Math.mulDiv64 notional liqFeeBps BPS_DEN sC2 = .ok maxFee sC3 ∧
+        (24 ≤ sFee.stackSp.toNat →
+          maxFee.toNat = specLiqPenaltyMax true closeEff.toNat markP.toNat liqFeeBps.toNat ∧
+          liqFee.toNat ≤ specLiqPenaltyMax true closeEff.toNat markP.toNat liqFeeBps.toNat))
   /-- Op 17 (`ClaimResolved`): resolved market + flat active leg (credits `pfl.capital`, 0 SPL debit)! -/
   | claimResolved
       (dex mkt pfl : AccountView) (slotIdx : UInt64)
@@ -629,10 +830,21 @@ theorem vault_debit_authorized {input : Ptr} {s s' : SvmState}
   rcases (do_ite_ok_iff ..).mp k with ⟨h, _⟩ | ⟨_, k⟩; · exact .nonDebiting op (by simp [op, beq_iff_eq.mp h])
   rcases (do_ite_ok_iff ..).mp k with ⟨h, _⟩ | ⟨_, k⟩; · exact .nonDebiting op (by simp [op, beq_iff_eq.mp h])
   rcases (do_ite_ok_iff ..).mp k with ⟨_, k12⟩ | ⟨_, k⟩
-  · obtain ⟨_, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, _, _, slotIdx, mode, _, shortfall, _, _,
-      _, _, _, _, _, _, _, _, _, _, hModeLe, hMode0, hMode1, _, _, hTok, _, hVault, _, hAct, hSl, _⟩ :=
-      op12_liquidate_outflow_authorized hSpLo hSpHi k12
-    exact .liquidate dex mkt pfl liqTok mint vaultPda tokProg slotIdx mode shortfall hAct hVault hTok hSl hModeLe hMode0 hMode1
+  · obtain ⟨_, dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, _, _, slotIdx,
+      mode, curSlot, shortfall, freeCap, legLock, availCap, maxFee, liqFee,
+      rawClose, adlSide, closeEff, markP, notional, liqFeeBps,
+      sClk, sSettle, sFee, sC1, sC2, sC3,
+      _, _, _, _, _, _, _, _, hClk, hSettle, hModeLe, hMode0, hMode1,
+      hFree, hLock, hAvailEq, hAvailNat, hMark, hAdl, hC1, hC2, hLfb, hC3,
+      hLiqEq, hLiqMin, hLeMax, hLeAvail, hSpecCap,
+      _, _, hTok, _, hVault, _, hAct, hSl, _⟩ :=
+      op12_liquidate_outflow_authorized_exact hSpLo hSpHi k12
+    exact .liquidate dex mkt pfl liqTok mint vaultPda tokProg slotIdx mode shortfall
+      freeCap legLock availCap maxFee liqFee
+      hAct hVault hTok hSl hModeLe hMode0 hMode1 ⟨hAvailEq, hAvailNat⟩
+      ⟨hLiqEq, hLiqMin, hLeMax, hLeAvail⟩
+      ⟨sClk, sSettle, sFee, sC1, sC2, sC3, curSlot, rawClose, adlSide, closeEff, markP, notional, liqFeeBps,
+       hClk, hSettle, hFree, hLock, hMark, hAdl, hC1, hC2, hLfb, hC3, hSpecCap⟩
   rcases (do_ite_ok_iff ..).mp k with ⟨h, _⟩ | ⟨_, k⟩; · exact .nonDebiting op (by simp [op, beq_iff_eq.mp h])
   rcases (do_ite_ok_iff ..).mp k with ⟨h, _⟩ | ⟨_, k⟩; · exact .nonDebiting op (by simp [op, beq_iff_eq.mp h])
   rcases (do_ite_ok_iff ..).mp k with ⟨h, _⟩ | ⟨_, k⟩; · exact .nonDebiting op (by simp [op, beq_iff_eq.mp h])

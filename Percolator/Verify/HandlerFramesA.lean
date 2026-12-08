@@ -1155,7 +1155,7 @@ private theorem cpi_tokenTransferCheckedSigned_ok
           (fun x hx => hAbvP x (by unfold inSpanNat at hx; rw [keyPtr_toNat_of_lt (by omega)] at hx; omega))] at hSeeds
     simp only [memReadBytes, hBmp] at hSeeds; unfold pdaDerive pda3SeedsBytes accKey; simpa only [List.append_assoc] using hSeeds
 
-private theorem cpi_systemTransfer_ok
+theorem cpi_systemTransfer_ok
     (sysProg fromAcc toAcc : AccountView) (lamports : UInt64) (s s' : SvmState)
     (hSpLo : 200 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hCpi : s.cpiHandler = defaultCpiHandler) (hSys : accKey s sysProg = Pubkey.zero)

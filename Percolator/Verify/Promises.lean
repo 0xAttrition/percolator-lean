@@ -1009,8 +1009,8 @@ private theorem serializeTx_ix_readU64 (c : Chain) (metas : List TxAccMeta) (sig
 /-- **ITEM 4 — Compiled `Program.dispatch` Op 0 (`InitDex`) Establishes `ChainGlobalInv`
     (`initDex_establishes_chainGlobalInv`)**:
     Executing the actual compiled `Percolator.Program.dispatch` with Op 0 (`IxOp.initDex`) from
-    ANY clean pre-genesis chain `cPre` (zero live markets, rent-prefunded `vaultPda`) with
-    `metas` pointing to
+    ANY clean pre-genesis chain `cPre` (zero live markets; works even from a **0-lamport** `vaultPda`
+    via the `curLam < rentLamports` `SystemProgram::Transfer` branch!) with `metas` pointing to
     `[df.dexKey, admin, df.quoteMintKey, df.vaultPdaKey, splTokenProgId, systemProgId]`
     produces `cPost := executeChainTxnWithCpi cPre df.percProgId Program.dispatch metas signers ix defaultCpiHandler`
     satisfying:
@@ -1025,7 +1025,6 @@ theorem initDex_establishes_chainGlobalInv
     (hCleanPflPre : ∀ k a, cPre.accts k = some a → isLivePflAcct df.percProgId a → PflTotalLockedMmExact a)
     (hB : AgaveTxBounds cPre metas signers ix)
     (hOp0 : 12 ≤ ix.size ∧ byteArrayRead ix 0 = IxOp.initDex)
-    (hPreFunded : byteArrayReadU64 ix 4 ≤ (cPre.acctOrEmpty df.vaultPdaKey).lamports)
     (hMetasLen : 6 ≤ metas.length)
     (hKey0 : (metas[0]'(by omega)).key = df.dexKey)
     (hKey2 : (metas[2]'(by omega)).key = df.quoteMintKey)
@@ -1066,6 +1065,7 @@ theorem initDex_establishes_chainGlobalInv
   rcases (bind_ok_iff _ _ _ _ _).mp hCall with ⟨⟨dex, admin, mint, vaultPda, tokProg, sysProg, ixS, pid⟩, s0, hP, hCall⟩
   rcases hv.parseStrict6_ok hP with ⟨rfl, _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hnd0, hnd1, hnd2, hnd3, hnd4, hnd5⟩
   have h0 : 0 < metas.length := by omega
+  have h1 : 1 < metas.length := by omega
   have h2 : 2 < metas.length := by omega
   have h3 : 3 < metas.length := by omega
   have h4 : 4 < metas.length := by omega
@@ -1105,19 +1105,23 @@ theorem initDex_establishes_chainGlobalInv
     · exact ((require_ok_iff _ _ _ _ _).mp hFrz).2
     · exact ((pure_ok_iff () () sPre sFrz).mp hFrz).2
   subst sFrz
-  rcases KernelSpecs.bind_pureM_ok (PureM.lamports _) hCall with ⟨curLam, hCurLam, hCall⟩
+  rcases KernelSpecs.bind_pureM_ok (PureM.lamports _) hCall with ⟨curLam, _, hCall⟩
   let p0 := accPtr ACC_MEM_LO specs 0
+  let p1 := accPtr ACC_MEM_LO specs 1
   let p2 := accPtr ACC_MEM_LO specs 2
   let p3 := accPtr ACC_MEM_LO specs 3
   let p4 := accPtr ACC_MEM_LO specs 4
   let p5 := accPtr ACC_MEM_LO specs 5
   have hI0 := serializeTx_slot_info cPre metas signers ix df.percProgId hB h0 hnd0
+  have hI1 := serializeTx_slot_info cPre metas signers ix df.percProgId hB h1 hnd1
   have hI2 := serializeTx_slot_info cPre metas signers ix df.percProgId hB h2 hnd2
   have hI3 := serializeTx_slot_info cPre metas signers ix df.percProgId hB h3 hnd3
   have hI4 := serializeTx_slot_info cPre metas signers ix df.percProgId hB h4 hnd4
   have hI5 := serializeTx_slot_info cPre metas signers ix df.percProgId hB h5 hnd5
   have h0Lo : ACC_MEM_LO.toNat ≤ p0.toNat := hI0.1
   have h0Hi : p0.toNat + 88 + (cPre.acctOrEmpty (metas[0]'h0).key).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 := hI0.2.1
+  have h1Lo : ACC_MEM_LO.toNat ≤ p1.toNat := hI1.1
+  have h1Hi : p1.toNat + 88 + (cPre.acctOrEmpty (metas[1]'h1).key).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 := hI1.2.1
   have h2Lo : ACC_MEM_LO.toNat ≤ p2.toNat := hI2.1
   have h2Hi : p2.toNat + 88 + (cPre.acctOrEmpty (metas[2]'h2).key).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 := hI2.2.1
   have h3Lo : ACC_MEM_LO.toNat ≤ p3.toNat := hI3.1
@@ -1129,22 +1133,51 @@ theorem initDex_establishes_chainGlobalInv
   have hMaxP : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
   have hSpPre : sPre.stackSp.toNat = STACK_MEM_HI.toNat := rfl
   have hPol := defaultCpiHandler_satisfies_cpiPolicyAgave df.percProgId
-  -- Step 1: Rent check skipped because `vaultPda` is pre-funded (`hPreFunded`)
-  have hCurLamEq : curLam = (cPre.acctOrEmpty df.vaultPdaKey).lamports := by
-    unfold AccountView.lamports at hCurLam; rw [rawLoadU64_ok_iff] at hCurLam
-    rw [hCurLam.1, hI3.2.2.2.2.2.1, hKey3]
-  have hRentEq : sPre.readU64 (afterAccsPtr ACC_MEM_LO specs + 8 + 4) = byteArrayReadU64 ix 4 :=
-    serializeTx_ix_readU64 cPre metas signers ix df.percProgId hB 4 (by omega)
-  have hNotLt : ¬ (curLam < sPre.readU64 (afterAccsPtr ACC_MEM_LO specs + 8 + 4)) := by
-    rw [hCurLamEq, hRentEq]; intro hLt
-    exact Nat.not_lt_of_ge (UInt64.le_iff_toNat_le.mp hPreFunded) (UInt64.lt_iff_toNat_lt.mp hLt)
+  have hDisj13 := serializeTx_nonDup_disj_slots cPre metas signers ix df.percProgId hB h1 h3 (by omega) hnd1 hnd3
+  -- Step 1: Rent top-up (`curLam < rentLamports → systemTransfer` from `admin` to `vaultPda`, else no-op)
+  let rentLamports := sPre.readU64 (afterAccsPtr ACC_MEM_LO specs + 8 + 4)
   rcases KernelSpecs.do_if_jp_ok hCall with ⟨sT, hTr, hCall⟩
   dsimp only at hTr
-  have hsT : sT = sPre := by
-    split at hTr
-    · next hLt => exact absurd hLt hNotLt
-    · exact ((pure_ok_iff () () sPre sT).mp hTr).2
-  rw [hsT] at hCall
+  have hStep1 : sT.cpiHandler = defaultCpiHandler ∧
+      (STACK_MEM_HI.toNat - 200 ≤ sT.stackSp.toNat ∧ sT.stackSp.toNat ≤ STACK_MEM_HI.toNat) ∧
+      (curLam < rentLamports → (cPre.acctOrEmpty (metas[1]'h1).key).data.size = 0) ∧
+      (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ (curLam < rentLamports ∧ inSpan (p1 + ABI.accLamportsOffset) 8 x) →
+        ¬ inSpan (p3 + ABI.accLamportsOffset) 8 x → sT.mem x = sPre.mem x) := by
+    rcases (do_when_ok_iff ..).mp hTr with ⟨hLt, hTr⟩ | ⟨hGe, rfl⟩
+    · rcases HandlerFramesA.cpi_systemTransfer_ok p5 p1 p3 _ sPre sT
+          (by rw [hSpPre]; decide) (by rw [hSpPre]; exact Nat.le_refl _) rfl hSysKey
+          ⟨h5Lo, by omega⟩ ⟨h1Lo, by omega⟩ ⟨h3Lo, by omega⟩
+          (by dsimp only [p1, p3, specs]; exact hDisj13.elim (fun h => Or.inl (by omega)) (fun h => Or.inr (by omega))) hTr with
+        ⟨hc1, _, hSt, hDL1, _, hFr1⟩
+      have hSz1 : (cPre.acctOrEmpty (metas[1]'h1).key).data.size = 0 := by
+        have h1' := congrArg UInt64.toNat (hI1.2.2.2.2.2.2.1.symm.trans hDL1)
+        have hLt1 := hB.2.1 (metas[1]'h1) (List.getElem_mem h1); have : ABI.accStrideRoundAdd.toNat = 10343 := rfl
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at h1'; exact h1'
+      exact ⟨hc1, ⟨by have := hSt.1; omega, by have := hSt.2; omega⟩, fun _ => hSz1,
+        fun x hx hN1 hN3 => hFr1 x hx (fun h => hN1 ⟨hLt, h⟩) hN3⟩
+    · exact ⟨rfl, ⟨by rw [hSpPre]; exact Nat.sub_le _ _, Nat.le_of_eq hSpPre⟩,
+        fun h => absurd h hGe, fun _ _ _ _ => rfl⟩
+  rcases hStep1 with ⟨hCpi1, ⟨hSt1Lo, hSt1Hi⟩, hAdminSz0, hFr1⟩
+  have hNotLamOfNe : ∀ {j : Nat} (hj : j < metas.length)
+      (hnd : (specs[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false),
+      j ≠ 1 → j ≠ 3 → ∀ x, inSlotFull (accPtr ACC_MEM_LO specs j) (cPre.acctOrEmpty (metas[j]'hj).key).data.size x →
+      sT.mem x = sPre.mem x := fun {j} hj hnd hne1 hne3 x hx => by
+    have hGe := (serializeTx_slot_info cPre metas signers ix df.percProgId hB hj hnd).1
+    dsimp only [specs] at hx
+    have hInLam : ∀ {k : Nat} (hk : k < metas.length)
+        (hndk : (specs[k]'(by rw [txAccSpecs_length]; exact hk)).isDup = false)
+        (hne : j ≠ k),
+        inSpan (accPtr ACC_MEM_LO specs k + ABI.accLamportsOffset) 8 x → False := fun {k} hk hndk hne hL =>
+      inSlotFull_disjoint_of_ne cPre metas signers ix df.percProgId hB hj hk hne hnd hndk
+        (by
+          change inSlotFull (accPtr ACC_MEM_LO (txAccSpecs cPre metas signers) k) _ x
+          have hIk := serializeTx_slot_info cPre metas signers ix df.percProgId hB hk hndk
+          have : ABI.accLamportsOffset.toNat = 72 := rfl
+          dsimp only [specs] at hL
+          unfold inSpan at hL; unfold inSlotFull inSpanNat
+          rw [ptr_add (b := accPtr ACC_MEM_LO (txAccSpecs cPre metas signers) k) ABI.accLamportsOffset 72 (by have := hIk.2.1; omega)] at hL
+          have : (8 : UInt64).toNat = 8 := rfl; omega) hx
+    exact hFr1 x (by unfold inSlotFull inSpanNat at hx; omega) (fun ⟨_, h1l⟩ => hInLam h1 hnd1 hne1 h1l) (hInLam h3 hnd3 hne3)
   have hNot3OfNe : ∀ {j : Nat} (hj : j < metas.length)
       (hnd : (specs[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false),
       j ≠ 3 → ∀ x, inSlotFull (accPtr ACC_MEM_LO specs j) (cPre.acctOrEmpty (metas[j]'hj).key).data.size x →
@@ -1165,6 +1198,12 @@ theorem initDex_establishes_chainGlobalInv
   rcases (bind_ok_iff _ _ _ _ _).mp hCall with ⟨_, sA, hAl, hCall⟩
   rcases (bind_ok_iff _ _ _ _ _).mp hCall with ⟨_, sAs, hAs, hCall⟩
   rcases (bind_ok_iff _ _ _ _ _).mp hCall with ⟨_, sTok, hInitTok, hCall⟩
+  have hSys1 : accKey sT p5 = systemProgId := by
+    unfold accKey
+    rw [readPubkey_eq_of_mem_agree (s2 := sPre) (by rw [keyPtr_toNat_of_lt (by omega)]; omega) fun x hx =>
+      hNotLamOfNe h5 hnd5 (by omega) (by omega) x (by
+        change inSlotFull p5 _ x; unfold inSpanNat at hx; rw [keyPtr_toNat_of_lt (by omega)] at hx; unfold inSlotFull inSpanNat; omega)]
+    exact hSysKey
   have hK0Ok : ACC_MEM_LO.toNat ≤ (AccountView.keyPtr p0).toNat ∧ (AccountView.keyPtr p0).toNat + 32 < 2 ^ 64 := by
     rw [keyPtr_toNat_of_lt (by omega)]; omega
   have hK3Ok : ACC_MEM_LO.toNat ≤ (AccountView.keyPtr p3).toNat ∧ (AccountView.keyPtr p3).toNat + 32 < 2 ^ 64 := by
@@ -1172,20 +1211,20 @@ theorem initDex_establishes_chainGlobalInv
   have hK4Ok : ACC_MEM_LO.toNat ≤ (AccountView.keyPtr p4).toNat ∧ (AccountView.keyPtr p4).toNat + 32 < 2 ^ 64 := by
     rw [keyPtr_toNat_of_lt (by omega)]; omega
   have hStkBig : 1000 ≤ STACK_MEM_HI.toNat := by decide
-  rcases systemAllocateSigned_ok hPol rfl (by rw [hSpPre]; omega) (by rw [hSpPre]; omega)
-      h5Lo (by omega) hSysKey h3Lo (by have : (165 : UInt64).toNat = 165 := rfl; omega)
+  rcases systemAllocateSigned_ok hPol hCpi1 (by omega) hSt1Hi
+      h5Lo (by omega) hSys1 h3Lo (by have : (165 : UInt64).toNat = 165 := rfl; omega)
       hK0Ok.1 hK0Ok.2 hAl with ⟨hSpA, hCpiA, _, _, _, _, _, _, _, hFr2⟩
-  have hSpANat : sA.stackSp.toNat = STACK_MEM_HI.toNat - 200 := by
-    rw [hSpA, u64_sub_toNat_noWrap (by change 200 ≤ sPre.stackSp.toNat; omega), hSpPre]; rfl
+  have hSpANat : sA.stackSp.toNat = sT.stackSp.toNat - 200 := by
+    rw [hSpA, u64_sub_toNat_noWrap (by change 200 ≤ sT.stackSp.toNat; omega)]; rfl
   have hSys2 : accKey sA p5 = systemProgId := by
     unfold accKey
-    rw [readPubkey_eq_of_mem_agree (s2 := sPre) (by rw [keyPtr_toNat_of_lt (by omega)]; omega) fun x hx => by
+    rw [readPubkey_eq_of_mem_agree (s2 := sT) (by rw [keyPtr_toNat_of_lt (by omega)]; omega) fun x hx => by
       have hIn5 : inSlotFull p5 (cPre.acctOrEmpty (metas[5]'h5).key).data.size x := by
         unfold inSpanNat at hx; rw [keyPtr_toNat_of_lt (by omega)] at hx; unfold inSlotFull inSpanNat; omega
       have ⟨hN1, hN2, _⟩ := hNot3OfNe h5 hnd5 (by omega) x hIn5
       exact hFr2 x (by unfold inSlotFull inSpanNat at hIn5; omega) hN1 hN2]
-    exact hSysKey
-  rcases systemAssignSigned_ok hPol hCpiA (by omega) (by omega)
+    exact hSys1
+  rcases systemAssignSigned_ok hPol (hCpiA.trans hCpi1) (by omega) (by omega)
       h5Lo (by omega) hSys2 h3Lo (by omega)
       hK4Ok.1 hK4Ok.2 hK0Ok.1 hK0Ok.2 hAs with ⟨hSpAs, hCpiAs, _, _, _, hFr3⟩
   have hSpAsNat : sAs.stackSp.toNat = sA.stackSp.toNat - 224 := by
@@ -1197,9 +1236,9 @@ theorem initDex_establishes_chainGlobalInv
         unfold inSpanNat at hx; rw [keyPtr_toNat_of_lt (by omega)] at hx; unfold inSlotFull inSpanNat; omega
       have ⟨hN1, hN2, hN3⟩ := hNot3OfNe h4 hnd4 (by omega) x hIn4
       have hLo : ACC_MEM_LO.toNat ≤ x.toNat := by unfold inSlotFull inSpanNat at hIn4; omega
-      exact (hFr3 x hLo hN3).trans (hFr2 x hLo hN1 hN2)]
+      exact (hFr3 x hLo hN3).trans ((hFr2 x hLo hN1 hN2).trans (hNotLamOfNe h4 hnd4 (by omega) (by omega) x hIn4))]
     exact hTokKey
-  rcases tokenInitializeAccount3_ok hPol (hCpiAs.trans hCpiA)
+  rcases tokenInitializeAccount3_ok hPol (hCpiAs.trans (hCpiA.trans hCpi1))
       (by omega) (by omega)
       h4Lo (by omega) hTok3 h3Lo (by omega)
       h2Lo (by omega) hK3Ok.1 hK3Ok.2 hInitTok with
@@ -1211,7 +1250,7 @@ theorem initDex_establishes_chainGlobalInv
         unfold inSpanNat at hx; rw [keyPtr_toNat_of_lt (by omega)] at hx; unfold inSlotFull inSpanNat; omega
       have ⟨hN1, hN2, hN3⟩ := hNot3OfNe h2 hnd2 (by omega) x hIn2
       have hLo : ACC_MEM_LO.toNat ≤ x.toNat := by unfold inSlotFull inSpanNat at hIn2; omega
-      exact (hFr3 x hLo hN3).trans (hFr2 x hLo hN1 hN2)]
+      exact (hFr3 x hLo hN3).trans ((hFr2 x hLo hN1 hN2).trans (hNotLamOfNe h2 hnd2 (by omega) (by omega) x hIn2))]
     exact hI2.2.2.2.1.trans hKey2
   have hVaultKeyAs : readPubkey sAs (AccountView.keyPtr p3) = df.vaultPdaKey := by
     rw [readPubkey_eq_of_mem_agree (s2 := sPre) (by rw [keyPtr_toNat_of_lt (by omega)]; omega) fun x hx => by
@@ -1224,7 +1263,15 @@ theorem initDex_establishes_chainGlobalInv
         unfold inSpanNat at hx; have : (8 : UInt64).toNat = 8 := rfl; omega
       have hNoD : ¬ inSpanNat (AccountView.dataPtr p3) 165 x := by
         unfold inSpanNat at hx ⊢; rw [dataPtr_toNat_of_lt (by omega)]; omega
-      exact (hFr3 x hLo hNoOwn).trans (hFr2 x hLo hNoDL hNoD)]
+      have hNoLam1 : ¬ inSpan (p1 + ABI.accLamportsOffset) 8 x := fun h1l =>
+        inSlotFull_disjoint_of_ne cPre metas signers ix df.percProgId hB h3 h1 (by omega) hnd3 hnd1
+          (by change inSlotFull p1 _ x; have : ABI.accLamportsOffset.toNat = 72 := rfl; unfold inSpan at h1l; unfold inSlotFull inSpanNat; rw [ptr_add (b := p1) ABI.accLamportsOffset 72 (by omega)] at h1l; have : (8 : UInt64).toNat = 8 := rfl; omega)
+          (by change inSlotFull p3 _ x; unfold inSpanNat at hx; unfold inSlotFull inSpanNat; omega)
+      have hNoLam3 : ¬ inSpan (p3 + ABI.accLamportsOffset) 8 x := by
+        have : ABI.accLamportsOffset.toNat = 72 := rfl
+        unfold inSpan; rw [ptr_add (b := p3) ABI.accLamportsOffset 72 (by omega)]
+        unfold inSpanNat at hx; have : (8 : UInt64).toNat = 8 := rfl; omega
+      exact (hFr3 x hLo hNoOwn).trans ((hFr2 x hLo hNoDL hNoD).trans (hFr1 x hLo (fun ⟨_, h⟩ => hNoLam1 h) hNoLam3))]
     exact hI3.2.2.2.1.trans hKey3
   -- Step 5: Factored `Dex` header write (`initDex_writeHeader_spec`)
   have hSz0 : (cPre.acctOrEmpty (metas[0]'h0).key).data.size = 136 := by
@@ -1257,13 +1304,22 @@ theorem initDex_establishes_chainGlobalInv
         unfold inSpanNat at hx ⊢
         rw [dataPtr_toNat_of_lt (by omega)]; rw [keyPtr_toNat_of_lt (by omega)] at hx; omega)).trans hVaultKeyAs
   -- Frame of untouched slots & `commitTx` reads for `dPost` (slot 0) and `vPost` (slot 3)
-  let DirtyKeys : Pubkey → Prop := fun k => k = (metas[0]'h0).key ∨ k = (metas[3]'h3).key
+  let DirtyKeys : Pubkey → Prop := fun k =>
+    k = (metas[0]'h0).key ∨ k = (metas[3]'h3).key ∨ (curLam < rentLamports ∧ k = (metas[1]'h1).key)
   have hMem : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
       (∀ (i : Nat) (hi : i < metas.length), (specs[i]'(by rw [txAccSpecs_length]; exact hi)).isDup = false →
         DirtyKeys (metas[i]'hi).key → ¬ inSlotFull (accPtr ACC_MEM_LO specs i) (cPre.acctOrEmpty (metas[i]'hi).key).data.size x) →
       sPost.mem x = sPre.mem x := fun x hx hNo => by
     have hIn0D : inSpanNat dData 136 x → inSlotFull p0 (cPre.acctOrEmpty (metas[0]'h0).key).data.size x := fun h => by
       unfold inSlotFull; unfold inSpanNat at h ⊢; omega
+    have hIn1L : inSpan (p1 + ABI.accLamportsOffset) 8 x → inSlotFull p1 (cPre.acctOrEmpty (metas[1]'h1).key).data.size x := fun h => by
+      unfold inSlotFull inSpanNat; unfold inSpan at h
+      rw [ptr_add (b := p1) ABI.accLamportsOffset 72 (by omega)] at h
+      have : (8 : UInt64).toNat = 8 := rfl; omega
+    have hIn3Lam : inSpan (p3 + ABI.accLamportsOffset) 8 x → inSlotFull p3 (cPre.acctOrEmpty (metas[3]'h3).key).data.size x := fun h => by
+      unfold inSlotFull inSpanNat; unfold inSpan at h
+      rw [ptr_add (b := p3) ABI.accLamportsOffset 72 (by omega)] at h
+      have : (8 : UInt64).toNat = 8 := rfl; omega
     have hIn3L : inSpan (p3 + ABI.accDataLenOffset) 8 x → inSlotFull p3 (cPre.acctOrEmpty (metas[3]'h3).key).data.size x := fun h => by
       unfold inSlotFull inSpanNat; unfold inSpan at h
       rw [ptr_add (b := p3) ABI.accDataLenOffset 80 (by omega)] at h
@@ -1275,10 +1331,12 @@ theorem initDex_establishes_chainGlobalInv
       unfold inSlotFull; unfold inSpanNat at h ⊢
       rw [ownerPtr_toNat_of_lt (a := p3) (by omega)] at h; omega
     rw [hDexWriteOut x (fun h => hNo 0 h0 hnd0 (Or.inl rfl) (hIn0D h)),
-        hFr4 x hx (fun h => hNo 3 h3 hnd3 (Or.inr rfl) (hIn3D h)),
-        hFr3 x hx (fun h => hNo 3 h3 hnd3 (Or.inr rfl) (hIn3O h)),
-        hFr2 x hx (fun h => hNo 3 h3 hnd3 (Or.inr rfl) (hIn3L h))
-          (fun h => hNo 3 h3 hnd3 (Or.inr rfl) (hIn3D h))]
+        hFr4 x hx (fun h => hNo 3 h3 hnd3 (Or.inr (Or.inl rfl)) (hIn3D h)),
+        hFr3 x hx (fun h => hNo 3 h3 hnd3 (Or.inr (Or.inl rfl)) (hIn3O h)),
+        hFr2 x hx (fun h => hNo 3 h3 hnd3 (Or.inr (Or.inl rfl)) (hIn3L h))
+          (fun h => hNo 3 h3 hnd3 (Or.inr (Or.inl rfl)) (hIn3D h)),
+        hFr1 x hx (fun ⟨hLt, h⟩ => hNo 1 h1 hnd1 (Or.inr (Or.inr ⟨hLt, rfl⟩)) (hIn1L h))
+          (fun h => hNo 3 h3 hnd3 (Or.inr (Or.inl rfl)) (hIn3Lam h))]
   have hCommit0 := commitTx_writable_at_slot cPre metas signers sPost hWrt0 h0 rfl hnd0
   let dPost := readChainAcctFromSlot sPost (metas[0]'h0).key p0 (cPre.acctOrEmpty (metas[0]'h0).key).executable
   have hdGet : (commitTx cPre metas signers sPost).accts df.dexKey = some dPost := by rw [← hKey0]; exact hCommit0
@@ -1286,7 +1344,7 @@ theorem initDex_establishes_chainGlobalInv
     have hIn0 : inSlotFull p0 (cPre.acctOrEmpty (metas[0]'h0).key).data.size x := by rw [hSz0]; exact hx
     have ⟨hN3L, hN3D, hN3O⟩ := hNot3OfNe h0 hnd0 (by omega) x hIn0
     have hLo : ACC_MEM_LO.toNat ≤ x.toNat := by unfold inSlotFull inSpanNat at hIn0; omega
-    rw [hDexWriteOut x hNotD, hFr4 x hLo hN3D, hFr3 x hLo hN3O, hFr2 x hLo hN3L hN3D]
+    rw [hDexWriteOut x hNotD, hFr4 x hLo hN3D, hFr3 x hLo hN3O, hFr2 x hLo hN3L hN3D, hNotLamOfNe h0 hnd0 (by omega) (by omega) x hIn0]
   have hdLenPost : sPost.readU64 (p0 + ABI.accDataLenOffset) = 136 := by
     have h80 := ptr_add (b := p0) ABI.accDataLenOffset 80 (by omega)
     rw [readU64_eq_of_mem_agree (s2 := sPre) (by omega) fun x hx =>
@@ -1379,15 +1437,49 @@ theorem initDex_establishes_chainGlobalInv
         readU32_eq_of_mem_agree (s2 := sTok) (by rw [u64_add_ofNat_toNat_noWrap (by omega)]; omega) fun x hx =>
           h3TokAgree x (by unfold inSpanNat at hx ⊢; rw [u64_add_ofNat_toNat_noWrap (by omega)] at hx; omega)]
     exact hVDel
+  have hPostSz1 : curLam < rentLamports → ∀ a,
+      (commitTx cPre metas signers sPost).accts (metas[1]'h1).key = some a → a.data.size = 0 := by
+    intro hLt a ha
+    have hSz1Pre := hAdminSz0 hLt
+    by_cases hWrt1 : metaIsWritable metas (metas[1]'h1).key = true
+    · rw [commitTx_writable_at_slot cPre metas signers sPost hWrt1 h1 rfl hnd1] at ha; cases ha
+      have h80 := ptr_add (b := p1) ABI.accDataLenOffset 80 (by omega)
+      have hD01 := serializeTx_nonDup_disj_slots cPre metas signers ix df.percProgId hB h0 h1 (by omega) hnd0 hnd1
+      change p0.toNat + 88 + _ + _ ≤ p1.toNat ∨ p1.toNat + 88 + _ + _ ≤ p0.toNat at hD01
+      have hLen1 : sPost.readU64 (p1 + ABI.accDataLenOffset) = 0 := by
+        rw [readU64_eq_of_mem_agree (s2 := sPre) (by omega) fun x hx => by
+              have hIn1 : inSlotFull p1 (cPre.acctOrEmpty (metas[1]'h1).key).data.size x := by
+                unfold inSpanNat at hx; unfold inSlotFull inSpanNat; omega
+              have ⟨hN3L, hN3D, hN3O⟩ := hNot3OfNe h1 hnd1 (by omega) x hIn1
+              have hLo : ACC_MEM_LO.toNat ≤ x.toNat := by unfold inSlotFull inSpanNat at hIn1; omega
+              have hNotD : ¬ inSpanNat dData 136 x := fun hin => by
+                unfold inSpanNat at hx hin; rcases hD01 with h | h <;> omega
+              have hNotLam1 : ¬ inSpan (p1 + ABI.accLamportsOffset) 8 x := fun hin => by
+                have : ABI.accLamportsOffset.toNat = 72 := rfl
+                unfold inSpan at hin; rw [ptr_add (b := p1) ABI.accLamportsOffset 72 (by omega)] at hin
+                unfold inSpanNat at hx; have : (8 : UInt64).toNat = 8 := rfl; omega
+              have hNotLam3 : ¬ inSpan (p3 + ABI.accLamportsOffset) 8 x := fun hin =>
+                inSlotFull_disjoint_of_ne cPre metas signers ix df.percProgId hB h1 h3 (by omega) hnd1 hnd3
+                  (by change inSlotFull p3 _ x; have : ABI.accLamportsOffset.toNat = 72 := rfl
+                      unfold inSpan at hin; unfold inSlotFull inSpanNat
+                      rw [ptr_add (b := p3) ABI.accLamportsOffset 72 (by omega)] at hin
+                      have : (8 : UInt64).toNat = 8 := rfl; omega) (by change inSlotFull (accPtr ACC_MEM_LO (txAccSpecs cPre metas signers) 1) _ x; exact hIn1)
+              rw [hDexWriteOut x hNotD, hFr4 x hLo hN3D, hFr3 x hLo hN3O, hFr2 x hLo hN3L hN3D,
+                  hFr1 x hLo (fun ⟨_, h⟩ => hNotLam1 h) hNotLam3],
+            hI1.2.2.2.2.2.2.1, hSz1Pre]; rfl
+      rw [readChainAcctFromSlot_size, hLen1]; rfl
+    · rw [commitTx_readOnly_eq cPre metas signers sPost (Bool.eq_false_iff.mpr hWrt1)] at ha
+      unfold Chain.acctOrEmpty at hSz1Pre; rw [ha] at hSz1Pre; exact hSz1Pre
   have hPostNoMkt : ∀ k a, (commitTx cPre metas signers sPost).accts k = some a →
       ¬ isLiveMktAcct df.percProgId a := by
     intro k a ha
     by_cases hDirty : DirtyKeys k
-    · rcases hDirty with rfl | rfl
+    · rcases hDirty with rfl | rfl | ⟨hLt, rfl⟩
       · rw [hCommit0] at ha; cases ha
         exact fun h => by have := h.2.1; rw [hdSzPost] at this; exact absurd this (by decide)
       · rw [hCommit3] at ha; cases ha
         exact fun h => by have := h.2.1; rw [hvSzPost] at this; exact absurd this (by decide)
+      · exact fun h => by have := h.2.1; rw [hPostSz1 hLt a ha] at this; exact absurd this (by decide)
     · cases hPre : cPre.accts k with
       | some a0 =>
         have hUnch := commitTx_unchanged_of_not_dirtyKey_some cPre metas signers ix df.percProgId sPost DirtyKeys hB hMem hDirty hPre
@@ -1399,11 +1491,12 @@ theorem initDex_establishes_chainGlobalInv
       isLivePflAcct df.percProgId a → PflTotalLockedMmExact a := by
     intro k a ha hLive
     by_cases hDirty : DirtyKeys k
-    · rcases hDirty with rfl | rfl
+    · rcases hDirty with rfl | rfl | ⟨hLt, rfl⟩
       · rw [hCommit0] at ha; cases ha
         have := hLive.2.1; rw [hdSzPost] at this; exact absurd this (by decide)
       · rw [hCommit3] at ha; cases ha
         have := hLive.2.1; rw [hvSzPost] at this; exact absurd this (by decide)
+      · have := hLive.2.1; rw [hPostSz1 hLt a ha] at this; exact absurd this (by decide)
     · cases hPre : cPre.accts k with
       | some a0 =>
         have hUnch := commitTx_unchanged_of_not_dirtyKey_some cPre metas signers ix df.percProgId sPost DirtyKeys hB hMem hDirty hPre
