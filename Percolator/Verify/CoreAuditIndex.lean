@@ -284,6 +284,8 @@ abbrev p10_constructive_outage_exit_and_trace_bound := @constructive_outage_exit
 abbrev p10_constructive_stale_market_exit_cross_margin := @ConstructiveOutageExit.constructive_stale_market_exit_cross_margin
 /-- README #10 (`Program.lean` L2342): trace-level bounded outage exit (`≤ oi₀ + 4`) & dead-market framing. -/
 abbrev p10_outage_exit_bounded_slots_and_txs := @Promises.outage_exit_bounded_slots_and_txs
+/-- README #10 (`Program.lean` L726, L800, L1847): genesis → trace → `Op 14` reaches `CrossMarginWindDownReadyInv`. -/
+abbrev p10_crossMarginWindDownReadyInv_reachable_from_genesis := @WindDownReachabilityFinal.crossMarginWindDownReadyInv_reachable_from_genesis
 /-- README #11 & #3 (`Program.lean` L991): above-IM withdrawal succeeds in a single transaction. -/
 abbrev p11_withdraw_above_im_in_one_tx := @Promises.withdraw_above_im_in_one_tx
 /-- README #12 (`Program.lean` L1040, L1069; `InsuranceModule.lean` L384): `Chain`-linked LP cash floor. -/

@@ -25,6 +25,7 @@ import Percolator.Verify.ConstructiveOutageExit
 import Percolator.Verify.T11InsLateFloor
 import Percolator.Verify.T12TriggerPrice
 import Percolator.Verify.ProofDChainTrace
+import Percolator.Verify.WindDownReachabilityFinal
 
 namespace Percolator.Verify.Composition
 
@@ -297,6 +298,11 @@ export _root_.Percolator.Verify.ProofDChainTrace (
   proofD_chainTrace_unconditional_cash_floor
   proofD_chainTrace_ins5000_any_state_floor
   proofD_chainTrace_ins5000_zero_loss_per_share_when_refreshed
+)
+
+export _root_.Percolator.Verify.WindDownReachabilityFinal (
+  crossMarginWindDownReadyInv_reachable_from_genesis
+  agaveTrace_preserves_lifecycleInv
 )
 
 end Percolator.Verify.Composition

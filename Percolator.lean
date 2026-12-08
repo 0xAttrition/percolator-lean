@@ -55,6 +55,8 @@ import Percolator.Verify.ProofC_WindDownLiveness
 import Percolator.Verify.ProofC_Op12Liquidate
 import Percolator.Verify.Op23LegCoherent
 import Percolator.Verify.CrossMarginWindDown
+import Percolator.Verify.WindDownReachability
+import Percolator.Verify.WindDownReachabilityFinal
 import Percolator.Verify.ConstructiveOutageExit
 import Percolator.Verify.ProofD_CalleeLinkedModules
 import Percolator.Verify.ProofDChainTrace
