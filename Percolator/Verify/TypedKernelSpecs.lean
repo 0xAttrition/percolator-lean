@@ -2534,7 +2534,7 @@ theorem tailK_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : sl
     (curSlot pp r0 r : UInt64) (s1 s' : SvmState) {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg}
     (hD : Dex.read s1 d = D) (hM : Market.read s1 m = M) (hH : PortfolioHeader.read s1 p = H)
     (hL : Leg.read s1 (legPtrAt p slotIdx) = L) (hSp : StackRoom s1 (40 + 8))
-    (hRW : ∀ pp' sa sb x, realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
+    (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (h : tailK d m p slotIdx curSlot pp r0 s1 = .ok r s') :
     FinOut d m p (legPtrAt p slotIdx) s1 s' D M H r0 r := by
   have f := pf.leg hi
@@ -2542,7 +2542,7 @@ theorem tailK_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : sl
   obtain ⟨v, s2, hk, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
   obtain ⟨D2, M2, H2, c, hlk, hb, hV, hsol⟩ := winner_norm
     (realizeWinnerPnl_spec f pp v s1 s2 hD hM hH hL (hSp.mono (by omega)) hk)
-  have hst := hRW _ _ _ _ hk
+  have hst := hRW _ _ _ _ (hSp.mono (by omega)) hk
   obtain ⟨v3, s3, hk3, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
   obtain ⟨r1, w1⟩ := Leg.read_after_set_posPnl _ _ _ _ f.vl hk3
   rw [c.rl] at r1
@@ -2577,7 +2577,7 @@ theorem finK_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : slo
     (curSlot kSide pp r0 r : UInt64) (s1 s' : SvmState) {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg}
     (hD : Dex.read s1 d = D) (hM : Market.read s1 m = M) (hH : PortfolioHeader.read s1 p = H)
     (hL : Leg.read s1 (legPtrAt p slotIdx) = L) (hSp : StackRoom s1 (40 + 8))
-    (hRW : ∀ pp' sa sb x, realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
+    (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (h : finK d m p slotIdx curSlot kSide pp r0 s1 = .ok r s') :
     FinOut d m p (legPtrAt p slotIdx) s1 s' D M H r0 r := by
   have f := pf.leg hi
@@ -2652,7 +2652,7 @@ theorem settleAndRefreshLeg_core {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UI
     (hL : Leg.read s (legPtrAt p slotIdx) = L) (hSp : StackRoom s (40 + 8 + 8))
     (hSF : ∀ pp ls sa sb x, settleFirewallLoss d m p (legPtrAt p slotIdx) pp ls ab sa = .ok x sb →
       sb.stackSp = sa.stackSp)
-    (hRW : ∀ pp' sa sb x, realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
+    (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (h : settleAndRefreshLeg d m p slotIdx curSlot ab s = .ok rr s') :
     MainConcl d m p (legPtrAt p slotIdx) s s' D M H ∧ (rr ≠ 0 → ab = true) := by
   have f := pf.leg hi
@@ -2757,7 +2757,7 @@ theorem settleAndRefreshLeg_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UI
     (hL : Leg.read s (legPtrAt p slotIdx) = L) (hSp : StackRoom s (40 + 8 + 8))
     (hSF : ∀ pp ls sa sb x, settleFirewallLoss d m p (legPtrAt p slotIdx) pp ls ab sa = .ok x sb →
       sb.stackSp = sa.stackSp)
-    (hRW : ∀ pp' sa sb x, realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
+    (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (h : settleAndRefreshLeg d m p slotIdx curSlot ab s = .ok rr s') :
     (∃ (D' : Dex) (M' : Market) (H' : PortfolioHeader) (L' : Leg) (M1 : Market) (g : Nat),
       Ctx s s' d m p (legPtrAt p slotIdx) D' M' H' L' ∧

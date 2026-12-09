@@ -776,7 +776,7 @@ theorem st_tailK_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : 
     (hD : Dex.read s1 d = D) (hM : Market.read s1 m = M) (hH : PortfolioHeader.read s1 p = H)
     (hL : Leg.read s1 (legPtrAt p slotIdx) = L) (hSp : StackRoom s1 (40 + 8))
     (hI : MktGlobalInv M) (hC : DexBucketsConserved D)
-    (hRW : ∀ pp' sa sb x, realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
+    (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (h : tailK d m p slotIdx curSlot pp r0 s1 = .ok r s') :
     ∃ D' M' H' L', Ctx s1 s' d m p (legPtrAt p slotIdx) D' M' H' L' ∧ KeepsInv D M D' M' := by
   have f := pf.leg hi
@@ -784,7 +784,7 @@ theorem st_tailK_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : 
   obtain ⟨v, s2, hk, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
   obtain ⟨D2, M2, H2, c, hk2, -⟩ :=
     realizeWinnerPnl_preserves_mktInv f pp v s1 s2 hD hM hH hL (hSp.mono (by omega)) hI hC hk
-  have hst := hRW _ _ _ _ hk
+  have hst := hRW _ _ _ _ (hSp.mono (by omega)) hk
   obtain ⟨v3, s3, hk3, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
   obtain ⟨r1, w1⟩ := Leg.read_after_set_posPnl _ _ _ _ f.vl hk3
   rw [c.rl] at r1
@@ -802,7 +802,7 @@ theorem st_finK_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : s
     (hD : Dex.read s1 d = D) (hM : Market.read s1 m = M) (hH : PortfolioHeader.read s1 p = H)
     (hL : Leg.read s1 (legPtrAt p slotIdx) = L) (hSp : StackRoom s1 (40 + 8))
     (hI : MktGlobalInv M) (hC : DexBucketsConserved D)
-    (hRW : ∀ pp' sa sb x, realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
+    (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (h : finK d m p slotIdx curSlot kSide pp r0 s1 = .ok r s') :
     ∃ D' M' H' L', Ctx s1 s' d m p (legPtrAt p slotIdx) D' M' H' L' ∧ KeepsInv D M D' M' := by
   have f := pf.leg hi
@@ -827,7 +827,7 @@ theorem st_core_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : s
     (hI : MktGlobalInv M) (hC : DexBucketsConserved D)
     (hSF : ∀ pp ls sa sb x, settleFirewallLoss d m p (legPtrAt p slotIdx) pp ls ab sa = .ok x sb →
       sb.stackSp = sa.stackSp)
-    (hRW : ∀ pp' sa sb x, realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
+    (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (h : settleAndRefreshLeg d m p slotIdx curSlot ab s = .ok rr s') :
     ∃ D' M' H' L', Ctx s s' d m p (legPtrAt p slotIdx) D' M' H' L' ∧ KeepsInv D M D' M' := by
   have f := pf.leg hi
@@ -913,7 +913,7 @@ theorem settleAndRefreshLeg_preserves_inv {d m p : Ptr} (pf : PFrame d m p) {slo
     (hL : Leg.read s (legPtrAt p slotIdx) = L) (hSp : StackRoom s (40 + 8 + 8))
     (hSF : ∀ pp ls sa sb x, settleFirewallLoss d m p (legPtrAt p slotIdx) pp ls ab sa = .ok x sb →
       sb.stackSp = sa.stackSp)
-    (hRW : ∀ pp' sa sb x, realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
+    (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (hI : MktGlobalInv M) (hC : DexBucketsConserved D)
     (h : settleAndRefreshLeg d m p slotIdx curSlot ab s = .ok rr s') :
     ∃ (D' : Dex) (M' : Market) (H' : PortfolioHeader) (L' : Leg),

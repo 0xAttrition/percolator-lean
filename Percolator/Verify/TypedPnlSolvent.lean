@@ -772,7 +772,7 @@ theorem settleAndRefreshLeg_preserves_of_covered_posting {d m p : Ptr} {idx slot
     (pf : PFrame d m p) (hi : idx.toNat < 8) (sp : StackRoom s (40 + 8 + 8))
     (sf : ∀ pp ls sa sb x, settleFirewallLoss d m p (legPtrAt p idx) pp ls ab sa = .ok x sb →
       sb.stackSp = sa.stackSp)
-    (rwinner : ∀ pp sa sb x, realizeWinnerPnl d m p pp sa = .ok x sb → StackStep sa sb 8)
+    (rwinner : ∀ pp sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp sa = .ok x sb → StackStep sa sb 8)
     (run : settleAndRefreshLeg d m p idx slot ab s = .ok rr t)
     (h : MarketPnlSolvent (Market.read s m) (xs ++ [Leg.read s (legPtrAt p idx)] ++ ys))
     (fields : PositionFieldsUnchanged (Market.read s m) (Market.read t m))
