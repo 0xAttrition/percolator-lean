@@ -49,10 +49,12 @@ def adlActive (mData : Ptr) (side : UInt8) (rawClose : UInt64) : SolanaM Unit :=
   let rL' ← checkedSub64 rL (if side == SIDE_LONG  then rawClose else 0)
   let rS' ← checkedSub64 rS (if side == SIDE_SHORT then rawClose else 0)
   let remOi := minOi - eff
+  let sameSideRem := if side == SIDE_LONG then rL' else rS'
   let belowFloor :=
-    eff < minOi &&
-    ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
-     (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN))
+    (eff == minOi && sameSideRem > 0) ||
+    (eff < minOi &&
+     ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
+      (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN)))
   if belowFloor then
     Market.set_status mData STATUS_WINDDOWN
     if side == SIDE_LONG then
@@ -85,10 +87,12 @@ def adlActiveK (mData : Ptr) (side : UInt8) (rawClose : UInt64) (k : SolanaM Uni
   let rL' ← checkedSub64 rL (if side == SIDE_LONG  then rawClose else 0)
   let rS' ← checkedSub64 rS (if side == SIDE_SHORT then rawClose else 0)
   let remOi := minOi - eff
+  let sameSideRem := if side == SIDE_LONG then rL' else rS'
   let belowFloor :=
-    eff < minOi &&
-    ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
-     (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN))
+    (eff == minOi && sameSideRem > 0) ||
+    (eff < minOi &&
+     ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
+      (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN)))
   if belowFloor then
     Market.set_status mData STATUS_WINDDOWN
     if side == SIDE_LONG then
@@ -299,7 +303,8 @@ theorem adlActive_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi :
   have hSt6 : StackStep s1 s6 24 := stackLe hst.1 hst5.1 hst6.1
   generalize hmn : (if M.oiLong < M.oiShort then M.oiLong else M.oiShort) = mn at h6
   generalize heff : (if eP < mn then eP else mn) = eff at h6
-  by_cases hbf : (decide (eff < mn) && (decide (rL' > 0) && decide (a1 < ADL_MIN) || decide (rS' > 0) && decide (a2 < ADL_MIN))) = true
+  by_cases hbf : (((eff == mn) && decide ((if (side == SIDE_LONG) = true then rL' else rS') > 0)) ||
+    (decide (eff < mn) && (decide (rL' > 0) && decide (a1 < ADL_MIN) || decide (rS' > 0) && decide (a2 < ADL_MIN)))) = true
   · simp only [hbf, ↓reduceIte] at h6
     obtain ⟨_, s7, hk7, h7⟩ := (bind_ok_iff _ _ _ _ _).mp h6
     have hsp7 := storeU8_sp hk7

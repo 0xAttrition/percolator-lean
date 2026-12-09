@@ -407,7 +407,7 @@ def checkToken2022MintTlvLoop (tmData : Ptr) (off mintLen : UInt64) : SolanaM Un
     let extLen  ← loadU16 tmData (off + 2)
     if extType == 0 then
       return ()
-    SolanaM.require (extType != 6 && extType != 12 && extType != 14) RErr.mintMismatch
+    SolanaM.require (extType != 6 && extType != 12 && extType != 14 && extType != 26 && extType != 28) RErr.mintMismatch
     let nextOff := off + 4 + extLen.toUInt64
     if _hnext : off < nextOff ∧ nextOff <= mintLen then
       checkToken2022MintTlvLoop tmData nextOff mintLen
@@ -652,11 +652,11 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
   let initReserveRateE6 ← loadU64 ix.ptr 20
   verifyRewAuthPda cfg rewAuthPda bump progId
   SolanaM.require (burnMode <= 1) RErr.badBurnMode
+  -- A mint with active freeze_authority could permanently freeze targetEscrow in either burnMode!
+  SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
   if burnMode == 0 then
     -- SPL Token forbids Burn on wSOL NativeMint (must use burnMode = 1 dead-sink)
-    -- and a mint with active freeze_authority could permanently freeze targetEscrow!
     SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-    SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
   SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
   SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
   SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams

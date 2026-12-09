@@ -1171,9 +1171,9 @@ private theorem init_commit
     (h : (do
         verifyRewAuthPda cfg rewAuthPda bump progId
         SolanaM.require (burnMode <= 1) RErr.badBurnMode
+        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         if burnMode == 0 then
           SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-          SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
         SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
         SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
@@ -1220,6 +1220,8 @@ private theorem init_commit
     with ⟨_, sV, hv, h⟩
   have hMem := verify_acc_mem cfg rewAuthPda bump progId s sV hSp hHi hv
   have ⟨_, h⟩ := peel_req h
+  replace h := peel_load32 h
+  have ⟨_, h⟩ := peel_req h
   have h : (do
         SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
         SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
@@ -1255,8 +1257,6 @@ private theorem init_commit
     by_cases hB0 : (burnMode == 0) = true
     · simp only [hB0, ↓reduceIte] at h
       obtain ⟨_, h⟩ := peel_isNative h
-      have ⟨_, h⟩ := peel_req h
-      replace h := peel_load32 h
       have ⟨_, h⟩ := peel_req h
       exact h
     · simp only [hB0, Bool.false_eq_true, ↓reduceIte] at h
@@ -1389,9 +1389,9 @@ private theorem from_dex
         let initReserveRateE6 ← loadU64 ix.ptr 20
         verifyRewAuthPda cfg rewAuthPda bump progId
         SolanaM.require (burnMode <= 1) RErr.badBurnMode
+        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         if burnMode == 0 then
           SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-          SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
         SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
         SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
@@ -1496,9 +1496,9 @@ private theorem from_len
         let initReserveRateE6 ← loadU64 ix.ptr 20
         verifyRewAuthPda cfg rewAuthPda bump progId
         SolanaM.require (burnMode <= 1) RErr.badBurnMode
+        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         if burnMode == 0 then
           SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-          SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
         SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
         SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
@@ -1583,9 +1583,9 @@ private theorem from_mints
         let initReserveRateE6 ← loadU64 ix.ptr 20
         verifyRewAuthPda cfg rewAuthPda bump progId
         SolanaM.require (burnMode <= 1) RErr.badBurnMode
+        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         if burnMode == 0 then
           SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-          SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
         SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
         SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
@@ -1672,9 +1672,9 @@ private theorem from_qtok
         let initReserveRateE6 ← loadU64 ix.ptr 20
         verifyRewAuthPda cfg rewAuthPda bump progId
         SolanaM.require (burnMode <= 1) RErr.badBurnMode
+        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         if burnMode == 0 then
           SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-          SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
         SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
         SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
@@ -1767,9 +1767,9 @@ private theorem from_tprog
         let initReserveRateE6 ← loadU64 ix.ptr 20
         verifyRewAuthPda cfg rewAuthPda bump progId
         SolanaM.require (burnMode <= 1) RErr.badBurnMode
+        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         if burnMode == 0 then
           SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-          SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
         SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
         SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
@@ -1865,9 +1865,9 @@ private theorem from_mint
         let initReserveRateE6 ← loadU64 ix.ptr 20
         verifyRewAuthPda cfg rewAuthPda bump progId
         SolanaM.require (burnMode <= 1) RErr.badBurnMode
+        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         if burnMode == 0 then
           SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-          SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
         SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
         SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
         SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams

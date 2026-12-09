@@ -348,10 +348,12 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
       -- and close ONLY the bankrupt leg via `closeSingleLegSide` (preserving healthy same-side legs AND
       -- keeping `adl >= ADL_MIN` strictly invariant on every STATUS_ACTIVE market!).
       let remOi := minOi - eff
+      let sameSideRem := if side == SIDE_LONG then rL' else rS'
       let belowFloor :=
-        eff < minOi &&
-        ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
-         (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN))
+        (eff == minOi && sameSideRem > 0) ||
+        (eff < minOi &&
+         ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
+          (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN)))
       if belowFloor then
         Market.set_status mData STATUS_WINDDOWN
         if side == SIDE_LONG then
