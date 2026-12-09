@@ -1,10 +1,11 @@
 import Percolator.InsuranceModule
 import Percolator.Verify.TypedAdlSafety
 import Percolator.Verify.TypedKernelSpecs
+import Percolator.Verify.TypedInsuranceSpecs
 
 namespace Percolator.Verify.TypedInsSlippageAndNoSat
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.MathSpecs
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.MathSpecs LeanSVM.Input
 open InsuranceModule Percolator.Core.Kernels Percolator.Core.Kernels.Specs
 open TypedAdlSafety (ceilDivN ceilDivN_le_of_le_mul le_ceilDivN_mul)
 
@@ -105,6 +106,131 @@ theorem ins_deposit_min_shares_bound {cash fronted total amount maxFrontBps : Na
     constructor <;> intro hMint <;>
       simpa only [Nat.mul_one] using deposit_cash_floor hTotal hNav (by decide) (by decide) hBacking hMint
 
+/-! ### Compiled `minShares` guard and queued-withdrawal timer -/
+
+/-- The compiled deposit with `ix.len ≥ 17` only succeeds when `minShares = k ≤ minted`, so the
+exact-truncation floor of `ins_deposit_exact_truncation_floor` holds at that `k`. -/
+theorem compiled_deposit_min_shares_floor {input : Ptr} {s s' : SvmState}
+    (hSp : MathSpecs.StackRoom s 16) (h : InsuranceModule.handleDeposit input s = .ok () s') :
+    ∃ (n : UInt64) (pool receipt owner dex mkt : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      parseIxOnly input s = .ok (n, pool, ix, progId) s ∧
+      AccountView.nextCursor pool s = .ok receipt s ∧ AccountView.nextCursor receipt s = .ok owner s ∧
+      AccountView.nextCursor owner s = .ok dex s ∧ AccountView.nextCursor dex s = .ok mkt s ∧
+      accKey s mkt = readPubkey s (AccountView.dataPtr pool + InsPoolOff.market) ∧
+      (17 ≤ ix.len.toNat → TypedInsuranceSpecs.inAccMem (AccountView.dataPtr pool + InsPoolOff.totalShares) 8 →
+       0 < (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat →
+       let amount := (s.readU64 (ix.ptr + 1)).toNat
+       let k := (s.readU64 (ix.ptr + 9)).toNat
+       let I := (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat
+       let F := (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat
+       let S := (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat
+       let bps := (s.readU16 (AccountView.dataPtr mkt + MktOff.maxFrontBps)).toNat
+       ∃ minted : Nat, minted = amount * S / (I + F) ∧ k ≤ minted ∧
+         k * (10_000 - bps) * amount - (k + 1) * 10_000 ≤
+           insWithdrawPayoutNat minted (I + amount) (S + minted) * (k + 1) * 10_000) := by
+  obtain ⟨n, pool, receipt, owner, dex, mkt, srcTok, mint, vaultPda, tokProg, percProg, ix, progId, hParse,
+    _, _, hC1, hC2, hC3, hC4, _, _, _, _, _, _, _, _, _, hMk, _, _, _, _, _, _, hCap, hPricing, _⟩ :=
+    TypedInsuranceSpecs.compiled_deposit_pricing_and_cpi hSp h
+  refine ⟨n, pool, receipt, owner, dex, mkt, ix, progId, hParse, hC1, hC2, hC3, hC4, hMk,
+    fun hLen hTotM hS => ?_⟩
+  obtain ⟨minted, newTotSh, hPrice, hK⟩ := hPricing hTotM
+  have hK' := hK hLen
+  rcases hPrice with ⟨hz, _⟩ | ⟨hSPos, hNavPos, _, hMEq, _⟩
+  · exact absurd (by rw [hz]; rfl) (Nat.pos_iff_ne_zero.mp hS)
+  · refine ⟨minted.toNat, hMEq, hK', ?_⟩
+    have hDef : insDepositMintNat (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat
+        ((s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat +
+          (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat)
+        (s.readU64 (ix.ptr + 1)).toNat = minted.toNat := by
+      unfold insDepositMintNat
+      simp only [Nat.ne_of_gt hSPos, Nat.ne_of_gt hNavPos, ↓reduceIte, hMEq]
+    have hFloor := ins_deposit_exact_truncation_floor hSPos hNavPos hCap (hDef ▸ hK')
+    simpa only [hDef] using hFloor
+
+/-- `RequestWithdraw` verifies the owner signature, takes `0 < req ≤ shares` with no request pending, records
+`unlock = slot + delay`, and leaves `pool.totalShares` and `receipt.shares` untouched (shares stay at risk). -/
+theorem compiled_requestWithdraw_locks_timer {input : Ptr} {s s' : SvmState}
+    (hSpLo : 40 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : InsuranceModule.handleRequestWithdraw input s = .ok () s') :
+    ∃ (pool receipt owner : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      parseStrict3 input PErr.aliasedAccounts s = .ok (pool, receipt, owner, ix, progId) s ∧
+      s.readU8 (owner + ABI.accIsSignerOffset) ≠ 0 ∧
+      readPubkey s (AccountView.dataPtr receipt + InsRecOff.owner) = accKey s owner ∧
+      readPubkey s (AccountView.dataPtr receipt + InsRecOff.pool) = accKey s pool ∧
+      0 < (s.readU64 (ix.ptr + 1)).toNat ∧
+      (s.readU64 (ix.ptr + 1)).toNat ≤ (s.readU64 (AccountView.dataPtr receipt + InsRecOff.shares)).toNat ∧
+      s.readU64 (AccountView.dataPtr receipt + InsRecOff.pendingWithdrawShares) = 0 ∧
+      (TypedInsuranceSpecs.inAccMem (AccountView.dataPtr receipt) InsRecOff.size.toNat →
+       TypedInsuranceSpecs.inAccMem (AccountView.dataPtr pool + InsPoolOff.totalShares) 8 →
+       spansDisjoint (AccountView.dataPtr receipt) InsRecOff.size
+         (AccountView.dataPtr pool + InsPoolOff.totalShares) 8 →
+       s'.readU64 (AccountView.dataPtr receipt + InsRecOff.pendingWithdrawShares) = s.readU64 (ix.ptr + 1) ∧
+       (s'.readU64 (AccountView.dataPtr receipt + InsRecOff.withdrawUnlockSlot)).toNat =
+         s.slot.toNat + (s.readU64 (AccountView.dataPtr pool + InsPoolOff.withdrawDelaySlots)).toNat ∧
+       s'.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares) =
+         s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares) ∧
+       s'.readU64 (AccountView.dataPtr receipt + InsRecOff.shares) =
+         s.readU64 (AccountView.dataPtr receipt + InsRecOff.shares)) := by
+  obtain ⟨pool, receipt, owner, ix, progId, hP, _, hSig, hOwn, hPool, hPos, hLe, hP0, hPost⟩ :=
+    TypedInsuranceSpecs.compiled_requestWithdraw_locks_timer hSpLo hSpHi h
+  exact ⟨pool, receipt, owner, ix, progId, hP, hSig, hOwn, hPool, hPos, hLe, hP0, hPost⟩
+
+/-- With `withdrawDelaySlots > 0`, any successful compiled withdrawal burns `0 < burn ≤ pending` and runs at
+`curSlot ≥ withdrawUnlockSlot`: no same-slot or pre-timer exit exists. -/
+theorem compiled_withdraw_enforces_timer {input : Ptr} {s s' : SvmState}
+    (hSpLo : 880 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : InsuranceModule.handleWithdraw input s = .ok () s') :
+    ∃ (n : UInt64) (pool receipt owner : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      parseIxOnly input s = .ok (n, pool, ix, progId) s ∧
+      AccountView.nextCursor pool s = .ok receipt s ∧ AccountView.nextCursor receipt s = .ok owner s ∧
+      s.readU8 (owner + ABI.accIsSignerOffset) ≠ 0 ∧
+      (TypedInsuranceSpecs.inAccMem pool (88 + InsPoolOff.size.toNat) →
+        TypedInsuranceSpecs.inAccMem receipt (88 + InsRecOff.size.toNat) →
+        0 < (s.readU64 (AccountView.dataPtr pool + InsPoolOff.withdrawDelaySlots)).toNat →
+        0 < (s.readU64 (ix.ptr + 1)).toNat ∧
+        (s.readU64 (ix.ptr + 1)).toNat ≤
+          (s.readU64 (AccountView.dataPtr receipt + InsRecOff.pendingWithdrawShares)).toNat ∧
+        (s.readU64 (AccountView.dataPtr receipt + InsRecOff.withdrawUnlockSlot)).toNat ≤ s.slot.toNat) := by
+  obtain ⟨n, pool, receipt, owner, ix, progId, hP, hC1, hC2, hSig, hGate⟩ :=
+    TypedInsuranceSpecs.compiled_withdraw_timer_gate hSpLo hSpHi h
+  exact ⟨n, pool, receipt, owner, ix, progId, hP, hC1, hC2, hSig, hGate⟩
+
+/-- Queued claims absorb a bankruptcy: a request at slot `t` with cash `I₀` unlocks at `t + delay`.
+If the cash drops to `I₁ ≤ I₀` meanwhile, a claim at `t' ≥ t + delay` (the compiled withdrawal gate)
+pays at most `floor(burn * I₁ / S)`, loses its pro-rata share of `I₀ - I₁` (up to one atom of
+rounding), and staying LPs' cash-per-share does not drop. -/
+theorem bankruptcy_loss_absorbed_during_timer
+    {t delay t' unlock pending burn totSh I₀ I₁ Ic : Nat}
+    (hUnlock : unlock = t + delay) (hGate : 0 < burn ∧ burn ≤ pending ∧ unlock ≤ t')
+    (hLive : pending + DEAD_INS_SHARES.toNat ≤ totSh) (hLoss : I₁ ≤ I₀) (hNow : Ic ≤ I₁) :
+    t + delay ≤ t' ∧
+    insWithdrawPayoutNat burn Ic totSh ≤ burn * I₁ / totSh ∧
+    insWithdrawPayoutNat burn I₁ totSh ≤ insWithdrawPayoutNat burn I₀ totSh ∧
+    insWithdrawPayoutNat burn I₁ totSh * totSh + burn * (I₀ - I₁) <
+      (insWithdrawPayoutNat burn I₀ totSh + 1) * totSh ∧
+    (Ic - insWithdrawPayoutNat burn Ic totSh) * totSh ≥ Ic * (totSh - burn) := by
+  obtain ⟨hPos, hLe, hT⟩ := hGate
+  have hTot : 0 < totSh := by
+    have : DEAD_INS_SHARES.toNat = 1_000 := rfl
+    omega
+  have hNe : totSh ≠ 0 := Nat.pos_iff_ne_zero.mp hTot
+  have hBurnLe : burn ≤ totSh := by omega
+  refine ⟨by omega, ?_, ?_, ?_, staying_lp_cash_per_share_non_decreasing burn Ic totSh hBurnLe hTot⟩
+  · unfold insWithdrawPayoutNat
+    simp only [hNe, ↓reduceIte]
+    exact Nat.div_le_div_right (Nat.mul_le_mul_left burn hNow)
+  · unfold insWithdrawPayoutNat
+    simp only [hNe, ↓reduceIte]
+    exact Nat.div_le_div_right (Nat.mul_le_mul_left burn hLoss)
+  · unfold insWithdrawPayoutNat
+    simp only [hNe, ↓reduceIte]
+    have h1 : burn * I₁ / totSh * totSh ≤ burn * I₁ := Nat.div_mul_le_self _ _
+    have h2 : burn * I₀ < (burn * I₀ / totSh + 1) * totSh :=
+      (Nat.div_lt_iff_lt_mul hTot).mp (Nat.lt_succ_self _)
+    have h3 : burn * I₀ = burn * I₁ + burn * (I₀ - I₁) := by
+      rw [← Nat.mul_add, Nat.add_sub_cancel' hLoss]
+    omega
+
 /-! ### Exact loss arithmetic -/
 
 -- This is the denominator in the Typed NoSatLoss product bound.
@@ -192,5 +318,9 @@ theorem noSatLoss_concrete_bounds {oi markPrice : Nat} {rawB dK loss : UInt64} {
 #print axioms noSatLoss_maxRaw_priceDrift_iff
 #print axioms noSatLoss_adl_oiDrift_iff
 #print axioms noSatLoss_concrete_bounds
+#print axioms compiled_deposit_min_shares_floor
+#print axioms compiled_requestWithdraw_locks_timer
+#print axioms compiled_withdraw_enforces_timer
+#print axioms bankruptcy_loss_absorbed_during_timer
 
 end Percolator.Verify.TypedInsSlippageAndNoSat

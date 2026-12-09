@@ -283,13 +283,15 @@ theorem compiled_initPool_binds_cooldown_seed
     (hKeys : ∀ a ∈ [perc, dex, mkt, mint],
       InitKeySpan (AccountView.dataPtr pool) (AccountView.keyPtr a))
     (hSystem : ∀ sm, initSystemCalls pool payer mkt sys ix progId
-      (s.readU8 (ix.ptr + 1)) (s.readU64 (ix.ptr + 10))
+      (s.readU8 (ix.ptr + 1)) (if ix.len ≥ 26 then s.readU64 (ix.ptr + 18) else 0)
+      (s.readU64 (ix.ptr + 10))
       (s.readU64 (pool + ABI.accLamportsOffset)) s = .ok () sm →
       ∀ a ∈ [perc, dex, mkt, mint],
         readPubkey sm (AccountView.keyPtr a) = readPubkey s (AccountView.keyPtr a)) :
     18 ≤ ix.len.toNat ∧
     s.readU64 (ix.ptr + 2) ≤ InsuranceModule.MAX_COOLDOWN_SLOTS ∧
     (∃ sm, initSystemCalls pool payer mkt sys ix progId (s.readU8 (ix.ptr + 1))
+        (if ix.len ≥ 26 then s.readU64 (ix.ptr + 18) else 0)
         (s.readU64 (ix.ptr + 10)) (s.readU64 (pool + ABI.accLamportsOffset)) s = .ok () sm) ∧
     (InsPoolHeader.read s' (AccountView.dataPtr pool)).cooldownSlots = s.readU64 (ix.ptr + 2) ∧
     (InsPoolHeader.read s' (AccountView.dataPtr pool)).cooldownSlots ≤
@@ -326,8 +328,10 @@ theorem compiled_initPool_binds_cooldown_seed
   obtain ⟨hv3, hs3⟩ := (loadU64_ok_iff ..).mp hr
   subst hv3
   obtain rfl := hs3.symm
+  replace h := TypedInsuranceSpecs.peel_optLoad h
   obtain ⟨hMax, h⟩ := (do_require_bind_ok _ _ _ _ _ _).mp h
   have hMax' : s.readU64 (ix.ptr + 2) ≤ InsuranceModule.MAX_COOLDOWN_SLOTS := of_decide_eq_true hMax
+  obtain ⟨_, h⟩ := (do_require_bind_ok _ _ _ _ _ _).mp h
   refine ⟨?_, hMax', ?_, hCd, hCd ▸ hMax', hBump⟩
   · exact UInt64.le_iff_toNat_le.mp (of_decide_eq_true hLen)
   · obtain ⟨_, h⟩ := (do_require_bind_ok _ _ _ _ _ _).mp h

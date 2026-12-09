@@ -297,6 +297,7 @@ svm_struct InsPoolHeader where
   dex : pubkey @ 56
   market : pubkey @ 88
   quoteMint : pubkey @ 120
+  withdrawDelaySlots : u64 @ 152
 
 /-- The source key lies outside the initialized pool's data region. -/
 def InitKeySpan (base src : Ptr) : Prop :=
@@ -336,11 +337,11 @@ private theorem initKey_after_zero {base src : Ptr} {s s' : SvmState}
 /-- The only external effects before initialization are the three System
     Program calls. The caller supplies the frame for their source keys. -/
 def initSystemCalls (pool payer mkt sysProg : AccountView) (ix : LeanSVM.ByteSlice)
-    (progId : Ptr) (bump : UInt8) (rent balance : UInt64) : SolanaM Unit := do
+    (progId : Ptr) (bump : UInt8) (delay rent balance : UInt64) : SolanaM Unit := do
   if balance < rent then
     CPI.systemTransfer sysProg payer pool (rent - balance)
-  systemAllocateInsPoolSigned sysProg pool InsPoolOff.size (AccountView.keyPtr mkt) (ix.ptr + 2) bump
-  systemAssignInsPoolSigned sysProg pool progId (AccountView.keyPtr mkt) (ix.ptr + 2) bump
+  systemAllocateInsPoolSigned sysProg pool InsPoolOff.size (AccountView.keyPtr mkt) (ix.ptr + 2) delay bump
+  systemAssignInsPoolSigned sysProg pool progId (AccountView.keyPtr mkt) (ix.ptr + 2) delay bump
 
 private theorem initSystemCalls_split {s s' : SvmState} {cond : Prop} [Decidable cond]
     {a b c d : SolanaM Unit}
@@ -373,14 +374,16 @@ theorem insModule_init_pins_authorities
     (hKeys : ∀ a ∈ [perc, dex, mkt, mint],
       InitKeySpan (AccountView.dataPtr pool) (AccountView.keyPtr a))
     (hSystem : ∀ sm, initSystemCalls pool payer mkt sys ix progId
-      (s.readU8 (ix.ptr + 1)) (s.readU64 (ix.ptr + 10))
+      (s.readU8 (ix.ptr + 1)) (if ix.len ≥ 26 then s.readU64 (ix.ptr + 18) else 0)
+      (s.readU64 (ix.ptr + 10))
       (s.readU64 (pool + ABI.accLamportsOffset)) s = .ok () sm →
       ∀ a ∈ [perc, dex, mkt, mint],
         readPubkey sm (AccountView.keyPtr a) = readPubkey s (AccountView.keyPtr a)) :
     InsPoolHeader.read s' (AccountView.dataPtr pool) =
       ⟨MAGIC_INS_POOL, s.readU8 (ix.ptr + 1), s.readU64 (ix.ptr + 2), 0,
         readPubkey s (AccountView.keyPtr perc), readPubkey s (AccountView.keyPtr dex),
-        readPubkey s (AccountView.keyPtr mkt), readPubkey s (AccountView.keyPtr mint)⟩ := by
+        readPubkey s (AccountView.keyPtr mkt), readPubkey s (AccountView.keyPtr mint),
+        if ix.len ≥ 26 then s.readU64 (ix.ptr + 18) else 0⟩ := by
   unfold handleInitPool at hRun
   obtain ⟨_, _, hp, h⟩ := (do_bind_ok_iff ..).mp hRun
   rw [hParse] at hp
@@ -401,6 +404,8 @@ theorem insModule_init_pins_authorities
   obtain ⟨rfl, rfl⟩ := (loadU64_ok_iff ..).mp hc
   obtain ⟨_, _, hr, h⟩ := (do_bind_ok_iff ..).mp h
   obtain ⟨rfl, rfl⟩ := (loadU64_ok_iff ..).mp hr
+  replace h := peel_optLoad h
+  skip_pure h using (PureM.require _ _)
   skip_pure h using (PureM.require _ _)
   skip_pure h using (PureM.require _ _)
   skip_pure h using (PureM.pubkeyEq _ _)
@@ -434,6 +439,7 @@ theorem insModule_init_pins_authorities
   obtain ⟨_, _, hBump, h⟩ := (do_bind_ok_iff ..).mp h
   obtain ⟨_, _, hCd, h⟩ := (do_bind_ok_iff ..).mp h
   obtain ⟨_, _, hTotal, h⟩ := (do_bind_ok_iff ..).mp h
+  obtain ⟨_, _, hDelay, h⟩ := (do_bind_ok_iff ..).mp h
   obtain ⟨_, _, hPerc, h⟩ := (do_bind_ok_iff ..).mp h
   obtain ⟨_, _, hDex, h⟩ := (do_bind_ok_iff ..).mp h
   obtain ⟨_, _, hMarket, h⟩ := (do_bind_ok_iff ..).mp h
@@ -448,6 +454,7 @@ theorem insModule_init_pins_authorities
   obtain ⟨rBump, wBump⟩ := InsPoolHeader.read_after_set_bump _ _ _ _ hPool hBump
   obtain ⟨rCd, wCd⟩ := InsPoolHeader.read_after_set_cooldownSlots _ _ _ _ hPool hCd
   obtain ⟨rTotal, wTotal⟩ := InsPoolHeader.read_after_set_totalShares _ _ _ _ hPool hTotal
+  obtain ⟨rDelay, wDelay⟩ := InsPoolHeader.read_after_set_withdrawDelaySlots _ _ _ _ hPool hDelay
   obtain ⟨rPerc, wPerc⟩ := InsPoolHeader.read_after_copy_percProg _ _ _ _ hPool
     (hp.field hPool (by decide)) (Nat.le_of_lt hp.1.2) hPerc
   obtain ⟨rDex, wDex⟩ := InsPoolHeader.read_after_copy_dex _ _ _ _ hPool
@@ -458,18 +465,21 @@ theorem insModule_init_pins_authorities
     (hq.field hPool (by decide)) (Nat.le_of_lt hq.1.2) hMint
   have keyBefore := hSystem sm hSys
   change InsPoolHeader.read sWritten _ = _
-  rw [rMint, rMarket, rDex, rPerc, rTotal, rCd, rBump, rMagic]
+  rw [rMint, rMarket, rDex, rPerc, rDelay, rTotal, rCd, rBump, rMagic]
   simp only [initKey_after_write hp hPool (by decide) wMagic,
     initKey_after_write hp hPool (by decide) wBump,
     initKey_after_write hp hPool (by decide) wCd,
+    initKey_after_write hp hPool (by decide) wDelay,
     initKey_after_write hp hPool (by decide) wTotal,
     initKey_after_write hd hPool (by decide) wPerc,
+    initKey_after_write hd hPool (by decide) wDelay,
     initKey_after_write hd hPool (by decide) wTotal,
     initKey_after_write hd hPool (by decide) wCd,
     initKey_after_write hd hPool (by decide) wBump,
     initKey_after_write hd hPool (by decide) wMagic,
     initKey_after_write hm hPool (by decide) wDex,
     initKey_after_write hm hPool (by decide) wPerc,
+    initKey_after_write hm hPool (by decide) wDelay,
     initKey_after_write hm hPool (by decide) wTotal,
     initKey_after_write hm hPool (by decide) wCd,
     initKey_after_write hm hPool (by decide) wBump,
@@ -477,6 +487,7 @@ theorem insModule_init_pins_authorities
     initKey_after_write hq hPool (by decide) wMarket,
     initKey_after_write hq hPool (by decide) wDex,
     initKey_after_write hq hPool (by decide) wPerc,
+    initKey_after_write hq hPool (by decide) wDelay,
     initKey_after_write hq hPool (by decide) wTotal,
     initKey_after_write hq hPool (by decide) wCd,
     initKey_after_write hq hPool (by decide) wBump,
@@ -626,7 +637,7 @@ def InsWithdrawSpec (input : Ptr) (s s' : SvmState) : Prop :=
 /-- A live market's cash payout is floored. The pool and receipt burn exactly
     the same shares, and a nonzero cooldown is enforced before any burn. -/
 theorem insModule_withdraw_share_burn {input : Ptr} {s s' : SvmState}
-    (hStack : 760 < s.stackSp.toNat) (hStackHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hStack : 880 < s.stackSp.toNat) (hStackHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hRun : handleWithdraw input s = .ok () s') :
     InsWithdrawSpec input s s' := by
   obtain ⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog,
@@ -665,7 +676,7 @@ theorem insModule_deposit_withdraw_share_conserved
     (hRun : let s := serializeTxWithCpi c metas signers ix progId cpi;
       (672 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
         handleDeposit ACC_MEM_LO s = .ok () sPost) ∨
-      (760 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
+      (880 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
         handleWithdraw ACC_MEM_LO s = .ok () sPost)) :
     (let s := serializeTxWithCpi c metas signers ix progId cpi;
       InsDepositSpec ACC_MEM_LO s sPost ∨ InsWithdrawSpec ACC_MEM_LO s sPost) ∧

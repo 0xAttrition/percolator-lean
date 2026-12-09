@@ -204,6 +204,28 @@ impl BoringEnv {
         max_move_bps: u64,
         max_front_bps: Option<u16>,
     ) -> (Address, Address) {
+        self.create_market_with_ins_module_delay(
+            ins_prog, cooldown_slots, 0, init_price, exit_window, im_bps, mm_bps, liq_fee_bps,
+            trade_fee_bps, max_move_bps, max_front_bps,
+        )
+    }
+
+    /// Same as `create_market_with_ins_module`, with a queued-withdraw `withdraw_delay_slots`
+    /// bound into the pool PDA (5-seed PDA when `> 0`).
+    fn create_market_with_ins_module_delay(
+        &mut self,
+        ins_prog: Address,
+        cooldown_slots: u64,
+        withdraw_delay_slots: u64,
+        init_price: u64,
+        exit_window: u64,
+        im_bps: u64,
+        mm_bps: u64,
+        liq_fee_bps: u64,
+        trade_fee_bps: u64,
+        max_move_bps: u64,
+        max_front_bps: Option<u16>,
+    ) -> (Address, Address) {
         let mut safe_move = max_move_bps.min(1500);
         loop {
             let k5 = 5 * safe_move + (12 * safe_move * safe_move + 9999) / 10_000;
@@ -215,7 +237,7 @@ impl BoringEnv {
             safe_move -= 1;
         }
         let mkt = create_prog_acc(&mut self.svm, &self.prog_id, MKT_SIZE);
-        let (pool, bump) = derive_ins_pool(&ins_prog, &mkt, cooldown_slots);
+        let (pool, bump) = derive_ins_pool_with_delay(&ins_prog, &mkt, cooldown_slots, withdraw_delay_slots);
         let reward_recipient = if trade_fee_bps > 0 { Some(self.admin.pubkey()) } else { None };
         send_ok(
             &mut self.svm,
@@ -246,7 +268,10 @@ impl BoringEnv {
         );
         send_ok(
             &mut self.svm,
-            ix_ins_init_pool(ins_prog, pool, self.payer.pubkey(), mkt, self.dex, self.mint, self.prog_id, bump, cooldown_slots, 2_500_000),
+            ix_ins_init_pool_with_delay(
+                ins_prog, pool, self.payer.pubkey(), mkt, self.dex, self.mint, self.prog_id, bump,
+                cooldown_slots, 2_500_000, withdraw_delay_slots,
+            ),
             &self.payer,
             &[&self.payer],
         );
@@ -10969,6 +10994,252 @@ pub fn test_61_issue36_fresh_receipt_requires_signer(elf: &[u8], ins_mod_elf: &[
 }
 
 
+/// Test 68: `InsuranceModule` optional `minShares` deposit slippage guard (Op 1, 17-byte ix) and the
+/// bank-run-resistant `withdrawDelaySlots` queue (Op 4 RequestWithdraw / Op 5 CancelWithdraw / Op 2 enforcement).
+pub fn test_68_ins_min_shares_and_withdraw_timer(elf: &[u8], ins_mod_elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    let ins_prog = Keypair::new().pubkey();
+    e.svm.add_program(ins_prog, ins_mod_elf).expect("load insurance_module.so");
+    let snap = |svm: &LiteSVM, accs: &[Address]| -> Vec<Vec<u8>> {
+        accs.iter().map(|a| svm.get_account(a).expect("acc").data).collect()
+    };
+
+    // ---------------- (1) `minShares` slippage guard on a thin pool ----------------
+    {
+        let (mkt, pool) = e.create_market_with_ins_module(
+            ins_prog, 0, 100 * POS_SCALE, 10, 1000, 500, 100, 0, 400, None,
+        );
+        let lp = Keypair::new();
+        let donor = Keypair::new();
+        let bob = Keypair::new();
+        for kp in [&lp, &donor, &bob] {
+            e.svm.airdrop(&kp.pubkey(), 10_000_000_000).unwrap();
+        }
+        let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp.pubkey(), 10_000);
+        let donor_tok = create_tok_acc(&mut e.svm, &e.mint, &donor.pubkey(), 10_000);
+        let bob_tok = create_tok_acc(&mut e.svm, &e.mint, &bob.pubkey(), 100_000);
+        let lp_rec = create_prog_acc_kp(&mut e.svm, &ins_prog, INS_REC_SIZE);
+        let bob_rec = create_prog_acc_kp(&mut e.svm, &ins_prog, INS_REC_SIZE);
+
+        // Thin pool: 2_000 raw units -> 1_000 minted + 1_000 dead shares; then a direct Op 8 donation.
+        send_ok(
+            &mut e.svm,
+            ix_ins_deposit_signed(ins_prog, pool, lp_rec.pubkey(), lp.pubkey(), e.dex, mkt, lp_tok, e.mint,
+                e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 2_000),
+            &e.payer, &[&e.payer, &lp_rec, &lp],
+        );
+        send_ok(
+            &mut e.svm,
+            ix_deposit_insurance(e.prog_id, e.dex, mkt, donor.pubkey(), donor_tok, e.mint, e.dex_vault,
+                TOKEN_PROGRAM_ID, 10_000),
+            &e.payer, &[&e.payer, &donor],
+        );
+        let tot_sh = read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES);
+        let nav = read_u64(&e.svm, &mkt, MKT_INSURANCE) + read_u64(&e.svm, &mkt, MKT_INS_FRONTED);
+        assert_eq!((tot_sh, nav), (2_000, 12_000));
+        let amount = 5_001u64;
+        let expected = (amount as u128 * tot_sh as u128 / nav as u128) as u64;
+        assert_eq!(expected, 833);
+
+        // minShares = expected + 1 -> Custom(510) with zero state / token change.
+        let watch = [pool, bob_rec.pubkey(), mkt, e.dex, bob_tok, e.dex_vault];
+        let before = snap(&e.svm, &watch);
+        let mut ix_low = ix_ins_deposit_min_shares(ins_prog, pool, bob_rec.pubkey(), bob.pubkey(), e.dex, mkt,
+            bob_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, amount, expected + 1);
+        ix_low.accounts[1] = AccountMeta::new(bob_rec.pubkey(), true);
+        send_err_custom(
+            &mut e.svm, ix_low,
+            &e.payer, &[&e.payer, &bob_rec, &bob], 510,
+            "minShares = expected + 1 must fail minSharesNotMet",
+        );
+        assert_eq!(before, snap(&e.svm, &watch), "failed minShares deposit must leave ZERO state change");
+
+        // minShares = expected succeeds (17-byte ix) and mints exactly `expected`.
+        let mut ix_ok = ix_ins_deposit_min_shares(ins_prog, pool, bob_rec.pubkey(), bob.pubkey(), e.dex, mkt,
+            bob_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, amount, expected);
+        ix_ok.accounts[1] = AccountMeta::new(bob_rec.pubkey(), true);
+        send_ok(&mut e.svm, ix_ok, &e.payer, &[&e.payer, &bob_rec, &bob]);
+        assert_eq!(read_u64(&e.svm, &bob_rec.pubkey(), INS_REC_SHARES), expected);
+        // Legacy 9-byte deposit still works (minShares = 0).
+        let tot_sh2 = read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES);
+        let nav2 = read_u64(&e.svm, &mkt, MKT_INSURANCE) + read_u64(&e.svm, &mkt, MKT_INS_FRONTED);
+        send_ok(
+            &mut e.svm,
+            ix_ins_deposit(ins_prog, pool, bob_rec.pubkey(), bob.pubkey(), e.dex, mkt, bob_tok, e.mint,
+                e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 3_000),
+            &e.payer, &[&e.payer, &bob],
+        );
+        let exp2 = (3_000u128 * tot_sh2 as u128 / nav2 as u128) as u64;
+        assert_eq!(read_u64(&e.svm, &bob_rec.pubkey(), INS_REC_SHARES), expected + exp2);
+    }
+
+    // ---------------- (2a) front-run resistance: `withdrawDelaySlots` is bound into the PDA ----------------
+    {
+        const DELAY: u64 = 50;
+        let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        let (pool4, bump4) = derive_ins_pool_with_delay(&ins_prog, &mkt, 0, 0);
+        let (pool5, bump5) = derive_ins_pool_with_delay(&ins_prog, &mkt, 0, DELAY);
+        assert_ne!(pool4, pool5);
+        send_ok(
+            &mut e.svm,
+            ix_create_market_full_ins(
+                e.prog_id, e.dex, mkt, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 500, 100, 0, 75, 1_000_000 * POS_SCALE, 10, 500, 1,
+                None, 0, None, Some(pool5),
+            ),
+            &e.payer, &[&e.payer, &e.admin],
+        );
+        e.markets.push(mkt);
+        // Wrong seeds: delay = 0 against the 5-seed pool address fails the runtime PDA check.
+        send_err(
+            &mut e.svm,
+            ix_ins_init_pool(ins_prog, pool5, e.payer.pubkey(), mkt, e.dex, e.mint, e.prog_id, bump5, 0, 2_500_000),
+            &e.payer, &[&e.payer], "delay = 0 InitPool on the 5-seed PDA must fail",
+        );
+        // The 4-seed pool is not the pinned `insuranceAuth` -> authMismatch.
+        send_err_custom(
+            &mut e.svm,
+            ix_ins_init_pool(ins_prog, pool4, e.payer.pubkey(), mkt, e.dex, e.mint, e.prog_id, bump4, 0, 2_500_000),
+            &e.payer, &[&e.payer], 506, "4-seed front-run pool must fail authMismatch",
+        );
+        // Delay above `MAX_WITHDRAW_DELAY_SLOTS` is rejected.
+        send_err_custom(
+            &mut e.svm,
+            ix_ins_init_pool_with_delay(ins_prog, pool5, e.payer.pubkey(), mkt, e.dex, e.mint, e.prog_id, bump5,
+                0, 2_500_000, 1_512_001),
+            &e.payer, &[&e.payer], 103, "delay > MAX must fail invalidParams",
+        );
+        send_ok(
+            &mut e.svm,
+            ix_ins_init_pool_with_delay(ins_prog, pool5, e.payer.pubkey(), mkt, e.dex, e.mint, e.prog_id, bump5,
+                0, 2_500_000, DELAY),
+            &e.payer, &[&e.payer],
+        );
+        assert_eq!(read_u64(&e.svm, &pool5, INS_POOL_DELAY), DELAY);
+        assert_eq!(e.svm.get_account(&pool5).unwrap().data.len(), INS_POOL_SIZE);
+    }
+
+    // ---------------- (2b) buffered pool: request -> timer -> bankruptcy -> pro-rata claim ----------------
+    const DELAY: u64 = 50;
+    let (mkt, pool) = e.create_market_with_ins_module_delay(
+        ins_prog, 0, DELAY, 100 * POS_SCALE, 10, 1000, 500, 100, 0, 400, Some(5_000),
+    );
+    assert_eq!(read_u64(&e.svm, &pool, INS_POOL_DELAY), DELAY);
+    let alice_lp = Keypair::new();
+    let bob_lp = Keypair::new();
+    for kp in [&alice_lp, &bob_lp] {
+        e.svm.airdrop(&kp.pubkey(), 10_000_000_000).unwrap();
+    }
+    let a_tok = create_tok_acc(&mut e.svm, &e.mint, &alice_lp.pubkey(), 50 * POS_SCALE);
+    let b_tok = create_tok_acc(&mut e.svm, &e.mint, &bob_lp.pubkey(), 50 * POS_SCALE);
+    let a_rec = create_prog_acc_kp(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    let b_rec = create_prog_acc_kp(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    send_ok(
+        &mut e.svm,
+        ix_ins_deposit_signed(ins_prog, pool, a_rec.pubkey(), alice_lp.pubkey(), e.dex, mkt, a_tok, e.mint,
+            e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE),
+        &e.payer, &[&e.payer, &a_rec, &alice_lp],
+    );
+    send_ok(
+        &mut e.svm,
+        ix_ins_deposit_signed(ins_prog, pool, b_rec.pubkey(), bob_lp.pubkey(), e.dex, mkt, b_tok, e.mint,
+            e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5 * POS_SCALE),
+        &e.payer, &[&e.payer, &b_rec, &bob_lp],
+    );
+    let a_sh = read_u64(&e.svm, &a_rec.pubkey(), INS_REC_SHARES);
+    let req = a_sh / 2;
+    let (dex, mint, vault, pid) = (e.dex, e.mint, e.dex_vault, e.prog_id);
+    let a_pk = alice_lp.pubkey();
+    let a_rec_pk = a_rec.pubkey();
+    let wd = move |burn: u64| {
+        ix_ins_withdraw(ins_prog, pool, a_rec_pk, a_pk, dex, mkt, a_tok, mint, vault, TOKEN_PROGRAM_ID, pid, burn)
+    };
+
+    // Direct withdraw without a request fails withdrawNotRequested (511) for BOTH LPs.
+    send_err_custom(&mut e.svm, wd(req), &e.payer, &[&e.payer, &alice_lp], 511, "no request -> 511");
+    send_err_custom(
+        &mut e.svm,
+        ix_ins_withdraw(ins_prog, pool, b_rec.pubkey(), bob_lp.pubkey(), e.dex, mkt, b_tok, e.mint,
+            e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1),
+        &e.payer, &[&e.payer, &bob_lp], 511, "Bob without request -> 511",
+    );
+    // Request validation: non-owner / zero / oversize rejected; shares NOT burned by a request.
+    send_err(&mut e.svm, ix_ins_request_withdraw(ins_prog, pool, a_rec.pubkey(), bob_lp.pubkey(), req),
+        &e.payer, &[&e.payer, &bob_lp], "non-owner request must fail");
+    send_err_custom(&mut e.svm, ix_ins_request_withdraw(ins_prog, pool, a_rec.pubkey(), alice_lp.pubkey(), 0),
+        &e.payer, &[&e.payer, &alice_lp], 103, "zero request -> invalidParams");
+    send_err(&mut e.svm, ix_ins_request_withdraw(ins_prog, pool, a_rec.pubkey(), alice_lp.pubkey(), a_sh + 1),
+        &e.payer, &[&e.payer, &alice_lp], "request > shares must fail");
+
+    let tot_sh_pre = read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES);
+    let t = e.slot;
+    send_ok(&mut e.svm, ix_ins_request_withdraw(ins_prog, pool, a_rec.pubkey(), alice_lp.pubkey(), req),
+        &e.payer, &[&e.payer, &alice_lp]);
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_PENDING), req);
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_UNLOCK), t + DELAY);
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_SHARES), a_sh, "request must NOT burn shares");
+    assert_eq!(read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES), tot_sh_pre);
+    e.advance_slot(1);
+    send_err_custom(&mut e.svm, ix_ins_request_withdraw(ins_prog, pool, a_rec.pubkey(), alice_lp.pubkey(), 1),
+        &e.payer, &[&e.payer, &alice_lp], 514, "second request while pending -> 514");
+
+    // t + 49: still locked.
+    e.advance_slot(DELAY - 2);
+    assert_eq!(e.slot, t + DELAY - 1);
+    send_err_custom(&mut e.svm, wd(req), &e.payer, &[&e.payer, &alice_lp], 513, "t + 49 -> timerActive");
+    // Cancel works (owner only) and re-request restarts the timer.
+    send_err(&mut e.svm, ix_ins_cancel_withdraw(ins_prog, a_rec.pubkey(), bob_lp.pubkey()),
+        &e.payer, &[&e.payer, &bob_lp], "non-owner cancel must fail");
+    send_ok(&mut e.svm, ix_ins_cancel_withdraw(ins_prog, a_rec.pubkey(), alice_lp.pubkey()),
+        &e.payer, &[&e.payer, &alice_lp]);
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_PENDING), 0);
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_UNLOCK), 0);
+    send_err_custom(&mut e.svm, wd(req), &e.payer, &[&e.payer, &alice_lp], 511, "after cancel -> 511");
+    let t2 = e.slot;
+    send_ok(&mut e.svm, ix_ins_request_withdraw(ins_prog, pool, a_rec.pubkey(), alice_lp.pubkey(), req),
+        &e.payer, &[&e.payer, &alice_lp]);
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_UNLOCK), t2 + DELAY);
+
+    // Bankruptcy-style insurance hit inside the timer window: a realized winner is fronted $4 from I.
+    let alice = e.create_trader(100 * POS_SCALE, 20 * POS_SCALE);
+    let bob = e.create_trader(100 * POS_SCALE, 50 * POS_SCALE);
+    e.trade(mkt, &alice, &bob, 0, 2 * POS_SCALE);
+    let mut cur_p = 100 * POS_SCALE;
+    for _ in 0..8 {
+        cur_p += 250_000;
+        e.advance_slot(2);
+        send_ok(&mut e.svm, ix_update_oracle(e.prog_id, mkt, e.oracle.pubkey(), cur_p, 0, 0),
+            &e.payer, &[&e.payer, &e.oracle]);
+    }
+    e.refresh(mkt, &alice);
+    let i0 = 10 * POS_SCALE;
+    let i1 = read_u64(&e.svm, &mkt, MKT_INSURANCE);
+    assert_eq!(i1, 6 * POS_SCALE);
+    assert_eq!(read_u64(&e.svm, &mkt, MKT_INS_FRONTED), 4 * POS_SCALE);
+    assert!(e.slot < t2 + DELAY, "bankruptcy must land inside the timer window");
+
+    e.advance_slot(t2 + DELAY - 1 - e.slot);
+    send_err_custom(&mut e.svm, wd(req), &e.payer, &[&e.payer, &alice_lp], 513, "t2 + 49 -> timerActive");
+    e.advance_slot(1);
+    assert_eq!(e.slot, t2 + DELAY);
+    // Burning more than the request fails withdrawExceedsRequest (512).
+    send_err_custom(&mut e.svm, wd(req + 1), &e.payer, &[&e.payer, &alice_lp], 512, "burn > pending -> 512");
+    let tok_pre = token_amount(&e.svm, &a_tok);
+    let tot_sh = read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES);
+    send_ok(&mut e.svm, wd(req), &e.payer, &[&e.payer, &alice_lp]);
+    let paid = token_amount(&e.svm, &a_tok) - tok_pre;
+    let expected_post = (req as u128 * i1 as u128 / tot_sh as u128) as u64;
+    let would_have_paid = (req as u128 * i0 as u128 / tot_sh as u128) as u64;
+    assert_eq!(paid, expected_post, "claim pays the post-bankruptcy pro-rata share");
+    assert!(paid < would_have_paid, "Alice absorbs her pro-rata share of the loss");
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_PENDING), 0);
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_UNLOCK), 0);
+    assert_eq!(read_u64(&e.svm, &a_rec.pubkey(), INS_REC_SHARES), a_sh - req);
+    // The timer is consumed: another burn needs a fresh request.
+    send_err_custom(&mut e.svm, wd(1), &e.payer, &[&e.payer, &alice_lp], 511, "consumed request -> 511");
+    println!("       [t68] minShares guard + withdrawDelaySlots bank-run timer PASSED on real insurance_module.so!");
+}
+
 /// Test 62: PDD post-ADL margin accuracy & round-trip bleed bound (D1 `effQtyCeil` + D2 exact winner credit + D3 `ADL_MIN` snap).
 ///   (A) Bad-debt liquidation that would leave dust OI at `adl = 1e-4 < ADL_MIN` snaps the dust cleanly to 0
 ///       (no lingering `0 < adl < ADL_MIN`).
@@ -12225,4 +12496,9 @@ mod tests {
     #[test] fn boring_64_companion_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, ewo, _) = load_elfs(); test_64_companion_pdd_regressions(&e, &adp, &pv, &oamm, &ewo); }
     #[test] fn boring_66_companion_grok_f3_f6_f7_f8_regressions() { let (e, _, lm, adp, pv, rew, oamm, _, _) = load_elfs(); test_66_companion_grok_f3_f6_f7_f8_regressions(&e, &lm, &adp, &pv, &rew, &oamm); }
     #[test] fn boring_67_grok_round6_ewma_token2022_regressions() { let (e, _, _, _, _, rew, _, ewo, _) = load_elfs(); test_67_grok_round6_ewma_token2022_regressions(&e, &rew, &ewo); }
+    #[test]
+    fn boring_68_ins_min_shares_and_withdraw_timer() {
+        let (e, _, _, _, _, _, _, _, ins) = load_elfs();
+        test_68_ins_min_shares_and_withdraw_timer(&e, &ins);
+    }
 }
