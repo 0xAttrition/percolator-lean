@@ -245,15 +245,15 @@ structure Notional where
 @[inline] def Notional.scale (a : Notional) (factor : UInt64) : Notional :=
   ⟨a.hi * factor + Core.Kernels.mulHi64 a.lo factor, a.lo * factor⟩
 
-@[inline] private def offerIsBuying (mode side : UInt8) : Bool :=
+@[inline] def offerIsBuying (mode side : UInt8) : Bool :=
   if mode == 1 then side == 0 else side != 0
 
-@[inline] private def cappedFill (requested maxFill : UInt64) : UInt64 :=
+@[inline] def cappedFill (requested maxFill : UInt64) : UInt64 :=
   if requested < maxFill then requested else maxFill
 
 /-- With at most 8 marks bounded by `MAX_PRICE` and u64 fills, the sum fits in 107 bits.
     Scaling it by at most 5000 bps still fits in 128 bits. -/
-private def scanBatchNotionals (ixPtr : Ptr) (i k maxFill : UInt64)
+def scanBatchNotionals (ixPtr : Ptr) (i k maxFill : UInt64)
     (buy sell : Notional) : SolanaM (Notional × Notional) := do
   if h : i < k then
     let offer := ixPtr + 32 + i * 48
@@ -289,7 +289,7 @@ decreasing_by
   rw [UInt64.toNat_div]
   exact Nat.div_lt_self (UInt64.lt_iff_toNat_lt.mp h) (by decide)
 
-private def batchHalfSpreads (halfSp : UInt64) (buy sell : Notional) : UInt64 × UInt64 :=
+def batchHalfSpreads (halfSp : UInt64) (buy sell : Notional) : UInt64 × UInt64 :=
   if (buy.hi ||| buy.lo) == 0 || (sell.hi ||| sell.lo) == 0 then
     (halfSp, halfSp)
   else
