@@ -502,6 +502,8 @@ structure TypedWorld where
   allowedInboundPdas : Pubkey → Prop
   /-- The vault token account key is an off-curve program PDA (nobody can sign for it). -/
   hVaultOff : isOffCurve vaultKey
+  /-- No external caller program can produce an inbound CPI PDA signature for our own vault PDA. -/
+  hVaultNotInbound : ¬ allowedInboundPdas vaultKey
   /-- The vault PDA is derived from `[TAG_DEX_VAULT, dexKey, vaultBump]` under `progId`. -/
   hVaultDerived :
     pdaDerive (pda3SeedsBytes TAG_DEX_VAULT dexKey vaultBump) (pubkeyToBytes progId) =
@@ -522,6 +524,16 @@ theorem vaultPdaTargetSeedUnique (otherKey : Pubkey) (otherBump : UInt8)
     otherKey = w.dexKey ∧ otherBump = w.vaultBump := by
   have ⟨_, hKey, hBump⟩ := pda3_target_seed_unique w.hVaultUnique hEq
   exact ⟨hKey, hBump⟩
+
+/-- Under `ExtendedSignerOk`, `w.vaultKey` can never appear in the transaction signer list
+    (it is off-curve so no user keypair can sign for it, and not an external inbound CPI PDA). -/
+theorem vaultKey_not_mem_signers {signers : List Pubkey}
+    (hSig : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers) :
+    w.vaultKey ∉ signers := by
+  intro hMem
+  rcases hSig w.vaultKey hMem with ⟨_, hOn⟩ | ⟨hIn, _⟩
+  · exact hOn w.hVaultOff
+  · exact w.hVaultNotInbound hIn
 
 /-- The Agave chain step over the compiled `Percolator.Core.dispatch` (`CpiPolicyAgave` matchers). -/
 abbrev Step : AccountDb → AccountDb → List Pubkey → Prop :=
