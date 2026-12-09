@@ -9,7 +9,9 @@
 import Percolator.OracleAmmMatcher
 import LeanSVM.Verify.DoStep
 import LeanSVM.Verify.Pure
-import LeanSVM.Verify.HandlerScaffolding
+import LeanSVM.Verify.PeelFrameAuto
+import LeanSVM.Verify.MathAuto
+import LeanSVM.Verify.ExecAuto
 
 open LeanSVM
 open LeanSVM.Input
@@ -20,6 +22,8 @@ open Percolator.OracleAdapter
 open Percolator.OracleAmmMatcher
 
 namespace Percolator.Verify.TypedOracleAmmSpecs
+
+open LeanSVM.Verify.PeelFrameAuto
 
 /-! ### Pure readers and the fill cap -/
 
@@ -40,7 +44,8 @@ theorem pure_findAmmMarketSlotLoop (d mid idx count : UInt64) :
       refine PureM.bind (PureM.loadU64 d (AmmOff.allowedMarkets + idx * 8)) ?_
       intro v
       apply PureM.cond (v == mid)
-      · intro _; exact PureM.solanaPure idx
+      · intro _
+        exact PureM.solanaPure idx
       · intro _
         apply ih (idx + 1) count
         have hltN : idx.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp hlt
@@ -72,7 +77,8 @@ theorem pure_findPflLegSlotLoop (fData mid idx : UInt64) :
         (PureM.loadU64 (fData + PflOff.headerSize + idx * PflOff.legStride) LegOff.marketId) ?_
       intro m
       apply PureM.cond ((act != 0) && (m == mid))
-      · intro _; exact PureM.solanaPure idx
+      · intro _
+        exact PureM.solanaPure idx
       · intro _
         apply ih (idx + 1)
         have hltN : idx.toNat < MAX_LEGS.toNat := UInt64.lt_iff_toNat_lt.mp hlt
@@ -123,18 +129,9 @@ theorem parseOracleFeed_pins_feed
     readPubkey s (AccountView.keyPtr feed) = readPubkey s kPtr ∧
     readPubkey s (AccountView.ownerPtr feed) = readPubkey s oPtr := by
   unfold parseOracleFeed at h
-  rw [do_bind_pure_ok_iff (PureM.pubkeyEq (AccountView.keyPtr feed) kPtr)] at h
-  rcases h with ⟨bk, hbk, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hk, h⟩
-  rw [do_bind_pure_ok_iff (PureM.pubkeyEq (AccountView.ownerPtr feed) oPtr)] at h
-  rcases h with ⟨bo, hbo, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨ho, _⟩
-  have hk' := (do_pubkeyEq_ok hbk).1
-  have ho' := (do_pubkeyEq_ok hbo).1
-  rw [hk] at hk'; rw [ho] at ho'
-  exact ⟨of_decide_eq_true hk'.symm, of_decide_eq_true ho'.symm⟩
+  obtain ⟨hk, h⟩ := SvmPeel.bind_require_ok (SvmPeel.bind_pubkeyEq_ok h)
+  obtain ⟨ho, _⟩ := SvmPeel.bind_require_ok (SvmPeel.bind_pubkeyEq_ok h)
+  exact ⟨of_decide_eq_true hk, of_decide_eq_true ho⟩
 
 /-! ### Match: header writes and `fillQty ≤ maxQty` -/
 
@@ -255,22 +252,6 @@ theorem header_boolRec_join {α : Type} {c : Prop} [inst : Decidable c]
         (fun h => e h >>= k) (fun h => t h >>= k) inst.decide inst.reflects_decide) :=
   header_boolRec (fun _ => header_bind hk) (fun _ => header_bind hk)
 
-private theorem fieldDisj (hv : SpanValid d AmmOff.size) (o1 w1 o2 w2 : UInt64)
-    (h1 : o1.toNat + w1.toNat ≤ AmmOff.size.toNat)
-    (h2 : o2.toNat + w2.toNat ≤ AmmOff.size.toNat)
-    (hsep : o1.toNat + w1.toNat ≤ o2.toNat ∨ o2.toNat + w2.toNat ≤ o1.toNat) :
-    spansDisjoint (d + o1) w1 (d + o2) w2 := by
-  have e1 := (hv.field_noWrap (off := o1) (w := w1.toNat) h1).1
-  have e2 := (hv.field_noWrap (off := o2) (w := w2.toNat) h2).1
-  rcases hsep with h | h
-  · exact Or.inl (by rw [e1, e2]; omega)
-  · exact Or.inr (by rw [e1, e2]; omega)
-
-private theorem fieldNW (hv : SpanValid d AmmOff.size) (off w : UInt64)
-    (hfit : off.toNat + w.toNat ≤ AmmOff.size.toNat) :
-    (d + off).toNat + w.toNat ≤ 2 ^ 64 :=
-  (hv.field_noWrap (off := off) (w := w.toNat) hfit).2.1
-
 /-- The five return-area stores are the whole post-state that the header reads. -/
 theorem commit_header (hv : SpanValid d AmmOff.size) (execP fill req maxQty : UInt64)
     (hf : fill ≤ maxQty) :
@@ -281,40 +262,39 @@ theorem commit_header (hv : SpanValid d AmmOff.size) (execP fill req maxQty : UI
        storeU32 d AmmOff.status 0 >>= fun _ =>
        storeU64 d AmmOff.seq req) := by
   intro s s' h
-  have step64 {off v : UInt64} {k : Unit → SolanaM Unit} {s0 : SvmState} :
-      (storeU64 d off v >>= k) s0 = k () (s0.writeU64 (d + off) v) := by
-    simp only [storeU64, rawStoreU64, Bind.bind, SolanaM.bind]
-  have step32 {off : UInt64} {v : UInt32} {k : Unit → SolanaM Unit} {s0 : SvmState} :
-      (storeU32 d off v >>= k) s0 = k () (s0.writeU32 (d + off) v) := by
-    simp only [storeU32, rawStoreU32, Bind.bind, SolanaM.bind]
-  rw [step64, step64, step32, step32, storeU64, rawStoreU64] at h
-  cases h
-  have nFill := fieldNW hv (AmmOff.quotesBase + 8) 8 (by decide)
-  have nMag := fieldNW hv AmmOff.magic 4 (by decide)
-  have nStat := fieldNW hv AmmOff.status 4 (by decide)
-  have nSeq := fieldNW hv AmmOff.seq 8 (by decide)
-  have fillAddr : d + AmmOff.quotesBase + 8 = d + (AmmOff.quotesBase + 8) :=
-    u64_add_assoc d AmmOff.quotesBase 8
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · rw [readU32_writeU64_disj _ (d + AmmOff.seq) (d + AmmOff.magic) req nSeq nMag
-        (fieldDisj hv AmmOff.seq 8 AmmOff.magic 4 (by decide) (by decide) (by decide))]
-    rw [readU32_writeU32_disj _ (d + AmmOff.status) (d + AmmOff.magic) 0 nStat nMag
-        (fieldDisj hv AmmOff.status 4 AmmOff.magic 4 (by decide) (by decide) (by decide))]
-    rw [readU32_writeU32_same]
-  · rw [readU32_writeU64_disj _ (d + AmmOff.seq) (d + AmmOff.status) req nSeq nStat
-        (fieldDisj hv AmmOff.seq 8 AmmOff.status 4 (by decide) (by decide) (by decide))]
-    rw [readU32_writeU32_same]
-  · rw [readU64_writeU64_same']
-  · rw [fillAddr]
-    rw [readU64_writeU64_disjoint_span _ (d + AmmOff.seq) (d + (AmmOff.quotesBase + 8)) req
-        nSeq nFill
-        (fieldDisj hv AmmOff.seq 8 (AmmOff.quotesBase + 8) 8 (by decide) (by decide) (by decide))]
-    rw [readU64_writeU32_disj _ (d + AmmOff.status) 0 (d + (AmmOff.quotesBase + 8)) nStat nFill
-        (fieldDisj hv AmmOff.status 4 (AmmOff.quotesBase + 8) 8 (by decide) (by decide) (by decide))]
-    rw [readU64_writeU32_disj _ (d + AmmOff.magic) MAGIC_MRET (d + (AmmOff.quotesBase + 8))
-        nMag nFill
-        (fieldDisj hv AmmOff.magic 4 (AmmOff.quotesBase + 8) 8 (by decide) (by decide) (by decide))]
-    rw [readU64_writeU64_same']
+  obtain ⟨_, _, _, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, sFill, hFill, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, sMagic, hMagic, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, sStatus, hStatus, hSeq⟩ := (bind_ok_iff ..).mp h
+  have nw {off : Ptr} {w : Nat} (fit : off.toNat + w ≤ AmmOff.size.toNat) :=
+    (hv.field_noWrap fit).2.1
+  have wSeq := StructMemWrites.storeU64 (nw (by decide)) hSeq
+  have wStatus := StructMemWrites.storeU32 (nw (by decide)) hStatus
+  have wMagic := StructMemWrites.storeU32 (nw (by decide)) hMagic
+  have hStatusMagic := wStatus.union wSeq
+  have hAfterFill := wMagic.union hStatusMagic
+  have ⟨_, sKnown, run, _, _, seqRead⟩ :=
+    ExecAuto.exec_storeU64 d AmmOff.seq req sStatus (nw (by decide))
+  have hs : s' = sKnown := SvmStep.ok.inj (hSeq.symm.trans run) |>.2
+  refine ⟨?_, ?_, hs ▸ seqRead.2, ?_⟩
+  · rw [hStatusMagic.readU32_of_disj hv (off := AmmOff.magic) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide), (storeU32_ok_iff ..).mp hMagic, readU32_writeU32_same]
+  · rw [wSeq.readU32_of_disj hv (off := AmmOff.status) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide), (storeU32_ok_iff ..).mp hStatus, readU32_writeU32_same]
+  · rw [u64_add_assoc, hAfterFill.readU64_of_disj hv (off := AmmOff.quotesBase + 8) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide), (storeU64_ok_iff ..).mp hFill, readU64_writeU64_same']
     exact hf
 
 open Lean Meta in
@@ -601,7 +581,17 @@ elab "close_header" : tactic => do
     pure existsGoal
   Lean.Elab.Tactic.replaceMainGoal [g]
   Lean.Elab.Tactic.evalTactic (← `(tactic|
-    exact ⟨_, _, _, _, _, _, _, _, _, hFeed, (parseOracleFeed_pins_feed (h := hFeed)).1, (parseOracleFeed_pins_feed (h := hFeed)).2, (hEnd _ _ h).1, (hEnd _ _ h).2.1, (hEnd _ _ h).2.2.1, (hEnd _ _ h).2.2.2⟩))
+    exact ⟨_, _, _, _, _, _, _, _, _, hFeed, (parseOracleFeed_pins_feed (h := hFeed)).1, (parseOracleFeed_pins_feed
+      (h := hFeed)).2, (hEnd _ _ h).1, (hEnd _ _ h).2.1, (hEnd _ _ h).2.2.1, (hEnd _ _ h).2.2.2⟩))
+
+local macro "peelPure " h:ident " with " value:rcasesPat witness:rcasesPat : tactic =>
+  `(tactic| obtain ⟨$value, $witness, $h⟩ := SvmPeel.bind_pureM_ok $h)
+
+local macro "peelBind " h:ident " with " witness:rcasesPat : tactic =>
+  `(tactic| obtain ⟨_, _, $witness, $h⟩ := (bind_ok_iff ..).mp $h)
+
+local macro "peelGuard " h:ident " with " guard:rcasesPat : tactic =>
+  `(tactic| obtain ⟨$guard, $h⟩ := SvmPeel.bind_require_ok $h)
 
 theorem quoteBody_header_and_fill
     (d sPtr fData : Ptr) (feedAcc : AccountView)
@@ -625,52 +615,21 @@ theorem quoteBody_header_and_fill
   rw [do_bind_pure_ok_iff (pure_findPflLegSlotLoop fData mid 0)] at h
   rcases h with ⟨_, _, h⟩
   rw [bind_ite_join] at h
-  rw [do_bind_ok_iff] at h
-  rcases h with ⟨_, _, _, h⟩
+  peelBind h with _
   dsimp (config := { zeta := false }) only at h
   rw [bind_ite_join] at h
-  rw [do_bind_ok_iff] at h
-  rcases h with ⟨_, _, _, h⟩
+  peelBind h with _
   dsimp (config := { zeta := false }) only at h
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, hFeed, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_require_bind_ok] at h; rcases h with ⟨_, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
+  iterate 8 peelBind h with _
+  peelBind h with hFeed
+  peelBind h with _
+  peelGuard h with _
+  iterate 4 peelBind h with _
   rw [bind_ite_join] at h
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
+  peelBind h with _
   dsimp (config := { zeta := false }) only at h
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
-  rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩
+  iterate 4 peelBind h with _
   close_header
-
-set_option hygiene false in
-macro "peelP" hm:term : tactic =>
-  `(tactic| (rw [do_bind_pure_ok_iff $hm] at h; rcases h with ⟨_, _, h⟩))
-
-set_option hygiene false in
-macro "peelR" : tactic =>
-  `(tactic| (rw [do_require_bind_ok] at h; rcases h with ⟨_, h⟩))
-
-set_option hygiene false in
-macro "peelB" : tactic =>
-  `(tactic| (rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩))
-
-set_option hygiene false in
-macro "zetaH" : tactic =>
-  `(tactic| dsimp (config := { zeta := true }) only at h)
 
 theorem pure_ammPubkeyIsZero (p : Ptr) : PureM (ammPubkeyIsZero p) := by
   unfold ammPubkeyIsZero
@@ -697,12 +656,10 @@ theorem adapter_pda_pins_magic (adp : AccountView) (mData : Ptr) {s s' : SvmStat
     ∃ mag, mag = MAGIC_ADAPTER ∧
       s.readU32 (AccountView.dataPtr adp + AdpOff.magic) = mag := by
   unfold verifyOracleAdapterPda at h
-  peelP (PureM.dataLen adp)
-  peelR
-  rw [do_bind_pure_ok_iff (PureM.loadU32 (AccountView.dataPtr adp) AdpOff.magic)] at h
-  rcases h with ⟨mag, hLoad, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hEq, _⟩
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with mag hLoad
+  obtain ⟨hEq, _⟩ := SvmPeel.bind_require_ok h
   have hMag : mag = MAGIC_ADAPTER := (beq_iff_eq).mp hEq
   exact ⟨mag, hMag, hMag ▸ (do_loadU32_ok hLoad).1.symm⟩
 
@@ -738,7 +695,8 @@ elab "peelToAdapter" : tactic => do
     else if kind == "ite" then
       evalTactic (← `(tactic| simp only [beq_self_eq_true, ↓reduceIte] at h))
     else
-      evalTactic (← `(tactic| (rw [do_bind_ok_iff] at h; rcases h with ⟨_, _, _, h⟩)))
+      evalTactic (← `(tactic| rw [do_bind_ok_iff] at h))
+      evalTactic (← `(tactic| rcases h with ⟨_, _, _, h⟩))
   throwError "fuel"
 
 open Lean Elab Tactic Meta in
@@ -754,8 +712,9 @@ set_option hygiene false in
 elab "closeQuote" : tactic =>
   withConfig (fun c => { c with transparency := .reducible }) do
     evalTactic (← `(tactic|
-      rcases quoteBody_header_and_fill (h := h) (hv := hv) with ⟨s0, _, _, _, _, _, _, _, _, _, hKey, hOwn, hm, hst, hq, hf⟩;
-      exact ⟨hm, hst, hq, hf, ⟨s0, _, hKey, hOwn⟩⟩))
+      rcases quoteBody_header_and_fill (h := h) (hv := hv) with
+        ⟨s0, _, _, _, _, _, _, _, _, _, hKey, hOwn, hm, hst, hq, hf⟩))
+    evalTactic (← `(tactic| exact ⟨hm, hst, hq, hf, ⟨s0, _, hKey, hOwn⟩⟩))
 
 /-- `nMkts ≥ 1`, so the first market iteration's adapter PDA check sees `MAGIC_ADAPTER`. -/
 theorem first_market_adapter_magic
@@ -807,74 +766,49 @@ theorem oracleAmm_init_pins_lpPfl_and_authorities
           verifyOracleAdapterPda adp mData sA = .ok () sB ∧
           sA.readU32 (AccountView.dataPtr adp + AdpOff.magic) = MAGIC_ADAPTER := by
   unfold handleInitOracleAmm at h
-  rw [do_bind_pure_ok_iff (PureM.parseIxOnly input)] at h
-  rcases h with ⟨parsed, _, h⟩
+  peelPure h with parsed _
   rcases parsed with ⟨_, ctx, ix, progId⟩
-  peelR
-  rw [do_bind_pure_ok_iff (PureM.nextCursor ctx)] at h
-  rcases h with ⟨lpPflAcc, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.nextCursor lpPflAcc)] at h
-  rcases h with ⟨percProg, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.nextCursor percProg)] at h
-  rcases h with ⟨feed0, _, h⟩
-  peelP (PureM.rawLoadU8 ctx)
-  peelP (PureM.rawLoadU8 lpPflAcc)
-  peelP (PureM.rawLoadU8 percProg)
-  peelR
-  rw [do_bind_pure_ok_iff (PureM.isSigner ctx)] at h
-  rcases h with ⟨signer, hSigRun, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hSig, h⟩
-  peelP (PureM.isWritable ctx); peelR
-  peelP (PureM.pubkeyEq (AccountView.ownerPtr ctx) progId); peelR
-  peelP (PureM.dataLen ctx); peelR
-  peelP (PureM.loadU32 (AccountView.dataPtr ctx) 0); peelR
+  peelGuard h with _
+  peelPure h with lpPflAcc _
+  peelPure h with percProg _
+  peelPure h with feed0 _
+  iterate 3 peelPure h with _ _
+  peelGuard h with _
+  peelPure h with signer hSigRun
+  peelGuard h with hSig
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
   rw [do_bind_pure_ok_iff (pure_ammPubkeyIsZero (AccountView.keyPtr lpPflAcc))] at h
   rcases h with ⟨nz, hNzRun, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hNz, h⟩
-  rw [do_bind_pure_ok_iff (PureM.isExecutable percProg)] at h
-  rcases h with ⟨exe, hExeRun, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hExe, h⟩
-  rw [do_bind_pure_ok_iff (PureM.pubkeyEq (AccountView.keyPtr percProg) progId)] at h
-  rcases h with ⟨bSelf, hSelfRun, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hSelf, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU8 ix.ptr 1)] at h
-  rcases h with ⟨paused, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU8 ix.ptr 2)] at h
-  rcases h with ⟨nMkts8, _, h⟩
-  zetaH
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hCnt, h⟩
-  peelR
-  rw [do_bind_pure_ok_iff (PureM.loadU64 ix.ptr 4)] at h
-  rcases h with ⟨baseSpread, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU64 ix.ptr 12)] at h
-  rcases h with ⟨reduceSpread, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU64 ix.ptr 20)] at h
-  rcases h with ⟨maxSkew, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU64 ix.ptr 28)] at h
-  rcases h with ⟨impact, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU64 ix.ptr 36)] at h
-  rcases h with ⟨confMult, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU64 ix.ptr 44)] at h
-  rcases h with ⟨maxUtil, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU16 ix.ptr 52)] at h
-  rcases h with ⟨cross, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU16 ix.ptr 54)] at h
-  rcases h with ⟨tox, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU16 ix.ptr 56)] at h
-  rcases h with ⟨bas, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU16 ix.ptr 58)] at h
-  rcases h with ⟨quad, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU16 ix.ptr 60)] at h
-  rcases h with ⟨vol, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU16 ix.ptr 62)] at h
-  rcases h with ⟨_, _, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hRisk, h⟩
+  peelGuard h with hNz
+  peelPure h with exe hExeRun
+  peelGuard h with hExe
+  peelPure h with bSelf hSelfRun
+  peelGuard h with hSelf
+  peelPure h with paused _
+  peelPure h with nMkts8 _
+  dsimp only at h
+  peelGuard h with hCnt
+  peelGuard h with _
+  peelPure h with baseSpread _
+  peelPure h with reduceSpread _
+  peelPure h with maxSkew _
+  peelPure h with impact _
+  peelPure h with confMult _
+  peelPure h with maxUtil _
+  peelPure h with cross _
+  peelPure h with tox _
+  peelPure h with bas _
+  peelPure h with quad _
+  peelPure h with vol _
+  peelPure h with _ _
+  peelGuard h with hRisk
   have hlt : (0 : UInt64) < nMkts8.toUInt64 := by
     have hparts := hCnt
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hparts
@@ -882,16 +816,12 @@ theorem oracleAmm_init_pins_lpPfl_and_authorities
     have hn0 : (1 : UInt64).toNat ≤ (nMkts8.toUInt64).toNat := (UInt64.le_iff_toNat_le).mp h1
     have hn : 1 ≤ (nMkts8.toUInt64).toNat := by simpa using hn0
     exact UInt64.lt_iff_toNat_lt.mpr (Nat.lt_of_lt_of_le Nat.zero_lt_one hn)
-  peelB
-  rw [do_bind_ok_iff] at h
-  rcases h with ⟨_, _, hMagicStore, h⟩
-  peelB
-  rw [do_bind_ok_iff] at h
-  rcases h with ⟨_, _, hLpCopy, h⟩
-  rw [do_bind_ok_iff] at h
-  rcases h with ⟨_, _, hPercCopy, h⟩
-  peelB; peelB; peelB; peelB; peelB; peelB; peelB
-  peelB; peelB; peelB; peelB; peelB; peelB; peelB
+  peelBind h with _
+  peelBind h with hMagicStore
+  peelBind h with _
+  peelBind h with hLpCopy
+  peelBind h with hPercCopy
+  iterate 14 peelBind h with _
   have hfalse : nz = false := by
     cases nz with
     | false => rfl
@@ -935,56 +865,45 @@ theorem oracleAmm_match_bounds_and_return_header
           readPubkey s0 (AccountView.ownerPtr feedAcc) =
             readPubkey s0 (slotPtr + AmmSlotOff.feedOwner)) := by
   unfold handleOracleAmmQuote at h
-  rw [do_bind_pure_ok_iff (PureM.parseStrict3 input PErr.aliasedAccounts)] at h
-  rcases h with ⟨parsed, hParse, h⟩
+  peelPure h with parsed hParse
   rcases parsed with ⟨ctx, feedAcc, lpPfl, ix, progId⟩
-  peelR
-  peelP (PureM.isWritable ctx); peelR
-  peelP (PureM.pubkeyEq (AccountView.ownerPtr ctx) progId); peelR
-  peelP (PureM.dataLen ctx); peelR
-  rw [do_bind_pure_ok_iff (PureM.loadU32 (AccountView.dataPtr ctx) AmmOff.magic)] at h
-  rcases h with ⟨mag, hLoad, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hMag, h⟩
-  peelP (PureM.loadU8 ix.ptr 1)
-  zetaH
-  peelR
-  rw [do_bind_pure_ok_iff (PureM.loadU64 ix.ptr 24)] at h
-  rcases h with ⟨reqSeq, hSeq, h⟩
-  peelP (PureM.loadU8 (ix.ptr + 32) 0)
-  peelP (PureM.loadU8 (ix.ptr + 32) 1)
-  peelP (PureM.loadU8 (ix.ptr + 32) 2)
-  rw [do_bind_pure_ok_iff (PureM.loadU64 (ix.ptr + 32) 8)] at h
-  rcases h with ⟨mid, _, h⟩
-  rw [do_bind_pure_ok_iff (PureM.loadU64 (ix.ptr + 32) 16)] at h
-  rcases h with ⟨maxQty, hMaxQ, h⟩
-  peelP (PureM.loadU64 (ix.ptr + 32) 32)
-  peelP (PureM.loadU64 (ix.ptr + 32) 40)
-  peelR
-  rw [do_bind_pure_ok_iff (PureM.loadU8 (AccountView.dataPtr ctx) AmmOff.allowedCount)] at h
-  rcases h with ⟨nAl8, _, h⟩
-  peelR
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with mag hLoad
+  peelGuard h with hMag
+  peelPure h with _ _
+  dsimp only at h
+  peelGuard h with _
+  peelPure h with reqSeq hSeq
+  iterate 3 peelPure h with _ _
+  peelPure h with mid _
+  peelPure h with maxQty hMaxQ
+  peelPure h with _ _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with nAl8 _
+  peelGuard h with _
   rw [do_bind_pure_ok_iff
     (pure_findAmmMarketSlotLoop (AccountView.dataPtr ctx) mid 0 nAl8.toUInt64)] at h
   rcases h with ⟨_, _, h⟩
-  peelR
-  peelP (PureM.pubkeyEq (AccountView.ownerPtr lpPfl)
-    (AccountView.dataPtr ctx + AmmOff.percolatorProg))
-  peelR
-  peelP (PureM.dataLen lpPfl)
-  peelR
-  peelP (PureM.loadU32 (AccountView.dataPtr lpPfl) PflOff.magic)
-  peelR
-  peelP (PureM.pubkeyEq (AccountView.dataPtr lpPfl + PflOff.dex)
-    (AccountView.dataPtr ctx + AmmOff.dex))
-  peelR
-  peelP (PureM.pubkeyEq (AccountView.dataPtr lpPfl + PflOff.matcherCtx) (AccountView.keyPtr ctx))
-  peelR
-  rw [do_bind_pure_ok_iff (PureM.pubkeyEq (AccountView.keyPtr lpPfl)
-    (AccountView.dataPtr ctx + AmmOff.lpPfl))] at h
-  rcases h with ⟨bLp, hLp, h⟩
-  rw [do_require_bind_ok] at h
-  rcases h with ⟨hbLp, h⟩
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with _ _
+  peelGuard h with _
+  peelPure h with bLp hLp
+  peelGuard h with hbLp
   have hPre : s.readU32 (AccountView.dataPtr ctx + AmmOff.magic) = MAGIC_MRET := by
     have hEq : mag = MAGIC_MRET := (beq_iff_eq).mp hMag
     simpa [hEq] using (do_loadU32_ok hLoad).1.symm
@@ -1023,12 +942,10 @@ theorem oracleAmm_config_requires_authority
             s'.readU64 (d + AmmOff.seq) = reqSeq ∧
             s'.readU64 (d + AmmOff.quotesBase + 8) ≤ maxQty)) := by
   unfold OracleAmmMatcher.dispatch at h
-  rw [do_bind_pure_ok_iff (PureM.parseIxOnly input)] at h
-  rcases h with ⟨parsed, _, h⟩
+  peelPure h with parsed _
   rcases parsed with ⟨_, _, ix, _⟩
-  peelR
-  rw [do_bind_pure_ok_iff (PureM.loadU8 ix.ptr 0)] at h
-  rcases h with ⟨op, _, h⟩
+  peelGuard h with _
+  peelPure h with op _
   cases hop : op == 0 with
   | false =>
     rw [hop] at h

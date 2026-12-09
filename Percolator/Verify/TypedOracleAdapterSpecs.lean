@@ -10,12 +10,15 @@ import LeanSVM.Verify.Specs
 import LeanSVM.Verify.Pure
 import LeanSVM.Verify.LoopFrame
 import LeanSVM.Verify.Layout
-import LeanSVM.Verify.SvmPeel
+import LeanSVM.Verify.PeelFrameAuto
+import LeanSVM.Verify.MathAuto
 
 open Lean Meta Elab Tactic
 open LeanSVM LeanSVM.Math
-open LeanSVM.Verify hiding bind_rawLoadU16_ok bind_rawLoadU32_ok bind_rawLoadU64_ok bind_loadU8_ok bind_loadU16_ok bind_loadU32_ok bind_loadU64_ok bind_require_ok bind_pureM_ok bind_checkedAdd64_ok bind_checkedSub64_ok
+open LeanSVM.Verify hiding bind_rawLoadU16_ok bind_rawLoadU32_ok bind_rawLoadU64_ok bind_loadU8_ok bind_loadU16_ok
+  bind_loadU32_ok bind_loadU64_ok bind_require_ok bind_pureM_ok bind_checkedAdd64_ok bind_checkedSub64_ok
 open LeanSVM.Verify.SvmPeel
+open LeanSVM.Verify.PeelFrameAuto
 open Percolator Percolator.Core.SimpleOps Percolator.TypedAccounts Percolator.OracleAdapter
 
 namespace Percolator.Verify.TypedOracleAdapterSpecs
@@ -29,42 +32,12 @@ elab "expand_sidePay" h:ident : tactic => withMainContext do
 
 abbrev sidePay := Percolator.Core.SimpleOps.applySidePay
 
-private theorem scratch_keep (mData : Ptr) (s s' : SvmState)
+private theorem stack_keep {mData : Ptr} {s s' : SvmState}
     (hv : SpanValid mData Market.size)
-    (hLo : 8 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hSp : s'.stackSp = s.stackSp ∨ s'.stackSp = s.stackSp - 8)
-    (hMem : ∀ x : UInt64, x < s.stackSp - 8 ∨ s.stackSp ≤ x → s'.mem x = s.mem x) :
-    Market.read s' mData = Market.read s mData ∧
-    s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
-    s.stackSp.toNat ≤ s'.stackSp.toNat + 8 := by
-  have hRead : Market.read s' mData = Market.read s mData := by
-    refine (Market.read_eq_of_mem_agree hv ?_).symm
-    intro x hx
-    have hxHi : s.stackSp ≤ x := by
-      apply UInt64.le_iff_toNat_le.mpr
-      have hbase : STACK_MEM_HI.toNat ≤ x.toNat := by
-        have := hv.1
-        unfold inSpan at hx
-        omega
-      omega
-    exact hMem x (Or.inr hxHi)
-  refine ⟨hRead, ?_, ?_⟩
-  · rcases hSp with hEq | hEq
-    · rw [hEq]; exact hHi
-    · rw [hEq]
-      have h8 : (8 : UInt64).toNat = 8 := rfl
-      have hU : (8 : UInt64) ≤ s.stackSp := UInt64.le_iff_toNat_le.mpr hLo
-      have hsub : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 := by
-        rw [UInt64.toNat_sub_of_le _ _ hU, h8]
-      omega
-  · rcases hSp with hEq | hEq
-    · rw [hEq]; omega
-    · rw [hEq]
-      have h8 : (8 : UInt64).toNat = 8 := rfl
-      have hU : (8 : UInt64) ≤ s.stackSp := UInt64.le_iff_toNat_le.mpr hLo
-      have hsub : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 := by
-        rw [UInt64.toNat_sub_of_le _ _ hU, h8]
-      omega
+    (hMem : memEqOutside s'.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat)) :
+    Market.read s' mData = Market.read s mData :=
+  Market.read_eq_of_memStackOr hv (MemStackOr.of_stack_writes (fun _ => False) hMem)
+    (fun _ _ => id)
 
 private theorem mul_keep (mData a b d q : UInt64) (s s' : SvmState)
     (hv : SpanValid mData Market.size)
@@ -74,9 +47,12 @@ private theorem mul_keep (mData a b d q : UInt64) (s s' : SvmState)
     s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
     s.stackSp.toNat ≤ s'.stackSp.toNat + 8 ∧
     q.toNat = (a.toNat * b.toNat) / d.toNat := by
-  rcases mulDiv64_ok_spec a b d q s s' hLo h with ⟨_, hq, hSp, hMem⟩
-  have ⟨hR, hHi', hBk⟩ := scratch_keep mData s s' hv hLo hHi hSp hMem
-  exact ⟨hR, hHi', hBk, hq⟩
+  obtain ⟨_, hq, _, _, step, frame, _, _⟩ := MathSpecs.mulDiv64_full_spec a b d q s s' ⟨hLo, hHi⟩ h
+  exact ⟨stack_keep hv frame, by
+    have := step.2
+    omega, by
+    have := step.1
+    omega, hq⟩
 
 private theorem ceil_keep (mData a b d q : UInt64) (s s' : SvmState)
     (hv : SpanValid mData Market.size)
@@ -85,8 +61,12 @@ private theorem ceil_keep (mData a b d q : UInt64) (s s' : SvmState)
     Market.read s' mData = Market.read s mData ∧
     s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
     s.stackSp.toNat ≤ s'.stackSp.toNat + 8 := by
-  rcases mulDiv64Ceil_ok_spec a b d q s s' hLo h with ⟨_, _, hSp, hMem⟩
-  exact scratch_keep mData s s' hv hLo hHi hSp hMem
+  obtain ⟨_, _, _, _, _, step, frame, _, _⟩ := MathSpecs.mulDiv64Ceil_full_spec a b d q s s' ⟨hLo, hHi⟩ h
+  exact ⟨stack_keep hv frame, by
+    have := step.2
+    omega, by
+    have := step.1
+    omega⟩
 
 private theorem shr1_le (x : UInt64) : x >>> 1 ≤ x := by
   apply UInt64.le_iff_toNat_le.mpr
@@ -120,7 +100,9 @@ private theorem clock_keep (mData slot : UInt64) (s s' : SvmState)
   rcases getClockSlot_ok_spec slot s s' hLo hNe hG with ⟨hSlot, hSp, hMem⟩
   have hsub : (s.stackSp - 40).toNat = s.stackSp.toNat - 40 := by
     have h40 : (40 : UInt64).toNat = 40 := rfl
-    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h40]; exact hLo)), h40]
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by
+      rw [h40]
+      exact hLo)), h40]
   have hRead : Market.read s' mData = Market.read s mData := by
     refine (Market.read_eq_of_mem_agree hv ?_).symm
     intro x hx
@@ -138,30 +120,16 @@ private theorem clock_keep (mData slot : UInt64) (s s' : SvmState)
     omega
   refine ⟨hSlot, hSp, hRead, ?_, ?_⟩
   · rw [hSp, hsub]
-  · rw [hSp, hsub]; omega
+  · rw [hSp, hsub]
+    omega
 
 private theorem unpack_pure (input : Ptr) : PureM (Lifecycle.UpdateOracleAccs.unpack input) := by
   unfold Lifecycle.UpdateOracleAccs.unpack
   refine PureM.bind ?_ ?_
   · unfold LeanSVM.Verify.unpack2
     exact PureM.parseStrict2 input _
-  · intro x; exact PureM.pure x
-
-private theorem checkOwnedMagic_pure (acc : AccountView) (progId : Ptr) (len : UInt64)
-    (magic : UInt32) (err : UInt64) : PureM (checkOwnedMagic acc progId len magic err) := by
-  unfold checkOwnedMagic checkOwned checkMagic
-  exact PureM.bind
-    (PureM.bind (PureM.requireKeyEq _ _ _) fun _ =>
-      PureM.bind (PureM.dataLen _) fun _ => PureM.require _ _)
-    fun _ => PureM.bind (PureM.readDataU32 _ _) fun _ => PureM.require _ _
-
-private theorem signer_pure (acc : AccountView) : PureM (AccountView.requireSigner acc) := by
-  unfold AccountView.requireSigner
-  exact PureM.bind (PureM.isSigner acc) fun _ => PureM.require _ _
-
-private theorem writable_pure (acc : AccountView) : PureM (AccountView.requireWritable acc) := by
-  unfold AccountView.requireWritable
-  exact PureM.bind (PureM.isWritable acc) fun _ => PureM.require _ _
+  · intro x
+    exact PureM.pure x
 
 /-- `winnerGainK` is either `pure deltaK` or one `mulDiv64`; both leave the market image and spend ≤ 8 stack. -/
 private theorem gain_keep (mData oiW rW dk gain : UInt64) (s s' : SvmState)
@@ -182,148 +150,21 @@ private theorem gain_keep (mData oiW rW dk gain : UInt64) (s s' : SvmState)
     exact ⟨hR, hHi', hBk⟩
 
 /- Side-pay touches only `kLong` / `kShort` (plus stack scratch). -/
-private theorem side_long (mData delta : UInt64) (s s' : SvmState)
-    (hv : SpanValid mData Market.size) (hLo : 24 ≤ s.stackSp.toNat)
-    (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (hZ : delta ≠ 0)
-    (h : sidePay mData true delta s = .ok () s') :
-    ∃ kL kS, Market.read s' mData = { Market.read s mData with kLong := kL, kShort := kS } ∧
-      s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
-      s.stackSp.toNat ≤ s'.stackSp.toNat + 16 := by
-  unfold sidePay Percolator.Core.SimpleOps.applySidePay at h
-  have hne : (delta == 0) = false := by simpa [beq_eq_false_iff_ne] using hZ
-  simp only [hne, Bool.false_eq_true, ↓reduceIte, Market.get_oiLong, Market.get_rawBasisLong,
-    Market.get_oiShort, Market.get_rawBasisShort, Market.add_kLong, Market.sub_kShort] at h
-  rcases bind_pureM_ok h with ⟨oiW, _, h⟩
-  rcases bind_pureM_ok h with ⟨rW, _, h⟩
-  rcases bind_pureM_ok h with ⟨oi, _, h⟩
-  rcases bind_pureM_ok h with ⟨rL, _, h⟩
-  rcases bind_pureM_ok h with ⟨dk, _, h⟩
-  rw [bind_ok_iff] at h
-  rcases h with ⟨gain, s1, hGain, h⟩
-  have ⟨hR1, hHi1, hBack1⟩ := gain_keep mData oiW rW dk gain s s1 hv (by omega) hHi hGain
-  rw [bind_ok_iff] at h
-  rcases h with ⟨_, s2, hAdd, h⟩
-  have hAddR := Market.read_after_add_kLong mData gain _ s1 s2 hv hAdd
-  have hSp2 : s2.stackSp = s1.stackSp := by
-    rcases (addU64AtErr_ok_iff mData Market.kLongOff gain _ _ s1 s2).mp hAdd with ⟨_, _, _, hs⟩
-    rw [hs]; rfl
-  have hHi2 : s2.stackSp.toNat ≤ STACK_MEM_HI.toNat := by rw [hSp2]; exact hHi1
-  have hLo2 : 16 ≤ s2.stackSp.toNat := by
-    rw [hSp2]
-    have : 16 ≤ s1.stackSp.toNat := by omega
-    exact this
-  by_cases hr0 : rL = 0
-  · have hrb : (rL == 0) = true := beq_iff_eq.mpr hr0
-    simp only [hrb, ↓reduceIte] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨loss, s3, hPu, h⟩
-    rcases (pure_ok_iff dk loss s2 s3).mp hPu with ⟨hloss, hs3⟩
-    rw [hloss, hs3] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨_, s4, hSub, hRet⟩
-    rcases (pure_ok_iff () () s4 s').mp hRet with ⟨_, hs4⟩
-    cases hs4
-    have hSubR := Market.read_after_sub_kShort mData dk _ _ s2 s' hv
-      (by simpa [Market.sub_kShort] using hSub)
-    have hSp' : s'.stackSp = s2.stackSp := by
-      rcases (subU64At_ok_iff mData Market.kShortOff dk _ _ s2 s').mp
-        (by simpa [Market.sub_kShort] using hSub) with ⟨_, _, _, hsW⟩
-      rw [hsW]; rfl
-    refine ⟨(Market.read s mData).kLong + gain, (Market.read s2 mData).kShort - dk, ?_, ?_, ?_⟩
-    · rw [hSubR.1, hAddR.1, hR1]
-    · rw [hSp']; exact hHi2
-    · rw [hSp', hSp2]; omega
-  · have hrb : (rL == 0) = false := beq_eq_false_iff_ne.mpr hr0
-    simp only [hrb, Bool.false_eq_true, ↓reduceIte] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨loss, s3, hCeil, h⟩
-    have ⟨hR3, hHi3, hBack3⟩ := ceil_keep mData oi dk rL loss s2 s3 hv (by omega) hHi2 hCeil
-    rw [bind_ok_iff] at h
-    rcases h with ⟨_, s4, hSub, hRet⟩
-    rcases (pure_ok_iff () () s4 s').mp hRet with ⟨_, hs4⟩
-    cases hs4
-    have hSubR := Market.read_after_sub_kShort mData loss _ _ s3 s' hv
-      (by simpa [Market.sub_kShort] using hSub)
-    have hSp' : s'.stackSp = s3.stackSp := by
-      rcases (subU64At_ok_iff mData Market.kShortOff loss _ _ s3 s').mp
-        (by simpa [Market.sub_kShort] using hSub) with ⟨_, _, _, hsW⟩
-      rw [hsW]; rfl
-    refine ⟨(Market.read s mData).kLong + gain, (Market.read s3 mData).kShort - loss, ?_, ?_, ?_⟩
-    · rw [hSubR.1, hR3, hAddR.1, hR1]
-    · rw [hSp']; exact hHi3
-    · have h12 : s2.stackSp.toNat = s1.stackSp.toNat := congrArg UInt64.toNat hSp2
-      have h3p : s'.stackSp.toNat = s3.stackSp.toNat := congrArg UInt64.toNat hSp'
-      omega
+private theorem factorBranch {α β : Type} {c : Prop} [Decidable c]
+    {l r : SolanaM α} {k : α → SolanaM β} :
+    (if c then l >>= k else r >>= k) = ((if c then l else r) >>= k) := by
+  by_cases hc : c <;> simp only [hc, ↓reduceIte]
 
-private theorem side_short (mData delta : UInt64) (s s' : SvmState)
-    (hv : SpanValid mData Market.size) (hLo : 24 ≤ s.stackSp.toNat)
-    (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (hZ : delta ≠ 0)
-    (h : sidePay mData false delta s = .ok () s') :
-    ∃ kL kS, Market.read s' mData = { Market.read s mData with kLong := kL, kShort := kS } ∧
-      s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
-      s.stackSp.toNat ≤ s'.stackSp.toNat + 16 := by
-  unfold sidePay Percolator.Core.SimpleOps.applySidePay at h
-  have hne : (delta == 0) = false := by simpa [beq_eq_false_iff_ne] using hZ
-  simp only [hne, Bool.false_eq_true, ↓reduceIte, Market.get_oiShort, Market.get_rawBasisShort,
-    Market.get_oiLong, Market.get_rawBasisLong, Market.add_kShort, Market.sub_kLong] at h
-  rcases bind_pureM_ok h with ⟨oiW, _, h⟩
-  rcases bind_pureM_ok h with ⟨rW, _, h⟩
-  rcases bind_pureM_ok h with ⟨oi, _, h⟩
-  rcases bind_pureM_ok h with ⟨rL, _, h⟩
-  rcases bind_pureM_ok h with ⟨dk, _, h⟩
-  rw [bind_ok_iff] at h
-  rcases h with ⟨gain, s1, hGain, h⟩
-  have ⟨hR1, hHi1, hBack1⟩ := gain_keep mData oiW rW dk gain s s1 hv (by omega) hHi hGain
-  rw [bind_ok_iff] at h
-  rcases h with ⟨_, s2, hAdd, h⟩
-  have hAddR := Market.read_after_add_kShort mData gain _ s1 s2 hv hAdd
-  have hSp2 : s2.stackSp = s1.stackSp := by
-    rcases (addU64AtErr_ok_iff mData Market.kShortOff gain _ _ s1 s2).mp hAdd with ⟨_, _, _, hs⟩
-    rw [hs]; rfl
-  have hHi2 : s2.stackSp.toNat ≤ STACK_MEM_HI.toNat := by rw [hSp2]; exact hHi1
-  have hLo2 : 16 ≤ s2.stackSp.toNat := by rw [hSp2]; omega
-  by_cases hr0 : rL = 0
-  · have hrb : (rL == 0) = true := beq_iff_eq.mpr hr0
-    simp only [hrb, ↓reduceIte] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨loss, s3, hPu, h⟩
-    rcases (pure_ok_iff dk loss s2 s3).mp hPu with ⟨hloss, hs3⟩
-    rw [hloss, hs3] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨_, s4, hSub, hRet⟩
-    rcases (pure_ok_iff () () s4 s').mp hRet with ⟨_, hs4⟩
-    cases hs4
-    have hSubR := Market.read_after_sub_kLong mData dk _ _ s2 s' hv
-      (by simpa [Market.sub_kLong] using hSub)
-    have hSp' : s'.stackSp = s2.stackSp := by
-      rcases (subU64At_ok_iff mData Market.kLongOff dk _ _ s2 s').mp
-        (by simpa [Market.sub_kLong] using hSub) with ⟨_, _, _, hsW⟩
-      rw [hsW]; rfl
-    refine ⟨(Market.read s2 mData).kLong - dk, (Market.read s mData).kShort + gain, ?_, ?_, ?_⟩
-    · rw [hSubR.1, hAddR.1, hR1]
-    · rw [hSp']; exact hHi2
-    · rw [hSp', hSp2]; omega
-  · have hrb : (rL == 0) = false := beq_eq_false_iff_ne.mpr hr0
-    simp only [hrb, Bool.false_eq_true, ↓reduceIte] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨loss, s3, hCeil, h⟩
-    have ⟨hR3, hHi3, hBack3⟩ := ceil_keep mData oi dk rL loss s2 s3 hv (by omega) hHi2 hCeil
-    rw [bind_ok_iff] at h
-    rcases h with ⟨_, s4, hSub, hRet⟩
-    rcases (pure_ok_iff () () s4 s').mp hRet with ⟨_, hs4⟩
-    cases hs4
-    have hSubR := Market.read_after_sub_kLong mData loss _ _ s3 s' hv
-      (by simpa [Market.sub_kLong] using hSub)
-    have hSp' : s'.stackSp = s3.stackSp := by
-      rcases (subU64At_ok_iff mData Market.kLongOff loss _ _ s3 s').mp
-        (by simpa [Market.sub_kLong] using hSub) with ⟨_, _, _, hsW⟩
-      rw [hsW]; rfl
-    refine ⟨(Market.read s3 mData).kLong - loss, (Market.read s mData).kShort + gain, ?_, ?_, ?_⟩
-    · rw [hSubR.1, hR3, hAddR.1, hR1]
-    · rw [hSp']; exact hHi3
-    · have h12 : s2.stackSp.toNat = s1.stackSp.toNat := congrArg UInt64.toNat hSp2
-      have h3p : s'.stackSp.toNat = s3.stackSp.toNat := congrArg UInt64.toNat hSp'
-      omega
+private theorem loss_keep {mData oi delta basis loss : UInt64} {s s' : SvmState}
+    (hv : SpanValid mData Market.size) (hLo : 8 ≤ s.stackSp.toNat)
+    (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : (if basis == 0 then pure delta else mulDiv64Ceil oi delta basis) s = .ok loss s') :
+    Market.read s' mData = Market.read s mData ∧
+      s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧ s.stackSp.toNat ≤ s'.stackSp.toNat + 8 := by
+  split at h
+  · obtain ⟨_, rfl⟩ := (pure_ok_iff ..).mp h
+    exact ⟨rfl, hHi, by omega⟩
+  · exact ceil_keep _ _ _ _ _ _ _ hv hLo hHi h
 
 private theorem side_k (mData : Ptr) (win : Bool) (delta : UInt64) (s s' : SvmState)
     (hv : SpanValid mData Market.size) (hLo : 24 ≤ s.stackSp.toNat)
@@ -332,11 +173,56 @@ private theorem side_k (mData : Ptr) (win : Bool) (delta : UInt64) (s s' : SvmSt
     ∃ kL kS, Market.read s' mData = { Market.read s mData with kLong := kL, kShort := kS } ∧
       s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
       s.stackSp.toNat ≤ s'.stackSp.toNat + 16 := by
-  cases win
-  · exact side_short mData delta s s' hv hLo hHi hZ h
-  · exact side_long mData delta s s' hv hLo hHi hZ h
+  unfold sidePay Percolator.Core.SimpleOps.applySidePay at h
+  have hne := beq_eq_false_iff_ne.mpr hZ
+  cases win <;> simp only [hne, Bool.false_eq_true, ↓reduceIte, Market.get_oiLong,
+    Market.get_rawBasisLong, Market.get_oiShort, Market.get_rawBasisShort,
+    Market.add_kLong, Market.add_kShort, Market.sub_kLong, Market.sub_kShort] at h
+  all_goals
+    obtain ⟨oiW, _, h⟩ := bind_pureM_ok h
+    obtain ⟨rW, _, h⟩ := bind_pureM_ok h
+    obtain ⟨oi, _, h⟩ := bind_pureM_ok h
+    obtain ⟨basis, _, h⟩ := bind_pureM_ok h
+    obtain ⟨dk, _, h⟩ := bind_pureM_ok h
+    obtain ⟨gain, s1, hGain, h⟩ := (bind_ok_iff ..).mp h
+    obtain ⟨read1, hi1, back1⟩ := gain_keep mData oiW rW dk gain s s1 hv (by omega) hHi hGain
+    obtain ⟨_, s2, hAdd, h⟩ := (bind_ok_iff ..).mp h
+    have read2 := by
+      first
+      | exact Market.read_after_add_kLong mData gain _ s1 s2 hv hAdd
+      | exact Market.read_after_add_kShort mData gain _ s1 s2 hv hAdd
+    have sp2 : s2.stackSp = s1.stackSp := by
+      obtain ⟨_, _, _, hs⟩ := (addU64AtErr_ok_iff ..).mp hAdd
+      rw [hs]
+      rfl
+    rw [factorBranch] at h
+    obtain ⟨loss, s3, hLoss, h⟩ := (bind_ok_iff ..).mp h
+    have ⟨read3, hi3, back3⟩ := loss_keep (oi := oi) (delta := dk) (basis := basis)
+      hv (by
+        rw [sp2]
+        omega) (by
+        rw [sp2]
+        exact hi1) hLoss
+    obtain ⟨_, s4, hSub, hRet⟩ := (bind_ok_iff ..).mp h
+    obtain ⟨_, rfl⟩ := (pure_ok_iff ..).mp hRet
+    have read4 := by
+      first
+      | exact Market.read_after_sub_kLong mData loss _ _ s3 s' hv hSub
+      | exact Market.read_after_sub_kShort mData loss _ _ s3 s' hv hSub
+    have sp4 : s'.stackSp = s3.stackSp := by
+      obtain ⟨_, _, _, hs⟩ := (subU64At_ok_iff ..).mp hSub
+      rw [hs]
+      rfl
+    refine ⟨(Market.read s' mData).kLong, (Market.read s' mData).kShort, ?_, ?_, ?_⟩
+    · rw [read4.1, read3, read2.1, read1]
+    · rw [sp4]
+      exact hi3
+    · rw [sp2] at back3
+      rw [sp4]
+      omega
 
-private def oracleFund (mData : Ptr) (newPrice : UInt64) (fundSign : UInt8) (fundE6 curSlot : UInt64) : SolanaM Unit := do
+private def oracleFund (mData : Ptr) (newPrice : UInt64) (fundSign : UInt8)
+  (fundE6 curSlot : UInt64) : SolanaM Unit := do
   if fundE6 > 0 then
     sidePay mData (fundSign != 0) fundE6
   Market.set_markPrice mData newPrice
@@ -362,7 +248,8 @@ private def oraclePrice (mData : Ptr) (newPrice oldPrice diff : UInt64) (fundSig
   Market.set_markPrice mData newPrice
   Market.set_lastOracleSlot mData curSlot
 
-private def oracleJoin (mData : Ptr) (newPrice oldPrice diff : UInt64) (fundSign : UInt8) (fundE6 oiL oiS curSlot : UInt64) :
+private def oracleJoin (mData : Ptr) (newPrice oldPrice diff : UInt64) (fundSign : UInt8)
+  (fundE6 oiL oiS curSlot : UInt64) :
     SolanaM Unit := do
   let maxOiCur := if oiL > oiS then oiL else oiS
   if maxOiCur > 0 then
@@ -478,7 +365,10 @@ private theorem price_ok (mData newPrice oldPrice diff : UInt64) (fundSign : UIn
   · simp only [hn, ↓reduceIte] at h
     rw [bind_ok_iff] at h
     rcases h with ⟨_, s1, hSide, h⟩
-    have hZ : netDelta ≠ 0 := by intro hz; rw [hz] at hn; exact UInt64.lt_irrefl _ hn
+    have hZ : netDelta ≠ 0 := by
+      intro hz
+      rw [hz] at hn
+      exact UInt64.lt_irrefl _ hn
     have ⟨kL, kS, hR, _, _⟩ := side_k mData netLong netDelta s s1 hv (by omega) hHi hZ hSide
     have hRead1 : Market.read s1 mData = { base with kLong := kL, kShort := kS } := by rw [hR, hRead]
     have hS := sets_ok mData newPrice curSlot ({ base with kLong := kL, kShort := kS }) s1 s' hv hRead1 h
@@ -564,7 +454,8 @@ private theorem loaded_ok
   have hBoundM : diff.toNat ≤ pre.markPrice.toNat * effM.toNat / BPS_DEN.toNat := by
     have hQ' : maxAllowed.toNat = pre.markPrice.toNat * effM.toNat / BPS_DEN.toNat := by
       rw [hQ, hOld]
-    rw [← hQ']; exact hNat
+    rw [← hQ']
+    exact hNat
   let eff : UInt64 :=
     if curSlot == pre.lastOracleSlot + 1 ∧ pre.maxMoveBps > 1 then pre.maxMoveBps >>> 1
     else pre.maxMoveBps
@@ -581,7 +472,8 @@ private theorem loaded_ok
         simpa [Bool.and_eq_true, decide_eq_true_eq] using hb
       simp only [hc, ↓reduceIte]
   have hBound : diff.toNat ≤ pre.markPrice.toNat * eff.toNat / BPS_DEN.toNat := by
-    rw [← hEffM]; exact hBoundM
+    rw [← hEffM]
+    exact hBoundM
   have hRead1 : Market.read s1 mData = pre := by rw [hR1, hRead]
   have hLo1 : 56 ≤ s1.stackSp.toNat := by omega
   simp only [Market.get_fundingCfg] at h
@@ -650,7 +542,8 @@ private theorem ld64 {mData off v : UInt64} {s s1 : SvmState} {f : Market → UI
     (hRd : Market.read s1 mData = Market.read s mData)
     (hf : ∀ t, t.readU64 (mData + off) = f (Market.read t mData))
     (h : loadU64 mData off s1 = .ok v s1) : v = f (Market.read s mData) := by
-  rw [← hRd, ← hf]; exact ((loadU64_ok_iff mData off v s1 s1).mp h).1
+  rw [← hRd, ← hf]
+  exact ((loadU64_ok_iff mData off v s1 s1).mp h).1
 
 /-- Successful `handleUpdateOracle` is signed by `oracleAuth`, clamps a non-empty mark,
     stamps `lastOracleSlot`, and leaves authorities and accounting buckets unchanged. -/
@@ -695,13 +588,13 @@ theorem core_op4_oracle_auth_and_clamp
   rcases bind_pureM_ok h with ⟨tup, hUn, h⟩
   rcases tup with ⟨mkt, oracleAuth, ix, progId⟩
   rcases bind_pureM_unit_ok (PureM.require (decide (ix.len ≥ 18)) _) h with ⟨_, h⟩
-  rcases bind_pureM_unit_ok (signer_pure oracleAuth) h with ⟨hSig, h⟩
+  rcases bind_pureM_unit_ok (PureM.requireSigner oracleAuth) h with ⟨hSig, h⟩
   have hSigner : s.readU8 (oracleAuth + ABI.accIsSignerOffset) ≠ 0 := by
     have hI := (requireSigner_ok_iff oracleAuth Err.missingRequiredSignature s s).mp hSig
     simpa [AccountView.requireSigner, requireSigner] using hI.1
-  rcases bind_pureM_unit_ok (writable_pure mkt) h with ⟨_, h⟩
+  rcases bind_pureM_unit_ok (PureM.requireWritable mkt) h with ⟨_, h⟩
   rcases bind_pureM_unit_ok
-      (checkOwnedMagic_pure mkt progId Market.size MAGIC_MARKET PErr.invalidMagic) h with ⟨_, h⟩
+      (pureM_checkOwnedMagic mkt progId Market.size MAGIC_MARKET PErr.invalidMagic) h with ⟨_, h⟩
   simp only [Market.get_status] at h
   rcases bind_pureM_ok h with ⟨_, _, h⟩
   rcases bind_pureM_unit_ok (PureM.require _ _) h with ⟨_, h⟩
@@ -790,7 +683,8 @@ theorem core_op4_oracle_auth_and_clamp
       rw [hSlot] at hEfL
       simp only [eff, hEfL]
     have hBoundE : diff.toNat ≤ pre.markPrice.toNat * eff.toNat / BPS_DEN.toNat := by
-      rw [← hEffSame]; exact hBound
+      rw [← hEffSame]
+      exact hBound
     dsimp only
     refine ⟨newPrice, eff, ?_⟩
     exact pack pre (Market.read s' mData) s newPrice eff kL kS hPostS hGtS hPrice hEffLe rfl
@@ -823,7 +717,9 @@ private theorem take_pub {β : Type} (p1 p2 : Ptr) (err : UInt64) {f : Unit → 
   rcases bind_pureM_ok h with ⟨b, hEq, h⟩
   rcases bind_require_ok h with ⟨hb, h⟩
   rcases (pubkeyEq_ok_iff p1 p2 b s s).mp hEq with ⟨hdec, _⟩
-  exact ⟨of_decide_eq_true (by rw [← hdec]; exact hb), h⟩
+  exact ⟨of_decide_eq_true (by
+    rw [← hdec]
+    exact hb), h⟩
 
 /-- A successful `parseOracleFeed` on Pyth V2 with the pin flag checks the feed id before the body. -/
 private theorem pyth_pin_before_body
@@ -839,8 +735,12 @@ private theorem pyth_pin_before_body
   rcases bind_pureM_ok h with ⟨_, _, h⟩
   rcases bind_require_ok h with ⟨_, h⟩
   rcases bind_pureM_ok h with ⟨_, _, h⟩
-  have hnc : (feedType == FEED_CUSTOM) = false := by rw [hty]; decide
-  have hpy : (feedType == FEED_PYTH_V2) = true := by rw [hty]; decide
+  have hnc : (feedType == FEED_CUSTOM) = false := by
+    rw [hty]
+    decide
+  have hpy : (feedType == FEED_PYTH_V2) = true := by
+    rw [hty]
+    decide
   simp only [hnc, Bool.false_eq_true, hpy, ↓reduceIte] at h
   rcases bind_require_ok h with ⟨_, h⟩
   rcases bind_pureM_ok h with ⟨_, _, h⟩
@@ -851,9 +751,9 @@ private theorem pyth_pin_before_body
   rcases bind_pureM_ok h with ⟨b, hEq, h⟩
   rcases bind_require_ok h with ⟨hb, _⟩
   rcases (pubkeyEq_ok_iff _ _ b s s).mp hEq with ⟨hdec, _⟩
-  exact of_decide_eq_true (by rw [← hdec]; exact hb)
-
-instance (input : Ptr) : PureOp (Input.parseIxOnly input) := ⟨PureM.parseIxOnly input⟩
+  exact of_decide_eq_true (by
+    rw [← hdec]
+    exact hb)
 
 /-- Crank checks pinned program, market, and (Pyth) feed id before the update CPI. -/
 theorem oracleAdapter_crank_respects_pin_and_auth
@@ -879,10 +779,10 @@ theorem oracleAdapter_crank_respects_pin_and_auth
   obtain ⟨feed, hFeed, h⟩ := bind_pureM_ok h
   obtain ⟨orac, _, h⟩ := bind_pureM_ok h
   obtain ⟨perc, _, h⟩ := bind_pureM_ok h
-  svm_peel_all h
+  svm_peel_ext_all h
   rw [bind_ok_iff] at h
   obtain ⟨⟨curSlot, curTs⟩, s1, _, h⟩ := h
-  svm_peel_all h
+  svm_peel_ext_all h
   rw [bind_ok_iff] at h
   obtain ⟨pr, _, hP, _⟩ := h
   refine ⟨n, adp, ix, progId, mkt, feed, perc, AccountView.dataPtr adp, s1, _, _, hParse, hMkt, hFeed, rfl,
@@ -911,63 +811,6 @@ private theorem mask_has : (FLAG_HAS_QUOTE &&& FLAG_PIN_FID) = 0 := by decide
 private theorem mask_qfid : (FLAG_PIN_QFID &&& FLAG_PIN_FID) = 0 := by decide
 private theorem mask_hyb : (FLAG_HYBRID_AH &&& FLAG_PIN_FID) = 0 := by decide
 
-private theorem pubkeyCopy_outside (dst src : Ptr) (s s' : SvmState)
-    (hd : dst.toNat + 32 ≤ 2 ^ 64)
-    (h : pubkeyCopy dst src s = .ok () s') :
-    ∀ x, ¬ inSpan dst 32 x → s'.mem x = s.mem x := by
-  unfold pubkeyCopy at h
-  rcases bind_pureM_ok h with ⟨w0, _, h⟩
-  rw [bind_ok_iff] at h
-  rcases h with ⟨_, _, hS, h⟩
-  rw [(rawStoreU64_ok_iff dst w0 () s _).mp hS] at h
-  rcases bind_pureM_ok h with ⟨w1, _, h⟩
-  rw [bind_ok_iff] at h
-  rcases h with ⟨_, _, hS, h⟩
-  rw [(rawStoreU64_ok_iff (dst + 8) w1 () _ _).mp hS] at h
-  rcases bind_pureM_ok h with ⟨w2, _, h⟩
-  rw [bind_ok_iff] at h
-  rcases h with ⟨_, _, hS, h⟩
-  rw [(rawStoreU64_ok_iff (dst + 16) w2 () _ _).mp hS] at h
-  rcases bind_pureM_ok h with ⟨w3, _, h⟩
-  have hs := (rawStoreU64_ok_iff (dst + 24) w3 () _ s').mp h
-  rw [hs]
-  intro x hx
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have h16 : (16 : UInt64).toNat = 16 := rfl
-  have h24 : (24 : UInt64).toNat = 24 := rfl
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have d8 : (dst + 8).toNat = dst.toNat + 8 := by rw [u64_add_toNat_noWrap (by omega), h8]
-  have d16 : (dst + 16).toNat = dst.toNat + 16 := by rw [u64_add_toNat_noWrap (by omega), h16]
-  have d24 : (dst + 24).toNat = dst.toNat + 24 := by rw [u64_add_toNat_noWrap (by omega), h24]
-  have n24 : ¬ inSpan (dst + 24) 8 x := by
-    intro hin
-    unfold inSpan at hin hx
-    rw [d24, h8] at hin
-    rw [h32] at hx
-    omega
-  have n16 : ¬ inSpan (dst + 16) 8 x := by
-    intro hin
-    unfold inSpan at hin hx
-    rw [d16, h8] at hin
-    rw [h32] at hx
-    omega
-  have n8 : ¬ inSpan (dst + 8) 8 x := by
-    intro hin
-    unfold inSpan at hin hx
-    rw [d8, h8] at hin
-    rw [h32] at hx
-    omega
-  have n0 : ¬ inSpan dst 8 x := by
-    intro hin
-    unfold inSpan at hin hx
-    rw [h8] at hin
-    rw [h32] at hx
-    omega
-  rw [mem_writeU64_outside_span _ _ _ _ (by rw [d24]; omega) n24,
-      mem_writeU64_outside_span _ _ _ _ (by rw [d16]; omega) n16,
-      mem_writeU64_outside_span _ _ _ _ (by rw [d8]; omega) n8,
-      mem_writeU64_outside_span _ _ _ _ (by omega) n0]
-
 private theorem pubkeyCopy_preserves (dst src watch : Ptr) (s s' : SvmState)
     (hd : dst.toNat + 32 ≤ 2 ^ 64) (hw : watch.toNat + 32 ≤ 2 ^ 64)
     (hDisj : spansDisjoint dst 32 watch 32)
@@ -975,7 +818,7 @@ private theorem pubkeyCopy_preserves (dst src watch : Ptr) (s s' : SvmState)
     readPubkey s' watch = readPubkey s watch := by
   apply readPubkey_eq_of_memEqRange hw
   intro x hx
-  exact pubkeyCopy_outside dst src s s' hd h x (not_inSpan_of_spansDisjoint hDisj hx)
+  exact pubkeyCopy_preserves_outside hd h (not_inSpan_of_spansDisjoint hDisj hx)
 
 private theorem field_disj_src
     (hv : SpanValid aData AdpOff.size) (off w src : UInt64)
@@ -984,8 +827,12 @@ private theorem field_disj_src
     spansDisjoint (aData + off) w src 32 := by
   have hAdd := (hv.field_noWrap (w := w.toNat) hfit).1
   rcases hd with h | h
-  · exact Or.inl (by rw [hAdd]; omega)
-  · exact Or.inr (by rw [hAdd]; omega)
+  · exact Or.inl (by
+      rw [hAdd]
+      omega)
+  · exact Or.inr (by
+      rw [hAdd]
+      omega)
 
 private theorem copy_iff
     (hv : SpanValid aData AdpOff.size) (off src : UInt64) (s s' : SvmState)
@@ -1020,25 +867,15 @@ private theorem zero_keeps_src
     (hn : nWords.toNat * 8 ≤ AdpOff.hybridSize.toNat)
     (h : LeanSVM.CPI.zeroWords aData 0 nWords s = .ok () s') :
     readPubkey s' src = readPubkey s src := by
-  have h0 : (0 : UInt64).toNat = 0 := rfl
-  have hvw : aData.toNat + (0 : UInt64).toNat + nWords.toNat * 8 < 2 ^ 64 := by
-    rw [h0]
-    have hv2 := hv.2
+  have hFit : (0 : UInt64).toNat + nWords.toNat * 8 ≤ AdpOff.hybridSize.toNat := by simpa using hn
+  have ⟨_, hDst, _⟩ := hv.field_noWrap hFit
+  have hOff : (0 : UInt64).toNat + nWords.toNat * 8 < 2 ^ 64 := by
+    have := hv.2
     omega
-  have ⟨_, _, hout⟩ := LeanSVM.CPI.zeroWords_exact aData 0 nWords s s' hvw h
   apply readPubkey_eq_of_memEqRange hs
   intro x hx
-  apply hout x
-  rcases hd with hlt | hgt
-  · right
-    unfold inSpan at hx
-    rw [h0]
-    have hle : aData.toNat + nWords.toNat * 8 ≤ aData.toNat + AdpOff.hybridSize.toNat := by omega
-    omega
-  · left
-    unfold inSpan at hx
-    rw [h0]
-    omega
+  exact zeroWords_preserves_outside hDst hOff h
+    (fun hw => not_inSpan_of_spansDisjoint hd hx (hv.inSpanNat_sub hFit hw))
 
 private structure AdapterPin
     (aData percKey mktKey : Ptr) (fid0 perc0 mkt0 : Pubkey) (fl : UInt8) (st : SvmState) : Prop where
@@ -1098,7 +935,11 @@ private theorem pin_u64
   refine ⟨?_, ?_, ?_⟩
   · intro hnz
     have hkeep := readPubkey_writeU64_field_disj s aData AdpOff.feedId off v hdF
-      (by have := hv.2; omega) (by have := hv.2; omega)
+      (by
+        have := hv.2
+        omega) (by
+        have := hv.2
+        omega)
     rw [hkeep]
     exact inv.feedOk hnz
   · rw [src_keep_u64 s (aData + off) percKey v hNwW hNP
@@ -1125,7 +966,13 @@ private theorem pin_copy
   have hFitF : AdpOff.feedId.toNat + 32 ≤ AdpOff.size.toNat := by decide
   have hNwF := (hv.field_noWrap (off := AdpOff.feedId) (w := 32) hFitF).2.1
   have hsd := FieldSpan.disjoint_sound (f1 := ⟨AdpOff.feedId, 32⟩) (f2 := ⟨off, 32⟩)
-    (base := aData) hdF (by dsimp only; have := hv.2; omega) (by dsimp only; have := hv.2; omega)
+    (base := aData) hdF (by
+      dsimp only
+      have := hv.2
+      omega) (by
+      dsimp only
+      have := hv.2
+      omega)
   refine ⟨?_, ?_, ?_⟩
   · intro hnz
     have hkeep := pubkeyCopy_preserves (aData + off) src (aData + AdpOff.feedId) s s'
@@ -1158,180 +1005,6 @@ private def initCommit
   storeU64 aData AdpOff.maxConfBps        maxConfBps
   storeU64 aData AdpOff.fundingBpsPerStep fundBpsStep
 
-
-private theorem field_spans
-    (hv : SpanValid aData AdpOff.size) {offR wR offW wW : UInt64}
-    (hd : FieldSpan.disjoint ⟨offR, wR⟩ ⟨offW, wW⟩ = true)
-    (hR : offR.toNat + wR.toNat ≤ AdpOff.size.toNat)
-    (hW : offW.toNat + wW.toNat ≤ AdpOff.size.toNat) :
-    spansDisjoint (aData + offR) wR (aData + offW) wW := by
-  have hRo := (hv.field_noWrap (off := offR) (w := wR.toNat) hR).1
-  have hWo := (hv.field_noWrap (off := offW) (w := wW.toNat) hW).1
-  have hRed : FieldSpan.disjoint ⟨offR, wR⟩ ⟨offW, wW⟩ =
-      (decide (offR.toNat + wR.toNat ≤ offW.toNat) ||
-        decide (offW.toNat + wW.toNat ≤ offR.toNat)) := rfl
-  rw [hRed, Bool.or_eq_true, decide_eq_true_eq, decide_eq_true_eq] at hd
-  unfold spansDisjoint
-  rw [hRo, hWo]
-  rcases hd with h | h
-  · left; omega
-  · right; omega
-
-private theorem inSpan_base (addr w : UInt64) (hw : 0 < w.toNat) : inSpan addr w addr := by
-  unfold inSpan
-  exact ⟨Nat.le_refl _, Nat.lt_add_of_pos_right hw⟩
-
-private theorem u8_u8
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (offR offW : UInt64) (v : UInt8)
-    (hd : FieldSpan.disjoint ⟨offR, 1⟩ ⟨offW, 1⟩ = true)
-    (hR : offR.toNat + 1 ≤ AdpOff.size.toNat) (hW : offW.toNat + 1 ≤ AdpOff.size.toNat) :
-    (s.writeU8 (aData + offW) v).readU8 (aData + offR) = s.readU8 (aData + offR) := by
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hsd := field_spans hv hd (by rw [h1]; exact hR) (by rw [h1]; exact hW)
-  exact mem_writeU8_outside s (aData + offW) (aData + offR) v
-    (not_inSpan_of_spansDisjoint (spansDisjoint_symm hsd) (inSpan_base _ _ (by rw [h1]; omega)))
-
-private theorem u8_u64
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (offR offW v : UInt64)
-    (hd : FieldSpan.disjoint ⟨offR, 1⟩ ⟨offW, 8⟩ = true)
-    (hR : offR.toNat + 1 ≤ AdpOff.size.toNat) (hW : offW.toNat + 8 ≤ AdpOff.size.toNat) :
-    (s.writeU64 (aData + offW) v).readU8 (aData + offR) = s.readU8 (aData + offR) := by
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hNw := (hv.field_noWrap (off := offW) (w := 8) hW).2.1
-  have hsd := field_spans hv hd (by rw [h1]; exact hR) (by rw [h8]; exact hW)
-  exact mem_writeU64_outside_span s (aData + offW) (aData + offR) v hNw
-    (not_inSpan_of_spansDisjoint (spansDisjoint_symm hsd) (inSpan_base _ _ (by rw [h1]; omega)))
-
-private theorem u8_copy
-    (hv : SpanValid aData AdpOff.size) (s s' : SvmState) (offR offW src : UInt64)
-    (hd : FieldSpan.disjoint ⟨offR, 1⟩ ⟨offW, 32⟩ = true)
-    (hR : offR.toNat + 1 ≤ AdpOff.size.toNat) (hW : offW.toNat + 32 ≤ AdpOff.size.toNat)
-    (h : pubkeyCopy (aData + offW) src s = .ok () s') :
-    s'.readU8 (aData + offR) = s.readU8 (aData + offR) := by
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have hNw := (hv.field_noWrap (off := offW) (w := 32) hW).2.1
-  have hsd := field_spans hv hd (by rw [h1]; exact hR) (by rw [h32]; exact hW)
-  exact pubkeyCopy_outside (aData + offW) src s s' hNw h (aData + offR)
-    (not_inSpan_of_spansDisjoint (spansDisjoint_symm hsd) (inSpan_base _ _ (by rw [h1]; omega)))
-
-private theorem u32_u8
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (offR offW : UInt64) (v : UInt8)
-    (hd : FieldSpan.disjoint ⟨offR, 4⟩ ⟨offW, 1⟩ = true)
-    (hR : offR.toNat + 4 ≤ AdpOff.size.toNat) (hW : offW.toNat + 1 ≤ AdpOff.size.toNat) :
-    (s.writeU8 (aData + offW) v).readU32 (aData + offR) = s.readU32 (aData + offR) := by
-  have h4 : (4 : UInt64).toNat = 4 := rfl
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hsd := field_spans hv hd (by rw [h4]; exact hR) (by rw [h1]; exact hW)
-  apply readU32_eq_of_memEqRange (hv.field_noWrap (off := offR) (w := 4) hR).2.1
-  intro x hx
-  exact mem_writeU8_outside s (aData + offW) x v (not_inSpan_of_spansDisjoint (spansDisjoint_symm hsd) hx)
-
-private theorem u32_u64
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (offR offW v : UInt64)
-    (hd : FieldSpan.disjoint ⟨offR, 4⟩ ⟨offW, 8⟩ = true)
-    (hR : offR.toNat + 4 ≤ AdpOff.size.toNat) (hW : offW.toNat + 8 ≤ AdpOff.size.toNat) :
-    (s.writeU64 (aData + offW) v).readU32 (aData + offR) = s.readU32 (aData + offR) := by
-  have h4 : (4 : UInt64).toNat = 4 := rfl
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hNw := (hv.field_noWrap (off := offW) (w := 8) hW).2.1
-  have hsd := field_spans hv hd (by rw [h4]; exact hR) (by rw [h8]; exact hW)
-  apply readU32_eq_of_memEqRange (hv.field_noWrap (off := offR) (w := 4) hR).2.1
-  intro x hx
-  exact mem_writeU64_outside_span s (aData + offW) x v hNw
-    (not_inSpan_of_spansDisjoint (spansDisjoint_symm hsd) hx)
-
-private theorem u32_copy
-    (hv : SpanValid aData AdpOff.size) (s s' : SvmState) (offR offW src : UInt64)
-    (hd : FieldSpan.disjoint ⟨offR, 4⟩ ⟨offW, 32⟩ = true)
-    (hR : offR.toNat + 4 ≤ AdpOff.size.toNat) (hW : offW.toNat + 32 ≤ AdpOff.size.toNat)
-    (h : pubkeyCopy (aData + offW) src s = .ok () s') :
-    s'.readU32 (aData + offR) = s.readU32 (aData + offR) := by
-  have h4 : (4 : UInt64).toNat = 4 := rfl
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have hNw := (hv.field_noWrap (off := offW) (w := 32) hW).2.1
-  have hsd := field_spans hv hd (by rw [h4]; exact hR) (by rw [h32]; exact hW)
-  apply readU32_eq_of_memEqRange (hv.field_noWrap (off := offR) (w := 4) hR).2.1
-  intro x hx
-  exact pubkeyCopy_outside (aData + offW) src s s' hNw h x
-    (not_inSpan_of_spansDisjoint (spansDisjoint_symm hsd) hx)
-
-private theorem pk_u8
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (offR offW : UInt64) (v : UInt8)
-    (hd : FieldSpan.disjoint ⟨offR, 32⟩ ⟨offW, 1⟩ = true)
-    (hR : offR.toNat + 32 ≤ AdpOff.size.toNat) (hW : offW.toNat + 1 ≤ AdpOff.size.toNat) :
-    readPubkey (s.writeU8 (aData + offW) v) (aData + offR) = readPubkey s (aData + offR) := by
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hsd := field_spans hv hd (by rw [h32]; exact hR) (by rw [h1]; exact hW)
-  apply readPubkey_eq_of_memEqRange (hv.field_noWrap (off := offR) (w := 32) hR).2.1
-  intro x hx
-  exact mem_writeU8_outside s (aData + offW) x v (not_inSpan_of_spansDisjoint (spansDisjoint_symm hsd) hx)
-
-private theorem pk_u32
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (offR offW : UInt64) (v : UInt32)
-    (hd : FieldSpan.disjoint ⟨offR, 32⟩ ⟨offW, 4⟩ = true)
-    (hR : offR.toNat + 32 ≤ AdpOff.size.toNat) (hW : offW.toNat + 4 ≤ AdpOff.size.toNat) :
-    readPubkey (s.writeU32 (aData + offW) v) (aData + offR) = readPubkey s (aData + offR) := by
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have h4 : (4 : UInt64).toNat = 4 := rfl
-  have hNw := (hv.field_noWrap (off := offW) (w := 4) hW).2.1
-  have hsd := field_spans hv hd (by rw [h32]; exact hR) (by rw [h4]; exact hW)
-  apply readPubkey_eq_of_memEqRange (hv.field_noWrap (off := offR) (w := 32) hR).2.1
-  intro x hx
-  exact mem_writeU32_outside s (aData + offW) x v hNw
-    (not_inSpan_of_spansDisjoint (spansDisjoint_symm hsd) hx)
-
-private theorem pk_u64
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (offR offW v : UInt64)
-    (hd : FieldSpan.disjoint ⟨offR, 32⟩ ⟨offW, 8⟩ = true)
-    (hR : offR.toNat + 32 ≤ AdpOff.size.toNat) (hW : offW.toNat + 8 ≤ AdpOff.size.toNat) :
-    readPubkey (s.writeU64 (aData + offW) v) (aData + offR) = readPubkey s (aData + offR) :=
-  readPubkey_writeU64_field_disj s aData offR offW v hd
-    (by have := hv.2; omega) (by have := hv.2; omega)
-
-private theorem pk_copy
-    (hv : SpanValid aData AdpOff.size) (s s' : SvmState) (offR offW src : UInt64)
-    (hd : FieldSpan.disjoint ⟨offR, 32⟩ ⟨offW, 32⟩ = true)
-    (hR : offR.toNat + 32 ≤ AdpOff.size.toNat) (hW : offW.toNat + 32 ≤ AdpOff.size.toNat)
-    (h : pubkeyCopy (aData + offW) src s = .ok () s') :
-    readPubkey s' (aData + offR) = readPubkey s (aData + offR) := by
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have hsd := field_spans hv hd (by rw [h32]; exact hR) (by rw [h32]; exact hW)
-  exact pubkeyCopy_preserves (aData + offW) src (aData + offR) s s'
-    (hv.field_noWrap (off := offW) (w := 32) hW).2.1
-    (hv.field_noWrap (off := offR) (w := 32) hR).2.1
-    (spansDisjoint_symm hsd) h
-
-private theorem src_at_u8
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (off src : UInt64) (v : UInt8)
-    (hD : spansDisjoint aData AdpOff.size src 32) (hN : src.toNat + 32 ≤ 2 ^ 64)
-    (hfit : off.toNat + 1 ≤ AdpOff.size.toNat) :
-    readPubkey (s.writeU8 (aData + off) v) src = readPubkey s src := by
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  exact src_keep_u8 s (aData + off) src v hN
-    (field_disj_src hv off 1 src (by rw [h1]; exact hfit) hD)
-
-private theorem src_at_u32
-    (hv : SpanValid aData AdpOff.size) (s : SvmState) (off src : UInt64) (v : UInt32)
-    (hD : spansDisjoint aData AdpOff.size src 32) (hN : src.toNat + 32 ≤ 2 ^ 64)
-    (hfit : off.toNat + 4 ≤ AdpOff.size.toNat) :
-    readPubkey (s.writeU32 (aData + off) v) src = readPubkey s src := by
-  have h4 : (4 : UInt64).toNat = 4 := rfl
-  exact src_keep_u32 s (aData + off) src v (hv.field_noWrap (w := 4) hfit).2.1 hN
-    (field_disj_src hv off 4 src (by rw [h4]; exact hfit) hD)
-
-private theorem src_at_copy
-    (hv : SpanValid aData AdpOff.size) (s s' : SvmState) (off src watch : UInt64)
-    (hD : spansDisjoint aData AdpOff.size watch 32) (hN : watch.toNat + 32 ≤ 2 ^ 64)
-    (hfit : off.toNat + 32 ≤ AdpOff.size.toNat)
-    (h : pubkeyCopy (aData + off) src s = .ok () s') :
-    readPubkey s' watch = readPubkey s watch := by
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  exact pubkeyCopy_preserves (aData + off) src watch s s'
-    (hv.field_noWrap (w := 32) hfit).2.1 hN
-    (field_disj_src hv off 32 watch (by rw [h32]; exact hfit) hD) h
 
 private structure PinFrame
     (aData : Ptr) (percProg mkt : AccountView) (fidSrc : Ptr) : Prop where
@@ -1402,165 +1075,103 @@ private theorem commit_pins
     (h : initCommit fl pdaBump feedType qFeedType aData percProg mkt feed
         maxFeedAge maxConfBps fundBpsStep s = .ok () s') :
     AdapterOut aData feedType fid0 perc0 mkt0 s' := by
+  let hv := fr.valid
+  have nw {off : Ptr} {width : Nat} (fit : off.toNat + width ≤ AdpOff.size.toNat) :=
+    (hv.field_noWrap fit).2.1
   unfold initCommit at h
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s1, hm, h⟩
-  have hs1 := (storeU32_ok_iff aData AdpOff.magic MAGIC_ADAPTER () s s1).mp hm
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s2, hb, h⟩
-  have hs2 := (storeU8_ok_iff aData AdpOff.pdaBump pdaBump () s1 s2).mp hb
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s3, ht, h⟩
-  have hs3 := (storeU8_ok_iff aData AdpOff.feedType feedType () s2 s3).mp ht
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s4, hq, h⟩
-  have hs4 := (storeU8_ok_iff aData AdpOff.quoteFeedType qFeedType () s3 s4).mp hq
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s5, hg, h⟩
-  have hs5 := (storeU8_ok_iff aData AdpOff.flags fl () s4 s5).mp hg
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s6, hp, h⟩
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s7, hmk, h⟩
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s8, hfa, h⟩
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s9, hfo, h⟩
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s10, ha, h⟩
-  have hs10 := (storeU64_ok_iff aData AdpOff.maxFeedAge maxFeedAge () s9 s10).mp ha
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s11, hc, h⟩
-  have hs11 := (storeU64_ok_iff aData AdpOff.maxConfBps maxConfBps () s10 s11).mp hc
-  have hs' := (storeU64_ok_iff aData AdpOff.fundingBpsPerStep fundBpsStep () s11 s').mp h
-  let pKey := AccountView.keyPtr percProg
-  let mKey := AccountView.keyPtr mkt
-  let fKey := AccountView.keyPtr feed
-  let oKey := AccountView.ownerPtr feed
-  have mag : s'.readU32 (aData + AdpOff.magic) = MAGIC_ADAPTER := by
-    rw [hs', u32_u64 fr.valid s11 AdpOff.magic AdpOff.fundingBpsPerStep fundBpsStep
-      (by decide) (by decide) (by decide)]
-    rw [hs11, u32_u64 fr.valid s10 AdpOff.magic AdpOff.maxConfBps maxConfBps
-      (by decide) (by decide) (by decide)]
-    rw [hs10, u32_u64 fr.valid s9 AdpOff.magic AdpOff.maxFeedAge maxFeedAge
-      (by decide) (by decide) (by decide)]
-    rw [u32_copy fr.valid s8 s9 AdpOff.magic AdpOff.feedOwner oKey
-      (by decide) (by decide) (by decide) hfo]
-    rw [u32_copy fr.valid s7 s8 AdpOff.magic AdpOff.feedAccount fKey
-      (by decide) (by decide) (by decide) hfa]
-    rw [u32_copy fr.valid s6 s7 AdpOff.magic AdpOff.market mKey
-      (by decide) (by decide) (by decide) hmk]
-    rw [u32_copy fr.valid s5 s6 AdpOff.magic AdpOff.percProg pKey
-      (by decide) (by decide) (by decide) hp]
-    rw [hs5, u32_u8 fr.valid s4 AdpOff.magic AdpOff.flags fl (by decide) (by decide) (by decide)]
-    rw [hs4, u32_u8 fr.valid s3 AdpOff.magic AdpOff.quoteFeedType qFeedType
-      (by decide) (by decide) (by decide)]
-    rw [hs3, u32_u8 fr.valid s2 AdpOff.magic AdpOff.feedType feedType
-      (by decide) (by decide) (by decide)]
-    rw [hs2, u32_u8 fr.valid s1 AdpOff.magic AdpOff.pdaBump pdaBump
-      (by decide) (by decide) (by decide)]
-    rw [hs1]; exact readU32_writeU32_same s (aData + AdpOff.magic) MAGIC_ADAPTER
-  have fty : s'.readU8 (aData + AdpOff.feedType) = feedType := by
-    rw [hs', u8_u64 fr.valid s11 AdpOff.feedType AdpOff.fundingBpsPerStep fundBpsStep
-      (by decide) (by decide) (by decide)]
-    rw [hs11, u8_u64 fr.valid s10 AdpOff.feedType AdpOff.maxConfBps maxConfBps
-      (by decide) (by decide) (by decide)]
-    rw [hs10, u8_u64 fr.valid s9 AdpOff.feedType AdpOff.maxFeedAge maxFeedAge
-      (by decide) (by decide) (by decide)]
-    rw [u8_copy fr.valid s8 s9 AdpOff.feedType AdpOff.feedOwner oKey
-      (by decide) (by decide) (by decide) hfo]
-    rw [u8_copy fr.valid s7 s8 AdpOff.feedType AdpOff.feedAccount fKey
-      (by decide) (by decide) (by decide) hfa]
-    rw [u8_copy fr.valid s6 s7 AdpOff.feedType AdpOff.market mKey
-      (by decide) (by decide) (by decide) hmk]
-    rw [u8_copy fr.valid s5 s6 AdpOff.feedType AdpOff.percProg pKey
-      (by decide) (by decide) (by decide) hp]
-    rw [hs5, u8_u8 fr.valid s4 AdpOff.feedType AdpOff.flags fl (by decide) (by decide) (by decide)]
-    rw [hs4, u8_u8 fr.valid s3 AdpOff.feedType AdpOff.quoteFeedType qFeedType
-      (by decide) (by decide) (by decide)]
-    rw [hs3]; exact readU8_writeU8_same s2 (aData + AdpOff.feedType) feedType
-  have flg : s'.readU8 (aData + AdpOff.flags) = fl := by
-    rw [hs', u8_u64 fr.valid s11 AdpOff.flags AdpOff.fundingBpsPerStep fundBpsStep
-      (by decide) (by decide) (by decide)]
-    rw [hs11, u8_u64 fr.valid s10 AdpOff.flags AdpOff.maxConfBps maxConfBps
-      (by decide) (by decide) (by decide)]
-    rw [hs10, u8_u64 fr.valid s9 AdpOff.flags AdpOff.maxFeedAge maxFeedAge
-      (by decide) (by decide) (by decide)]
-    rw [u8_copy fr.valid s8 s9 AdpOff.flags AdpOff.feedOwner oKey
-      (by decide) (by decide) (by decide) hfo]
-    rw [u8_copy fr.valid s7 s8 AdpOff.flags AdpOff.feedAccount fKey
-      (by decide) (by decide) (by decide) hfa]
-    rw [u8_copy fr.valid s6 s7 AdpOff.flags AdpOff.market mKey
-      (by decide) (by decide) (by decide) hmk]
-    rw [u8_copy fr.valid s5 s6 AdpOff.flags AdpOff.percProg pKey
-      (by decide) (by decide) (by decide) hp]
-    rw [hs5]; exact readU8_writeU8_same s4 (aData + AdpOff.flags) fl
-  have ps5 : readPubkey s5 pKey = perc0 := by
-    rw [hs5, src_at_u8 fr.valid s4 AdpOff.flags pKey fl fr.disjP fr.nowP (by decide)]
-    rw [hs4, src_at_u8 fr.valid s3 AdpOff.quoteFeedType pKey qFeedType fr.disjP fr.nowP (by decide)]
-    rw [hs3, src_at_u8 fr.valid s2 AdpOff.feedType pKey feedType fr.disjP fr.nowP (by decide)]
-    rw [hs2, src_at_u8 fr.valid s1 AdpOff.pdaBump pKey pdaBump fr.disjP fr.nowP (by decide)]
-    rw [hs1, src_at_u32 fr.valid s AdpOff.magic pKey MAGIC_ADAPTER fr.disjP fr.nowP (by decide)]
-    exact inv.percOk
-  have ms6 : readPubkey s6 mKey = mkt0 := by
-    rw [src_at_copy fr.valid s5 s6 AdpOff.percProg pKey mKey fr.disjM fr.nowM (by decide) hp]
-    rw [hs5, src_at_u8 fr.valid s4 AdpOff.flags mKey fl fr.disjM fr.nowM (by decide)]
-    rw [hs4, src_at_u8 fr.valid s3 AdpOff.quoteFeedType mKey qFeedType fr.disjM fr.nowM (by decide)]
-    rw [hs3, src_at_u8 fr.valid s2 AdpOff.feedType mKey feedType fr.disjM fr.nowM (by decide)]
-    rw [hs2, src_at_u8 fr.valid s1 AdpOff.pdaBump mKey pdaBump fr.disjM fr.nowM (by decide)]
-    rw [hs1, src_at_u32 fr.valid s AdpOff.magic mKey MAGIC_ADAPTER fr.disjM fr.nowM (by decide)]
-    exact inv.mktOk
-  have hs6 := copy_iff fr.valid AdpOff.percProg pKey s5 s6 (by decide) fr.disjP fr.nowP hp
-  have hs7 := copy_iff fr.valid AdpOff.market mKey s6 s7 (by decide) fr.disjM fr.nowM hmk
-  have perc : readPubkey s' (aData + AdpOff.percProg) = perc0 := by
-    rw [hs', pk_u64 fr.valid s11 AdpOff.percProg AdpOff.fundingBpsPerStep fundBpsStep
-      (by decide) (by decide) (by decide)]
-    rw [hs11, pk_u64 fr.valid s10 AdpOff.percProg AdpOff.maxConfBps maxConfBps
-      (by decide) (by decide) (by decide)]
-    rw [hs10, pk_u64 fr.valid s9 AdpOff.percProg AdpOff.maxFeedAge maxFeedAge
-      (by decide) (by decide) (by decide)]
-    rw [pk_copy fr.valid s8 s9 AdpOff.percProg AdpOff.feedOwner oKey
-      (by decide) (by decide) (by decide) hfo]
-    rw [pk_copy fr.valid s7 s8 AdpOff.percProg AdpOff.feedAccount fKey
-      (by decide) (by decide) (by decide) hfa]
-    rw [pk_copy fr.valid s6 s7 AdpOff.percProg AdpOff.market mKey
-      (by decide) (by decide) (by decide) hmk]
-    rw [hs6, readPubkey_writePubkey_same s5 (aData + AdpOff.percProg) (readPubkey s5 pKey)
-      ((fr.valid.field_noWrap (off := AdpOff.percProg) (w := 32) (by decide)).2.1)]
-    exact ps5
-  have mark : readPubkey s' (aData + AdpOff.market) = mkt0 := by
-    rw [hs', pk_u64 fr.valid s11 AdpOff.market AdpOff.fundingBpsPerStep fundBpsStep
-      (by decide) (by decide) (by decide)]
-    rw [hs11, pk_u64 fr.valid s10 AdpOff.market AdpOff.maxConfBps maxConfBps
-      (by decide) (by decide) (by decide)]
-    rw [hs10, pk_u64 fr.valid s9 AdpOff.market AdpOff.maxFeedAge maxFeedAge
-      (by decide) (by decide) (by decide)]
-    rw [pk_copy fr.valid s8 s9 AdpOff.market AdpOff.feedOwner oKey
-      (by decide) (by decide) (by decide) hfo]
-    rw [pk_copy fr.valid s7 s8 AdpOff.market AdpOff.feedAccount fKey
-      (by decide) (by decide) (by decide) hfa]
-    rw [hs7, readPubkey_writePubkey_same s6 (aData + AdpOff.market) (readPubkey s6 mKey)
-      ((fr.valid.field_noWrap (off := AdpOff.market) (w := 32) (by decide)).2.1)]
-    exact ms6
-  have fid : (fl &&& FLAG_PIN_FID) ≠ 0 → readPubkey s' (aData + AdpOff.feedId) = fid0 := by
-    intro hnz
-    rw [hs', pk_u64 fr.valid s11 AdpOff.feedId AdpOff.fundingBpsPerStep fundBpsStep
-      (by decide) (by decide) (by decide)]
-    rw [hs11, pk_u64 fr.valid s10 AdpOff.feedId AdpOff.maxConfBps maxConfBps
-      (by decide) (by decide) (by decide)]
-    rw [hs10, pk_u64 fr.valid s9 AdpOff.feedId AdpOff.maxFeedAge maxFeedAge
-      (by decide) (by decide) (by decide)]
-    rw [pk_copy fr.valid s8 s9 AdpOff.feedId AdpOff.feedOwner oKey
-      (by decide) (by decide) (by decide) hfo]
-    rw [pk_copy fr.valid s7 s8 AdpOff.feedId AdpOff.feedAccount fKey
-      (by decide) (by decide) (by decide) hfa]
-    rw [pk_copy fr.valid s6 s7 AdpOff.feedId AdpOff.market mKey
-      (by decide) (by decide) (by decide) hmk]
-    rw [pk_copy fr.valid s5 s6 AdpOff.feedId AdpOff.percProg pKey
-      (by decide) (by decide) (by decide) hp]
-    rw [hs5, pk_u8 fr.valid s4 AdpOff.feedId AdpOff.flags fl (by decide) (by decide) (by decide)]
-    rw [hs4, pk_u8 fr.valid s3 AdpOff.feedId AdpOff.quoteFeedType qFeedType
-      (by decide) (by decide) (by decide)]
-    rw [hs3, pk_u8 fr.valid s2 AdpOff.feedId AdpOff.feedType feedType
-      (by decide) (by decide) (by decide)]
-    rw [hs2, pk_u8 fr.valid s1 AdpOff.feedId AdpOff.pdaBump pdaBump
-      (by decide) (by decide) (by decide)]
-    rw [hs1, pk_u32 fr.valid s AdpOff.feedId AdpOff.magic MAGIC_ADAPTER
-      (by decide) (by decide) (by decide)]
-    exact inv.feedOk hnz
-  refine ⟨mag, fty, perc, mark, ?_⟩
-  intro hnz
-  rw [flg] at hnz
-  exact fid hnz
+  obtain ⟨_, s1, hMagic, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s2, hBump, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s3, hType, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s4, hQuote, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s5, hFlags, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s6, hPerc, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s7, hMarket, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s8, hFeed, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s9, hOwner, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s10, hAge, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, s11, hConf, hFunding⟩ := (bind_ok_iff ..).mp h
+  have wMagic := StructMemWrites.storeU32 (nw (by decide)) hMagic
+  have wBump := StructMemWrites.storeU8 hBump
+  have wType := StructMemWrites.storeU8 hType
+  have wQuote := StructMemWrites.storeU8 hQuote
+  have wFlags := StructMemWrites.storeU8 hFlags
+  have wPerc := StructMemWrites.pubkeyCopy (nw (by decide)) hPerc
+  have wMarket := StructMemWrites.pubkeyCopy (nw (by decide)) hMarket
+  have wFeed := StructMemWrites.pubkeyCopy (nw (by decide)) hFeed
+  have wOwner := StructMemWrites.pubkeyCopy (nw (by decide)) hOwner
+  have wAge := StructMemWrites.storeU64 (nw (by decide)) hAge
+  have wConf := StructMemWrites.storeU64 (nw (by decide)) hConf
+  have wFunding := StructMemWrites.storeU64 (nw (by decide)) hFunding
+  have w7 := wFeed.union (wOwner.union (wAge.union (wConf.union wFunding)))
+  have w6 := wMarket.union w7
+  have w5 := wPerc.union w6
+  have w3 := wQuote.union (wFlags.union w5)
+  have w1 := wBump.union (wType.union w3)
+  have w0 := wMagic.union w1
+  have eMagic := (storeU32_ok_iff ..).mp hMagic
+  have eType := (storeU8_ok_iff ..).mp hType
+  have eFlags := (storeU8_ok_iff ..).mp hFlags
+  have preserve {a b : SvmState} {off width : Ptr} {watch : Ptr}
+      (fit : off.toNat + width.toNat ≤ AdpOff.size.toNat)
+      (frame : memEqOutside b.mem a.mem (inSpan (aData + off) width))
+      (disj : spansDisjoint aData AdpOff.size watch 32) (noWrap : watch.toNat + 32 ≤ 2 ^ 64) :
+      readPubkey b watch = readPubkey a watch :=
+    readPubkey_eq_of_memEqRange noWrap (fun x hx =>
+      frame x (fun hw => not_inSpan_of_spansDisjoint disj hx (hv.inSpan_sub fit hw)))
+  have beforeKeys {watch : Ptr}
+      (disj : spansDisjoint aData AdpOff.size watch 32) (noWrap : watch.toNat + 32 ≤ 2 ^ 64) :
+      readPubkey s5 watch = readPubkey s watch :=
+    (preserve (by decide) (WritesWithin.storeU8 _ _ _ _ _ _ hFlags) disj noWrap).trans
+      ((preserve (by decide) (WritesWithin.storeU8 _ _ _ _ _ _ hQuote) disj noWrap).trans
+        ((preserve (by decide) (WritesWithin.storeU8 _ _ _ _ _ _ hType) disj noWrap).trans
+          ((preserve (by decide) (WritesWithin.storeU8 _ _ _ _ _ _ hBump) disj noWrap).trans
+            (preserve (by decide) (WritesWithin.storeU32 _ _ _ (nw (by decide)) _ _ _ hMagic) disj noWrap))))
+  have pRead := (beforeKeys fr.disjP fr.nowP).trans inv.percOk
+  have mRead := (preserve (by decide)
+    (WritesWithin.pubkeyCopy _ _ (nw (by decide)) _ _ _ hPerc) fr.disjM fr.nowM).trans
+    ((beforeKeys fr.disjM fr.nowM).trans inv.mktOk)
+  have ePerc := copy_iff hv AdpOff.percProg _ _ _ (by decide) fr.disjP fr.nowP hPerc
+  have eMarket := copy_iff hv AdpOff.market _ _ _ (by decide) fr.disjM fr.nowM hMarket
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [w1.readU32_of_disj hv (off := AdpOff.magic) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide), eMagic, readU32_writeU32_same]
+  · rw [w3.readU8_of_disj hv (off := AdpOff.feedType) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide), eType, readU8_writeU8_same]
+  · rw [w6.readPubkey_of_disj hv (off := AdpOff.percProg) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide), ePerc, readPubkey_writePubkey_same _ _ _ (nw (by decide))]
+    exact pRead
+  · rw [w7.readPubkey_of_disj hv (off := AdpOff.market) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide), eMarket, readPubkey_writePubkey_same _ _ _ (nw (by decide))]
+    exact mRead
+  · rw [w5.readU8_of_disj hv (off := AdpOff.flags) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide), eFlags, readU8_writeU8_same]
+    rw [w0.readPubkey_of_disj hv (off := AdpOff.feedId) (by decide)
+      (by
+        simp
+        decide) (by
+        simp
+        decide)]
+    exact inv.feedOk
 
 private theorem three_stores
     {aData fidSrc : Ptr} {percProg mkt : AccountView}
@@ -1608,18 +1219,7 @@ private def initFromEwma
     storeU64 aData AdpOff.ewmaAlphaBps  alphaBps
     storeU64 aData AdpOff.ewmaMaxDevBps maxDevBps
     storeU64 aData AdpOff.ewmaPrice     initEwma
-  storeU32 aData AdpOff.magic MAGIC_ADAPTER
-  storeU8  aData AdpOff.pdaBump pdaBump
-  storeU8  aData AdpOff.feedType feedType
-  storeU8  aData AdpOff.quoteFeedType qFeedType
-  storeU8  aData AdpOff.flags flags
-  pubkeyCopy (aData + AdpOff.percProg)    (AccountView.keyPtr percProg)
-  pubkeyCopy (aData + AdpOff.market)      (AccountView.keyPtr mkt)
-  pubkeyCopy (aData + AdpOff.feedAccount) (AccountView.keyPtr feed)
-  pubkeyCopy (aData + AdpOff.feedOwner)   (AccountView.ownerPtr feed)
-  storeU64 aData AdpOff.maxFeedAge        maxFeedAge
-  storeU64 aData AdpOff.maxConfBps        maxConfBps
-  storeU64 aData AdpOff.fundingBpsPerStep fundBpsStep
+  initCommit flags pdaBump feedType qFeedType aData percProg mkt feed maxFeedAge maxConfBps fundBpsStep
 
 private def initFromQuote
     (flags0 : UInt8) (n : UInt64) (ix : LeanSVM.ByteSlice) (aData : Ptr)
@@ -1642,31 +1242,8 @@ private def initFromQuote
       if (qf0 ||| qf1 ||| qf2 ||| qf3) != 0 then
         pubkeyCopy (aData + AdpOff.quoteFeedId) (ix.ptr + 60)
         flags := flags ||| FLAG_PIN_QFID
-  if ix.len >= 117 then
-    let hybridAh  ← loadU8  ix.ptr 92
-    let alphaBps  ← loadU64 ix.ptr 93
-    let maxDevBps ← loadU64 ix.ptr 101
-    let initEwma  ← loadU64 ix.ptr 109
-    SolanaM.require (alphaBps <= BPS_DEN && maxDevBps <= BPS_DEN && initEwma <= MAX_PRICE) PErr.invalidParams
-    SolanaM.require (alphaBps > 0 || hybridAh != 0) PErr.invalidParams
-    if hybridAh != 0 then
-      SolanaM.require (adpLen == AdpOff.hybridSize) Err.invalidAccountData
-      flags := flags ||| FLAG_HYBRID_AH
-    storeU64 aData AdpOff.ewmaAlphaBps  alphaBps
-    storeU64 aData AdpOff.ewmaMaxDevBps maxDevBps
-    storeU64 aData AdpOff.ewmaPrice     initEwma
-  storeU32 aData AdpOff.magic MAGIC_ADAPTER
-  storeU8  aData AdpOff.pdaBump pdaBump
-  storeU8  aData AdpOff.feedType feedType
-  storeU8  aData AdpOff.quoteFeedType qFeedType
-  storeU8  aData AdpOff.flags flags
-  pubkeyCopy (aData + AdpOff.percProg)    (AccountView.keyPtr percProg)
-  pubkeyCopy (aData + AdpOff.market)      (AccountView.keyPtr mkt)
-  pubkeyCopy (aData + AdpOff.feedAccount) (AccountView.keyPtr feed)
-  pubkeyCopy (aData + AdpOff.feedOwner)   (AccountView.ownerPtr feed)
-  storeU64 aData AdpOff.maxFeedAge        maxFeedAge
-  storeU64 aData AdpOff.maxConfBps        maxConfBps
-  storeU64 aData AdpOff.fundingBpsPerStep fundBpsStep
+  initFromEwma flags ix aData percProg mkt feed pdaBump feedType qFeedType
+    maxFeedAge maxConfBps fundBpsStep adpLen
 
 private def initTail
     (n : UInt64) (ix : LeanSVM.ByteSlice) (aData : Ptr)
@@ -1677,46 +1254,8 @@ private def initTail
   if ix.len >= 60 then
     pubkeyCopy (aData + AdpOff.feedId) (ix.ptr + 28)
     flags := flags ||| FLAG_PIN_FID
-  if n >= 6 then
-    SolanaM.require (qFeedType <= FEED_SWITCHBOARD) OErr.badFeedFormat
-    let qFeed ← AccountView.nextCursor feed
-    SolanaM.require ((← rawLoadU8 qFeed) == ABI.nonDupMarker) PErr.aliasedAccounts
-    pubkeyCopy (aData + AdpOff.quoteFeed)      (AccountView.keyPtr qFeed)
-    pubkeyCopy (aData + AdpOff.quoteFeedOwner) (AccountView.ownerPtr qFeed)
-    flags := flags ||| FLAG_HAS_QUOTE
-    if ix.len >= 92 then
-      let qf0 ← loadU64 ix.ptr 60
-      let qf1 ← loadU64 ix.ptr 68
-      let qf2 ← loadU64 ix.ptr 76
-      let qf3 ← loadU64 ix.ptr 84
-      if (qf0 ||| qf1 ||| qf2 ||| qf3) != 0 then
-        pubkeyCopy (aData + AdpOff.quoteFeedId) (ix.ptr + 60)
-        flags := flags ||| FLAG_PIN_QFID
-  if ix.len >= 117 then
-    let hybridAh  ← loadU8  ix.ptr 92
-    let alphaBps  ← loadU64 ix.ptr 93
-    let maxDevBps ← loadU64 ix.ptr 101
-    let initEwma  ← loadU64 ix.ptr 109
-    SolanaM.require (alphaBps <= BPS_DEN && maxDevBps <= BPS_DEN && initEwma <= MAX_PRICE) PErr.invalidParams
-    SolanaM.require (alphaBps > 0 || hybridAh != 0) PErr.invalidParams
-    if hybridAh != 0 then
-      SolanaM.require (adpLen == AdpOff.hybridSize) Err.invalidAccountData
-      flags := flags ||| FLAG_HYBRID_AH
-    storeU64 aData AdpOff.ewmaAlphaBps  alphaBps
-    storeU64 aData AdpOff.ewmaMaxDevBps maxDevBps
-    storeU64 aData AdpOff.ewmaPrice     initEwma
-  storeU32 aData AdpOff.magic MAGIC_ADAPTER
-  storeU8  aData AdpOff.pdaBump pdaBump
-  storeU8  aData AdpOff.feedType feedType
-  storeU8  aData AdpOff.quoteFeedType qFeedType
-  storeU8  aData AdpOff.flags flags
-  pubkeyCopy (aData + AdpOff.percProg)    (AccountView.keyPtr percProg)
-  pubkeyCopy (aData + AdpOff.market)      (AccountView.keyPtr mkt)
-  pubkeyCopy (aData + AdpOff.feedAccount) (AccountView.keyPtr feed)
-  pubkeyCopy (aData + AdpOff.feedOwner)   (AccountView.ownerPtr feed)
-  storeU64 aData AdpOff.maxFeedAge        maxFeedAge
-  storeU64 aData AdpOff.maxConfBps        maxConfBps
-  storeU64 aData AdpOff.fundingBpsPerStep fundBpsStep
+  initFromQuote flags n ix aData percProg mkt feed pdaBump feedType qFeedType
+    maxFeedAge maxConfBps fundBpsStep adpLen
 
 private theorem initFromEwma_pins
     {aData : Ptr} {percProg mkt : AccountView} {ix : LeanSVM.ByteSlice}
@@ -1733,37 +1272,31 @@ private theorem initFromEwma_pins
   unfold initFromEwma at h
   dsimp only at h
   split at h
-  · rcases bind_pureM_ok h with ⟨_, _, h⟩
-    rcases bind_pureM_ok h with ⟨alphaBps, _, h⟩
-    rcases bind_pureM_ok h with ⟨maxDevBps, _, h⟩
-    rcases bind_pureM_ok h with ⟨initEwmaP, _, h⟩
-    rcases bind_require_ok h with ⟨_, h⟩
-    rcases bind_require_ok h with ⟨_, h⟩
+  · obtain ⟨_, _, h⟩ := bind_pureM_ok h
+    obtain ⟨alphaBps, _, h⟩ := bind_pureM_ok h
+    obtain ⟨maxDevBps, _, h⟩ := bind_pureM_ok h
+    obtain ⟨initEwmaP, _, h⟩ := bind_pureM_ok h
+    iterate 2 obtain ⟨_, h⟩ := bind_require_ok h
+    have finish {flags : UInt8}
+        (pins : AdapterPin aData percProg.keyPtr mkt.keyPtr fid0 perc0 mkt0 flags s)
+        (run : (do
+          storeU64 aData AdpOff.ewmaAlphaBps alphaBps
+          storeU64 aData AdpOff.ewmaMaxDevBps maxDevBps
+          storeU64 aData AdpOff.ewmaPrice initEwmaP
+          initCommit flags pdaBump feedType qFeedType aData percProg mkt feed
+            maxFeedAge maxConfBps fundBpsStep) s = .ok () s') :
+        AdapterOut aData feedType fid0 perc0 mkt0 s' := by
+      obtain ⟨_, s1, hA, run⟩ := (bind_ok_iff ..).mp run
+      obtain ⟨_, s2, hD, run⟩ := (bind_ok_iff ..).mp run
+      obtain ⟨_, s3, hP, run⟩ := (bind_ok_iff ..).mp run
+      exact three_stores fr flags fid0 perc0 mkt0 feed pdaBump feedType qFeedType
+        maxFeedAge maxConfBps fundBpsStep alphaBps maxDevBps initEwmaP s s1 s2 s3 s' pins hA hD hP run
     split at h
-    · svm_peel h
-      rw [bind_ok_iff] at h; rcases h with ⟨_, s1, hA, h⟩
-      rw [bind_ok_iff] at h; rcases h with ⟨_, s2, hD, h⟩
-      rw [bind_ok_iff] at h; rcases h with ⟨_, s3, hP, h⟩
-      have hC : initCommit (flags0 ||| FLAG_HYBRID_AH) pdaBump feedType qFeedType aData
-          percProg mkt feed maxFeedAge maxConfBps fundBpsStep s3 = .ok () s' := by
-        unfold initCommit; exact h
-      exact three_stores fr (flags0 ||| FLAG_HYBRID_AH) fid0 perc0 mkt0 feed
-        pdaBump feedType qFeedType maxFeedAge maxConfBps fundBpsStep alphaBps maxDevBps initEwmaP
-        s s1 s2 s3 s' (pin_mask inv mask_hyb) hA hD hP hC
-    · rw [bind_ok_iff] at h; rcases h with ⟨_, s1, hA, h⟩
-      rw [bind_ok_iff] at h; rcases h with ⟨_, s2, hD, h⟩
-      rw [bind_ok_iff] at h; rcases h with ⟨_, s3, hP, h⟩
-      have hC : initCommit flags0 pdaBump feedType qFeedType aData percProg mkt feed
-          maxFeedAge maxConfBps fundBpsStep s3 = .ok () s' := by
-        unfold initCommit; exact h
-      exact three_stores fr flags0 fid0 perc0 mkt0 feed pdaBump feedType qFeedType
-        maxFeedAge maxConfBps fundBpsStep alphaBps maxDevBps initEwmaP
-        s s1 s2 s3 s' inv hA hD hP hC
-  · have hC : initCommit flags0 pdaBump feedType qFeedType aData percProg mkt feed
-        maxFeedAge maxConfBps fundBpsStep s = .ok () s' := by
-      unfold initCommit; exact h
-    exact commit_pins fr fid0 perc0 mkt0 flags0 feed pdaBump feedType qFeedType
-      maxFeedAge maxConfBps fundBpsStep s s' inv hC
+    · obtain ⟨_, h⟩ := bind_require_ok h
+      exact finish (pin_mask inv mask_hyb) h
+    · exact finish inv h
+  · exact commit_pins fr fid0 perc0 mkt0 flags0 feed pdaBump feedType qFeedType
+      maxFeedAge maxConfBps fundBpsStep s s' inv h
 
 private theorem initFromQuote_pins
     {aData : Ptr} {percProg mkt : AccountView} {ix : LeanSVM.ByteSlice}
@@ -1784,11 +1317,13 @@ private theorem initFromQuote_pins
     rcases bind_pureM_ok h with ⟨qFeed, _, h⟩
     rcases bind_pureM_ok h with ⟨_, _, h⟩
     rcases bind_require_ok h with ⟨_, h⟩
-    rw [bind_ok_iff] at h; rcases h with ⟨_, sA, hQ, h⟩
+    rw [bind_ok_iff] at h
+    rcases h with ⟨_, sA, hQ, h⟩
     have invA := pin_copy fr.valid (AccountView.keyPtr percProg) (AccountView.keyPtr mkt)
       (AccountView.keyPtr qFeed) fid0 perc0 mkt0 flags0 fr.disjP fr.disjM fr.nowP fr.nowM
       s sA inv AdpOff.quoteFeed (by decide) (by decide) hQ
-    rw [bind_ok_iff] at h; rcases h with ⟨_, sB, hO, h⟩
+    rw [bind_ok_iff] at h
+    rcases h with ⟨_, sB, hO, h⟩
     have invB := pin_copy fr.valid (AccountView.keyPtr percProg) (AccountView.keyPtr mkt)
       (AccountView.ownerPtr qFeed) fid0 perc0 mkt0 flags0 fr.disjP fr.disjM fr.nowP fr.nowM
       sA sB invA AdpOff.quoteFeedOwner (by decide) (by decide) hO
@@ -1799,29 +1334,39 @@ private theorem initFromQuote_pins
       rcases bind_pureM_ok h with ⟨_, _, h⟩
       rcases bind_pureM_ok h with ⟨_, _, h⟩
       split at h
-      · rw [bind_ok_iff] at h; rcases h with ⟨_, sC, hI, h⟩
+      · rw [bind_ok_iff] at h
+        rcases h with ⟨_, sC, hI, h⟩
         have invC := pin_copy fr.valid (AccountView.keyPtr percProg) (AccountView.keyPtr mkt)
           (ix.ptr + 60) fid0 perc0 mkt0 (flags0 ||| FLAG_HAS_QUOTE) fr.disjP fr.disjM
           fr.nowP fr.nowM sB sC invH AdpOff.quoteFeedId (by decide) (by decide) hI
         have hE : initFromEwma ((flags0 ||| FLAG_HAS_QUOTE) ||| FLAG_PIN_QFID) ix aData
             percProg mkt feed pdaBump feedType qFeedType maxFeedAge maxConfBps fundBpsStep
-            adpLen sC = .ok () s' := by unfold initFromEwma; dsimp only; exact h
+            adpLen sC = .ok () s' := by
+              unfold initFromEwma
+              dsimp only
+              exact h
         exact initFromEwma_pins fr ((flags0 ||| FLAG_HAS_QUOTE) ||| FLAG_PIN_QFID) feed
           pdaBump feedType qFeedType maxFeedAge maxConfBps fundBpsStep adpLen fid0 perc0 mkt0
           sC s' (pin_mask invC mask_qfid) hE
       · have hE : initFromEwma (flags0 ||| FLAG_HAS_QUOTE) ix aData percProg mkt feed
             pdaBump feedType qFeedType maxFeedAge maxConfBps fundBpsStep adpLen sB = .ok () s' := by
-          unfold initFromEwma; dsimp only; exact h
+          unfold initFromEwma
+          dsimp only
+          exact h
         exact initFromEwma_pins fr (flags0 ||| FLAG_HAS_QUOTE) feed pdaBump feedType qFeedType
           maxFeedAge maxConfBps fundBpsStep adpLen fid0 perc0 mkt0 sB s' invH hE
     · have hE : initFromEwma (flags0 ||| FLAG_HAS_QUOTE) ix aData percProg mkt feed
           pdaBump feedType qFeedType maxFeedAge maxConfBps fundBpsStep adpLen sB = .ok () s' := by
-        unfold initFromEwma; dsimp only; exact h
+        unfold initFromEwma
+        dsimp only
+        exact h
       exact initFromEwma_pins fr (flags0 ||| FLAG_HAS_QUOTE) feed pdaBump feedType qFeedType
         maxFeedAge maxConfBps fundBpsStep adpLen fid0 perc0 mkt0 sB s' invH hE
   · have hE : initFromEwma flags0 ix aData percProg mkt feed pdaBump feedType qFeedType
         maxFeedAge maxConfBps fundBpsStep adpLen s = .ok () s' := by
-      unfold initFromEwma; dsimp only; exact h
+      unfold initFromEwma
+      dsimp only
+      exact h
     exact initFromEwma_pins fr flags0 feed pdaBump feedType qFeedType
       maxFeedAge maxConfBps fundBpsStep adpLen fid0 perc0 mkt0 s s' inv hE
 
@@ -1844,19 +1389,22 @@ private theorem initTail_pins
   unfold initTail at h
   conv at h => whnf
   split at h
-  · rw [bind_ok_iff] at h; rcases h with ⟨_, s1, hC, h⟩
+  · rw [bind_ok_iff] at h
+    rcases h with ⟨_, s1, hC, h⟩
     have inv1 := pin_fid fr.valid pKey mKey fSrc (readPubkey s fSrc) (readPubkey s pKey)
       (readPubkey s mKey) fr.disjP fr.disjM fr.disjF fr.nowP fr.nowM fr.nowF
       s s1 inv0 rfl hC
     have hQ : initFromQuote (0 ||| FLAG_PIN_FID) n ix aData percProg mkt feed
         pdaBump feedType qFeedType maxFeedAge maxConfBps fundBpsStep adpLen s1 = .ok () s' := by
-      unfold initFromQuote; exact h
+      unfold initFromQuote
+      exact h
     exact initFromQuote_pins fr (0 ||| FLAG_PIN_FID) n feed pdaBump feedType qFeedType
       maxFeedAge maxConfBps fundBpsStep adpLen (readPubkey s fSrc) (readPubkey s pKey)
       (readPubkey s mKey) s1 s' inv1 hQ
   · have hQ : initFromQuote 0 n ix aData percProg mkt feed pdaBump feedType qFeedType
         maxFeedAge maxConfBps fundBpsStep adpLen s = .ok () s' := by
-      unfold initFromQuote; exact h
+      unfold initFromQuote
+      exact h
     exact initFromQuote_pins fr 0 n feed pdaBump feedType qFeedType
       maxFeedAge maxConfBps fundBpsStep adpLen (readPubkey s fSrc) (readPubkey s pKey)
       (readPubkey s mKey) s s' inv0 hQ
@@ -1896,7 +1444,7 @@ theorem oracleAdapter_init_pins_feed_and_market
   obtain ⟨percProg, hPerc, h⟩ := bind_pureM_ok h
   obtain ⟨mkt, hMkt, h⟩ := bind_pureM_ok h
   obtain ⟨feed, _, h⟩ := bind_pureM_ok h
-  svm_peel_all h
+  svm_peel_ext_all h
   have hSz : validAdapterSize (s.readU64 (adp + ABI.accDataLenOffset)) = true := by assumption
   let aData := AccountView.dataPtr adp
   have hRun : (LeanSVM.CPI.zeroWords aData 0 (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) >>= fun _ =>
@@ -1905,10 +1453,12 @@ theorem oracleAdapter_init_pins_feed_and_market
         (s.readU64 (ix.ptr + 20)) (s.readU64 (adp + ABI.accDataLenOffset))) s = .ok () s' := by
     by_cases hPy : (decide (ix.len ≥ 60) && s.readU8 (ix.ptr + 2) == FEED_PYTH_V2) = true
     · simp only [hPy, ↓reduceIte] at h
-      svm_peel_all h
-      unfold initTail; exact h
+      svm_peel_ext_all h
+      unfold initTail initFromQuote initFromEwma initCommit
+      exact h
     · simp only [hPy, Bool.false_eq_true, ↓reduceIte] at h
-      unfold initTail; exact h
+      unfold initTail initFromQuote initFromEwma initCommit
+      exact h
   rw [bind_ok_iff] at hRun
   obtain ⟨_, sz, hZ, hT⟩ := hRun
   refine ⟨n, adp, ix, progId, admin, percProg, mkt, aData, s.readU8 (ix.ptr + 2),
@@ -1924,34 +1474,52 @@ theorem oracleAdapter_init_pins_feed_and_market
     omega
   have hDP : spansDisjoint aData AdpOff.size (AccountView.keyPtr percProg) 32 := by
     rcases hDPH with h | h
-    · left; rw [h312]; rw [h328] at h; omega
-    · right; exact h
+    · left
+      rw [h312]
+      rw [h328] at h
+      omega
+    · right
+      exact h
   have hDM : spansDisjoint aData AdpOff.size (AccountView.keyPtr mkt) 32 := by
     rcases hDMH with h | h
-    · left; rw [h312]; rw [h328] at h; omega
-    · right; exact h
+    · left
+      rw [h312]
+      rw [h328] at h
+      omega
+    · right
+      exact h
   have hDF : spansDisjoint aData AdpOff.size (ix.ptr + 28) 32 := by
     rcases hDFH with h | h
-    · left; rw [h312]; rw [h328] at h; omega
-    · right; exact h
+    · left
+      rw [h312]
+      rw [h328] at h
+      omega
+    · right
+      exact h
   let fr : PinFrame aData percProg mkt (ix.ptr + 28) :=
     { valid := hv, disjP := hDP, disjM := hDM, disjF := hDF,
       nowP := hNP, nowM := hNM, nowF := hNF }
   have hWords := adapterWords_le _ hSz
-  have hP0 := zero_keeps_src aData (AccountView.keyPtr percProg) (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) s sz hvH hDPH hNP hWords hZ
-  have hM0 := zero_keeps_src aData (AccountView.keyPtr mkt) (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) s sz hvH hDMH hNM hWords hZ
-  have hF0 := zero_keeps_src aData (ix.ptr + 28) (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) s sz hvH hDFH hNF hWords hZ
+  have hP0 := zero_keeps_src aData (AccountView.keyPtr percProg) (s.readU64
+    (adp + ABI.accDataLenOffset) >>> 3) s sz hvH hDPH hNP hWords hZ
+  have hM0 := zero_keeps_src aData (AccountView.keyPtr mkt) (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) s sz hvH
+    hDMH hNM hWords hZ
+  have hF0 := zero_keeps_src aData (ix.ptr + 28) (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) s sz hvH hDFH hNF
+    hWords hZ
   have out := initTail_pins fr n feed _ _ _ _ _ _ _ sz s' hT
   refine ⟨out.magicOk, out.feedTyOk, ?_, ?_, ?_⟩
-  · rw [← hP0]; exact out.percOk
-  · rw [← hM0]; exact out.mktOk
+  · rw [← hP0]
+    exact out.percOk
+  · rw [← hM0]
+    exact out.mktOk
   · intro hnz
     rw [← hF0]
     exact out.pinOk hnz
 
 /-- **Issue #42 item 5e (`OErr.badFeedId`):** Successful `handleInitAdapter` on a 60B+ Pyth V2
     instruction (`ix.len ≥ 60 ∧ feedType = FEED_PYTH_V2`) requires a nonzero 32-byte `feedId`
-    (`fid0 ||| fid1 ||| fid2 ||| fid3 ≠ 0`); a zero Pyth V2 feed ID is always rejected. -/
+    (`fid0 ||| fid1 ||| fid2 ||| fid3 ≠ 0`)
+    a zero Pyth V2 feed ID is always rejected. -/
 theorem oracleAdapter_init_pythV2_rejects_zero_feedId
     (input : Ptr) (s s' : SvmState)
     (h : handleInitAdapter input s = .ok () s') :
@@ -1969,12 +1537,12 @@ theorem oracleAdapter_init_pythV2_rejects_zero_feedId
   obtain ⟨percProg, _, h⟩ := bind_pureM_ok h
   obtain ⟨mkt, _, h⟩ := bind_pureM_ok h
   obtain ⟨feed, _, h⟩ := bind_pureM_ok h
-  svm_peel_all h
+  svm_peel_ext_all h
   refine ⟨n, adp, ix, progId, hParse, fun hLen hPyth => ?_⟩
   have hCond : (decide (ix.len ≥ 60) && s.readU8 (ix.ptr + 2) == FEED_PYTH_V2) = true := by
     simp [hLen, hPyth]
   simp only [hCond, ↓reduceIte] at h
-  svm_peel_all h
+  svm_peel_ext_all h
   assumption
 
 /-- **F3:** a successful `handleInitAdapter` has `1 ≤ maxFeedAge ≤ MAX_ORACLE_STALENESS` (9000). -/
@@ -1992,7 +1560,7 @@ theorem oracleAdapter_init_maxFeedAge_capped (input : Ptr) (s s' : SvmState)
   obtain ⟨percProg, _, h⟩ := bind_pureM_ok h
   obtain ⟨mkt, _, h⟩ := bind_pureM_ok h
   obtain ⟨feed, _, h⟩ := bind_pureM_ok h
-  svm_peel_all h
+  svm_peel_ext_all h
   refine ⟨n, adp, ix, progId, hParse, ?_⟩
   exact hg.1.1
 
