@@ -1,6 +1,6 @@
 # `percolator-lean` Technical Architecture Reference
 
-Technical reference for `percolator-lean` (`Percolator.Layout`, `Percolator.Program`, and the 8 companion programs), compiled with `lean-svm` to zero-heap **sBPF v3** (`e_flags = 3`) binaries.
+Technical reference for `percolator-lean` (the shared [`Percolator/Layout.lean`](Percolator/Layout.lean), the typed core in [`Percolator/Core/`](Percolator/Core/) — `Kernels.lean`, `SimpleOps.lean`, `VaultOps.lean`, `TradeAndLiqOps.lean`, `Dispatch.lean` — and the 8 companion programs), compiled with `lean-svm` (pinned at `b37b7af563d1efc91f8be8211b62e85dcc080964`) to zero-heap **sBPF v3** (`e_flags = 3`) binaries.
 
 ---
 
@@ -18,7 +18,7 @@ Technical reference for `percolator-lean` (`Percolator.Layout`, `Percolator.Prog
               └───────────────────────────┐  │  ┌───────────────────────────┘
                                           ▼  ▼  ▼  CPI-Out (`MRET`) · Op 23 TradeWithMatcher
 ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-│     Core DEX: Percolator.Program (percolator.so · 21 live ops · sBPF v3 · 0 heap)       │
+│     Core DEX: Percolator.Core.dispatch (percolator.so · 21 live ops · sBPF v3 · 0 heap)  │
 │ • Realizable 8-Leg Cross-Margin        • Per-Leg `lockedMm` Firewall                    │
 │ • 5-Bucket Exact C+I+R+F+B = V ≤ T     • Per-Market Bad-Debt `buffer` + `bufferAuth`    │
 │ • Bounded Insurance Fronting (`maxFrontBps`) + Senior Loser/Buffer Repayment            │
@@ -51,7 +51,7 @@ Technical reference for `percolator-lean` (`Percolator.Layout`, `Percolator.Prog
 
 ## 2. Core Account Layouts & Byte Offsets (`Percolator/Layout.lean`)
 
-All core structs are 8-byte aligned and checked at compile time by `Percolator.layout_sizes_valid`.
+All core structs are declared with `svm_struct` in [`Percolator/Layout.lean`](Percolator/Layout.lean) (`Dex` [`#L112`](Percolator/Layout.lean#L112), `Market` [`#L131`](Percolator/Layout.lean#L131), `PortfolioHeader` [`#L178`](Percolator/Layout.lean#L178), `Leg` [`#L191`](Percolator/Layout.lean#L191)), are 8-byte aligned, and are checked at compile time by [`Percolator.layout_sizes_valid`](Percolator/Layout.lean#L401). Fields marked *(reserved)* below keep their offsets in the layout but are never written by the typed core.
 
 ### `Dex` — `136` bytes (`DexOff`, magic `"PDEX"`)
 
@@ -172,9 +172,9 @@ Isolated per-market risk, oracle, funding, insurance-fronting, bad-debt buffer, 
 
 ---
 
-## 3. Core Instruction Opcodes (`IxOp` & `Program.dispatch`)
+## 3. Core Instruction Opcodes (`IxOp` & `Core.dispatch`)
 
-`Percolator.Program.dispatch` supports **21 live opcodes** (`0, 2, 4..14, 16, 17, 19, 21..25`). All dead/unassigned opcodes (including removed `Op 18`) unconditionally fail with `PErr.invalidInstruction (123)`.
+[`Percolator.Core.dispatch`](Percolator/Core/Dispatch.lean#L12) supports **21 live opcodes** (`0, 2, 4..14, 16, 17, 19, 21..25`). All dead/unassigned opcodes (including removed `Op 18`) unconditionally fail with `PErr.invalidInstruction (123)`.
 
 | Op | `IxOp` Name | Signer / Access | Summary & Key Guards |
 |---:|---|---|---|
@@ -208,7 +208,7 @@ Isolated per-market risk, oracle, funding, insurance-fronting, bad-debt buffer, 
 
 ## 4. Companion Programs
 
-All 8 production companion programs live in `Percolator/*.lean`, compile to standalone sBPF v3 binaries, and require **zero** privileged keys in core `Percolator.Program`:
+All 8 production companion programs live in `Percolator/*.lean`, compile to standalone sBPF v3 binaries, and require **zero** privileged keys in the core `Percolator.Core` program:
 
 | Program (`build/*.so`) | Module | Account Layouts (`magic`, size) | Role & Entrypoints |
 |---|---|---|---|
@@ -227,14 +227,15 @@ All 8 production companion programs live in `Percolator/*.lean`, compile to stan
 
 ## 5. Build & Test Commands
 
-`lean-svm` is pinned in [`lakefile.toml`](lakefile.toml) / [`lake-manifest.json`](lake-manifest.json) (commit `0bf03527d7fb8c0872b9dfb488f173766e93a1d6`) and fetched/built automatically by Lake — no manual sibling checkout is required.
+`lean-svm` is pinned in [`lakefile.toml`](lakefile.toml) / [`lake-manifest.json`](lake-manifest.json) (commit `b37b7af563d1efc91f8be8211b62e85dcc080964`) and fetched/built automatically by Lake — no manual sibling checkout is required.
 
 ```bash
-# 1. Build Lean 4 specs & HygieneCheck, compile + --certify all 9 production ELFs
-#    (plus test-only evil_matcher.so), run all 17 LiteSVM verification/fuzz suites,
-#    and run all 58 standalone Rust/LiteSVM release tests (`cargo test --release`):
+# 1. Build the typed core, Lean 4 specs & TypedHygieneCheck, compile + --certify the
+#    9 production ELFs (plus the test-only evil_matcher.so and noop fixtures), run all 17
+#    LiteSVM verification/fuzz suites, and run the standalone Rust/LiteSVM release tests
+#    (`cargo test --release`; 67 `#[test]` functions in `boring_tests.rs`):
 ./scripts/build-and-test.sh
 
-# 2. Or run the 58 standalone Rust/LiteSVM release tests directly:
+# 2. Or run the standalone Rust/LiteSVM release tests directly:
 cargo test --manifest-path svm-runner/Cargo.toml --release
 ```
