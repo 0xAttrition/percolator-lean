@@ -1,4 +1,4 @@
-import Percolator.Program
+import Percolator.Core.Kernels
 import Percolator.TypedAccounts
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedTrail
@@ -8,7 +8,7 @@ namespace Percolator.Core.SimpleOps
 open LeanSVM LeanSVM.Math
 open LeanSVM.CPI (systemTransfer systemAllocateSigned systemAssignSigned tokenInitializeAccount3)
 open LeanSVM.Verify (checkOwned checkOwnedMagic checkUninitErr isNonDupAcc zeroWordsRun)
-open Percolator.Program (checkFundingCfg checkSysProg checkTokenProg pubkeyIsZero)
+open Kernels (checkAllLegsFlatLoop checkFundingCfg checkSysProg checkTokenProg pubkeyIsZero sweepResolvedDust)
 open Percolator.TypedAccounts
 
 @[inline] private def checkFreshAccount (acc : AccountView) (progId : Ptr)
@@ -18,7 +18,7 @@ open Percolator.TypedAccounts
   checkUninitErr acc
 
 /-- Initialize the DEX and create its SPL Token vault (op 0). -/
-def handleInitDex (input : Ptr) : SolanaM UInt64 := do
+def handleInitDex (input : Ptr) : SolanaM Unit := do
   let (dex, admin, mint, vaultPda, tokProg, sysProg, ix, progId) ← Lifecycle.InitDexAccs.unpack input
   SolanaM.require (ix.len >= 12) Err.invalidInstructionData
   AccountView.requireSigner admin
@@ -63,10 +63,9 @@ def handleInitDex (input : Ptr) : SolanaM UInt64 := do
   Dex.copy_quoteMint dData (AccountView.keyPtr mint)
   Dex.copy_vaultPda dData (AccountView.keyPtr vaultPda)
   Dex.set_nextMarketId dData 1
-  return 0
 
 /-- Create an isolated market and set its immutable risk parameters (op 2). -/
-def handleCreateMarket (input : Ptr) : SolanaM UInt64 := do
+def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   let (dex, mkt, mint, oracleAuth, ix, progId) ← Lifecycle.CreateMarketAccs.unpack input
   SolanaM.require (ix.len >= 81) Err.invalidInstructionData
   AccountView.requireWritable dex
@@ -122,7 +121,7 @@ def handleCreateMarket (input : Ptr) : SolanaM UInt64 := do
   Market.copy_dex mData (AccountView.keyPtr dex)
   Market.copy_oracleAuth mData (AccountView.keyPtr oracleAuth)
   Market.set_markPrice mData initPrice
-  Market.set_lastOracleSlot mData (← Program.getClockSlot)
+  Market.set_lastOracleSlot mData (← Kernels.getClockSlot)
   Market.set_maxStaleness mData maxStaleness
   Market.set_imBps mData imBps
   Market.set_mmBps mData mmBps
@@ -142,7 +141,6 @@ def handleCreateMarket (input : Ptr) : SolanaM UInt64 := do
     Market.copy_insuranceAuth mData (ix.ptr + 123)
   if ix.len >= 187 then
     Market.copy_bufferAuth mData (ix.ptr + 155)
-  return 0
 
 private def applySidePay (mData : Ptr) (winLong : Bool) (delta : UInt64) : SolanaM Unit := do
   if delta == 0 then return ()
@@ -162,7 +160,7 @@ private def applySidePay (mData : Ptr) (winLong : Bool) (delta : UInt64) : Solan
     let _ ← Market.sub_kLong mData loss
 
 /-- Apply a price and funding update from the market oracle (op 4). -/
-def handleUpdateOracle (input : Ptr) : SolanaM UInt64 := do
+def handleUpdateOracle (input : Ptr) : SolanaM Unit := do
   let (mkt, oracleAuth, ix, progId) ← Lifecycle.UpdateOracleAccs.unpack input
   SolanaM.require (ix.len >= 18) Err.invalidInstructionData
   AccountView.requireSigner oracleAuth
@@ -173,7 +171,7 @@ def handleUpdateOracle (input : Ptr) : SolanaM UInt64 := do
   Market.require_oracleAuth mData (AccountView.keyPtr oracleAuth) PErr.unauthorized
 
   -- Per-slot rate limit: strictly 1 oracle step per slot (enforces `oracle_clamp_zero_bad_debt`!)
-  let curSlot ← Program.getClockSlot
+  let curSlot ← Kernels.getClockSlot
   let lastSlot ← Market.get_lastOracleSlot mData
   SolanaM.require (curSlot > lastSlot) PErr.oracleSameSlot
 
@@ -227,10 +225,9 @@ def handleUpdateOracle (input : Ptr) : SolanaM UInt64 := do
 
   Market.set_markPrice mData newPrice
   Market.set_lastOracleSlot mData curSlot
-  return 0
 
 /-- Initialize a portfolio with all leg slots empty (op 5). -/
-def handleInitPortfolio (input : Ptr) : SolanaM UInt64 := do
+def handleInitPortfolio (input : Ptr) : SolanaM Unit := do
   let (dex, pfl, owner, _, progId) ← Lifecycle.InitPortfolioAccs.unpack input
   checkOwnedMagic dex progId Dex.size MAGIC_DEX PErr.invalidMagic
   checkFreshAccount pfl progId PflOff.size
@@ -239,67 +236,24 @@ def handleInitPortfolio (input : Ptr) : SolanaM UInt64 := do
   PortfolioHeader.set_magic fData MAGIC_PORTFOLIO
   PortfolioHeader.copy_dex fData (AccountView.keyPtr dex)
   PortfolioHeader.copy_owner fData (AccountView.keyPtr owner)
-  return 0
 
 /-- Start a permissionless wind-down when the market oracle is stale (op 14). -/
-def handleStartWindDown (input : Ptr) : SolanaM UInt64 := do
+def handleStartWindDown (input : Ptr) : SolanaM Unit := do
   let (mkt, _, _) ← StartWindDownAccs.unpack input
   let mData := AccountView.dataPtr mkt
   SolanaM.require ((← Market.get_status mData) == STATUS_ACTIVE) PErr.invalidStatus
 
   -- 100% permissionless stale-oracle wind-down (ZERO marketAdmin early-winddown bypass!):
-  let curSlot  ← Program.getClockSlot
+  let curSlot  ← Kernels.getClockSlot
   let lastSlot ← Market.get_lastOracleSlot mData
   let maxStale ← Market.get_maxStaleness mData
   let age := if curSlot >= lastSlot then curSlot - lastSlot else 0
   SolanaM.require (age > maxStale) PErr.oracleNotStale
 
   Market.set_status mData STATUS_WINDDOWN
-  return 0
-
-private def sweepResolvedDust (dData mData : Ptr) : SolanaM Unit := do
-  if (← Market.get_totalPosPnl mData) == 0 then
-    let hasInsAuth := !(← pubkeyIsZero (Market.ptr_insuranceAuth mData))
-    let hasRewRec  := !(← pubkeyIsZero (Market.ptr_rewardRecipient mData))
-    let dust ← Market.get_realizedPool mData
-    if dust > 0 then
-      Market.set_realizedPool mData 0
-      let _ ← Dex.sub_totalResidual dData dust
-      if hasInsAuth then
-        let _ ← Market.add_insurance mData dust
-        let _ ← Dex.add_totalInsurance dData dust
-      else if hasRewRec then
-        let _ ← Market.add_rewardAccrued mData dust
-        let _ ← Dex.add_totalRewards dData dust
-      else
-        let _ ← Market.add_insurance mData dust
-        let _ ← Dex.add_totalInsurance dData dust
-    if (← Market.get_status mData) == STATUS_RESOLVED then
-      Market.set_insFronted mData 0
-      if !hasInsAuth && hasRewRec then
-        let orphanIns ← Market.get_insurance mData
-        if orphanIns > 0 then
-          Market.set_insurance mData 0
-          let _ ← Dex.sub_totalInsurance dData orphanIns
-          let _ ← Market.add_rewardAccrued mData orphanIns
-          let _ ← Dex.add_totalRewards dData orphanIns
-      let hasBufAuth := !(← pubkeyIsZero (Market.ptr_bufferAuth mData))
-      if !hasBufAuth then
-        let orphanBuf ← Market.get_buffer mData
-        if orphanBuf > 0 then
-          if hasRewRec then
-            Market.set_buffer mData 0
-            let _ ← Dex.sub_totalBuffer dData orphanBuf
-            let _ ← Market.add_rewardAccrued mData orphanBuf
-            let _ ← Dex.add_totalRewards dData orphanBuf
-          else if hasInsAuth then
-            Market.set_buffer mData 0
-            let _ ← Dex.sub_totalBuffer dData orphanBuf
-            let _ ← Market.add_insurance mData orphanBuf
-            let _ ← Dex.add_totalInsurance dData orphanBuf
 
 /-- Resolve a wind-down market once all open interest and active legs are cleared (op 16). -/
-def handleResolveMarket (input : Ptr) : SolanaM UInt64 := do
+def handleResolveMarket (input : Ptr) : SolanaM Unit := do
   let (dex, mkt, _, progId) ← Lifecycle.ResolveMarketAccs.unpack input
   checkOwnedMagic dex progId Dex.size MAGIC_DEX PErr.invalidMagic
   checkOwnedMagic mkt progId Market.size MAGIC_MARKET PErr.invalidMagic
@@ -319,33 +273,16 @@ def handleResolveMarket (input : Ptr) : SolanaM UInt64 := do
   Market.set_status mData STATUS_RESOLVED
   Market.set_insFronted mData 0
   sweepResolvedDust dData mData
-  return 0
 
-private def checkAllLegsFlatLoop (pflData idx : UInt64) : SolanaM Unit := do
-  if h : idx >= MAX_LEGS then
-    return ()
-  else
-    let lp := pflData + PortfolioHeader.size + idx * Leg.size
-    SolanaM.require ((← Leg.get_active lp) == 0 &&
-                     (← Leg.get_side lp) == SIDE_FLAT) PErr.nonzeroState
-    checkAllLegsFlatLoop pflData (idx + 1)
-termination_by (MAX_LEGS - idx).toNat
-decreasing_by
-  have hlt : idx.toNat < MAX_LEGS.toNat := by
-    have : ¬ (idx >= MAX_LEGS) := h
-    exact Nat.lt_of_not_ge (fun hge => this (UInt64.le_iff_toNat_le.mpr hge))
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hmax : MAX_LEGS.toNat = 8 := rfl
-  have hadd : (idx + 1).toNat = idx.toNat + 1 := by
-    rw [UInt64.toNat_add, h1]; exact Nat.mod_eq_of_lt (by omega)
-  change (MAX_LEGS - (idx + 1)).toNat < (MAX_LEGS - idx).toNat
-  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)),
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hadd]
-  omega
+svm_accounts CloseAccountAccs (dupErr := PErr.aliasedAccounts) where
+  | acc       : readOnly
+  | authority : readOnly
+  | dest      : readOnly, dup_of 1
 
 /-- Tombstone an empty portfolio or drained resolved market and reclaim its rent (op 19). -/
-def handleCloseAccount (input : Ptr) : SolanaM UInt64 := do
-  let (acc, authority, dest, _, progId) ← Lifecycle.CloseAccountAccs.unpack input
+def handleCloseAccount (input : Ptr) : SolanaM Unit := do
+  let (acc, authority, dest, _, progId) ← CloseAccountAccs.unpack input
+  AccountView.requireSigner authority
   AccountView.requireWritable acc
   AccountView.requireWritable dest
   requireKeyNe (AccountView.keyPtr acc) (AccountView.keyPtr dest) PErr.aliasedAccounts
@@ -380,10 +317,9 @@ def handleCloseAccount (input : Ptr) : SolanaM UInt64 := do
   let destLam ← AccountView.lamports dest
   AccountView.setLamports dest (← checkedAdd64 destLam accLam)
   AccountView.setLamports acc 0
-  return 0
 
 /-- Bind or clear the portfolio matcher context (op 22). -/
-def handleSetPortfolioMatcher (input : Ptr) : SolanaM UInt64 := do
+def handleSetPortfolioMatcher (input : Ptr) : SolanaM Unit := do
   let (pfl, owner, _, progId) ← Lifecycle.SetPortfolioMatcherBaseAccs.unpack input
   AccountView.requireWritable pfl
   checkOwnedMagic pfl progId PflOff.size MAGIC_PORTFOLIO PErr.invalidMagic
@@ -395,6 +331,5 @@ def handleSetPortfolioMatcher (input : Ptr) : SolanaM UInt64 := do
     PortfolioHeader.copy_matcherCtx fData (AccountView.keyPtr matcherCtx)
   else
     zeroWordsRun (PortfolioHeader.ptr_matcherCtx fData) 4
-  return 0
 
 end Percolator.Core.SimpleOps

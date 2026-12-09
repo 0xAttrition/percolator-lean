@@ -43,7 +43,7 @@ svm_struct TradeArgs where
   execPrice      : u64 @ 24
   freshCtx       : u64 @ 32
 
-/-! ### Small Helpers (identical bodies to `Percolator.Program`) -/
+/-! ### Account, instruction, and state helpers -/
 
 def pubkeyIsZero (p : Ptr) : SolanaM Bool := do
   let w0 ← loadU64 p 0
@@ -51,6 +51,40 @@ def pubkeyIsZero (p : Ptr) : SolanaM Bool := do
   let w2 ← loadU64 p 16
   let w3 ← loadU64 p 24
   return (w0 ||| w1 ||| w2 ||| w3) == 0
+
+/-- Pin every SPL Token CPI strictly to canonical `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`. -/
+def checkTokenProg (tokProg : AccountView) : SolanaM Unit := do
+  let k := AccountView.keyPtr tokProg
+  SolanaM.require ((← loadU64 k 0)  == SPL_TOK_W0) PErr.invalidTokenProg
+  SolanaM.require ((← loadU64 k 8)  == SPL_TOK_W1) PErr.invalidTokenProg
+  SolanaM.require ((← loadU64 k 16) == SPL_TOK_W2) PErr.invalidTokenProg
+  SolanaM.require ((← loadU64 k 24) == SPL_TOK_W3) PErr.invalidTokenProg
+
+/-- Pin SystemProgram CPIs strictly to canonical `11111111111111111111111111111111` (all zeros). -/
+def checkSysProg (sysProg : AccountView) : SolanaM Unit := do
+  SolanaM.require (← pubkeyIsZero (AccountView.keyPtr sysProg)) PErr.invalidSysProg
+
+@[inline] def checkDexVaultAndMint (dexData : Ptr)
+    (mint vaultPda tokProg : AccountView) : SolanaM Unit := do
+  AccountView.requireNonDup tokProg PErr.aliasedAccounts
+  AccountView.requireNonDup mint PErr.aliasedAccounts
+  AccountView.requireNonDup vaultPda PErr.aliasedAccounts
+  checkTokenProg tokProg
+  requireKeyEq (AccountView.keyPtr mint) (Dex.ptr_quoteMint dexData) PErr.mintMismatch
+  requireKeyEq (AccountView.keyPtr vaultPda) (Dex.ptr_vaultPda dexData) PErr.vaultMismatch
+
+def loadOptU8 (ixPtr ixLen off : UInt64) : SolanaM UInt8 := do
+  if ixLen > off then loadU8 ixPtr off else return 0
+
+def loadOptU64 (ixPtr ixLen off : UInt64) : SolanaM UInt64 := do
+  if ixLen >= off + 8 then loadU64 ixPtr off else return 0
+
+/-- Validate immutable packed `fundingCfg` (`0` = disabled; non-zero = external-oracle funding
+    strictly capped at `maxFund8hBps = (fundingCfg >>> 32) &&& 0xFFFF` in `[1, MAX_FUND_8H_BPS]`). -/
+@[inline] def checkFundingCfg (fundingCfg : UInt64) : SolanaM Unit := do
+  if fundingCfg != 0 then
+    let maxFundBps := (fundingCfg >>> 32) &&& 0xFFFF
+    SolanaM.require (maxFundBps >= 1 && maxFundBps <= MAX_FUND_8H_BPS) PErr.invalidParams
 
 def getClockSlot : SolanaM UInt64 := do
   let buf ← stackAlloc 40
@@ -397,6 +431,31 @@ decreasing_by
 def deriveAdlU64 (oi rawBasis : UInt64) : SolanaM UInt64 := do
   if rawBasis == 0 || oi >= rawBasis then return ADL_ONE
   mulDiv64 ADL_ONE oi rawBasis
+
+/-- Single-leg side update for `handleClearDeadLeg` (`Op 13`) and wind-down `handleLiquidate` (`Op 12`):
+    - `isWindDown == false` (`STATUS_ACTIVE`): requires `oiSide == 0` (dead post-ADL leg),
+      subtracts `rawB` from `rawSide`, and stores `deriveAdlU64 oi r'`.
+    - `isWindDown == true` (`STATUS_WINDDOWN`): reduces `oiSide` by `⌊rawB * oiSide / r⌋`
+      (snapping to `oiSide` when `rawB == r`), subtracts `rawB` from `rawSide`, and
+      stores `deriveAdlU64 oi' r'`. -/
+def closeSingleLegSide (mData : Ptr) (oiOff rawOff adlOff rawB : UInt64) (isWindDown : Bool) : SolanaM Unit := do
+  let oi ← loadU64 mData oiOff
+  let r  ← loadU64 mData rawOff
+  if !isWindDown then
+    SolanaM.require (oi == 0) PErr.nonzeroOi
+    let r' ← checkedSub64 r rawB
+    storeU64 mData rawOff r'
+    storeU64 mData adlOff (← deriveAdlU64 oi r')
+  else
+    let r' ← checkedSub64 r rawB
+    let oiRed ←
+      if oi == 0 || r == 0 then pure 0
+      else if rawB == r then pure oi
+      else mulDiv64 rawB oi r
+    let oi' ← checkedSub64 oi oiRed
+    storeU64 mData oiOff oi'
+    storeU64 mData rawOff r'
+    storeU64 mData adlOff (← deriveAdlU64 oi' r')
 
 def proportionalRawRedU64 (qty rawLeg rawSide oiSide : UInt64) : SolanaM UInt64 := do
   if oiSide == 0 || rawSide == 0 then return rawLeg

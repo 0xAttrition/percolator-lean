@@ -7,10 +7,10 @@
       "type": "git",
       "subDir": null,
       "scope": "",
-      "rev": "a05c15ecc6302529b4a5e8ef9728398def8163c9",
+      "rev": "3b1358f801f547b7aa832c55f267b77d3015143e",
       "name": "\u00ablean-svm\u00bb",
       "manifestFile": "lake-manifest.json",
-      "inputRev": "a05c15ecc6302529b4a5e8ef9728398def8163c9",
+      "inputRev": "3b1358f801f547b7aa832c55f267b77d3015143e",
       "inherited": false,
       "configFile": "lakefile.toml"
     }

@@ -12,27 +12,69 @@
   Preserves 100% identical on-chain runtime semantics, error codes, account checks,
   exact arithmetic, and zero-allocation sBPF compilation.
 -/
-import LeanSVM
 import LeanSVM.Verify.TypedTrail
-import Percolator.Layout
 import Percolator.TypedAccounts
-import Percolator.Program
+import Percolator.Core.Kernels
 
 namespace Percolator.Core.TradeAndLiqOps
 
-open LeanSVM hiding getClockSlot requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe addU64At subU64At
+open LeanSVM hiding getClockSlot
 open LeanSVM.Input
 open LeanSVM.Math
 open LeanSVM.CPI
-open LeanSVM.Verify (isNonDupAcc)
+open LeanSVM.Verify (checkOwnedMagic isNonDupAcc)
 open Percolator
-open Percolator.TypedAccounts
-open Percolator.Program
+open Kernels
+
+/-!
+These bundles validate slot order and aliases. The handlers validate account
+attributes in ABI order so that instruction, signature, and state errors retain
+their original precedence.
+-/
+svm_accounts DexMarketPortfolioAccs (dupErr := PErr.aliasedAccounts) where
+  | dex : readOnly
+  | mkt : readOnly
+  | pfl : readOnly
+
+svm_accounts TradePrefixAccs (dupErr := PErr.aliasedAccounts) where
+  | dex    : readOnly
+  | mkt    : readOnly
+  | pflL   : readOnly
+  | ownerL : readOnly
+  | pflS   : readOnly
+  | ownerS : readOnly, dup_of 3
+
+svm_accounts LiquidateBaseAccs (dupErr := PErr.aliasedAccounts) where
+  | dex      : readOnly
+  | mkt      : readOnly
+  | pfl      : readOnly
+  | liqTok   : readOnly
+  | mint     : readOnly
+  | vaultPda : readOnly
+  | tokProg  : readOnly
+
+svm_accounts TradeWithMatcherPrefixAccs (dupErr := PErr.aliasedAccounts) where
+  | dex         : readOnly
+  | takerPfl    : readOnly
+  | takerOwner  : readOnly
+  | lpPfl       : readOnly
+  | matcherProg : readOnly
+  | matcherCtx  : readOnly
+
+@[inline] private def checkDexMarketPortfolio (dex mkt pfl : AccountView) (progId : Ptr) :
+    SolanaM Unit := do
+  requireWritable dex
+  requireWritable mkt
+  requireWritable pfl
+  checkOwnedMagic dex progId Dex.size MAGIC_DEX PErr.invalidMagic
+  checkOwnedMagic mkt progId Market.size MAGIC_MARKET PErr.invalidMagic
+  checkOwnedMagic pfl progId PflOff.size MAGIC_PORTFOLIO PErr.invalidMagic
 
 /-! ### Op 10 (`RefreshLeg`): Permissionless Single-Leg Refresh & Bankrupt Probe -/
 
 def handleRefreshLeg (input : Ptr) : SolanaM Unit := do
-  let (dex, mkt, pfl, ix, _progId) ← RefreshLegAccs.unpack input
+  let (dex, mkt, pfl, ix, progId) ← DexMarketPortfolioAccs.unpack input
+  checkDexMarketPortfolio dex mkt pfl progId
   let dData := AccountView.dataPtr dex
   let mData := AccountView.dataPtr mkt
   let fData := AccountView.dataPtr pfl
@@ -81,7 +123,17 @@ def handleRefreshLeg (input : Ptr) : SolanaM Unit := do
 def handleTrade (input : Ptr) : SolanaM Unit := do
   let (dex, mkt, pflL, ownerL, pflS, ownerS, ix, progId) ← TradePrefixAccs.unpack input
   SolanaM.require (ix.len >= 10) Err.invalidInstructionData
+  requireSigner ownerL
+  requireSigner ownerS
+  requireWritable dex
+  requireWritable mkt
+  requireWritable pflL
+  requireWritable pflS
   requireKeyNe (AccountView.keyPtr pflL) (AccountView.keyPtr pflS) PErr.aliasedAccounts
+  checkOwnedMagic dex progId Dex.size MAGIC_DEX PErr.invalidMagic
+  checkOwnedMagic mkt progId Market.size MAGIC_MARKET PErr.invalidMagic
+  checkOwnedMagic pflL progId PflOff.size MAGIC_PORTFOLIO PErr.invalidMagic
+  checkOwnedMagic pflS progId PflOff.size MAGIC_PORTFOLIO PErr.invalidMagic
 
   let dData  := AccountView.dataPtr dex
   let mData  := AccountView.dataPtr mkt
@@ -126,31 +178,6 @@ def handleTrade (input : Ptr) : SolanaM Unit := do
 
 /-! ### Op 12 (`Liquidate`) & Op 13 (`ClearDeadLeg`): Shared Single-Leg Side Reduction -/
 
-/-- Single-leg side update for `handleClearDeadLeg` (`Op 13`) and wind-down `handleLiquidate` (`Op 12`):
-    - `isWindDown == false` (`STATUS_ACTIVE`): requires `oiSide == 0` (dead post-ADL leg),
-      subtracts `rawB` from `rawSide`, and stores `deriveAdlU64 oi r'`.
-    - `isWindDown == true` (`STATUS_WINDDOWN`): reduces `oiSide` by `⌊rawB * oiSide / r⌋`
-      (snapping to `oiSide` when `rawB == r`), subtracts `rawB` from `rawSide`, and
-      stores `deriveAdlU64 oi' r'`. -/
-def closeSingleLegSide (mData : Ptr) (oiOff rawOff adlOff rawB : UInt64) (isWindDown : Bool) : SolanaM Unit := do
-  let oi ← loadU64 mData oiOff
-  let r  ← loadU64 mData rawOff
-  if !isWindDown then
-    SolanaM.require (oi == 0) PErr.nonzeroOi
-    let r' ← checkedSub64 r rawB
-    storeU64 mData rawOff r'
-    storeU64 mData adlOff (← deriveAdlU64 oi r')
-  else
-    let r' ← checkedSub64 r rawB
-    let oiRed ←
-      if oi == 0 || r == 0 then pure 0
-      else if rawB == r then pure oi
-      else mulDiv64 rawB oi r
-    let oi' ← checkedSub64 oi oiRed
-    storeU64 mData oiOff oi'
-    storeU64 mData rawOff r'
-    storeU64 mData adlOff (← deriveAdlU64 oi' r')
-
 /-- Fair, transparent $O(1)$ liquidation supporting:
     - Partial OR full liquidation (`reqQty = 0` → full leg; `reqQty > 0` → partial `min(reqQty, rawB)`),
     - Gradual deficit-scaled liquidation fee (`min(maxFee, max(maxFee/4, deficit))`, strictly above `otherMm`),
@@ -163,6 +190,7 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   let mode   ← loadOptU8  ix.ptr ix.len 1
   SolanaM.require (mode <= 1) PErr.invalidParams
   let reqQty ← loadOptU64 ix.ptr ix.len 2
+  checkDexMarketPortfolio dex mkt pfl progId
 
   let dData := AccountView.dataPtr dex
   let mData := AccountView.dataPtr mkt
@@ -269,10 +297,11 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
     SolanaM.require (n >= 9) Err.notEnoughAccountKeys
     let liqPfl   ← AccountView.nextCursor tokProg
     let liqOwner ← AccountView.nextCursor liqPfl
-    requireNonDup liqPfl; requireNonDup liqOwner
+    requireNonDup liqPfl PErr.aliasedAccounts
+    requireNonDup liqOwner PErr.aliasedAccounts
     requireSigner liqOwner; requireWritable liqPfl
     requireKeyNe (AccountView.keyPtr pfl) (AccountView.keyPtr liqPfl) PErr.aliasedAccounts
-    checkOwnedMagic liqPfl progId PflOff.size MAGIC_PORTFOLIO
+    checkOwnedMagic liqPfl progId PflOff.size MAGIC_PORTFOLIO PErr.invalidMagic
     let lData := AccountView.dataPtr liqPfl
     PortfolioHeader.require_dex lData (AccountView.keyPtr dex) PErr.dexMismatch
     PortfolioHeader.require_owner lData (AccountView.keyPtr liqOwner) PErr.ownerMismatch
@@ -293,9 +322,9 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
       -- Buffer emptied → market just entered STATUS_WINDDOWN!
       -- Skip ADL and close the bankrupt leg via Change 1's single-leg wind-down update (no exit-window wait).
       if side == SIDE_LONG then
-        _root_.Percolator.Core.TradeAndLiqOps.closeSingleLegSide mData Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawClose true
+        closeSingleLegSide mData Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawClose true
       else
-        _root_.Percolator.Core.TradeAndLiqOps.closeSingleLegSide mData Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawClose true
+        closeSingleLegSide mData Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawClose true
     else
       -- Market still STATUS_ACTIVE (buffer covered 100% and still > 0):
       -- Proportional OI reduction (`ceil` guarantees `oi' <= rSide'`!) + derived ADL
@@ -331,7 +360,8 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   freeLegIfEmpty fData slotIdx
 
 def handleClearDeadLeg (input : Ptr) : SolanaM Unit := do
-  let (dex, mkt, pfl, _, progId) ← ClearDeadLegPrefixAccs.unpack input
+  let (dex, mkt, pfl, _, progId) ← DexMarketPortfolioAccs.unpack input
+  checkDexMarketPortfolio dex mkt pfl progId
   let dData := AccountView.dataPtr dex
   let mData := AccountView.dataPtr mkt
   let fData := AccountView.dataPtr pfl
@@ -366,9 +396,9 @@ def handleClearDeadLeg (input : Ptr) : SolanaM Unit := do
     checkAllLegsFreshLoop fData freshCtx curSlot 0 false
 
   if side == SIDE_LONG then
-    _root_.Percolator.Core.TradeAndLiqOps.closeSingleLegSide mData Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawB (st == STATUS_WINDDOWN)
+    closeSingleLegSide mData Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawB (st == STATUS_WINDDOWN)
   else
-    _root_.Percolator.Core.TradeAndLiqOps.closeSingleLegSide mData Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawB (st == STATUS_WINDDOWN)
+    closeSingleLegSide mData Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawB (st == STATUS_WINDDOWN)
 
   Leg.set_side lp SIDE_FLAT
   Leg.set_rawBasis lp 0
@@ -379,7 +409,8 @@ def handleClearDeadLeg (input : Ptr) : SolanaM Unit := do
 /-! ### Op 17 (`ClaimResolved`): Settle Resolved Market PnL into Portfolio Capital -/
 
 def handleClaimResolved (input : Ptr) : SolanaM Unit := do
-  let (dex, mkt, pfl, _, _progId) ← ClaimResolvedAccs.unpack input
+  let (dex, mkt, pfl, _, progId) ← DexMarketPortfolioAccs.unpack input
+  checkDexMarketPortfolio dex mkt pfl progId
   let dData := AccountView.dataPtr dex
   let mData := AccountView.dataPtr mkt
   let fData := AccountView.dataPtr pfl
@@ -494,7 +525,7 @@ def prepMatcherOffersLoop (curMkt ctxBuf : Ptr) (i : UInt64) : SolanaM Ptr := do
       let reqBuf    ← loadU64 ctxBuf 32
       SolanaM.require (← isNonDupAcc curMkt) PErr.aliasedAccounts
       requireWritable curMkt
-      checkOwnedMagic curMkt progId MktOff.size MAGIC_MARKET
+      checkOwnedMagic curMkt progId MktOff.size MAGIC_MARKET PErr.invalidMagic
       let mData := AccountView.dataPtr curMkt
       Market.require_dex mData dexKeyPtr PErr.dexMismatch
       let mid ← Market.get_marketId mData
@@ -596,9 +627,7 @@ decreasing_by
       6+k. *(optional)* `extraAcc` (R, non-signer).
     Ix data (`2 + 18 * k` B): `[23:u8, k:u8, (mode:u8, takerIsLong:u8, maxQty:u64, limitPrice:u64) × k]`. -/
 def handleTradeWithMatcher (input : Ptr) : SolanaM Unit := do
-  let (dex, takerPfl, takerOwner, lpPfl, matcherProg, matcherCtx, ix, progId) ←
-    TradeWithMatcherPrefixAccs.unpack input
-  let n ← numAccounts input
+  let (n, _, ix, progId) ← parseIxOnly input
   SolanaM.require (n >= 7 && ix.len >= 20) Err.invalidInstructionData
   let k8 ← loadU8 ix.ptr 1
   let k := k8.toUInt64
@@ -606,8 +635,18 @@ def handleTradeWithMatcher (input : Ptr) : SolanaM Unit := do
   SolanaM.require (n >= 6 + k) Err.notEnoughAccountKeys
   SolanaM.require (ix.len >= 2 + k * 18) Err.invalidInstructionData
 
+  let (dex, takerPfl, takerOwner, lpPfl, matcherProg, matcherCtx, _, _) ←
+    TradeWithMatcherPrefixAccs.unpack input
   let mkt0 ← AccountView.nextCursor matcherCtx
+  requireSigner takerOwner
+  requireWritable dex
+  requireWritable takerPfl
+  requireWritable lpPfl
+  requireWritable matcherCtx
   requireKeyNe (AccountView.keyPtr takerPfl) (AccountView.keyPtr lpPfl) PErr.aliasedAccounts
+  checkOwnedMagic dex progId Dex.size MAGIC_DEX PErr.invalidMagic
+  checkOwnedMagic takerPfl progId PflOff.size MAGIC_PORTFOLIO PErr.invalidMagic
+  checkOwnedMagic lpPfl progId PflOff.size MAGIC_PORTFOLIO PErr.invalidMagic
 
   let dData     := AccountView.dataPtr dex
   let takerData := AccountView.dataPtr takerPfl
@@ -619,6 +658,7 @@ def handleTradeWithMatcher (input : Ptr) : SolanaM Unit := do
   -- Pin LP-authorized `matcherCtx` owned by executable external `matcherProg != progId`!
   SolanaM.require (!(← pubkeyIsZero (PortfolioHeader.ptr_matcherCtx lpData))) PErr.invalidMatcher
   PortfolioHeader.require_matcherCtx lpData (AccountView.keyPtr matcherCtx) PErr.invalidMatcher
+  SolanaM.require (← AccountView.isExecutable matcherProg) PErr.invalidMatcher
   requireKeyNe (AccountView.keyPtr matcherProg) progId PErr.invalidMatcher
   requireKeyEq (AccountView.ownerPtr matcherCtx) (AccountView.keyPtr matcherProg) PErr.invalidMatcher
   SolanaM.require ((← AccountView.dataLen matcherCtx) >= 16 + k * 16) PErr.invalidMatcher
