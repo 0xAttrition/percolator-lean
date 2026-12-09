@@ -11,183 +11,75 @@
 import LeanSVM.Verify.DoStep
 import LeanSVM.Verify.Pure
 import LeanSVM.Verify.Specs
+import LeanSVM.Verify.SvmPeel
 import LeanSVM.Verify.Memory
 import Percolator.RewardModule
 
-open LeanSVM LeanSVM.Input LeanSVM.CPI LeanSVM.Verify LeanSVM.Verify.DoStep
+open LeanSVM LeanSVM.Input LeanSVM.CPI LeanSVM.Verify.DoStep
+open LeanSVM.Verify hiding bind_rawLoadU8_ok bind_rawLoadU16_ok bind_rawLoadU32_ok
+  bind_rawLoadU64_ok bind_loadU8_ok bind_loadU16_ok bind_loadU32_ok bind_loadU64_ok
+  bind_storeU8_ok bind_storeU64_ok bind_require_ok bind_pureM_ok bind_checkedAdd64_ok
+  bind_checkedSub64_ok
+open LeanSVM.Verify.SvmPeel
+
 open Percolator Percolator.RewardModule
 
 namespace Percolator.Verify.TypedRewardModuleSpecs
 
-private theorem peel_parseIx {β : Type} {input : Ptr}
-    {f : UInt64 × AccountView × LeanSVM.ByteSlice × Ptr → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (parseIxOnly input >>= f) s = .ok r s') :
-    ∃ n cfg ix progId, parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
-      f (n, cfg, ix, progId) s = .ok r s' := by
-  rcases (do_bind_pure_ok_iff (PureM.parseIxOnly input) f r s s').mp h with ⟨⟨n, cfg, ix, progId⟩, h1, k1⟩
-  exact ⟨n, cfg, ix, progId, h1, k1⟩
+open Lean Elab Tactic Meta in
+/-- Head-dispatched peel of `h : (m >>= f) s = .ok r s'` (or a one-armed `if`/`let` prefix); guard
+facts are named `hg`. Cheaper than the generic `svm_peel_step`, which tries every lemma. -/
+elab "pk " h:ident : tactic => withMainContext do
+  let ty ← instantiateMVars (← getLocalDeclFromUserName h.getId).type
+  let some (_, lhs, _) := ty.eq? | throwError "pk: expected an equation"
+  let a := lhs.appFn!.headBeta
+  let hg := mkIdent `hg
+  let pre := `LeanSVM.Verify.SvmPeel
+  if a.isAppOf ``ite then
+    evalTactic (← `(tactic| first
+      | (replace $h:ident := ite_jp_require_ok $h; obtain ⟨$hg:ident, $h:ident⟩ := $h; svm_norm_guard $hg)
+      | (replace $h:ident := ite_jp_pureM_ok $h; obtain ⟨$hg:ident, $h:ident⟩ := $h)))
+    evalTactic (← `(tactic| svm_clean $h))
+    return
+  unless a.isAppOf ``Bind.bind && a.getAppArgs.size ≥ 5 do
+    evalTactic (← `(tactic| dsimp only at $h:ident)); return
+  let head := a.getAppArgs[4]!.getAppFn.constName?.getD .anonymous
+  let guards : List (Name × Name) := [(``LeanSVM.SolanaM.require, `bind_require_ok),
+    (``LeanSVM.checkedAdd64, `bind_checkedAdd64_ok), (``LeanSVM.checkedSub64, `bind_checkedSub64_ok)]
+  let plain : List (Name × Name) := [(``LeanSVM.loadU8, `bind_loadU8_ok),
+    (``LeanSVM.loadU16, `bind_loadU16_ok), (``LeanSVM.loadU32, `bind_loadU32_ok),
+    (``LeanSVM.loadU64, `bind_loadU64_ok), (``LeanSVM.rawLoadU8, `bind_rawLoadU8_ok),
+    (``LeanSVM.storeU8, `bind_storeU8_ok), (``LeanSVM.storeU32, `bind_storeU32_ok),
+    (``LeanSVM.storeU64, `bind_storeU64_ok), (``LeanSVM.AccountView.dataLen, `bind_dataLen_ok),
+    (``LeanSVM.AccountView.isSigner, `bind_isSigner_ok),
+    (``LeanSVM.AccountView.isWritable, `bind_isWritable_ok), (``LeanSVM.pubkeyEq, `bind_pubkeyEq_ok)]
+  if let some (_, n) := guards.find? (·.1 == head) then
+    let l := mkIdent (pre ++ n)
+    evalTactic (← `(tactic| (replace $h:ident := $l $h; obtain ⟨$hg:ident, $h:ident⟩ := $h)))
+    if n == `bind_require_ok then evalTactic (← `(tactic| svm_norm_guard $hg))
+    evalTactic (← `(tactic| svm_clean $h))
+  else if let some (_, n) := plain.find? (·.1 == head) then
+    let l := mkIdent (pre ++ n)
+    evalTactic (← `(tactic| (replace $h:ident := $l $h; svm_clean $h)))
+  else
+    evalTactic (← `(tactic| (replace $h:ident := bind_pureM_ok $h; obtain ⟨_, -, $h:ident⟩ := $h)))
+    evalTactic (← `(tactic| svm_clean $h))
 
-private theorem peel_cursor {β : Type} {a : AccountView} {f : AccountView → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (AccountView.nextCursor a >>= f) s = .ok r s') :
-    ∃ a', AccountView.nextCursor a s = .ok a' s ∧ f a' s = .ok r s' :=
-  (do_bind_pure_ok_iff (PureM.nextCursor a) f r s s').mp h
+/-- Peel every leading step `pk` understands. -/
+macro "pks " h:ident : tactic => `(tactic| repeat pk $h)
 
-private theorem peel_req {β : Type} {c : Bool} {err : UInt64} {f : Unit → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (SolanaM.require c err >>= f) s = .ok r s') : c = true ∧ f () s = .ok r s' :=
-  (do_require_bind_ok c err f r s s').mp h
-
-private theorem peel_nonDup {β : Type} {a : AccountView} {f : Unit → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (RewardModule.requireNonDup a >>= f) s = .ok r s') : f () s = .ok r s' := by
-  rcases (do_bind_ok_iff (RewardModule.requireNonDup a) f r s s').mp h with ⟨⟨⟩, s1, h1, k1⟩
-  have ⟨_, hs⟩ := (AccountView.requireNonDup_ok_iff a PErr.aliasedAccounts s s1).mp h1
-  cases hs
-  exact k1
-
-private theorem peel_raw8 {β : Type} {p : Ptr} {f : UInt8 → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (rawLoadU8 p >>= f) s = .ok r s') : f (s.readU8 p) s = .ok r s' := by
-  rcases (do_bind_pure_ok_iff (PureM.rawLoadU8 p) f r s s').mp h with ⟨v, h1, k1⟩
-  have ⟨hv, hs⟩ := do_rawReadU8_ok h1
-  cases hs; cases hv; exact k1
-
-private theorem peel_load8 {β : Type} {b o : UInt64} {f : UInt8 → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (loadU8 b o >>= f) s = .ok r s') : f (s.readU8 (b + o)) s = .ok r s' := by
-  rcases (do_bind_pure_ok_iff (PureM.loadU8 b o) f r s s').mp h with ⟨v, h1, k1⟩
-  have ⟨hv, hs⟩ := do_loadU8_ok h1
-  cases hs; cases hv; exact k1
-
-private theorem peel_load16 {β : Type} {b o : UInt64} {f : UInt16 → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (loadU16 b o >>= f) s = .ok r s') : f (s.readU16 (b + o)) s = .ok r s' := by
-  rcases (do_bind_pure_ok_iff (PureM.loadU16 b o) f r s s').mp h with ⟨v, h1, k1⟩
-  have ⟨hv, hs⟩ := do_loadU16_ok h1
-  cases hs; cases hv; exact k1
-
-private theorem peel_load32 {β : Type} {b o : UInt64} {f : UInt32 → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (loadU32 b o >>= f) s = .ok r s') : f (s.readU32 (b + o)) s = .ok r s' := by
-  rcases (do_bind_pure_ok_iff (PureM.loadU32 b o) f r s s').mp h with ⟨v, h1, k1⟩
-  have ⟨hv, hs⟩ := do_loadU32_ok h1
-  cases hs; cases hv; exact k1
-
-private theorem peel_load64 {β : Type} {b o : UInt64} {f : UInt64 → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (loadU64 b o >>= f) s = .ok r s') : f (s.readU64 (b + o)) s = .ok r s' := by
-  rcases (do_bind_pure_ok_iff (PureM.loadU64 b o) f r s s').mp h with ⟨v, h1, k1⟩
-  have ⟨hv, hs⟩ := do_loadU64_ok h1
-  cases hs; cases hv; exact k1
-
-private theorem peel_dataLen {β : Type} {a : AccountView} {f : UInt64 → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (AccountView.dataLen a >>= f) s = .ok r s') :
-    f (s.readU64 (a + ABI.accDataLenOffset)) s = .ok r s' := by
-  rcases (do_bind_ok_iff ..).mp h with ⟨v, s1, h1, k1⟩
-  unfold AccountView.dataLen at h1
-  have ⟨hv, hs⟩ := do_rawReadU64_ok h1
-  cases hs; cases hv; exact k1
-
-private theorem peel_signer {β : Type} {a : AccountView} {err : UInt64} {f : Unit → SolanaM β}
-    {r : β} {s s' : SvmState}
-    (h : (AccountView.isSigner a >>= fun b => SolanaM.require b err >>= f) s = .ok r s') :
-    s.readU8 (a + ABI.accIsSignerOffset) ≠ 0 ∧ f () s = .ok r s' := by
-  rcases (do_bind_ok_iff ..).mp h with ⟨_, s1, h1, k1⟩
-  simp only [AccountView.isSigner] at h1
-  rcases h1 with ⟨_, _, ⟨rfl, rfl⟩, rfl, rfl⟩
-  have ⟨hb, k2⟩ := peel_req k1
-  exact ⟨bne_iff_ne.mp hb, k2⟩
-
-private theorem peel_writable {β : Type} {a : AccountView} {err : UInt64} {f : Unit → SolanaM β}
-    {r : β} {s s' : SvmState}
-    (h : (AccountView.isWritable a >>= fun b => SolanaM.require b err >>= f) s = .ok r s') :
-    f () s = .ok r s' := by
-  rcases (do_bind_ok_iff ..).mp h with ⟨_, s1, h1, k1⟩
-  simp only [AccountView.isWritable] at h1
-  rcases h1 with ⟨_, _, ⟨rfl, rfl⟩, rfl, rfl⟩
-  have ⟨_, k2⟩ := peel_req k1
-  exact k2
-
-private theorem peel_keyEq {β : Type} {a b err : UInt64} {f : Unit → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (pubkeyEq a b >>= fun eq => SolanaM.require eq err >>= f) s = .ok r s') :
-    readPubkey s a = readPubkey s b ∧ f () s = .ok r s' := by
-  rcases (do_bind_ok_iff ..).mp h with ⟨_, s1, h1, k1⟩
-  rcases (pubkeyEq_ok_iff ..).mp h1 with ⟨rfl, rfl⟩
-  have ⟨heq, k2⟩ := peel_req k1
-  exact ⟨of_decide_eq_true heq, k2⟩
-
-private theorem peel_keyNe {β : Type} {a b err : UInt64} {f : Unit → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (pubkeyEq a b >>= fun eq => SolanaM.require (!eq) err >>= f) s = .ok r s') :
-    f () s = .ok r s' := by
-  rcases (do_bind_ok_iff ..).mp h with ⟨_, s1, h1, k1⟩
-  rcases (pubkeyEq_ok_iff ..).mp h1 with ⟨rfl, rfl⟩
-  have ⟨_, k2⟩ := peel_req k1
-  exact k2
-
-private theorem peel_tok {β : Type} {a : AccountView} {f : Unit → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (checkTokenProg a >>= f) s = .ok r s') : f () s = .ok r s' := by
-  rcases (do_bind_ok_iff ..).mp h with ⟨⟨⟩, s1, h1, k1⟩
-  cases (checkTokenProg_sound a s s1 h1).1
-  exact k1
-
-private theorem peel_tok22 {β : Type} {a : AccountView} {f : Unit → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (checkTokenOr2022Prog a >>= f) s = .ok r s') : f () s = .ok r s' := by
-  rcases (do_bind_ok_iff ..).mp h with ⟨⟨⟩, s1, h1, k1⟩
-  cases (checkTokenOr2022Prog_sound a s s1 h1).1
-  exact k1
-
-private theorem peel_initTok {β : Type} {a b c d : AccountView} {f : Unit → SolanaM β}
-    {r : β} {s s' : SvmState}
-    (h : (checkInitializedTokAcc a b c d >>= f) s = .ok r s') : f () s = .ok r s' := by
-  unfold checkInitializedTokAcc at h
-  simp only [bind_assoc] at h
-  have ⟨_, h⟩ := peel_keyEq h
-  replace h := peel_dataLen h
-  have ⟨_, h⟩ := peel_req h
-  have ⟨_, h⟩ := peel_keyEq h
-  have ⟨_, h⟩ := peel_keyEq h
-  replace h := peel_load32 h
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_load8 h
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_load32 h
-  have ⟨_, h⟩ := peel_req h
-  exact h
-
-private theorem peel_isNative {β : Type} {m : AccountView} {f : Bool → SolanaM β}
-    {r : β} {s s' : SvmState}
-    (h : (isNativeMint m >>= f) s = .ok r s') :
-    ∃ b, f b s = .ok r s' := by
-  unfold isNativeMint at h
-  simp only [bind_assoc] at h
-  replace h := peel_load64 h
-  replace h := peel_load64 h
-  replace h := peel_load64 h
-  replace h := peel_load64 h
-  rw [pure_bind] at h
-  exact ⟨_, h⟩
-
-private theorem peel_cfg {β : Type} {cfg : AccountView} {prog : Ptr} {f : Unit → SolanaM β}
-    {r : β} {s s' : SvmState}
-    (h : (checkRewardCfg cfg prog >>= f) s = .ok r s') :
-    readPubkey s (AccountView.ownerPtr cfg) = readPubkey s prog ∧
-    s.readU64 (cfg + ABI.accDataLenOffset) = RewOff.size ∧
-    s.readU32 (AccountView.dataPtr cfg + RewOff.magic) = MAGIC_REWARD ∧
-    f () s = .ok r s' := by
-  unfold checkRewardCfg at h
-  simp only [bind_assoc] at h
-  have ⟨hOwn, h⟩ := peel_keyEq h
-  replace h := peel_dataLen h
-  have ⟨hlen, h⟩ := peel_req h
-  replace h := peel_load32 h
-  have ⟨hm, h⟩ := peel_req h
-  exact ⟨hOwn, beq_iff_eq.mp hlen, beq_iff_eq.mp hm, h⟩
-
-private theorem peel_ep {β : Type} {ep cfg : AccountView} {prog : Ptr} {f : Unit → SolanaM β}
-    {r : β} {s s' : SvmState}
-    (h : (checkEpochAcc ep cfg prog >>= f) s = .ok r s') : f () s = .ok r s' := by
-  unfold checkEpochAcc at h
-  simp only [bind_assoc] at h
-  have ⟨_, h⟩ := peel_keyEq h
-  replace h := peel_dataLen h
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_load32 h
-  have ⟨_, h⟩ := peel_req h
-  have ⟨_, h⟩ := peel_keyEq h
-  exact h
+instance (input : Ptr) : PureOp (parseIxOnly input) := ⟨PureM.parseIxOnly input⟩
+instance (a : AccountView) (e : UInt64) : PureOp (AccountView.requireNonDup a e) :=
+  inferInstanceAs (PureOp (LeanSVM.requireNonDup a e))
+instance (a : AccountView) : PureOp (RewardModule.requireNonDup a) :=
+  inferInstanceAs (PureOp (LeanSVM.requireNonDup a PErr.aliasedAccounts))
+instance (a : AccountView) : PureOp (checkTokenProg a) := by unfold checkTokenProg; infer_instance
+instance (a : AccountView) : PureOp (checkTokenOr2022Prog a) := by
+  unfold checkTokenOr2022Prog; infer_instance
+instance (m : AccountView) : PureOp (isNativeMint m) := by unfold isNativeMint; infer_instance
+instance (a b c d : AccountView) : PureOp (checkInitializedTokAcc a b c d) := by
+  unfold checkInitializedTokAcc; dsimp only
+  repeat' (first | intro _ | infer_instance | refine @PureOp.instBind _ _ _ _ ?_ ?_)
 
 private theorem tlv_state (tmData mintLen off0 : UInt64) (s0 s'0 : SvmState)
     (h0 : checkToken2022MintTlvLoop tmData off0 mintLen s0 = .ok () s'0) : s'0 = s0 := by
@@ -199,11 +91,11 @@ private theorem tlv_state (tmData mintLen off0 : UInt64) (s0 s'0 : SvmState)
     rw [checkToken2022MintTlvLoop.eq_def] at hrun
     by_cases hle : off + 4 ≤ mintLen
     · simp only [hle, ↓reduceDIte] at hrun
-      replace hrun := peel_load16 hrun
-      replace hrun := peel_load16 hrun
+      replace hrun := bind_loadU16_ok hrun
+      replace hrun := bind_loadU16_ok hrun
       rcases (do_ite_ok_iff _ _ _ _ _ _).mp hrun with ⟨_, hrun⟩ | ⟨_, hrun⟩
       · cases hrun; rfl
-      · have ⟨_, hrun⟩ := peel_req hrun
+      · pks hrun
         split at hrun
         · next hnext =>
             apply ih (mintLen.toNat - (off + 4 + (s.readU16 (tmData + (off + 2))).toUInt64).toNat)
@@ -220,11 +112,8 @@ private theorem tlv_state (tmData mintLen off0 : UInt64) (s0 s'0 : SvmState)
       rfl
   exact recfun (mintLen.toNat - off0.toNat) off0 s0 s'0 rfl h0
 
-private theorem peel_tlv {β : Type} {tm off len : UInt64} {f : Unit → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (checkToken2022MintTlvLoop tm off len >>= f) s = .ok r s') : f () s = .ok r s' := by
-  rcases (do_bind_ok_iff ..).mp h with ⟨⟨⟩, s1, h1, k1⟩
-  cases tlv_state tm len off s s1 h1
-  exact k1
+instance (tm off len : UInt64) : PureOp (checkToken2022MintTlvLoop tm off len) :=
+  ⟨fun s a s' h => by cases a; exact tlv_state tm len off s s' h⟩
 
 private theorem accMem_writeU64 (s : SvmState) (a v x : UInt64)
     (ha : a.toNat + 8 ≤ STACK_MEM_HI.toNat) (hx : ACC_MEM_LO.toNat ≤ x.toNat) :
@@ -374,30 +263,6 @@ private theorem pk_hi (s : SvmState) (a : UInt64) (v : Pubkey) (c : UInt64)
     (by intro hin; unfold inSpan at hin; rw [h32] at hin; omega)]
   exact hz x hx1 hx2
 
-private theorem peel_storeU8 {p o : UInt64} {v : UInt8} {f : Unit → SolanaM Unit}
-    {s s' : SvmState} (h : (storeU8 p o v >>= f) s = .ok () s') :
-    f () (s.writeU8 (p + o) v) = .ok () s' := by
-  rcases (do_bind_ok_iff (storeU8 p o v) f () s s').mp h with ⟨⟨⟩, t, ht, k⟩
-  simp only [storeU8_ok_iff] at ht
-  subst ht
-  exact k
-
-private theorem peel_storeU32 {p o : UInt64} {v : UInt32} {f : Unit → SolanaM Unit}
-    {s s' : SvmState} (h : (storeU32 p o v >>= f) s = .ok () s') :
-    f () (s.writeU32 (p + o) v) = .ok () s' := by
-  rcases (do_bind_ok_iff (storeU32 p o v) f () s s').mp h with ⟨⟨⟩, t, ht, k⟩
-  simp only [storeU32_ok_iff] at ht
-  subst ht
-  exact k
-
-private theorem peel_storeU64 {p o v : UInt64} {f : Unit → SolanaM Unit}
-    {s s' : SvmState} (h : (storeU64 p o v >>= f) s = .ok () s') :
-    f () (s.writeU64 (p + o) v) = .ok () s' := by
-  rcases (do_bind_ok_iff (storeU64 p o v) f () s s').mp h with ⟨⟨⟩, t, ht, k⟩
-  simp only [storeU64_ok_iff] at ht
-  subst ht
-  exact k
-
 private theorem peel_copy {dst src : Ptr} {f : Unit → SolanaM Unit} {s s' : SvmState}
     (hDisj : spansDisjoint dst 32 src 32) (hd : dst.toNat + 32 ≤ 2 ^ 64)
     (hs : src.toNat + 32 ≤ 2 ^ 64) (h : (pubkeyCopy dst src >>= f) s = .ok () s') :
@@ -499,10 +364,7 @@ private theorem verify_acc_mem (cfg pda : AccountView) (bump : UInt8) (progId : 
     (h : verifyRewAuthPda cfg pda bump progId s = .ok () s') :
     ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → s'.mem x = s.mem x := by
   unfold verifyRewAuthPda at h
-  rcases (do_bind_ok_iff ..).mp h with ⟨_, _, h1, h⟩
-  simp only [AccountView.isSigner] at h1
-  rcases h1 with ⟨_, _, ⟨rfl, rfl⟩, rfl, rfl⟩
-  have ⟨_, h⟩ := peel_req h
+  pks h
   rcases (do_bind_ok_iff (stackAlloc 144) _ () _ _).mp h with ⟨buf, sA, ha, h⟩
   simp only [stackAlloc_ok_iff] at ha
   have hAlign : ((144 : UInt64) + 7) &&& 0xFFFFFFFFFFFFFFF8 = 144 := by decide
@@ -544,12 +406,8 @@ private theorem verify_acc_mem (cfg pda : AccountView) (bump : UInt8) (progId : 
   have ⟨hmem, h⟩ := stepStoreU64 hmem (add2 32 64 8 (by decide)) h
   have ⟨hmem, h⟩ := stepStoreU64 hmem (add2 32 72 8 (by decide)) h
   obtain ⟨sH, hmem, h⟩ := after_sha hmem hTop h
-  have ⟨_, h⟩ := peel_req h
-  rcases (do_bind_ok_iff ..).mp h with ⟨_, sE, he, hr⟩
-  rcases (pubkeyEq_ok_iff (buf + 112) (AccountView.keyPtr pda) _ sH sE).mp he with ⟨_, hsE⟩
-  subst hsE
-  have ⟨_, hs⟩ := (require_ok_iff _ RErr.recipientBad () sE s').mp hr
-  cases hs
+  pks h
+  obtain ⟨-, rfl⟩ := (require_ok_iff _ _ () _ _).mp h
   exact hmem
 
 
@@ -701,7 +559,7 @@ private theorem stepJunk {origin : UInt64 → UInt8} {f : Unit → SolanaM Unit}
   have n0 : (0 : UInt64).toNat = 0 := by decide
   have n1 : (1 : UInt64).toNat = 1 := by decide
   have n4 : (4 : UInt64).toNat = 4 := by decide
-  have h := peel_storeU8 h
+  have h := bind_storeU8_ok h
   refine ⟨s.writeU8 (c + o) v, ?_, ?_, ?_, ?_, h⟩
   · have ho1 : o.toNat + (1 : UInt64).toNat ≤ 400 := by rw [n1]; omega
     have ho2 : (0 : UInt64).toNat + (4 : UInt64).toNat ≤ 400 := by rw [n0, n4]; decide
@@ -804,7 +662,7 @@ private theorem stamp_header {origin : UInt64 → UInt8} {f : Unit → SolanaM U
     ∃ sK, Pins sK c bump kp kd km ∧ f () sK = .ok () s' := by
   have n0 : (0 : UInt64).toNat = 0 := by decide
   have n4 : (4 : UInt64).toNat = 4 := by decide
-  have h := peel_storeU32 h
+  have h := bind_storeU32_ok h
   have hM : (sZ.writeU32 (c + RewOff.magic) MAGIC_REWARD).readU32 (c + RewOff.magic) = MAGIC_REWARD :=
     readU32_writeU32_same _ _ _
   have hnwM : (c + RewOff.magic).toNat + 4 ≤ 2 ^ 64 := by
@@ -814,7 +672,7 @@ private theorem stamp_header {origin : UInt64 → UInt8} {f : Unit → SolanaM U
   have hE1 := ext_u32 sZ c (c + RewOff.magic) MAGIC_REWARD hnwM
     (by unfold RewOff.magic; rw [cAdd c 0 0 hRoom n0 (by decide)]; omega)
     (by unfold RewOff.magic; rw [cAdd c 0 0 hRoom n0 (by decide)]; omega) hE
-  have h := peel_storeU8 h
+  have h := bind_storeU8_ok h
   let s1 := sZ.writeU32 (c + RewOff.magic) MAGIC_REWARD
   have hM1 : (s1.writeU8 (c + RewOff.pdaBump) bump).readU32 (c + RewOff.magic) = MAGIC_REWARD := by
     unfold RewOff.magic RewOff.pdaBump
@@ -916,7 +774,7 @@ private theorem u64_keeps {f : Unit → SolanaM Unit} {st s' : SvmState}
     (hp : Pins st c bump kp kd km)
     (h : (storeU64 c o v >>= f) st = .ok () s') :
     ∃ st1, Pins st1 c bump kp kd km ∧ f () st1 = .ok () s' := by
-  have h := peel_storeU64 h
+  have h := bind_storeU64_ok h
   exact ⟨st.writeU64 (c + o) v, pins_u64 st c (c + o) v bump kp kd km hRoom ha1 ha2 hp, h⟩
 
 private theorem authority_slots_disjoint :
@@ -979,72 +837,33 @@ theorem rewardModule_deposit_claim_conserved
      spansDisjoint RewOff.percProg 32 RewOff.activeEpochId 8) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, authority_slots_disjoint⟩
   · intro h
-    unfold handleSubmitBid at h
-    obtain ⟨_, cfg, _, progId, _, h⟩ := peel_parseIx h
-    have ⟨_, h⟩ := peel_req h
-    obtain ⟨epochAcc, hEpC, h⟩ := peel_cursor h
-    obtain ⟨bidReceipt, hRecC, h⟩ := peel_cursor h
-    obtain ⟨bidder, hBidC, h⟩ := peel_cursor h
-    obtain ⟨_, _, h⟩ := peel_cursor h
-    obtain ⟨_, _, h⟩ := peel_cursor h
-    obtain ⟨_, _, h⟩ := peel_cursor h
-    obtain ⟨_, _, h⟩ := peel_cursor h
-    replace h := peel_nonDup h; replace h := peel_nonDup h; replace h := peel_nonDup h
-    replace h := peel_nonDup h; replace h := peel_nonDup h; replace h := peel_nonDup h
-    replace h := peel_nonDup h; replace h := peel_nonDup h
-    have ⟨hSig, h⟩ := peel_signer h
-    replace h := peel_writable h
-    replace h := peel_writable h
-    have ⟨_, _, hMag, h⟩ := peel_cfg h
-    replace h := peel_ep h
-    replace h := peel_load64 h
-    have ⟨hOpen, h⟩ := peel_req h
-    have ⟨hPin, h⟩ := peel_keyEq h
-    replace h := peel_load8 h
-    have ⟨hSet, _⟩ := peel_req h
-    exact ⟨bidder, cfg, epochAcc, bidReceipt, hEpC, hRecC, hBidC, hSig, hMag, of_decide_eq_true hOpen, beq_iff_eq.mp hSet, hPin⟩
+    unfold handleSubmitBid checkRewardCfg checkEpochAcc at h
+    simp only [bind_assoc] at h
+    obtain ⟨⟨n, cfg, ix, progId⟩, -, h⟩ := bind_pureM_ok h
+    pk h
+    obtain ⟨epochAcc, hEpC, h⟩ := bind_pureM_ok h
+    obtain ⟨bidReceipt, hRecC, h⟩ := bind_pureM_ok h
+    obtain ⟨bidder, hBidC, h⟩ := bind_pureM_ok h
+    pks h
+    exact ⟨bidder, cfg, epochAcc, bidReceipt, hEpC, hRecC, hBidC, by assumption, by assumption,
+      by assumption, by assumption, by assumption⟩
   · intro h
-    unfold handleClaimQuote at h
-    obtain ⟨_, cfg, _, progId, _, h⟩ := peel_parseIx h
-    have ⟨_, h⟩ := peel_req h
-    obtain ⟨epochAcc, _, h⟩ := peel_cursor h
-    obtain ⟨bidReceipt, _, h⟩ := peel_cursor h
-    obtain ⟨bidder, _, h⟩ := peel_cursor h
-    obtain ⟨_, _, h⟩ := peel_cursor h
-    obtain ⟨quoteVault, _, h⟩ := peel_cursor h
-    obtain ⟨_, _, h⟩ := peel_cursor h
-    obtain ⟨_, _, h⟩ := peel_cursor h
-    obtain ⟨_, _, h⟩ := peel_cursor h
-    replace h := peel_nonDup h; replace h := peel_nonDup h; replace h := peel_nonDup h
-    replace h := peel_nonDup h; replace h := peel_nonDup h; replace h := peel_nonDup h
-    replace h := peel_nonDup h; replace h := peel_nonDup h; replace h := peel_nonDup h
-    have ⟨hSig, h⟩ := peel_signer h
-    replace h := peel_writable h; replace h := peel_writable h
-    replace h := peel_writable h; replace h := peel_writable h
-    replace h := peel_keyNe h
-    have ⟨_, _, hMag, h⟩ := peel_cfg h
-    replace h := peel_ep h
-    replace h := peel_load8 h
-    have ⟨hSet, h⟩ := peel_req h
-    have ⟨_, h⟩ := peel_keyEq h
-    replace h := peel_dataLen h
-    have ⟨_, h⟩ := peel_req h
-    replace h := peel_load32 h
-    have ⟨hBid, h⟩ := peel_req h
-    have ⟨_, h⟩ := peel_keyEq h
-    have ⟨_, h⟩ := peel_keyEq h
-    have ⟨hWho, h⟩ := peel_keyEq h
-    replace h := peel_load64 h
-    replace h := peel_load64 h
-    have ⟨_, h⟩ := peel_req h
-    have ⟨hVault, _⟩ := peel_keyEq h
-    exact ⟨bidder, cfg, epochAcc, bidReceipt, quoteVault, hSig, beq_iff_eq.mp hSet,
-      beq_iff_eq.mp hBid, hWho, hVault, hMag⟩
+    unfold handleClaimQuote checkRewardCfg checkEpochAcc at h
+    simp only [bind_assoc] at h
+    obtain ⟨⟨n, cfg, ix, progId⟩, -, h⟩ := bind_pureM_ok h
+    pk h
+    obtain ⟨epochAcc, -, h⟩ := bind_pureM_ok h
+    obtain ⟨bidReceipt, -, h⟩ := bind_pureM_ok h
+    obtain ⟨bidder, -, h⟩ := bind_pureM_ok h
+    obtain ⟨rewAuthPda, -, h⟩ := bind_pureM_ok h
+    obtain ⟨quoteVault, -, h⟩ := bind_pureM_ok h
+    pks h
+    exact ⟨bidder, cfg, epochAcc, bidReceipt, quoteVault, by assumption, by assumption,
+      by assumption, by assumption, by assumption, by assumption⟩
   · intro h
     unfold dispatch at h
-    obtain ⟨_, _, ix, _, _, h⟩ := peel_parseIx h
-    have ⟨_, h⟩ := peel_req h
-    replace h := peel_load8 h
+    obtain ⟨⟨n, cfg, ix, progId⟩, -, h⟩ := bind_pureM_ok h
+    pks h
     have hop : s.readU8 (ix.ptr + 0) = s.readU8 ix.ptr := by
       have : ix.ptr + 0 = ix.ptr := by
         apply UInt64.toBitVec_inj.mp; exact BitVec.add_zero _
@@ -1141,12 +960,9 @@ private theorem stamp_tail (c : UInt64) (bump burnMode : UInt8) (kp kd km : Pubk
             storeU64 c RewOff.reserveRateE6 initReserveRateE6) st = .ok () s') :
       Pins s' c bump kp kd km := finish3 c bump kp kd km epochSlots minBatchQuote initReserveRateE6 st s' hRoom hp h
   rcases (do_ite_ok_iff _ _ _ _ _ _).mp h with ⟨_, h⟩ | ⟨_, h⟩
-  · have ⟨_, h⟩ := peel_req h
-    obtain ⟨burnSinkTok, _, h⟩ := peel_cursor h
-    have h := peel_nonDup h
-    have h := peel_initTok h
-    have h := peel_keyNe h
-    have h := peel_keyNe h
+  · pk h
+    obtain ⟨burnSinkTok, -, h⟩ := bind_pureM_ok h
+    pks h
     have ⟨st, hp, h⟩ := copyAt c RewOff.burnSinkTok (AccountView.keyPtr burnSinkTok) 264
       bump kp kd km hRoom n264 (by decide) (by decide) hp h
     exact finish st hp h
@@ -1219,13 +1035,8 @@ private theorem init_commit
   rcases (do_bind_ok_iff (verifyRewAuthPda cfg rewAuthPda bump progId) _ () s s').mp h
     with ⟨_, sV, hv, h⟩
   have hMem := verify_acc_mem cfg rewAuthPda bump progId s sV hSp hHi hv
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_load32 h
-  have ⟨_, h⟩ := peel_req h
+  pks h
   have h : (do
-        SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
-        SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
-        SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
         let cData := AccountView.dataPtr cfg
         zeroWords cData 0 (RewOff.size >>> 3)
         storeU32 cData RewOff.magic MAGIC_REWARD
@@ -1256,14 +1067,11 @@ private theorem init_commit
         storeU64 cData RewOff.reserveRateE6 initReserveRateE6) sV = .ok () s' := by
     by_cases hB0 : (burnMode == 0) = true
     · simp only [hB0, ↓reduceIte] at h
-      obtain ⟨_, h⟩ := peel_isNative h
-      have ⟨_, h⟩ := peel_req h
+      pks h
       exact h
     · simp only [hB0, Bool.false_eq_true, ↓reduceIte] at h
+      pks h
       exact h
-  have ⟨_, h⟩ := peel_req h
-  have ⟨_, h⟩ := peel_req h
-  have ⟨_, h⟩ := peel_req h
   dsimp only at h
   let c := AccountView.dataPtr cfg
   have h50 : (RewOff.size >>> 3).toNat = 50 := by unfold RewOff.size; decide
@@ -1316,9 +1124,6 @@ private theorem init_commit
 
 
 
-/-- Zeta one pure `let` so the next instruction is the head of the continuation. -/
-private theorem peel_pure_let {α β : Type} {x : α} {k : α → SolanaM β} {r : β} {s s' : SvmState}
-    (h : (let y := x; k y) s = .ok r s') : k x s = .ok r s' := h
 
 /-- Dex and market pins recorded before `verifyRewAuthPda`, plus the post-stamp
     under the layout side conditions (config span in range, authority keys outside
@@ -1360,457 +1165,6 @@ abbrev InitStamp (s s' : SvmState) (cfg dex mkt percProg rewAuthPda quoteMint : 
    s'.readU64 (AccountView.dataPtr cfg + RewOff.pendingClaims) = 0 ∧
    s'.readU64 (AccountView.dataPtr cfg + RewOff.totalQuoteSpent) = 0 ∧
    s'.readU64 (AccountView.dataPtr cfg + RewOff.totalTargetBurned) = 0)
-
-private theorem from_dex
-    (cfg percProg dex mkt rewAuthPda quoteMint quoteVault targetEscrow targetTokProg effTargetMint effTargetTokProg : AccountView)
-    (n : UInt64) (progId : Ptr) (ix : LeanSVM.ByteSlice) (s s' : SvmState)
-    (hSp : 144 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (h : (do
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr dex) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen dex) == DexOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr dex) DexOff.magic) == MAGIC_DEX) PErr.invalidMagic
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr mkt) MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
-        let dData := AccountView.dataPtr dex
-        let mData := AccountView.dataPtr mkt
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr dex) (mData + MktOff.dex)) RErr.dexMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (dData + DexOff.quoteMint)) RErr.mintMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr rewAuthPda) (mData + MktOff.rewardRecipient)) RErr.recipientBad
-        checkInitializedTokAcc quoteVault quoteTokProg quoteMint rewAuthPda
-        checkInitializedTokAcc targetEscrow effTargetTokProg effTargetMint rewAuthPda
-        SolanaM.require ((← loadU64 (AccountView.dataPtr quoteVault) 64) == 0) RErr.vaultMismatch
-        SolanaM.require ((← loadU64 (AccountView.dataPtr targetEscrow) 64) == 0) RErr.vaultMismatch
-        SolanaM.require (!(← pubkeyEq (AccountView.keyPtr quoteVault) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-        let bump              ← loadU8  ix.ptr 1
-        let burnMode          ← loadU8  ix.ptr 2
-        let epochSlots        ← loadU64 ix.ptr 4
-        let minBatchQuote     ← loadU64 ix.ptr 12
-        let initReserveRateE6 ← loadU64 ix.ptr 20
-        verifyRewAuthPda cfg rewAuthPda bump progId
-        SolanaM.require (burnMode <= 1) RErr.badBurnMode
-        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
-        if burnMode == 0 then
-          SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-        SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
-        SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
-        SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
-        let cData := AccountView.dataPtr cfg
-        zeroWords cData 0 (RewOff.size >>> 3)
-        storeU32 cData RewOff.magic MAGIC_REWARD
-        storeU8  cData RewOff.pdaBump bump
-        storeU8  cData RewOff.burnMode burnMode
-        storeU8  cData RewOff.quoteDecimals (s.readU8 (AccountView.dataPtr quoteMint + 44))
-        storeU8  cData RewOff.targetDecimals (s.readU8 (AccountView.dataPtr effTargetMint + 44))
-        pubkeyCopy (cData + RewOff.percProg)      (AccountView.keyPtr percProg)
-        pubkeyCopy (cData + RewOff.dex)           (AccountView.keyPtr dex)
-        pubkeyCopy (cData + RewOff.market)        (AccountView.keyPtr mkt)
-        pubkeyCopy (cData + RewOff.quoteMint)     (AccountView.keyPtr quoteMint)
-        pubkeyCopy (cData + RewOff.quoteVault)    (AccountView.keyPtr quoteVault)
-        pubkeyCopy (cData + RewOff.targetMint)    (AccountView.keyPtr effTargetMint)
-        pubkeyCopy (cData + RewOff.targetEscrow)  (AccountView.keyPtr targetEscrow)
-        pubkeyCopy (cData + RewOff.targetTokProg) (AccountView.keyPtr effTargetTokProg)
-        if burnMode == 1 then
-          SolanaM.require (n >= 13) Err.notEnoughAccountKeys
-          let burnSinkTok ← AccountView.nextCursor targetTokProg
-          RewardModule.requireNonDup burnSinkTok
-          checkInitializedTokAcc burnSinkTok effTargetTokProg effTargetMint rewAuthPda
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr quoteVault))) PErr.aliasedAccounts
-          pubkeyCopy (cData + RewOff.burnSinkTok) (AccountView.keyPtr burnSinkTok)
-        storeU64 cData RewOff.epochSlots epochSlots
-        storeU64 cData RewOff.minBatchQuote minBatchQuote
-        storeU64 cData RewOff.reserveRateE6 initReserveRateE6
-      ) s = .ok () s') :
-    InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
-  have ⟨hDexOwn, h⟩ := peel_keyEq h
-  replace h := peel_dataLen h
-  have ⟨hDexLen, h⟩ := peel_req h
-  replace h := peel_load32 h
-  have ⟨hDexMag, h⟩ := peel_req h
-  have ⟨hMktOwn, h⟩ := peel_keyEq h
-  replace h := peel_dataLen h
-  have ⟨hMktLen, h⟩ := peel_req h
-  replace h := peel_load32 h
-  have ⟨hMktMag, h⟩ := peel_req h
-  replace h := peel_pure_let h
-  replace h := peel_pure_let h
-  have ⟨hDexKey, h⟩ := peel_keyEq h
-  have ⟨hMintKey, h⟩ := peel_keyEq h
-  have ⟨hAuthKey, h⟩ := peel_keyEq h
-  replace h := peel_initTok h
-  replace h := peel_initTok h
-  replace h := peel_load64 h
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_load64 h
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_keyNe h
-  replace h := peel_load8 h
-  replace h := peel_load8 h
-  replace h := peel_load64 h
-  replace h := peel_load64 h
-  replace h := peel_load64 h
-  refine ⟨hDexOwn, beq_iff_eq.mp hDexLen, beq_iff_eq.mp hDexMag,
-    hMktOwn, beq_iff_eq.mp hMktLen, beq_iff_eq.mp hMktMag,
-    hDexKey, hMintKey, hAuthKey, ?_⟩
-  intro hRoom hDp hDd hDm hAp hAd hAm hPp hPd hPm
-  exact init_commit cfg rewAuthPda percProg dex mkt quoteMint quoteVault targetEscrow
-    effTargetMint effTargetTokProg targetTokProg
-    (s.readU8 (ix.ptr + 1)) (s.readU8 (ix.ptr + 2))
-    (s.readU8 (AccountView.dataPtr quoteMint + 44))
-    (s.readU8 (AccountView.dataPtr effTargetMint + 44))
-    (s.readU64 (ix.ptr + 4)) (s.readU64 (ix.ptr + 12)) (s.readU64 (ix.ptr + 20))
-    n progId s s' hSp hHi hRoom hDp hDd hDm hAp hAd hAm hPp hPd hPm h
-
-private theorem from_len
-    (cfg percProg dex mkt rewAuthPda quoteMint quoteVault targetEscrow targetTokProg effTargetMint effTargetTokProg : AccountView)
-    (n : UInt64) (progId : Ptr) (ix : LeanSVM.ByteSlice) (s s' : SvmState)
-    (hSp : 144 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (h : (do
-        if (s.readU64 (effTargetMint + ABI.accDataLenOffset)) > 82 then
-          SolanaM.require ((s.readU64 (effTargetMint + ABI.accDataLenOffset)) >= 166) Err.invalidAccountData
-          let tmData := AccountView.dataPtr effTargetMint
-          SolanaM.require ((← loadU8 tmData 165) == 1) RErr.mintMismatch
-          checkToken2022MintTlvLoop tmData 166 (s.readU64 (effTargetMint + ABI.accDataLenOffset))
-        let targetDec ← loadU8 (AccountView.dataPtr effTargetMint) 44
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr dex) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen dex) == DexOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr dex) DexOff.magic) == MAGIC_DEX) PErr.invalidMagic
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr mkt) MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
-        let dData := AccountView.dataPtr dex
-        let mData := AccountView.dataPtr mkt
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr dex) (mData + MktOff.dex)) RErr.dexMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (dData + DexOff.quoteMint)) RErr.mintMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr rewAuthPda) (mData + MktOff.rewardRecipient)) RErr.recipientBad
-        checkInitializedTokAcc quoteVault quoteTokProg quoteMint rewAuthPda
-        checkInitializedTokAcc targetEscrow effTargetTokProg effTargetMint rewAuthPda
-        SolanaM.require ((← loadU64 (AccountView.dataPtr quoteVault) 64) == 0) RErr.vaultMismatch
-        SolanaM.require ((← loadU64 (AccountView.dataPtr targetEscrow) 64) == 0) RErr.vaultMismatch
-        SolanaM.require (!(← pubkeyEq (AccountView.keyPtr quoteVault) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-        let bump              ← loadU8  ix.ptr 1
-        let burnMode          ← loadU8  ix.ptr 2
-        let epochSlots        ← loadU64 ix.ptr 4
-        let minBatchQuote     ← loadU64 ix.ptr 12
-        let initReserveRateE6 ← loadU64 ix.ptr 20
-        verifyRewAuthPda cfg rewAuthPda bump progId
-        SolanaM.require (burnMode <= 1) RErr.badBurnMode
-        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
-        if burnMode == 0 then
-          SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-        SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
-        SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
-        SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
-        let cData := AccountView.dataPtr cfg
-        zeroWords cData 0 (RewOff.size >>> 3)
-        storeU32 cData RewOff.magic MAGIC_REWARD
-        storeU8  cData RewOff.pdaBump bump
-        storeU8  cData RewOff.burnMode burnMode
-        storeU8  cData RewOff.quoteDecimals (s.readU8 (AccountView.dataPtr quoteMint + 44))
-        storeU8  cData RewOff.targetDecimals targetDec
-        pubkeyCopy (cData + RewOff.percProg)      (AccountView.keyPtr percProg)
-        pubkeyCopy (cData + RewOff.dex)           (AccountView.keyPtr dex)
-        pubkeyCopy (cData + RewOff.market)        (AccountView.keyPtr mkt)
-        pubkeyCopy (cData + RewOff.quoteMint)     (AccountView.keyPtr quoteMint)
-        pubkeyCopy (cData + RewOff.quoteVault)    (AccountView.keyPtr quoteVault)
-        pubkeyCopy (cData + RewOff.targetMint)    (AccountView.keyPtr effTargetMint)
-        pubkeyCopy (cData + RewOff.targetEscrow)  (AccountView.keyPtr targetEscrow)
-        pubkeyCopy (cData + RewOff.targetTokProg) (AccountView.keyPtr effTargetTokProg)
-        if burnMode == 1 then
-          SolanaM.require (n >= 13) Err.notEnoughAccountKeys
-          let burnSinkTok ← AccountView.nextCursor targetTokProg
-          RewardModule.requireNonDup burnSinkTok
-          checkInitializedTokAcc burnSinkTok effTargetTokProg effTargetMint rewAuthPda
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr quoteVault))) PErr.aliasedAccounts
-          pubkeyCopy (cData + RewOff.burnSinkTok) (AccountView.keyPtr burnSinkTok)
-        storeU64 cData RewOff.epochSlots epochSlots
-        storeU64 cData RewOff.minBatchQuote minBatchQuote
-        storeU64 cData RewOff.reserveRateE6 initReserveRateE6
-      ) s = .ok () s') :
-    InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
-  rcases (do_ite_ok_iff _ _ _ _ _ _).mp h with ⟨_, h⟩ | ⟨_, h⟩
-  · have ⟨_, h⟩ := peel_req h
-    replace h := peel_pure_let h
-    replace h := peel_load8 h
-    have ⟨_, h⟩ := peel_req h
-    replace h := peel_tlv h
-    replace h := peel_load8 h
-    exact from_dex cfg percProg dex mkt rewAuthPda quoteMint quoteVault targetEscrow
-      targetTokProg effTargetMint effTargetTokProg n progId ix s s' hSp hHi h
-  · replace h := peel_load8 h
-    exact from_dex cfg percProg dex mkt rewAuthPda quoteMint quoteVault targetEscrow
-      targetTokProg effTargetMint effTargetTokProg n progId ix s s' hSp hHi h
-
-private theorem from_mints
-    (cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg targetEscrow targetTokProg effTargetMint effTargetTokProg : AccountView)
-    (n : UInt64) (progId : Ptr) (ix : LeanSVM.ByteSlice) (s s' : SvmState)
-    (hSp : 144 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (h : (do
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr quoteMint) (AccountView.keyPtr quoteTokProg)) RErr.mintMismatch
-        SolanaM.require ((← AccountView.dataLen quoteMint) == 82) Err.invalidAccountData
-        let quoteDec ← loadU8 (AccountView.dataPtr quoteMint) 44
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr effTargetMint) (AccountView.keyPtr effTargetTokProg)) RErr.mintMismatch
-        let targetMintLen ← AccountView.dataLen effTargetMint
-        SolanaM.require (targetMintLen >= 82) Err.invalidAccountData
-        if targetMintLen > 82 then
-          SolanaM.require (targetMintLen >= 166) Err.invalidAccountData
-          let tmData := AccountView.dataPtr effTargetMint
-          SolanaM.require ((← loadU8 tmData 165) == 1) RErr.mintMismatch
-          checkToken2022MintTlvLoop tmData 166 targetMintLen
-        let targetDec ← loadU8 (AccountView.dataPtr effTargetMint) 44
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr dex) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen dex) == DexOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr dex) DexOff.magic) == MAGIC_DEX) PErr.invalidMagic
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr mkt) MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
-        let dData := AccountView.dataPtr dex
-        let mData := AccountView.dataPtr mkt
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr dex) (mData + MktOff.dex)) RErr.dexMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (dData + DexOff.quoteMint)) RErr.mintMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr rewAuthPda) (mData + MktOff.rewardRecipient)) RErr.recipientBad
-        checkInitializedTokAcc quoteVault quoteTokProg quoteMint rewAuthPda
-        checkInitializedTokAcc targetEscrow effTargetTokProg effTargetMint rewAuthPda
-        SolanaM.require ((← loadU64 (AccountView.dataPtr quoteVault) 64) == 0) RErr.vaultMismatch
-        SolanaM.require ((← loadU64 (AccountView.dataPtr targetEscrow) 64) == 0) RErr.vaultMismatch
-        SolanaM.require (!(← pubkeyEq (AccountView.keyPtr quoteVault) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-        let bump              ← loadU8  ix.ptr 1
-        let burnMode          ← loadU8  ix.ptr 2
-        let epochSlots        ← loadU64 ix.ptr 4
-        let minBatchQuote     ← loadU64 ix.ptr 12
-        let initReserveRateE6 ← loadU64 ix.ptr 20
-        verifyRewAuthPda cfg rewAuthPda bump progId
-        SolanaM.require (burnMode <= 1) RErr.badBurnMode
-        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
-        if burnMode == 0 then
-          SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-        SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
-        SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
-        SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
-        let cData := AccountView.dataPtr cfg
-        zeroWords cData 0 (RewOff.size >>> 3)
-        storeU32 cData RewOff.magic MAGIC_REWARD
-        storeU8  cData RewOff.pdaBump bump
-        storeU8  cData RewOff.burnMode burnMode
-        storeU8  cData RewOff.quoteDecimals quoteDec
-        storeU8  cData RewOff.targetDecimals targetDec
-        pubkeyCopy (cData + RewOff.percProg)      (AccountView.keyPtr percProg)
-        pubkeyCopy (cData + RewOff.dex)           (AccountView.keyPtr dex)
-        pubkeyCopy (cData + RewOff.market)        (AccountView.keyPtr mkt)
-        pubkeyCopy (cData + RewOff.quoteMint)     (AccountView.keyPtr quoteMint)
-        pubkeyCopy (cData + RewOff.quoteVault)    (AccountView.keyPtr quoteVault)
-        pubkeyCopy (cData + RewOff.targetMint)    (AccountView.keyPtr effTargetMint)
-        pubkeyCopy (cData + RewOff.targetEscrow)  (AccountView.keyPtr targetEscrow)
-        pubkeyCopy (cData + RewOff.targetTokProg) (AccountView.keyPtr effTargetTokProg)
-        if burnMode == 1 then
-          SolanaM.require (n >= 13) Err.notEnoughAccountKeys
-          let burnSinkTok ← AccountView.nextCursor targetTokProg
-          RewardModule.requireNonDup burnSinkTok
-          checkInitializedTokAcc burnSinkTok effTargetTokProg effTargetMint rewAuthPda
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr quoteVault))) PErr.aliasedAccounts
-          pubkeyCopy (cData + RewOff.burnSinkTok) (AccountView.keyPtr burnSinkTok)
-        storeU64 cData RewOff.epochSlots epochSlots
-        storeU64 cData RewOff.minBatchQuote minBatchQuote
-        storeU64 cData RewOff.reserveRateE6 initReserveRateE6
-      ) s = .ok () s') :
-    InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
-  have ⟨_, h⟩ := peel_keyEq h
-  replace h := peel_dataLen h
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_load8 h
-  have ⟨_, h⟩ := peel_keyEq h
-  replace h := peel_dataLen h
-  have ⟨_, h⟩ := peel_req h
-  exact from_len cfg percProg dex mkt rewAuthPda quoteMint quoteVault targetEscrow
-    targetTokProg effTargetMint effTargetTokProg n progId ix s s' hSp hHi h
-
-private theorem from_qtok
-    (cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg targetEscrow targetTokProg effTargetMint effTargetTokProg : AccountView)
-    (n : UInt64) (progId : Ptr) (ix : LeanSVM.ByteSlice) (s s' : SvmState)
-    (hSp : 144 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (h : (do
-        SolanaM.require ((← rawLoadU8 quoteTokProg) == ABI.nonDupMarker) PErr.aliasedAccounts
-        SolanaM.require ((← rawLoadU8 quoteMint)    == ABI.nonDupMarker) PErr.aliasedAccounts
-        checkTokenProg quoteTokProg
-        if (s.readU8 targetTokProg) == ABI.nonDupMarker then
-          checkTokenOr2022Prog effTargetTokProg
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr quoteMint) (AccountView.keyPtr quoteTokProg)) RErr.mintMismatch
-        SolanaM.require ((← AccountView.dataLen quoteMint) == 82) Err.invalidAccountData
-        let quoteDec ← loadU8 (AccountView.dataPtr quoteMint) 44
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr effTargetMint) (AccountView.keyPtr effTargetTokProg)) RErr.mintMismatch
-        let targetMintLen ← AccountView.dataLen effTargetMint
-        SolanaM.require (targetMintLen >= 82) Err.invalidAccountData
-        if targetMintLen > 82 then
-          SolanaM.require (targetMintLen >= 166) Err.invalidAccountData
-          let tmData := AccountView.dataPtr effTargetMint
-          SolanaM.require ((← loadU8 tmData 165) == 1) RErr.mintMismatch
-          checkToken2022MintTlvLoop tmData 166 targetMintLen
-        let targetDec ← loadU8 (AccountView.dataPtr effTargetMint) 44
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr dex) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen dex) == DexOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr dex) DexOff.magic) == MAGIC_DEX) PErr.invalidMagic
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr mkt) MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
-        let dData := AccountView.dataPtr dex
-        let mData := AccountView.dataPtr mkt
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr dex) (mData + MktOff.dex)) RErr.dexMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (dData + DexOff.quoteMint)) RErr.mintMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr rewAuthPda) (mData + MktOff.rewardRecipient)) RErr.recipientBad
-        checkInitializedTokAcc quoteVault quoteTokProg quoteMint rewAuthPda
-        checkInitializedTokAcc targetEscrow effTargetTokProg effTargetMint rewAuthPda
-        SolanaM.require ((← loadU64 (AccountView.dataPtr quoteVault) 64) == 0) RErr.vaultMismatch
-        SolanaM.require ((← loadU64 (AccountView.dataPtr targetEscrow) 64) == 0) RErr.vaultMismatch
-        SolanaM.require (!(← pubkeyEq (AccountView.keyPtr quoteVault) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-        let bump              ← loadU8  ix.ptr 1
-        let burnMode          ← loadU8  ix.ptr 2
-        let epochSlots        ← loadU64 ix.ptr 4
-        let minBatchQuote     ← loadU64 ix.ptr 12
-        let initReserveRateE6 ← loadU64 ix.ptr 20
-        verifyRewAuthPda cfg rewAuthPda bump progId
-        SolanaM.require (burnMode <= 1) RErr.badBurnMode
-        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
-        if burnMode == 0 then
-          SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-        SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
-        SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
-        SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
-        let cData := AccountView.dataPtr cfg
-        zeroWords cData 0 (RewOff.size >>> 3)
-        storeU32 cData RewOff.magic MAGIC_REWARD
-        storeU8  cData RewOff.pdaBump bump
-        storeU8  cData RewOff.burnMode burnMode
-        storeU8  cData RewOff.quoteDecimals quoteDec
-        storeU8  cData RewOff.targetDecimals targetDec
-        pubkeyCopy (cData + RewOff.percProg)      (AccountView.keyPtr percProg)
-        pubkeyCopy (cData + RewOff.dex)           (AccountView.keyPtr dex)
-        pubkeyCopy (cData + RewOff.market)        (AccountView.keyPtr mkt)
-        pubkeyCopy (cData + RewOff.quoteMint)     (AccountView.keyPtr quoteMint)
-        pubkeyCopy (cData + RewOff.quoteVault)    (AccountView.keyPtr quoteVault)
-        pubkeyCopy (cData + RewOff.targetMint)    (AccountView.keyPtr effTargetMint)
-        pubkeyCopy (cData + RewOff.targetEscrow)  (AccountView.keyPtr targetEscrow)
-        pubkeyCopy (cData + RewOff.targetTokProg) (AccountView.keyPtr effTargetTokProg)
-        if burnMode == 1 then
-          SolanaM.require (n >= 13) Err.notEnoughAccountKeys
-          let burnSinkTok ← AccountView.nextCursor targetTokProg
-          RewardModule.requireNonDup burnSinkTok
-          checkInitializedTokAcc burnSinkTok effTargetTokProg effTargetMint rewAuthPda
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr quoteVault))) PErr.aliasedAccounts
-          pubkeyCopy (cData + RewOff.burnSinkTok) (AccountView.keyPtr burnSinkTok)
-        storeU64 cData RewOff.epochSlots epochSlots
-        storeU64 cData RewOff.minBatchQuote minBatchQuote
-        storeU64 cData RewOff.reserveRateE6 initReserveRateE6
-      ) s = .ok () s') :
-    InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
-  replace h := peel_raw8 h
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_raw8 h
-  have ⟨_, h⟩ := peel_req h
-  replace h := peel_tok h
-  rcases (do_ite_ok_iff _ _ _ _ _ _).mp h with ⟨_, h⟩ | ⟨_, h⟩
-  · replace h := peel_tok22 h
-    exact from_mints cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg
-      targetEscrow targetTokProg effTargetMint effTargetTokProg n progId ix s s' hSp hHi h
-  · exact from_mints cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg
-      targetEscrow targetTokProg effTargetMint effTargetTokProg n progId ix s s' hSp hHi h
-
-private theorem from_tprog
-    (cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg targetEscrow targetTokProg effTargetMint : AccountView)
-    (n : UInt64) (progId : Ptr) (ix : LeanSVM.ByteSlice) (s s' : SvmState)
-    (hSp : 144 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (h : (do
-        let tProgDup ← rawLoadU8 targetTokProg
-        let effTargetTokProg := if tProgDup == ABI.nonDupMarker then targetTokProg else quoteTokProg
-        if tProgDup != ABI.nonDupMarker then
-          SolanaM.require (tProgDup == 8) PErr.aliasedAccounts
-        SolanaM.require ((← rawLoadU8 quoteTokProg) == ABI.nonDupMarker) PErr.aliasedAccounts
-        SolanaM.require ((← rawLoadU8 quoteMint)    == ABI.nonDupMarker) PErr.aliasedAccounts
-        checkTokenProg quoteTokProg
-        if tProgDup == ABI.nonDupMarker then
-          checkTokenOr2022Prog effTargetTokProg
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr quoteMint) (AccountView.keyPtr quoteTokProg)) RErr.mintMismatch
-        SolanaM.require ((← AccountView.dataLen quoteMint) == 82) Err.invalidAccountData
-        let quoteDec ← loadU8 (AccountView.dataPtr quoteMint) 44
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr effTargetMint) (AccountView.keyPtr effTargetTokProg)) RErr.mintMismatch
-        let targetMintLen ← AccountView.dataLen effTargetMint
-        SolanaM.require (targetMintLen >= 82) Err.invalidAccountData
-        if targetMintLen > 82 then
-          SolanaM.require (targetMintLen >= 166) Err.invalidAccountData
-          let tmData := AccountView.dataPtr effTargetMint
-          SolanaM.require ((← loadU8 tmData 165) == 1) RErr.mintMismatch
-          checkToken2022MintTlvLoop tmData 166 targetMintLen
-        let targetDec ← loadU8 (AccountView.dataPtr effTargetMint) 44
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr dex) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen dex) == DexOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr dex) DexOff.magic) == MAGIC_DEX) PErr.invalidMagic
-        SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
-        SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
-        SolanaM.require ((← loadU32 (AccountView.dataPtr mkt) MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
-        let dData := AccountView.dataPtr dex
-        let mData := AccountView.dataPtr mkt
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr dex) (mData + MktOff.dex)) RErr.dexMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (dData + DexOff.quoteMint)) RErr.mintMismatch
-        SolanaM.require (← pubkeyEq (AccountView.keyPtr rewAuthPda) (mData + MktOff.rewardRecipient)) RErr.recipientBad
-        checkInitializedTokAcc quoteVault quoteTokProg quoteMint rewAuthPda
-        checkInitializedTokAcc targetEscrow effTargetTokProg effTargetMint rewAuthPda
-        SolanaM.require ((← loadU64 (AccountView.dataPtr quoteVault) 64) == 0) RErr.vaultMismatch
-        SolanaM.require ((← loadU64 (AccountView.dataPtr targetEscrow) 64) == 0) RErr.vaultMismatch
-        SolanaM.require (!(← pubkeyEq (AccountView.keyPtr quoteVault) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-        let bump              ← loadU8  ix.ptr 1
-        let burnMode          ← loadU8  ix.ptr 2
-        let epochSlots        ← loadU64 ix.ptr 4
-        let minBatchQuote     ← loadU64 ix.ptr 12
-        let initReserveRateE6 ← loadU64 ix.ptr 20
-        verifyRewAuthPda cfg rewAuthPda bump progId
-        SolanaM.require (burnMode <= 1) RErr.badBurnMode
-        SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
-        if burnMode == 0 then
-          SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
-        SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
-        SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
-        SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams
-        let cData := AccountView.dataPtr cfg
-        zeroWords cData 0 (RewOff.size >>> 3)
-        storeU32 cData RewOff.magic MAGIC_REWARD
-        storeU8  cData RewOff.pdaBump bump
-        storeU8  cData RewOff.burnMode burnMode
-        storeU8  cData RewOff.quoteDecimals quoteDec
-        storeU8  cData RewOff.targetDecimals targetDec
-        pubkeyCopy (cData + RewOff.percProg)      (AccountView.keyPtr percProg)
-        pubkeyCopy (cData + RewOff.dex)           (AccountView.keyPtr dex)
-        pubkeyCopy (cData + RewOff.market)        (AccountView.keyPtr mkt)
-        pubkeyCopy (cData + RewOff.quoteMint)     (AccountView.keyPtr quoteMint)
-        pubkeyCopy (cData + RewOff.quoteVault)    (AccountView.keyPtr quoteVault)
-        pubkeyCopy (cData + RewOff.targetMint)    (AccountView.keyPtr effTargetMint)
-        pubkeyCopy (cData + RewOff.targetEscrow)  (AccountView.keyPtr targetEscrow)
-        pubkeyCopy (cData + RewOff.targetTokProg) (AccountView.keyPtr effTargetTokProg)
-        if burnMode == 1 then
-          SolanaM.require (n >= 13) Err.notEnoughAccountKeys
-          let burnSinkTok ← AccountView.nextCursor targetTokProg
-          RewardModule.requireNonDup burnSinkTok
-          checkInitializedTokAcc burnSinkTok effTargetTokProg effTargetMint rewAuthPda
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr targetEscrow))) PErr.aliasedAccounts
-          SolanaM.require (!(← pubkeyEq (AccountView.keyPtr burnSinkTok) (AccountView.keyPtr quoteVault))) PErr.aliasedAccounts
-          pubkeyCopy (cData + RewOff.burnSinkTok) (AccountView.keyPtr burnSinkTok)
-        storeU64 cData RewOff.epochSlots epochSlots
-        storeU64 cData RewOff.minBatchQuote minBatchQuote
-        storeU64 cData RewOff.reserveRateE6 initReserveRateE6
-      ) s = .ok () s') :
-    InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
-  replace h := peel_raw8 h
-  replace h := peel_pure_let h
-  let effTargetTokProg :=
-    if s.readU8 targetTokProg == ABI.nonDupMarker then targetTokProg else quoteTokProg
-  rcases (do_ite_ok_iff _ _ _ _ _ _).mp h with ⟨_, h⟩ | ⟨_, h⟩
-  · have ⟨_, h⟩ := peel_req h
-    exact from_qtok cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg
-      targetEscrow targetTokProg effTargetMint effTargetTokProg n progId ix s s' hSp hHi h
-  · exact from_qtok cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg
-      targetEscrow targetTokProg effTargetMint effTargetTokProg n progId ix s s' hSp hHi h
 
 private theorem from_mint
     (cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg targetMint targetEscrow targetTokProg : AccountView)
@@ -1899,17 +1253,13 @@ private theorem from_mint
         storeU64 cData RewOff.reserveRateE6 initReserveRateE6
       ) s = .ok () s') :
     InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
-  replace h := peel_raw8 h
-  replace h := peel_pure_let h
-  let effTargetMint :=
-    if s.readU8 targetMint == ABI.nonDupMarker then targetMint else quoteMint
-  rcases (do_ite_ok_iff _ _ _ _ _ _).mp h with ⟨_, h⟩ | ⟨_, h⟩
-  · have ⟨_, h⟩ := peel_req h
-    exact from_tprog cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg
-      targetEscrow targetTokProg effTargetMint n progId ix s s' hSp hHi h
-  · exact from_tprog cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg
-      targetEscrow targetTokProg effTargetMint n progId ix s s' hSp hHi h
-
+  pks h
+  rcases (do_ite_ok_iff _ _ _ _ _ _).mp h with ⟨_, h⟩ | ⟨_, h⟩ <;> pks h <;>
+  refine ⟨by assumption, by assumption, by assumption, by assumption, by assumption,
+    by assumption, by assumption, by assumption, by assumption, ?_⟩ <;>
+  intro hRoom hDp hDd hDm hAp hAd hAm hPp hPd hPm <;>
+  exact init_commit cfg rewAuthPda percProg dex mkt quoteMint quoteVault targetEscrow
+    _ _ targetTokProg _ _ _ _ _ _ _ n progId s s' hSp hHi hRoom hDp hDd hDm hAp hAd hAm hPp hPd hPm h
 
 /-- `handleInitReward` requires the config signer, pins the config to this program,
     a fresh zero magic, and genuine percolator dex/market authorities, then stamps
@@ -1926,38 +1276,24 @@ theorem rewardModule_init_pins_authorities
       s.readU32 (AccountView.dataPtr cfg + 0) = 0 ∧
       InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
   unfold handleInitReward at h
-  obtain ⟨n, cfg, ix, progId, _, h⟩ := peel_parseIx h
-  have ⟨_, h⟩ := peel_req h
-  obtain ⟨_, _, h⟩ := peel_cursor h
-  obtain ⟨percProg, _, h⟩ := peel_cursor h
-  obtain ⟨dex, _, h⟩ := peel_cursor h
-  obtain ⟨mkt, _, h⟩ := peel_cursor h
-  obtain ⟨rewAuthPda, _, h⟩ := peel_cursor h
-  obtain ⟨quoteMint, _, h⟩ := peel_cursor h
-  obtain ⟨quoteVault, _, h⟩ := peel_cursor h
-  obtain ⟨quoteTokProg, _, h⟩ := peel_cursor h
-  obtain ⟨targetMint, _, h⟩ := peel_cursor h
-  obtain ⟨targetEscrow, _, h⟩ := peel_cursor h
-  obtain ⟨targetTokProg, _, h⟩ := peel_cursor h
-  replace h := peel_nonDup h
-  replace h := peel_nonDup h
-  replace h := peel_nonDup h
-  replace h := peel_nonDup h
-  replace h := peel_nonDup h
-  replace h := peel_nonDup h
-  replace h := peel_nonDup h
-  replace h := peel_nonDup h
-  have ⟨hSig, h⟩ := peel_signer h
-  replace h := peel_writable h
-  have ⟨hOwn, h⟩ := peel_keyEq h
-  replace h := peel_dataLen h
-  have ⟨hLen, h⟩ := peel_req h
-  replace h := peel_load32 h
-  have ⟨hFresh, h⟩ := peel_req h
+  obtain ⟨⟨n, cfg, ix, progId⟩, -, h⟩ := bind_pureM_ok h
+  pk h; pk h
+  obtain ⟨_mktAdmin, -, h⟩ := bind_pureM_ok h
+  obtain ⟨percProg, -, h⟩ := bind_pureM_ok h
+  obtain ⟨dex, -, h⟩ := bind_pureM_ok h
+  obtain ⟨mkt, -, h⟩ := bind_pureM_ok h
+  obtain ⟨rewAuthPda, -, h⟩ := bind_pureM_ok h
+  obtain ⟨quoteMint, -, h⟩ := bind_pureM_ok h
+  obtain ⟨quoteVault, -, h⟩ := bind_pureM_ok h
+  obtain ⟨quoteTokProg, -, h⟩ := bind_pureM_ok h
+  obtain ⟨targetMint, -, h⟩ := bind_pureM_ok h
+  obtain ⟨targetEscrow, -, h⟩ := bind_pureM_ok h
+  obtain ⟨targetTokProg, -, h⟩ := bind_pureM_ok h
+  iterate 18 pk h
   have stamp := from_mint cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg
     targetMint targetEscrow targetTokProg n progId ix s s' hSp hHi h
-  exact ⟨cfg, dex, mkt, percProg, rewAuthPda, quoteMint, progId, ix,
-    hSig, hOwn, beq_iff_eq.mp hLen, beq_iff_eq.mp hFresh, stamp⟩
+  exact ⟨cfg, dex, mkt, percProg, rewAuthPda, quoteMint, progId, ix, by assumption, by assumption,
+    by assumption, by assumption, stamp⟩
 
 #print axioms rewardModule_init_pins_authorities
 #print axioms rewardModule_deposit_claim_conserved

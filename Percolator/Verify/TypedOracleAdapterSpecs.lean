@@ -10,9 +10,12 @@ import LeanSVM.Verify.Specs
 import LeanSVM.Verify.Pure
 import LeanSVM.Verify.LoopFrame
 import LeanSVM.Verify.Layout
+import LeanSVM.Verify.SvmPeel
 
 open Lean Meta Elab Tactic
-open LeanSVM LeanSVM.Verify LeanSVM.Math
+open LeanSVM LeanSVM.Math
+open LeanSVM.Verify hiding bind_rawLoadU16_ok bind_rawLoadU32_ok bind_rawLoadU64_ok bind_loadU8_ok bind_loadU16_ok bind_loadU32_ok bind_loadU64_ok bind_require_ok bind_pureM_ok bind_checkedAdd64_ok bind_checkedSub64_ok
+open LeanSVM.Verify.SvmPeel
 open Percolator Percolator.Core.SimpleOps Percolator.TypedAccounts Percolator.OracleAdapter
 
 namespace Percolator.Verify.TypedOracleAdapterSpecs
@@ -190,11 +193,11 @@ private theorem side_long (mData delta : UInt64) (s s' : SvmState)
   have hne : (delta == 0) = false := by simpa [beq_eq_false_iff_ne] using hZ
   simp only [hne, Bool.false_eq_true, ↓reduceIte, Market.get_oiLong, Market.get_rawBasisLong,
     Market.get_oiShort, Market.get_rawBasisShort, Market.add_kLong, Market.sub_kShort] at h
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.oiLongOff) h with ⟨oiW, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.rawBasisLongOff) h with ⟨rW, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.oiShortOff) h with ⟨oi, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.rawBasisShortOff) h with ⟨rL, _, h⟩
-  rcases bind_pureM_ok (PureM.checkedMul64 delta K_SCALE) h with ⟨dk, _, h⟩
+  rcases bind_pureM_ok h with ⟨oiW, _, h⟩
+  rcases bind_pureM_ok h with ⟨rW, _, h⟩
+  rcases bind_pureM_ok h with ⟨oi, _, h⟩
+  rcases bind_pureM_ok h with ⟨rL, _, h⟩
+  rcases bind_pureM_ok h with ⟨dk, _, h⟩
   rw [bind_ok_iff] at h
   rcases h with ⟨gain, s1, hGain, h⟩
   have ⟨hR1, hHi1, hBack1⟩ := gain_keep mData oiW rW dk gain s s1 hv (by omega) hHi hGain
@@ -263,11 +266,11 @@ private theorem side_short (mData delta : UInt64) (s s' : SvmState)
   have hne : (delta == 0) = false := by simpa [beq_eq_false_iff_ne] using hZ
   simp only [hne, Bool.false_eq_true, ↓reduceIte, Market.get_oiShort, Market.get_rawBasisShort,
     Market.get_oiLong, Market.get_rawBasisLong, Market.add_kShort, Market.sub_kLong] at h
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.oiShortOff) h with ⟨oiW, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.rawBasisShortOff) h with ⟨rW, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.oiLongOff) h with ⟨oi, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.rawBasisLongOff) h with ⟨rL, _, h⟩
-  rcases bind_pureM_ok (PureM.checkedMul64 delta K_SCALE) h with ⟨dk, _, h⟩
+  rcases bind_pureM_ok h with ⟨oiW, _, h⟩
+  rcases bind_pureM_ok h with ⟨rW, _, h⟩
+  rcases bind_pureM_ok h with ⟨oi, _, h⟩
+  rcases bind_pureM_ok h with ⟨rL, _, h⟩
+  rcases bind_pureM_ok h with ⟨dk, _, h⟩
   rw [bind_ok_iff] at h
   rcases h with ⟨gain, s1, hGain, h⟩
   have ⟨hR1, hHi1, hBack1⟩ := gain_keep mData oiW rW dk gain s s1 hv (by omega) hHi hGain
@@ -544,7 +547,7 @@ private theorem loaded_ok
   unfold oracleLoaded at h
   dsimp only at h
   simp only [Market.get_maxMoveBps] at h
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.maxMoveBpsOff) h with ⟨raw, hRawOk, h⟩
+  rcases bind_pureM_ok h with ⟨raw, hRawOk, h⟩
   have hRaw : raw = pre.maxMoveBps := by
     have h1 : raw = (Market.read s mData).maxMoveBps := by
       have := (loadU64_ok_iff mData Market.maxMoveBpsOff raw s s).mp hRawOk
@@ -582,7 +585,7 @@ private theorem loaded_ok
   have hRead1 : Market.read s1 mData = pre := by rw [hR1, hRead]
   have hLo1 : 56 ≤ s1.stackSp.toNat := by omega
   simp only [Market.get_fundingCfg] at h
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.fundingCfgOff) h with ⟨fcfg, _, h⟩
+  rcases bind_pureM_ok h with ⟨fcfg, _, h⟩
   have hJoin (t : SvmState) (hLt : 48 ≤ t.stackSp.toNat)
       (hHit : t.stackSp.toNat ≤ STACK_MEM_HI.toNat) (hRt : Market.read t mData = pre)
       (hJ : oracleJoin mData newPrice oldPrice diff fundSign fundE6 oiL oiS curSlot t = .ok () s') :
@@ -641,6 +644,14 @@ private theorem pack (pre post : Market) (s : SvmState) (newPrice eff kL kS : UI
   subst hPost
   refine ⟨rfl, hGt, rfl, hP.1, hP.2, hE, hEf, hClamp, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+instance (input : Ptr) : PureOp (Lifecycle.UpdateOracleAccs.unpack input) := ⟨unpack_pure input⟩
+
+private theorem ld64 {mData off v : UInt64} {s s1 : SvmState} {f : Market → UInt64}
+    (hRd : Market.read s1 mData = Market.read s mData)
+    (hf : ∀ t, t.readU64 (mData + off) = f (Market.read t mData))
+    (h : loadU64 mData off s1 = .ok v s1) : v = f (Market.read s mData) := by
+  rw [← hRd, ← hf]; exact ((loadU64_ok_iff mData off v s1 s1).mp h).1
+
 /-- Successful `handleUpdateOracle` is signed by `oracleAuth`, clamps a non-empty mark,
     stamps `lastOracleSlot`, and leaves authorities and accounting buckets unchanged. -/
 theorem core_op4_oracle_auth_and_clamp
@@ -681,7 +692,7 @@ theorem core_op4_oracle_auth_and_clamp
           post.bufferAuth = pre.bufferAuth ∧
           post.rewardRecipient = pre.rewardRecipient) := by
   unfold handleUpdateOracle at h
-  rcases bind_pureM_ok (unpack_pure input) h with ⟨tup, hUn, h⟩
+  rcases bind_pureM_ok h with ⟨tup, hUn, h⟩
   rcases tup with ⟨mkt, oracleAuth, ix, progId⟩
   rcases bind_pureM_unit_ok (PureM.require (decide (ix.len ≥ 18)) _) h with ⟨_, h⟩
   rcases bind_pureM_unit_ok (signer_pure oracleAuth) h with ⟨hSig, h⟩
@@ -692,7 +703,7 @@ theorem core_op4_oracle_auth_and_clamp
   rcases bind_pureM_unit_ok
       (checkOwnedMagic_pure mkt progId Market.size MAGIC_MARKET PErr.invalidMagic) h with ⟨_, h⟩
   simp only [Market.get_status] at h
-  rcases bind_pureM_ok (PureM.loadU8 (AccountView.dataPtr mkt) Market.statusOff) h with ⟨_, _, h⟩
+  rcases bind_pureM_ok h with ⟨_, _, h⟩
   rcases bind_pureM_unit_ok (PureM.require _ _) h with ⟨_, h⟩
   simp only [Market.require_oracleAuth] at h
   rcases bind_pureM_unit_ok (PureM.requireKeyEq (AccountView.dataPtr mkt + Market.oracleAuthOff)
@@ -711,52 +722,28 @@ theorem core_op4_oracle_auth_and_clamp
     have hsub := (clock_keep mData curSlot s s1 hv (by omega) hHi hNe hClk).2.2.2.1
     omega
   simp only [Market.get_lastOracleSlot] at h
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.lastOracleSlotOff) h with ⟨lastSlot, hLast, h⟩
+  rcases bind_pureM_ok h with ⟨lastSlot, hLast, h⟩
   rcases bind_require_ok h with ⟨hGtB, h⟩
   have hGt : lastSlot < curSlot := of_decide_eq_true hGtB
-  rcases bind_pureM_ok (PureM.loadU64 ix.ptr 1) h with ⟨newPrice, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU8 ix.ptr 9) h with ⟨fundSign, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 ix.ptr 10) h with ⟨fundE6, _, h⟩
+  rcases bind_pureM_ok h with ⟨newPrice, _, h⟩
+  rcases bind_pureM_ok h with ⟨fundSign, _, h⟩
+  rcases bind_pureM_ok h with ⟨fundE6, _, h⟩
   rcases bind_require_ok h with ⟨hPr, h⟩
   have hPrice : 0 < newPrice ∧ newPrice ≤ MAX_PRICE := by
     simpa [Bool.and_eq_true, decide_eq_true_eq] using hPr
   simp only [Market.get_markPrice, Market.get_oiLong, Market.get_oiShort,
     Market.get_rawBasisLong, Market.get_rawBasisShort] at h
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.markPriceOff) h with ⟨oldPrice, hOldOk, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.oiLongOff) h with ⟨oiL, hOiL, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.oiShortOff) h with ⟨oiS, hOiS, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.rawBasisLongOff) h with ⟨rL, hRL, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 mData Market.rawBasisShortOff) h with ⟨rS, hRS, h⟩
-  have hOld : oldPrice = (Market.read s mData).markPrice := by
-    have h1 : oldPrice = (Market.read s1 mData).markPrice := by
-      have := (loadU64_ok_iff mData Market.markPriceOff oldPrice s1 s1).mp hOldOk
-      simpa [Market.read] using this.1
-    simpa [hRd] using h1
-  have hOiLv : oiL = (Market.read s mData).oiLong := by
-    have h1 : oiL = (Market.read s1 mData).oiLong := by
-      have := (loadU64_ok_iff mData Market.oiLongOff oiL s1 s1).mp hOiL
-      simpa [Market.read] using this.1
-    simpa [hRd] using h1
-  have hOiSv : oiS = (Market.read s mData).oiShort := by
-    have h1 : oiS = (Market.read s1 mData).oiShort := by
-      have := (loadU64_ok_iff mData Market.oiShortOff oiS s1 s1).mp hOiS
-      simpa [Market.read] using this.1
-    simpa [hRd] using h1
-  have hRLv : rL = (Market.read s mData).rawBasisLong := by
-    have h1 : rL = (Market.read s1 mData).rawBasisLong := by
-      have := (loadU64_ok_iff mData Market.rawBasisLongOff rL s1 s1).mp hRL
-      simpa [Market.read] using this.1
-    simpa [hRd] using h1
-  have hRSv : rS = (Market.read s mData).rawBasisShort := by
-    have h1 : rS = (Market.read s1 mData).rawBasisShort := by
-      have := (loadU64_ok_iff mData Market.rawBasisShortOff rS s1 s1).mp hRS
-      simpa [Market.read] using this.1
-    simpa [hRd] using h1
-  have hLastV : lastSlot = (Market.read s mData).lastOracleSlot := by
-    have h1 : lastSlot = (Market.read s1 mData).lastOracleSlot := by
-      have := (loadU64_ok_iff mData Market.lastOracleSlotOff lastSlot s1 s1).mp hLast
-      simpa [Market.read] using this.1
-    simpa [hRd] using h1
+  rcases bind_pureM_ok h with ⟨oldPrice, hOldOk, h⟩
+  rcases bind_pureM_ok h with ⟨oiL, hOiL, h⟩
+  rcases bind_pureM_ok h with ⟨oiS, hOiS, h⟩
+  rcases bind_pureM_ok h with ⟨rL, hRL, h⟩
+  rcases bind_pureM_ok h with ⟨rS, hRS, h⟩
+  have hOld : oldPrice = (Market.read s mData).markPrice := ld64 hRd (fun _ => by simp [Market.read]) hOldOk
+  have hOiLv : oiL = (Market.read s mData).oiLong := ld64 hRd (fun _ => by simp [Market.read]) hOiL
+  have hOiSv : oiS = (Market.read s mData).oiShort := ld64 hRd (fun _ => by simp [Market.read]) hOiS
+  have hRLv : rL = (Market.read s mData).rawBasisLong := ld64 hRd (fun _ => by simp [Market.read]) hRL
+  have hRSv : rS = (Market.read s mData).rawBasisShort := ld64 hRd (fun _ => by simp [Market.read]) hRS
+  have hLastV : lastSlot = (Market.read s mData).lastOracleSlot := ld64 hRd (fun _ => by simp [Market.read]) hLast
   let pre := Market.read s mData
   let diff : UInt64 := if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice
   let isEmpty : Bool := oiL == 0 && oiS == 0 && rL == 0 && rS == 0
@@ -833,7 +820,7 @@ private theorem take_pub {β : Type} (p1 p2 : Ptr) (err : UInt64) {f : Unit → 
     {r : β} {s s' : SvmState}
     (h : (pubkeyEq p1 p2 >>= fun b => SolanaM.require b err >>= f) s = .ok r s') :
     readPubkey s p1 = readPubkey s p2 ∧ f () s = .ok r s' := by
-  rcases bind_pureM_ok (PureM.pubkeyEq p1 p2) h with ⟨b, hEq, h⟩
+  rcases bind_pureM_ok h with ⟨b, hEq, h⟩
   rcases bind_require_ok h with ⟨hb, h⟩
   rcases (pubkeyEq_ok_iff p1 p2 b s s).mp hEq with ⟨hdec, _⟩
   exact ⟨of_decide_eq_true (by rw [← hdec]; exact hb), h⟩
@@ -847,24 +834,26 @@ private theorem pyth_pin_before_body
       readPubkey s (AccountView.dataPtr feed + PythOff.feedId) = readPubkey s ef := by
   intro hty hp
   unfold parseOracleFeed at h
-  rcases bind_pureM_ok (PureM.pubkeyEq (AccountView.keyPtr feed) ek) h with ⟨_, _, h⟩
+  rcases bind_pureM_ok h with ⟨_, _, h⟩
   rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.pubkeyEq (AccountView.ownerPtr feed) eo) h with ⟨_, _, h⟩
+  rcases bind_pureM_ok h with ⟨_, _, h⟩
   rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.dataLen feed) h with ⟨_, _, h⟩
+  rcases bind_pureM_ok h with ⟨_, _, h⟩
   have hnc : (feedType == FEED_CUSTOM) = false := by rw [hty]; decide
   have hpy : (feedType == FEED_PYTH_V2) = true := by rw [hty]; decide
   simp only [hnc, Bool.false_eq_true, hpy, ↓reduceIte] at h
   rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 (AccountView.dataPtr feed) 0) h with ⟨_, _, h⟩
+  rcases bind_pureM_ok h with ⟨_, _, h⟩
   rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.loadU8 (AccountView.dataPtr feed) PythOff.verLevel) h with ⟨_, _, h⟩
+  rcases bind_pureM_ok h with ⟨_, _, h⟩
   rcases bind_require_ok h with ⟨_, h⟩
   simp only [hp, ↓reduceIte] at h
-  rcases bind_pureM_ok (PureM.pubkeyEq (AccountView.dataPtr feed + PythOff.feedId) ef) h with ⟨b, hEq, h⟩
+  rcases bind_pureM_ok h with ⟨b, hEq, h⟩
   rcases bind_require_ok h with ⟨hb, _⟩
   rcases (pubkeyEq_ok_iff _ _ b s s).mp hEq with ⟨hdec, _⟩
   exact of_decide_eq_true (by rw [← hdec]; exact hb)
+
+instance (input : Ptr) : PureOp (Input.parseIxOnly input) := ⟨PureM.parseIxOnly input⟩
 
 /-- Crank checks pinned program, market, and (Pyth) feed id before the update CPI. -/
 theorem oracleAdapter_crank_respects_pin_and_auth
@@ -881,50 +870,22 @@ theorem oracleAdapter_crank_respects_pin_and_auth
         readPubkey s1 (AccountView.dataPtr feed + PythOff.feedId) =
           readPubkey s1 (aData + AdpOff.feedId)) := by
   unfold handleCrank at h
-  rcases bind_pureM_ok (PureM.parseIxOnly input) h with ⟨tup, hParse, h⟩
-  rcases tup with ⟨n, adp, ix, progId⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.nextCursor adp) h with ⟨mkt, _, h⟩
-  rcases bind_pureM_ok (PureM.nextCursor mkt) h with ⟨feed, _, h⟩
-  rcases bind_pureM_ok (PureM.nextCursor feed) h with ⟨orac, _, h⟩
-  rcases bind_pureM_ok (PureM.nextCursor orac) h with ⟨perc, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 adp) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 mkt) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 feed) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 orac) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 perc) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases take_pub (AccountView.ownerPtr adp) progId _ h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.dataLen adp) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  let aData := AccountView.dataPtr adp
-  rcases bind_pureM_ok (PureM.loadU32 aData AdpOff.magic) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases take_pub (AccountView.keyPtr perc) (aData + AdpOff.percProg) _ h with ⟨hPerc, h⟩
-  rcases take_pub (AccountView.keyPtr mkt) (aData + AdpOff.market) _ h with ⟨hMkt, h⟩
+  obtain ⟨⟨n, adp, ix, progId⟩, hParse, h⟩ := bind_pureM_ok h
+  dsimp only at h
+  svm_peel h
+  obtain ⟨mkt, _, h⟩ := bind_pureM_ok h
+  obtain ⟨feed, _, h⟩ := bind_pureM_ok h
+  obtain ⟨orac, _, h⟩ := bind_pureM_ok h
+  obtain ⟨perc, _, h⟩ := bind_pureM_ok h
+  svm_peel_all h
   rw [bind_ok_iff] at h
-  rcases h with ⟨clk, s1, _, h⟩
-  rcases clk with ⟨curSlot, curTs⟩
-  rcases bind_pureM_ok (PureM.loadU64 aData AdpOff.maxFeedAge) h with ⟨maxAge, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 aData AdpOff.maxConfBps) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU8 aData AdpOff.feedType) h with ⟨feedType, hFt, h⟩
-  rcases bind_pureM_ok (PureM.loadU8 aData AdpOff.flags) h with ⟨flags, hFl, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 aData AdpOff.ewmaAlphaBps) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 aData AdpOff.ewmaPrice) h with ⟨_, _, h⟩
-  have hFtV : feedType = s1.readU8 (aData + AdpOff.feedType) :=
-    ((loadU8_ok_iff aData AdpOff.feedType feedType s1 s1).mp hFt).1
-  have hFlV : flags = s1.readU8 (aData + AdpOff.flags) :=
-    ((loadU8_ok_iff aData AdpOff.flags flags s1 s1).mp hFl).1
+  obtain ⟨⟨curSlot, curTs⟩, s1, _, h⟩ := h
+  svm_peel_all h
   rw [bind_ok_iff] at h
-  rcases h with ⟨pr, _, hP, _⟩
-  refine ⟨n, adp, ix, progId, mkt, feed, perc, aData, s1, feedType, flags, hParse, rfl, hPerc, hMkt,
-    hFtV, hFlV, ?_⟩
-  intro hty hnz
-  have hp : ((flags &&& FLAG_PIN_FID) != 0) = true := (bne_iff_ne).mpr hnz
-  let isHybrid : Bool := (flags &&& FLAG_HYBRID_AH) != 0
-  exact pyth_pin_before_body feed (aData + AdpOff.feedAccount) (aData + AdpOff.feedOwner)
-    (aData + AdpOff.feedId) feedType ((flags &&& FLAG_PIN_FID) != 0) isHybrid maxAge curSlot curTs
-    pr s1 _ hP hty hp
+  obtain ⟨pr, _, hP, _⟩ := h
+  refine ⟨n, adp, ix, progId, mkt, feed, perc, AccountView.dataPtr adp, s1, _, _, hParse, rfl,
+    by assumption, by assumption, rfl, rfl, fun hty hnz => ?_⟩
+  exact pyth_pin_before_body _ _ _ _ _ _ _ _ _ _ pr s1 _ hP hty ((bne_iff_ne).mpr hnz)
 
 
 /-! ### Init adapter: pinned perc program, market, feed id, feed type, magic -/
@@ -953,19 +914,19 @@ private theorem pubkeyCopy_outside (dst src : Ptr) (s s' : SvmState)
     (h : pubkeyCopy dst src s = .ok () s') :
     ∀ x, ¬ inSpan dst 32 x → s'.mem x = s.mem x := by
   unfold pubkeyCopy at h
-  rcases bind_pureM_ok (PureM.rawLoadU64 src) h with ⟨w0, _, h⟩
+  rcases bind_pureM_ok h with ⟨w0, _, h⟩
   rw [bind_ok_iff] at h
   rcases h with ⟨_, _, hS, h⟩
   rw [(rawStoreU64_ok_iff dst w0 () s _).mp hS] at h
-  rcases bind_pureM_ok (PureM.rawLoadU64 (src + 8)) h with ⟨w1, _, h⟩
+  rcases bind_pureM_ok h with ⟨w1, _, h⟩
   rw [bind_ok_iff] at h
   rcases h with ⟨_, _, hS, h⟩
   rw [(rawStoreU64_ok_iff (dst + 8) w1 () _ _).mp hS] at h
-  rcases bind_pureM_ok (PureM.rawLoadU64 (src + 16)) h with ⟨w2, _, h⟩
+  rcases bind_pureM_ok h with ⟨w2, _, h⟩
   rw [bind_ok_iff] at h
   rcases h with ⟨_, _, hS, h⟩
   rw [(rawStoreU64_ok_iff (dst + 16) w2 () _ _).mp hS] at h
-  rcases bind_pureM_ok (PureM.rawLoadU64 (src + 24)) h with ⟨w3, _, h⟩
+  rcases bind_pureM_ok h with ⟨w3, _, h⟩
   have hs := (rawStoreU64_ok_iff (dst + 24) w3 () _ s').mp h
   rw [hs]
   intro x hx
@@ -1770,14 +1731,14 @@ private theorem initFromEwma_pins
   unfold initFromEwma at h
   dsimp only at h
   split at h
-  · rcases bind_pureM_ok (PureM.loadU8 ix.ptr 92) h with ⟨_, _, h⟩
-    rcases bind_pureM_ok (PureM.loadU64 ix.ptr 93) h with ⟨alphaBps, _, h⟩
-    rcases bind_pureM_ok (PureM.loadU64 ix.ptr 101) h with ⟨maxDevBps, _, h⟩
-    rcases bind_pureM_ok (PureM.loadU64 ix.ptr 109) h with ⟨initEwmaP, _, h⟩
+  · rcases bind_pureM_ok h with ⟨_, _, h⟩
+    rcases bind_pureM_ok h with ⟨alphaBps, _, h⟩
+    rcases bind_pureM_ok h with ⟨maxDevBps, _, h⟩
+    rcases bind_pureM_ok h with ⟨initEwmaP, _, h⟩
     rcases bind_require_ok h with ⟨_, h⟩
     rcases bind_require_ok h with ⟨_, h⟩
     split at h
-    · rcases bind_require_ok h with ⟨_, h⟩
+    · svm_peel h
       rw [bind_ok_iff] at h; rcases h with ⟨_, s1, hA, h⟩
       rw [bind_ok_iff] at h; rcases h with ⟨_, s2, hD, h⟩
       rw [bind_ok_iff] at h; rcases h with ⟨_, s3, hP, h⟩
@@ -1818,8 +1779,8 @@ private theorem initFromQuote_pins
   dsimp only at h
   split at h
   · rcases bind_require_ok h with ⟨_, h⟩
-    rcases bind_pureM_ok (PureM.nextCursor feed) h with ⟨qFeed, _, h⟩
-    rcases bind_pureM_ok (PureM.rawLoadU8 qFeed) h with ⟨_, _, h⟩
+    rcases bind_pureM_ok h with ⟨qFeed, _, h⟩
+    rcases bind_pureM_ok h with ⟨_, _, h⟩
     rcases bind_require_ok h with ⟨_, h⟩
     rw [bind_ok_iff] at h; rcases h with ⟨_, sA, hQ, h⟩
     have invA := pin_copy fr.valid (AccountView.keyPtr percProg) (AccountView.keyPtr mkt)
@@ -1831,10 +1792,10 @@ private theorem initFromQuote_pins
       sA sB invA AdpOff.quoteFeedOwner (by decide) (by decide) hO
     have invH := pin_mask invB mask_has
     split at h
-    · rcases bind_pureM_ok (PureM.loadU64 ix.ptr 60) h with ⟨_, _, h⟩
-      rcases bind_pureM_ok (PureM.loadU64 ix.ptr 68) h with ⟨_, _, h⟩
-      rcases bind_pureM_ok (PureM.loadU64 ix.ptr 76) h with ⟨_, _, h⟩
-      rcases bind_pureM_ok (PureM.loadU64 ix.ptr 84) h with ⟨_, _, h⟩
+    · rcases bind_pureM_ok h with ⟨_, _, h⟩
+      rcases bind_pureM_ok h with ⟨_, _, h⟩
+      rcases bind_pureM_ok h with ⟨_, _, h⟩
+      rcases bind_pureM_ok h with ⟨_, _, h⟩
       split at h
       · rw [bind_ok_iff] at h; rcases h with ⟨_, sC, hI, h⟩
         have invC := pin_copy fr.valid (AccountView.keyPtr percProg) (AccountView.keyPtr mkt)
@@ -1922,71 +1883,30 @@ theorem oracleAdapter_init_pins_feed_and_market
         ((s'.readU8 (aData + AdpOff.flags) &&& FLAG_PIN_FID) ≠ 0 →
           readPubkey s' (aData + AdpOff.feedId) = readPubkey s (ix.ptr + 28))) := by
   unfold handleInitAdapter at h
-  rcases bind_pureM_ok (PureM.parseIxOnly input) h with ⟨tup, hParse, h⟩
-  rcases tup with ⟨n, adp, ix, progId⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.nextCursor adp) h with ⟨admin, _, h⟩
-  rcases bind_pureM_ok (PureM.nextCursor admin) h with ⟨percProg, _, h⟩
-  rcases bind_pureM_ok (PureM.nextCursor percProg) h with ⟨mkt, _, h⟩
-  rcases bind_pureM_ok (PureM.nextCursor mkt) h with ⟨feed, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 adp) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 admin) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 percProg) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 mkt) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.rawLoadU8 feed) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.isSigner adp) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.isWritable adp) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases take_pub (AccountView.ownerPtr adp) progId _ h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.dataLen adp) h with ⟨adpLen, _, h⟩
-  rcases bind_require_ok h with ⟨hSz, h⟩
-  rcases bind_pureM_ok (PureM.loadU32 (AccountView.dataPtr adp) 0) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases take_pub (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg) _ h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.dataLen mkt) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.loadU32 (AccountView.dataPtr mkt) MktOff.magic) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.loadU8 (AccountView.dataPtr mkt) MktOff.status) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 (AccountView.dataPtr mkt) (MktOff.oracleAuth + 0)) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 (AccountView.dataPtr mkt) (MktOff.oracleAuth + 8)) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 (AccountView.dataPtr mkt) (MktOff.oracleAuth + 16)) h with ⟨_, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 (AccountView.dataPtr mkt) (MktOff.oracleAuth + 24)) h with ⟨_, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_pureM_ok (PureM.loadU8 ix.ptr 1) h with ⟨pdaBump, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU8 ix.ptr 2) h with ⟨feedType, hFt, h⟩
-  rcases bind_pureM_ok (PureM.loadU8 ix.ptr 3) h with ⟨qFeedType, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 ix.ptr 4) h with ⟨maxFeedAge, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 ix.ptr 12) h with ⟨maxConfBps, _, h⟩
-  rcases bind_pureM_ok (PureM.loadU64 ix.ptr 20) h with ⟨fundBpsStep, _, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  rcases bind_require_ok h with ⟨_, h⟩
-  have hFtV : feedType = s.readU8 (ix.ptr + 2) :=
-    ((loadU8_ok_iff ix.ptr 2 feedType s s).mp hFt).1
+  obtain ⟨⟨n, adp, ix, progId⟩, hParse, h⟩ := bind_pureM_ok h
+  dsimp only at h
+  svm_peel h
+  svm_peel h
+  obtain ⟨admin, _, h⟩ := bind_pureM_ok h
+  obtain ⟨percProg, _, h⟩ := bind_pureM_ok h
+  obtain ⟨mkt, _, h⟩ := bind_pureM_ok h
+  obtain ⟨feed, _, h⟩ := bind_pureM_ok h
+  svm_peel_all h
+  have hSz : validAdapterSize (s.readU64 (adp + ABI.accDataLenOffset)) = true := by assumption
   let aData := AccountView.dataPtr adp
-  -- Pyth birth with an EWMA/hybrid tail must pin a non-zero feed id. The check is pure.
-  have hRun : (LeanSVM.CPI.zeroWords aData 0 (adpLen >>> 3) >>= fun _ =>
-      initTail n ix aData percProg mkt feed pdaBump feedType qFeedType
-        maxFeedAge maxConfBps fundBpsStep adpLen) s = .ok () s' := by
-    by_cases hPy : (decide (ix.len ≥ 60) && feedType == FEED_PYTH_V2) = true
+  have hRun : (LeanSVM.CPI.zeroWords aData 0 (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) >>= fun _ =>
+      initTail n ix aData percProg mkt feed (s.readU8 (ix.ptr + 1)) (s.readU8 (ix.ptr + 2))
+        (s.readU8 (ix.ptr + 3)) (s.readU64 (ix.ptr + 4)) (s.readU64 (ix.ptr + 12))
+        (s.readU64 (ix.ptr + 20)) (s.readU64 (adp + ABI.accDataLenOffset))) s = .ok () s' := by
+    by_cases hPy : (decide (ix.len ≥ 60) && s.readU8 (ix.ptr + 2) == FEED_PYTH_V2) = true
     · simp only [hPy, ↓reduceIte] at h
-      rcases bind_pureM_ok (PureM.loadU64 ix.ptr 28) h with ⟨_, _, h⟩
-      rcases bind_pureM_ok (PureM.loadU64 ix.ptr 36) h with ⟨_, _, h⟩
-      rcases bind_pureM_ok (PureM.loadU64 ix.ptr 44) h with ⟨_, _, h⟩
-      rcases bind_pureM_ok (PureM.loadU64 ix.ptr 52) h with ⟨_, _, h⟩
-      rcases bind_require_ok h with ⟨_, h⟩
-      unfold initTail
-      exact h
+      svm_peel_all h
+      unfold initTail; exact h
     · simp only [hPy, Bool.false_eq_true, ↓reduceIte] at h
-      unfold initTail
-      exact h
+      unfold initTail; exact h
   rw [bind_ok_iff] at hRun
-  rcases hRun with ⟨_, sz, hZ, hT⟩
-  refine ⟨n, adp, ix, progId, percProg, mkt, aData, feedType, hParse, rfl, hFtV, ?_⟩
+  obtain ⟨_, sz, hZ, hT⟩ := hRun
+  refine ⟨n, adp, ix, progId, percProg, mkt, aData, s.readU8 (ix.ptr + 2), hParse, rfl, rfl, ?_⟩
   intro hvH hDPH hDMH hDFH hNP hNM hNF
   have h312 : AdpOff.size.toNat = 312 := rfl
   have h328 : AdpOff.hybridSize.toNat = 328 := rfl
@@ -2011,12 +1931,11 @@ theorem oracleAdapter_init_pins_feed_and_market
   let fr : PinFrame aData percProg mkt (ix.ptr + 28) :=
     { valid := hv, disjP := hDP, disjM := hDM, disjF := hDF,
       nowP := hNP, nowM := hNM, nowF := hNF }
-  have hWords := adapterWords_le adpLen hSz
-  have hP0 := zero_keeps_src aData (AccountView.keyPtr percProg) (adpLen >>> 3) s sz hvH hDPH hNP hWords hZ
-  have hM0 := zero_keeps_src aData (AccountView.keyPtr mkt) (adpLen >>> 3) s sz hvH hDMH hNM hWords hZ
-  have hF0 := zero_keeps_src aData (ix.ptr + 28) (adpLen >>> 3) s sz hvH hDFH hNF hWords hZ
-  have out := initTail_pins fr n feed pdaBump feedType qFeedType
-    maxFeedAge maxConfBps fundBpsStep adpLen sz s' hT
+  have hWords := adapterWords_le _ hSz
+  have hP0 := zero_keeps_src aData (AccountView.keyPtr percProg) (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) s sz hvH hDPH hNP hWords hZ
+  have hM0 := zero_keeps_src aData (AccountView.keyPtr mkt) (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) s sz hvH hDMH hNM hWords hZ
+  have hF0 := zero_keeps_src aData (ix.ptr + 28) (s.readU64 (adp + ABI.accDataLenOffset) >>> 3) s sz hvH hDFH hNF hWords hZ
+  have out := initTail_pins fr n feed _ _ _ _ _ _ _ sz s' hT
   refine ⟨out.magicOk, out.feedTyOk, ?_, ?_, ?_⟩
   · rw [← hP0]; exact out.percOk
   · rw [← hM0]; exact out.mktOk

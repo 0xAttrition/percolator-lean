@@ -650,6 +650,52 @@ private theorem initDex_vault {c : Chain} {p : Pubkey} {metas : List TxAccMeta}
   · exact Or.inr (dirty_of_prefix b.tx (nd v) (by decide) (n := 253) (by decide)
       ((slot_prefix b.tx (nd v) (n := 253) (by decide)).inSpan_sub (by decide) hx))
 
+private theorem untouched_some_eq {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} {hCpi : VerifyCpiHandler} {sPost : SvmState}
+    {W : UInt64 → Prop} {DirtyKeys : Pubkey → Prop}
+    (hB : AgaveTxBounds c metas signers ix)
+    (hMem : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ W x →
+      sPost.mem x = (serializeTxWithCpi c metas signers ix progId hCpi).mem x)
+    (hDisj : ∀ (j : Nat) (hj : j < metas.length),
+      ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
+      ¬ DirtyKeys (metas[j]'hj).key →
+      ∀ x : UInt64, inSlotHeaderOrData (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
+        (c.acctOrEmpty (metas[j]'hj).key).data.size x → ¬ W x)
+    {k : Pubkey} {a : ChainAcct} (hk : c.accts k = some a) (hClean : ¬ DirtyKeys k) :
+    ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧
+      a'.owner = a.owner ∧ a'.data = a.data ∧ a'.executable = a.executable :=
+  commitTx_preserves_acct_outside_written_slots c metas signers ix progId hCpi sPost W k a hB hk
+    hMem (fun j hj hnd hkj x hx =>
+      hDisj j hj hnd (hkj ▸ hClean) x (by
+        have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by
+          unfold Chain.acctOrEmpty; rw [hkj, hk]
+        rw [hOr]; exact hx))
+
+private theorem untouched_none_size_zero {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} {hCpi : VerifyCpiHandler} {sPost : SvmState}
+    {W : UInt64 → Prop} {DirtyKeys : Pubkey → Prop}
+    (hB : AgaveTxBounds c metas signers ix)
+    (hMem : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ W x →
+      sPost.mem x = (serializeTxWithCpi c metas signers ix progId hCpi).mem x)
+    (hDisj : ∀ (j : Nat) (hj : j < metas.length),
+      ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
+      ¬ DirtyKeys (metas[j]'hj).key →
+      ∀ x : UInt64, inSlotHeaderOrData (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
+        (c.acctOrEmpty (metas[j]'hj).key).data.size x → ¬ W x)
+    {k : Pubkey} (hk : c.accts k = none) (hClean : ¬ DirtyKeys k)
+    {a' : ChainAcct} (hk' : (commitTx c metas signers sPost).accts k = some a') :
+    a'.owner = Pubkey.zero ∧ a'.data.size = 0 :=
+  commitTx_preserves_universal_acct_pred
+    (fun k0 a => c.accts k0 = none → ¬ DirtyKeys k0 → a.owner = Pubkey.zero ∧ a.data.size = 0)
+    (fun _ _ _ h hNone hCl => h hNone hCl)
+    (fun _ _ _ _ => ⟨rfl, rfl⟩)
+    c metas signers ix progId hCpi sPost W hB
+    (fun k0 _ hSome hNone => by rw [hSome] at hNone; cases hNone)
+    hMem
+    (fun k0 j hj hkj hnd _ ⟨x, hx, hW⟩ _ hCl0 =>
+      absurd hW (hDisj j hj hnd (hkj ▸ hCl0) x (hkj ▸ hx)))
+    k a' hk' hk hClean
+
 private theorem initDex_commit (w : TypedWorld) {c : Chain} {metas : List TxAccMeta}
     {signers : List Pubkey} {ix : ByteArray} {mintKey payer : Pubkey}
     (g : CleanGenesis w c mintKey payer) (keys : InitDexKeys w metas mintKey payer)
@@ -881,11 +927,11 @@ private theorem initDex_commit (w : TypedWorld) {c : Chain} {metas : List TxAccM
         exact (hSize _ hClass).2.2 hvPostSz
     · cases hOld : c.accts k with
       | none =>
-        exact (hSize _ hClass).1 ((wire% untouched_none_size_zero) (hCpi := defaultCpiHandler)
+        exact (hSize _ hClass).1 (untouched_none_size_zero (hCpi := defaultCpiHandler)
           hB ((wire% memStackOr_accMem) hFrame) hDisjDirty hOld hDirty hk).2
       | some old =>
         obtain ⟨kept, hKept, hOwner, hData, _⟩ :=
-          (wire% untouched_some_eq) (hCpi := defaultCpiHandler)
+          untouched_some_eq (hCpi := defaultCpiHandler)
             hB ((wire% memStackOr_accMem) hFrame) hDisjDirty hOld hDirty
         rw [hKept] at hk
         cases hk

@@ -19,7 +19,11 @@ namespace Percolator.Verify.TypedMatcherSpecs
 
 open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable
   requireKeyEq requireKeyNe getClockSlot
-open LeanSVM.Verify
+open LeanSVM.Verify hiding bind_rawLoadU8_ok bind_rawLoadU16_ok bind_rawLoadU32_ok
+  bind_rawLoadU64_ok bind_loadU8_ok bind_loadU16_ok bind_loadU32_ok bind_loadU64_ok
+  bind_storeU8_ok bind_storeU64_ok bind_require_ok bind_pureM_ok bind_pureM_unit_ok
+  bind_solanaPure_ok bind_checkedAdd64_ok bind_checkedSub64_ok bind_checkedMul64_ok
+open LeanSVM.Verify.SvmPeel
 open LeanSVM.Verify.DoStep
 open LeanSVM.Input
 open LeanSVM.CPI
@@ -27,11 +31,38 @@ open LeanSVM.Math
 open Percolator
 open Percolator.Matcher
 
-private theorem bind_storeU32_ok {α : Type} {p off : UInt64} {v : UInt32}
-    {f : Unit → SolanaM α} {r : α} {s s' : SvmState}
-    (h : (storeU32 p off v >>= f) s = .ok r s') :
-    f () (s.writeU32 (p + off) v) = .ok r s' := by
-  rw [bind_ok_iff] at h; rcases h with ⟨_, s1, hw, hk⟩; rw [storeU32_ok_iff] at hw; subst s1; exact hk
+open Lean Elab Tactic Meta in
+/-- Head-dispatched peel of `h : (m >>= f) s = .ok r s'`; guard facts are named `hg`. Unlike the
+generic `svm_peel_step` it never tries a lemma that cannot match, so it is cheap. -/
+elab "pk " h:ident : tactic => withMainContext do
+  let ty ← instantiateMVars (← getLocalDeclFromUserName h.getId).type
+  let some (_, lhs, _) := ty.eq? | throwError "pk: expected an equation"
+  let a := lhs.appFn!.headBeta
+  let head := if a.isAppOf ``Bind.bind && a.getAppArgs.size ≥ 5 then
+    a.getAppArgs[4]!.getAppFn.constName?.getD .anonymous else .anonymous
+  let guards : List (Name × Name) := [(``LeanSVM.SolanaM.require, `bind_require_ok),
+    (``LeanSVM.checkedAdd64, `bind_checkedAdd64_ok), (``LeanSVM.checkedSub64, `bind_checkedSub64_ok)]
+  let plain : List (Name × Name) := [(``LeanSVM.loadU8, `bind_loadU8_ok),
+    (``LeanSVM.loadU16, `bind_loadU16_ok), (``LeanSVM.loadU32, `bind_loadU32_ok),
+    (``LeanSVM.loadU64, `bind_loadU64_ok), (``LeanSVM.rawLoadU8, `bind_rawLoadU8_ok),
+    (``LeanSVM.storeU8, `bind_storeU8_ok), (``LeanSVM.storeU32, `bind_storeU32_ok),
+    (``LeanSVM.storeU64, `bind_storeU64_ok), (``LeanSVM.AccountView.dataLen, `bind_dataLen_ok),
+    (``LeanSVM.AccountView.isSigner, `bind_isSigner_ok),
+    (``LeanSVM.AccountView.isWritable, `bind_isWritable_ok), (``LeanSVM.pubkeyEq, `bind_pubkeyEq_ok)]
+  let pre := `LeanSVM.Verify.SvmPeel
+  let hg := mkIdent `hg
+  if let some (_, n) := guards.find? (·.1 == head) then
+    let l := mkIdent (pre ++ n)
+    evalTactic (← `(tactic| (replace $h:ident := $l $h; obtain ⟨$hg:ident, $h:ident⟩ := $h)))
+    if n == `bind_require_ok then evalTactic (← `(tactic| svm_norm_guard $hg))
+    evalTactic (← `(tactic| svm_clean $h))
+  else if let some (_, n) := plain.find? (·.1 == head) then
+    let l := mkIdent (pre ++ n)
+    evalTactic (← `(tactic| (replace $h:ident := $l $h; svm_clean $h)))
+  else throwError "pk: cannot peel {head}"
+
+/-- Peel every leading step `pk` understands. -/
+macro "pks " h:ident : tactic => `(tactic| repeat pk $h)
 
 private theorem step1 (i : UInt64) (hi : i.toNat + 1 < 2 ^ 64) : (i + 1).toNat = i.toNat + 1 := by
   have h1 : (1 : UInt64).toNat = 1 := rfl
@@ -49,32 +80,6 @@ private theorem nat272 : PropOff.size.toNat = 272 := by decide
 private theorem nat34 : (PropOff.size >>> 3).toNat = 34 := by decide
 private theorem natBps : BPS_DEN.toNat = 10000 := by decide
 private theorem stack_lt_acc : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
-
-private theorem signerNz (acc : AccountView) {b : Bool} {s : SvmState}
-    (h : AccountView.isSigner acc s = .ok b s) (hb : b = true) :
-    s.readU8 (acc + ABI.accIsSignerOffset) ≠ 0 := by
-  unfold AccountView.isSigner at h
-  rw [bind_ok_iff] at h; rcases h with ⟨v, _, hv, hp⟩
-  rcases do_rawReadU8_ok hv with ⟨rfl, rfl⟩
-  rcases (do_pure_ok_iff ..).mp hp with ⟨rfl, _⟩
-  simpa [bne_iff_ne] using hb
-
-private theorem writableNz (acc : AccountView) {b : Bool} {s : SvmState}
-    (h : AccountView.isWritable acc s = .ok b s) (hb : b = true) :
-    s.readU8 (acc + ABI.accIsWritableOffset) ≠ 0 := by
-  unfold AccountView.isWritable at h
-  rw [bind_ok_iff] at h; rcases h with ⟨v, _, hv, hp⟩
-  rcases do_rawReadU8_ok hv with ⟨rfl, rfl⟩
-  rcases (do_pure_ok_iff ..).mp hp with ⟨rfl, _⟩
-  simpa [bne_iff_ne] using hb
-
-private theorem dataLenEq (acc : AccountView) {n : UInt64} {s : SvmState}
-    (h : AccountView.dataLen acc s = .ok n s) : n = s.readU64 (acc + ABI.accDataLenOffset) := by
-  unfold AccountView.dataLen at h; exact (do_rawReadU64_ok h).1
-
-private theorem pkDecide {p1 p2 : Ptr} {b : Bool} {s : SvmState}
-    (h : pubkeyEq p1 p2 s = .ok b s) (hb : b = true) : readPubkey s p1 = readPubkey s p2 :=
-  of_decide_eq_true (by rw [← (do_pubkeyEq_ok h).1, hb])
 
 private theorem effLe (raw maxMove : UInt64) :
     (if raw > maxMove then maxMove else raw).toNat ≤ maxMove.toNat := by
@@ -264,13 +269,27 @@ private theorem check_pure (d : Ptr) (mid i count : UInt64) :
     have hlt : i < count := UInt64.lt_iff_toNat_lt.mpr (by omega)
     rw [checkMarketAllowedLoop.eq_def] at hok
     simp only [hlt, ↓reduceDIte] at hok
-    svm_peel hok
+    svm_peel_all hok
     by_cases hv : s.readU64 (d + (PropOff.allowedMarkets + i * 8)) == mid
     · simp only [hv, ↓reduceIte] at hok
       rcases (pure_ok_iff ..).mp hok with ⟨_, rfl⟩; rfl
     · simp only [hv, Bool.false_eq_true, ↓reduceIte] at hok
       exact ih (i + 1) s r s' (by
         have := count.toNat_lt; rw [step1 i (by omega)]; omega) hok
+
+private instance (a : AccountView) (e : UInt64) : PureOp (AccountView.requireNonDup a e) :=
+  inferInstanceAs (PureOp (LeanSVM.requireNonDup a e))
+
+private instance (input : Ptr) : PureOp (parseIxOnly input) := ⟨PureM.parseIxOnly input⟩
+
+private instance (input : Ptr) (e : UInt64) : PureOp (parseStrict2 input e) :=
+  ⟨PureM.parseStrict2 input e⟩
+
+private instance (ix k i maxFill : UInt64) (buy sell : Notional) :
+    PureOp (scanBatchNotionals ix i k maxFill buy sell) := ⟨scan_pure ix k i maxFill buy sell⟩
+
+private instance (d mid i count : UInt64) : PureOp (checkMarketAllowedLoop d mid i count) :=
+  ⟨check_pure d mid i count⟩
 
 private theorem copyAllowed_ww (dst src count : UInt64)
     (hc : count.toNat ≤ 8) (hd : dst.toNat + count.toNat * 8 < 2 ^ 64) :
@@ -293,8 +312,7 @@ private theorem copyAllowed_ww (dst src count : UInt64)
     have hlt : i < count := UInt64.lt_iff_toNat_lt.mpr (by omega)
     rw [copyAllowedMarketsLoop.eq_def] at hok
     simp only [hlt, ↓reduceDIte] at hok
-    svm_peel hok
-    replace hok := bind_storeU64_ok hok
+    svm_peel_all hok
     have hstep := step1 i (by have := count.toNat_lt; omega)
     have hmul := mulN i 8 rfl (by omega)
     have hadd := addN dst (i * 8) (i.toNat * 8) hmul (by omega)
@@ -849,17 +867,15 @@ private theorem quote_loop (d ix ixLen effLong effShort maxFill nAl k : UInt64) 
     rw [quoteBatchOffersLoop.eq_def] at hok
     simp only [hltI, ↓reduceDIte] at hok
     first | dsimp only at hok | skip
-    replace hok := bind_loadU8_ok hok; replace hok := bind_loadU8_ok hok
-    replace hok := bind_loadU64_ok hok; replace hok := bind_loadU64_ok hok
-    replace hok := bind_loadU64_ok hok; replace hok := bind_loadU64_ok hok
-    obtain ⟨hReq, hok⟩ := bind_require_ok hok
-    obtain ⟨_, hok⟩ := bind_pureM_unit_ok (check_pure d _ 0 nAl) hok
-    replace hok := bind_loadU64_ok hok
+    svm_peel_step hok
+    have hReq := hg
+    svm_peel_step hok
+    svm_peel_step hok
     simp only [offerIsBuying_leg, cappedFill, u64_add_0] at hok
     rw [bind_ok_iff] at hok; rcases hok with ⟨imp, s1, hmd1, hok⟩
     have h8s : 8 ≤ s.stackSp.toNat := by omega
     obtain ⟨_, hSp1, hHi1, hFr1⟩ := mulDiv_step _ _ _ _ _ _ h8s hHi hmd1
-    obtain ⟨⟨_, _⟩, hok⟩ := bind_checkedAdd64_ok hok
+    obtain ⟨_, hok⟩ := bind_checkedAdd64_ok hok
     rw [bind_ok_iff] at hok; rcases hok with ⟨delta, s2, hmd2, hok⟩
     have h8s1 : 8 ≤ s1.stackSp.toNat := by omega
     obtain ⟨hDelta, hSp2, hHi2, hFr2⟩ := mulDiv_step _ _ _ _ _ _ h8s1 hHi1 hmd2
@@ -870,7 +886,7 @@ private theorem quote_loop (d ix ixLen effLong effShort maxFill nAl k : UInt64) 
     have hLenI : 32 + (i.toNat + 1) * 48 ≤ ixLen.toNat := by omega
     obtain ⟨hModeS, hSideS, hQtyS, hMarkS, hMoveS, _⟩ :=
       reads_at_iter s s0 d ix ixLen i hD hIxW hLenI hDisj hAcc hIxA hi7 hMem
-    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hReq
+    try simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hReq
     rcases hReq with ⟨⟨⟨hOr, hQtyP⟩, hMarkP⟩, _⟩
     have hModes : s0.readU8 ((ix + 32) + i * 48) = 0 ∨
         s0.readU8 ((ix + 32) + i * 48) = 1 ∨
@@ -895,7 +911,8 @@ private theorem quote_loop (d ix ixLen effLong effShort maxFill nAl k : UInt64) 
       if legBuying (s.readU8 ((ix + 32) + i * 48))
           (s.readU8 (((ix + 32) + i * 48) + 1)) = true then effLong else effShort
     rcases (do_ite_ok_iff _ _ _ _ _ _).mp hok with ⟨hb, hRun⟩ | ⟨hb, hRun⟩
-    · obtain ⟨⟨_, hExNat⟩, hok⟩ := bind_checkedAdd64_ok hRun
+    · obtain ⟨hExLt, hok⟩ := bind_checkedAdd64_ok hRun
+      have hExNat := u64_add_toNat_noWrap hExLt
       let exec := s.readU64 (((ix + 32) + i * 48) + 32) + delta
       have hBuy : legBuying (s0.readU8 ((ix + 32) + i * 48))
           (s0.readU8 (((ix + 32) + i * 48) + 1)) = true := by
@@ -998,80 +1015,37 @@ theorem matcher_config_requires_authority
     s'.readU64 (AccountView.dataPtr ctx + PropOff.maxFillQty) = s.readU64 (ix.ptr + 20) ∧
     memEqOutside s'.mem s.mem (inSpanNat (AccountView.dataPtr ctx + 176) 25) := by
   unfold handleUpdatePropAmm at hOk
-  rw [do_bind_pure_ok_iff (PureM.parseStrict2 input PErr.aliasedAccounts)] at hOk
-  rcases hOk with ⟨quad, hP, hOk⟩
+  obtain ⟨_, hP, hOk⟩ := bind_pureM_ok hOk
   rw [hParse] at hP
   simp only [SvmStep.ok.injEq] at hP
-  rcases hP with ⟨⟨rfl, rfl, rfl, rfl⟩, _⟩
-  obtain ⟨hLenB, hOk⟩ := bind_require_ok hOk
-  obtain ⟨bS, hIs, hOk⟩ := bind_pureM_ok (PureM.isSigner authority) hOk
-  obtain ⟨hbS, hOk⟩ := bind_require_ok hOk
-  have hSigner := signerNz authority hIs hbS
-  obtain ⟨bW, hIw, hOk⟩ := bind_pureM_ok (PureM.isWritable ctx) hOk
-  obtain ⟨hbW, hOk⟩ := bind_require_ok hOk
-  have hWritable := writableNz ctx hIw hbW
-  obtain ⟨bO, hOw, hOk⟩ := bind_pureM_ok (PureM.pubkeyEq (AccountView.ownerPtr ctx) progId) hOk
-  obtain ⟨hbO, hOk⟩ := bind_require_ok hOk
-  have hProg := pkDecide hOw hbO
-  obtain ⟨nLen, hDL, hOk⟩ := bind_pureM_ok (PureM.dataLen ctx) hOk
-  obtain ⟨hLenEqB, hOk⟩ := bind_require_ok hOk
-  have hDLV := dataLenEq ctx hDL
-  have hLenEq : nLen = PropOff.size := beq_iff_eq.mp hLenEqB
+  rcases hP with ⟨rfl, _⟩
   dsimp only at hOk
+  pks hOk
+  rename_i hLenB hSigner hWritable hProg hLenEq hMag hKey
+  have hS' := (storeU64_ok_iff _ _ _ _ _ _).mp hOk
   let d := AccountView.dataPtr ctx
-  obtain ⟨mag, hMag, hOk⟩ := bind_pureM_ok (PureM.loadU32 d PropOff.magic) hOk
-  obtain ⟨hMagB, hOk⟩ := bind_require_ok hOk
-  have hMagV := (do_readU32_ok hMag).1
-  obtain ⟨bK, hPk, hOk⟩ := bind_pureM_ok
-    (PureM.pubkeyEq (AccountView.keyPtr authority) (d + PropOff.owner)) hOk
-  obtain ⟨hbK, hOk⟩ := bind_require_ok hOk
-  have hKey := pkDecide hPk hbK
-  obtain ⟨paused, _, hOk⟩ := bind_pureM_ok (PureM.loadU8 ix.ptr 1) hOk
-  obtain ⟨half, hHalf, hOk⟩ := bind_pureM_ok (PureM.loadU64 ix.ptr 4) hOk
-  have hHalfV := (do_readU64_ok hHalf).1
-  obtain ⟨impact, hImp, hOk⟩ := bind_pureM_ok (PureM.loadU64 ix.ptr 12) hOk
-  have hImpV := (do_readU64_ok hImp).1
-  obtain ⟨maxF, hMF, hOk⟩ := bind_pureM_ok (PureM.loadU64 ix.ptr 20) hOk
-  have hMFV := (do_readU64_ok hMF).1
-  obtain ⟨hRisk, hOk⟩ := bind_require_ok hOk
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hRisk
-  rcases hRisk with ⟨hHalfLe, hMaxPos⟩
-  replace hOk := bind_storeU8_ok hOk
-  replace hOk := bind_storeU64_ok hOk
-  replace hOk := bind_storeU64_ok hOk
-  replace hOk := bind_storeU64_ok hOk
-  rcases (pure_ok_iff () () _ _).mp hOk with ⟨_, hS'⟩
   have h88 : ABI.accDataOffset.toNat = 88 := rfl
   have h40 : ABI.accOwnerOffset.toNat = 40 := rfl
   have hd : d.toNat = ctx.toNat + 88 := by
     dsimp only [d, AccountView.dataPtr]
     rw [u64_add_toNat_noWrap (by rw [h88]; omega), h88]
   have hD : d.toNat + 272 ≤ 2 ^ 64 := by rw [hd]; omega
-  have hEqS : s' = reparam s d paused half impact maxF := by rw [hS']; rfl
+  have hEqS : s' = reparam s d (s.readU8 (ix.ptr + 1)) (s.readU64 (ix.ptr + 4))
+      (s.readU64 (ix.ptr + 12)) (s.readU64 (ix.ptr + 20)) := by rw [hS']; rfl
   rw [hEqS]
-  obtain ⟨hFr, hH, hI, hM⟩ := reparam_spec s d paused half impact maxF hD
-  have h28 : 28 ≤ ix.len.toNat :=
-    (UInt64.le_iff_toNat_le).mp (of_decide_eq_true hLenB)
-  have hHalfN : half.toNat ≤ 10000 := by
-    simpa [natBps] using (UInt64.le_iff_toNat_le).mp hHalfLe
-  have hMaxN : 0 < maxF.toNat := (UInt64.lt_iff_toNat_lt).mp hMaxPos
+  obtain ⟨hFr, hH, hI, hM⟩ := reparam_spec s d _ _ _ _ hD
+  obtain ⟨hHalfLe, hMaxPos⟩ := hg
   have a0 := addN d PropOff.magic 0 rfl (by omega)
   have a144 := addN d PropOff.owner 144 rfl (by omega)
   have aOwn : (AccountView.ownerPtr ctx).toNat = ctx.toNat + 40 := by
     unfold AccountView.ownerPtr
     rw [u64_add_toNat_noWrap (by rw [h40]; omega), h40]
-  refine ⟨hSigner, hWritable, hKey, hProg, ?_, ?_, h28, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hFr⟩
-  · rw [← hMagV]; exact beq_iff_eq.mp hMagB
-  · rw [← hDLV]; exact hLenEq
-  · rw [← hHalfV]; exact hHalfN
-  · rw [← hMFV]; exact hMaxN
-  · rw [cfgRead32 _ _ d (d + PropOff.magic) hFr hD (by rw [a0]; omega), ← hMagV]
-    exact beq_iff_eq.mp hMagB
+  refine ⟨hSigner, hWritable, hKey, hProg, hMag, hLenEq, (UInt64.le_iff_toNat_le).mp hLenB,
+    by simpa [natBps] using (UInt64.le_iff_toNat_le).mp hHalfLe,
+    (UInt64.lt_iff_toNat_lt).mp hMaxPos, ?_, ?_, ?_, hH, hI, hM, hFr⟩
+  · rw [cfgRead32 _ _ d (d + PropOff.magic) hFr hD (by rw [a0]; omega)]; exact hMag
   · rw [cfgReadPk _ _ d (d + PropOff.owner) hFr hD (by rw [a144]; omega)]
   · rw [cfgReadPk _ _ d (AccountView.ownerPtr ctx) hFr hD (by rw [aOwn, hd]; omega), hProg]
-  · rw [hH, ← hHalfV]
-  · rw [hI, ← hImpV]
-  · rw [hM, ← hMFV]
 
 /-- Op 0 (`handleInitPropAmm`). Sets `MAGIC_MRET`, copies the signer into `PropOff.owner`,
     and stores the instruction risk params. `percProg` is the checked `ctx.owner == progId`
@@ -1107,45 +1081,21 @@ theorem matcher_init_pins_authorities
     readPubkey s' (AccountView.ownerPtr ctx) = readPubkey s progId ∧
     memEqOutside s'.mem s.mem (inSpanNat (AccountView.dataPtr ctx) 272) := by
   unfold handleInitPropAmm at hOk
-  rw [do_bind_pure_ok_iff (PureM.parseStrict2 input PErr.aliasedAccounts)] at hOk
-  rcases hOk with ⟨quad, hP, hOk⟩
+  obtain ⟨_, hP, hOk⟩ := bind_pureM_ok hOk
   rw [hParse] at hP
   simp only [SvmStep.ok.injEq] at hP
-  rcases hP with ⟨⟨rfl, rfl, rfl, rfl⟩, _⟩
-  obtain ⟨h36B, hOk⟩ := bind_require_ok hOk
-  obtain ⟨bS, hIs, hOk⟩ := bind_pureM_ok (PureM.isSigner authority) hOk
-  obtain ⟨hbS, hOk⟩ := bind_require_ok hOk
-  have hSigner := signerNz authority hIs hbS
-  obtain ⟨bW, hIw, hOk⟩ := bind_pureM_ok (PureM.isWritable ctx) hOk
-  obtain ⟨hbW, hOk⟩ := bind_require_ok hOk
-  have hWritable := writableNz ctx hIw hbW
-  obtain ⟨bO, hOw, hOk⟩ := bind_pureM_ok (PureM.pubkeyEq (AccountView.ownerPtr ctx) progId) hOk
-  obtain ⟨hbO, hOk⟩ := bind_require_ok hOk
-  have hProg := pkDecide hOw hbO
-  obtain ⟨nLen, hDL, hOk⟩ := bind_pureM_ok (PureM.dataLen ctx) hOk
-  obtain ⟨hLenEqB, hOk⟩ := bind_require_ok hOk
-  have hDLV := dataLenEq ctx hDL
-  have hLenEq : nLen = PropOff.size := beq_iff_eq.mp hLenEqB
-  obtain ⟨mag0, hM0, hOk⟩ := bind_pureM_ok (PureM.loadU32 (AccountView.dataPtr ctx) 0) hOk
-  obtain ⟨hM0B, hOk⟩ := bind_require_ok hOk
-  have hM0V := (do_readU32_ok hM0).1
-  obtain ⟨paused, _, hOk⟩ := bind_pureM_ok (PureM.loadU8 ix.ptr 1) hOk
-  obtain ⟨n8, hN8, hOk⟩ := bind_pureM_ok (PureM.loadU8 ix.ptr 2) hOk
-  have hN8V := (do_readU8_ok hN8).1
+  rcases hP with ⟨rfl, _⟩
   dsimp only at hOk
+  pks hOk
+  rename_i h36B hSigner hWritable hProg hLenEq hM0B hAllow
+  let paused := s.readU8 (ix.ptr + 1)
+  let n8 := s.readU8 (ix.ptr + 2)
+  let half := s.readU64 (ix.ptr + 4)
+  let impact := s.readU64 (ix.ptr + 12)
+  let maxF := s.readU64 (ix.ptr + 20)
   let nAl := n8.toUInt64
-  obtain ⟨half, hHalf, hOk⟩ := bind_pureM_ok (PureM.loadU64 ix.ptr 4) hOk
-  have hHalfV := (do_readU64_ok hHalf).1
-  obtain ⟨impact, hImp, hOk⟩ := bind_pureM_ok (PureM.loadU64 ix.ptr 12) hOk
-  have hImpV := (do_readU64_ok hImp).1
-  obtain ⟨maxF, hMF, hOk⟩ := bind_pureM_ok (PureM.loadU64 ix.ptr 20) hOk
-  have hMFV := (do_readU64_ok hMF).1
-  obtain ⟨hAllow, hOk⟩ := bind_require_ok hOk
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hAllow
   rcases hAllow with ⟨⟨hGe, hLe⟩, _⟩
-  obtain ⟨hRisk, hOk⟩ := bind_require_ok hOk
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hRisk
-  rcases hRisk with ⟨hHalfLe, hMaxPos⟩
+  rcases hg with ⟨hHalfLe, hMaxPos⟩
   let d := AccountView.dataPtr ctx
   let key := AccountView.keyPtr authority
   rw [bind_ok_iff] at hOk
@@ -1265,19 +1215,19 @@ theorem matcher_init_pins_authorities
   have hMagP := painted_magic sZ d k half impact maxF paused n8 hD
   have hOwnP := painted_owner sZ d k half impact maxF paused n8 hD
   obtain ⟨hHP, hIP, hMP⟩ := painted_u64 sZ d k half impact maxF paused n8 hD
-  have h36 : 36 ≤ ix.len.toNat := (UInt64.le_iff_toNat_le).mp (of_decide_eq_true h36B)
+  have h36 : 36 ≤ ix.len.toNat := (UInt64.le_iff_toNat_le).mp h36B
   have hHalfN : half.toNat ≤ 10000 := by simpa [natBps] using (UInt64.le_iff_toNat_le).mp hHalfLe
   have hMaxN : 0 < maxF.toNat := (UInt64.lt_iff_toNat_lt).mp hMaxPos
   have hPre0 : s.readU32 (d + PropOff.magic) = 0 := by
     have hm : PropOff.magic = 0 := rfl
-    rw [hDD, hm, ← hM0V]
-    exact beq_iff_eq.mp hM0B
+    rw [hDD, hm]
+    exact hM0B
   refine ⟨hSigner, hWritable, hProg, ?_, hPre0, h36, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hFinal⟩
-  · rw [← hDLV]; exact hLenEq
-  · rw [← hN8V]; exact hgeN
-  · rw [← hN8V]; exact hcnt
-  · rw [← hHalfV]; exact hHalfN
-  · rw [← hMFV]; exact hMaxN
+  · exact hLenEq
+  · exact hgeN
+  · exact hcnt
+  · exact hHalfN
+  · exact hMaxN
   · rw [hRead32 (d + PropOff.magic) (by rw [a0]; omega) (by rw [a0]; omega), hMagP]
   · rw [hReadPk (d + PropOff.owner) (by rw [a144]; omega) (by rw [a144]; omega), hOwnP]
   · apply readPubkey_eq_of_mem_eq_outside hKeyFit hFinal
@@ -1288,9 +1238,9 @@ theorem matcher_init_pins_authorities
     rcases hKeyDisj with h | h
     · rw [nat272] at h; omega
     · omega
-  · rw [hRead (d + PropOff.halfSpreadBps) (by rw [a176]; omega) (by rw [a176]; omega), hHP, ← hHalfV]
-  · rw [hRead (d + PropOff.impactBps) (by rw [a184]; omega) (by rw [a184]; omega), hIP, ← hImpV]
-  · rw [hRead (d + PropOff.maxFillQty) (by rw [a192]; omega) (by rw [a192]; omega), hMP, ← hMFV]
+  · rw [hRead (d + PropOff.halfSpreadBps) (by rw [a176]; omega) (by rw [a176]; omega), hHP]
+  · rw [hRead (d + PropOff.impactBps) (by rw [a184]; omega) (by rw [a184]; omega), hIP]
+  · rw [hRead (d + PropOff.maxFillQty) (by rw [a192]; omega) (by rw [a192]; omega), hMP]
   · rw [readPubkey_eq_of_mem_eq_outside (by rw [hOwnA]; omega) hFinal (fun x hx hBad => by
       unfold inSpan at hx; rw [h32] at hx; unfold inSpanNat at hBad
       rw [hOwnA] at hx; rw [hd] at hBad; omega), hProg]
@@ -1416,57 +1366,28 @@ theorem matcher_match_return_header_and_bounds
     (∀ x, ACC_MEM_LO.toNat ≤ x.toNat →
       ¬ inSpanNat (AccountView.dataPtr ctx) 144 x → s'.mem x = s.mem x) := by
   unfold handlePropAmmQuote at hOk
-  rw [do_bind_pure_ok_iff (PureM.parseIxOnly input)] at hOk
-  rcases hOk with ⟨quad, hP, hOk⟩
+  obtain ⟨_, hP, hOk⟩ := bind_pureM_ok hOk
   rw [hParse] at hP
   simp only [SvmStep.ok.injEq] at hP
-  rcases hP with ⟨⟨rfl, rfl, rfl, rfl⟩, _⟩
-  first | dsimp only at hOk | skip
-  obtain ⟨hNIx, hOk⟩ := bind_require_ok hOk
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hNIx
-  rcases hNIx with ⟨hNGe, h80⟩
-  obtain ⟨hND, hOk⟩ := bind_pureM_unit_ok (PureM.requireNonDup ctx PErr.aliasedAccounts) hOk
+  rcases hP with ⟨rfl, _⟩
+  dsimp only at hOk
+  pk hOk
+  have hNIx := hg
+  obtain ⟨_, hND, hOk⟩ := bind_pureM_ok hOk
   have hMark : s.mem ctx = ABI.nonDupMarker :=
     ((AccountView.requireNonDup_ok_iff ctx PErr.aliasedAccounts s s).mp hND).1
-  obtain ⟨bW, hIw, hOk⟩ := bind_pureM_ok (PureM.isWritable ctx) hOk
-  obtain ⟨hbW, hOk⟩ := bind_require_ok hOk
-  have hWritable := writableNz ctx hIw hbW
-  obtain ⟨bO, hOw, hOk⟩ := bind_pureM_ok (PureM.pubkeyEq (AccountView.ownerPtr ctx) progId) hOk
-  obtain ⟨hbO, hOk⟩ := bind_require_ok hOk
-  have hProg := pkDecide hOw hbO
-  obtain ⟨nLen, hDL, hOk⟩ := bind_pureM_ok (PureM.dataLen ctx) hOk
-  obtain ⟨hLenEqB, hOk⟩ := bind_require_ok hOk
-  have hDLV := dataLenEq ctx hDL
-  have hLenEq : nLen = PropOff.size := beq_iff_eq.mp hLenEqB
-  first | dsimp only at hOk | skip
+  pks hOk
+  rename_i hWritable hProg hLenEq hMagB hPauB hKB2 hAlB
   let d := AccountView.dataPtr ctx
-  obtain ⟨mag, hMag, hOk⟩ := bind_pureM_ok (PureM.loadU32 d PropOff.magic) hOk
-  obtain ⟨hMagB, hOk⟩ := bind_require_ok hOk
-  have hMagV := (do_readU32_ok hMag).1
-  obtain ⟨pau, hPau, hOk⟩ := bind_pureM_ok (PureM.loadU8 d PropOff.paused) hOk
-  obtain ⟨hPauB, hOk⟩ := bind_require_ok hOk
-  have hPauV := (do_readU8_ok hPau).1
-  obtain ⟨kb, hKB, hOk⟩ := bind_pureM_ok (PureM.loadU8 ix.ptr 1) hOk
-  have hKBV := (do_readU8_ok hKB).1
-  first | dsimp only at hOk | skip
-  let k := kb.toUInt64
-  obtain ⟨hKB2, hOk⟩ := bind_require_ok hOk
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hKB2
+  let k := (s.readU8 (ix.ptr + 1)).toUInt64
+  let nAl := (s.readU8 (d + PropOff.allowedCount)).toUInt64
+  let seqv := s.readU64 (ix.ptr + 24)
+  let half := s.readU64 (d + PropOff.halfSpreadBps)
+  let maxFill := s.readU64 (d + PropOff.maxFillQty)
+  have hMF : maxFill = s.readU64 (d + PropOff.maxFillQty) := rfl
+  rcases hNIx with ⟨hNGe, h80⟩
   rcases hKB2 with ⟨⟨hKGe, hKLe⟩, hFit⟩
-  obtain ⟨nb, hNB, hOk⟩ := bind_pureM_ok (PureM.loadU8 d PropOff.allowedCount) hOk
-  have hNBV := (do_readU8_ok hNB).1
-  first | dsimp only at hOk | skip
-  let nAl := nb.toUInt64
-  obtain ⟨hAlB, hOk⟩ := bind_require_ok hOk
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hAlB
   rcases hAlB with ⟨hAlGe, hAlLe⟩
-  obtain ⟨seqv, hSeq, hOk⟩ := bind_pureM_ok (PureM.loadU64 ix.ptr 24) hOk
-  have hSeqV := (do_readU64_ok hSeq).1
-  obtain ⟨half, _, hOk⟩ := bind_pureM_ok (PureM.loadU64 d PropOff.halfSpreadBps) hOk
-  obtain ⟨_, hOk⟩ := bind_require_ok hOk
-  obtain ⟨maxFill, hMFLoad, hOk⟩ := bind_pureM_ok (PureM.loadU64 d PropOff.maxFillQty) hOk
-  have hMF : maxFill = s.readU64 (d + PropOff.maxFillQty) := (do_readU64_ok hMFLoad).1
-  first | dsimp only at hOk | skip
   have hGo : ∃ effLong effShort,
       (quoteBatchOffersLoop d ix.ptr effLong effShort maxFill nAl 0 k >>= fun _ =>
         storeU32 d PropOff.magic MAGIC_MRET >>= fun _ =>
@@ -1476,8 +1397,7 @@ theorem matcher_match_return_header_and_bounds
     · replace hOk := bind_pure_ok hOk
       first | dsimp only at hOk | skip
       exact ⟨half, half, hOk⟩
-    · obtain ⟨ns, _, hOk⟩ := bind_pureM_ok
-        (scan_pure ix.ptr k 0 maxFill ⟨0, 0⟩ ⟨0, 0⟩) hOk
+    · obtain ⟨ns, _, hOk⟩ := bind_pureM_ok hOk
       rcases ns with ⟨buyN, sellN⟩
       first | dsimp only at hOk | skip
       replace hOk := bind_pure_ok hOk
@@ -1517,10 +1437,8 @@ theorem matcher_match_return_header_and_bounds
     hD hIxW hLen hDisj hAccD hIxA hk8 hMF
     0 s sR (Nat.zero_le _) hStk hHi (fun _ _ => rfl) hLoop
   rcases hQL with ⟨hFrQ, hLegs⟩
-  replace hOk := bind_storeU32_ok hOk
-  replace hOk := bind_storeU32_ok hOk
-  replace hOk := bind_storeU64_ok hOk
-  rcases (pure_ok_iff () () _ _).mp hOk with ⟨_, hS'⟩
+  pks hOk
+  have hS' := (storeU64_ok_iff _ _ _ _ _ _).mp hOk
   have hEq : s' = retHead sR d seqv := by rw [hS']; rfl
   have h16D : d.toNat + 16 ≤ 2 ^ 64 := by omega
   have hHead := retHead_spec sR d seqv h16D
@@ -1563,18 +1481,16 @@ theorem matcher_match_return_header_and_bounds
   have a201 := addN d PropOff.allowedCount 201 rfl (by omega)
   refine ⟨hMark, hWritable, hProg, ?_, ?_, ?_, hN1, h80N, ?_, ?_, ?_, ?_,
       hHead.2.1, hHead.2.2.1, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [← hDLV]; exact hLenEq
-  · rw [← hMagV]; exact beq_iff_eq.mp hMagB
-  · rw [← hPauV]; exact beq_iff_eq.mp hPauB
-  · rw [← hKBV]; exact hk1
-  · rw [← hKBV]; exact hk8
-  · rw [← hNBV]; exact hAl1
-  · rw [← hNBV]; exact hAl8
-  · rw [hHead.2.2.2, ← hSeqV]
+  · exact hLenEq
+  · exact hMagB
+  · exact hPauB
+  · exact hk1
+  · exact hk8
+  · exact hAl1
+  · exact hAl8
+  · exact hHead.2.2.2
   · intro j hj
     have hjK : j < k := by
-      dsimp only [k]
-      rw [← hKBV] at hj
       exact hj
     have hjN : j.toNat < k.toNat := (UInt64.lt_iff_toNat_lt).mp hjK
     have h16 : (16 : UInt64).toNat = 16 := rfl
