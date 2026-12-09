@@ -157,10 +157,15 @@ def MktPres (M M' : Market) : Prop :=
   M'.maxFrontBps = M.maxFrontBps ∧
   M'.resolvedNum = M.resolvedNum ∧
   M'.resolvedDen = M.resolvedDen ∧
-  mktAuthKeys M' = mktAuthKeys M ∧
+  mktFrozenFields M' = mktFrozenFields M ∧
   (MktGlobalInv M → MktGlobalInv M')
 
 theorem MktPres.refl (M : Market) : MktPres M M := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+
+private theorem MktPres.setTotalPosPnl (M : Market) (pnl : UInt64) :
+    MktPres M { M with totalPosPnl := pnl } :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+
 theorem MktPres.trans {M1 M2 M3 : Market} (h12 : MktPres M1 M2) (h23 : MktPres M2 M3) : MktPres M1 M3 :=
   ⟨h23.1.trans h12.1, h23.2.1.trans h12.2.1, h23.2.2.1.trans h12.2.2.1,
    h23.2.2.2.1.trans h12.2.2.2.1, h23.2.2.2.2.1.trans h12.2.2.2.2.1,
@@ -1875,9 +1880,7 @@ theorem settleAndRefreshLeg_pres {d m p : Ptr} (pf : PFrame d m p)
         unfold PflExact at hex ⊢; rw [c2.rh, hUnchM.2.2.1, activeLockedSum_eq_of_unchanged hAll]; exact hex
       have hMkt2 : MktPres (Market.read s m) (Market.read s2 m) := by
         rw [c2.rm, hUnchM.2.1]
-        unfold MktPres mktAuthKeys MktGlobalInv
-        dsimp only
-        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+        exact MktPres.setTotalPosPnl _ _
       have hDex2 : DexPres (Dex.read s d) (Dex.read s2 d) := by
         rw [c2.rd, hUnchM.1]; exact DexPres.refl _
       exact hFinE hDex2 hMkt2 hPfl2 hAct2
@@ -2378,7 +2381,7 @@ private theorem mktWriteTradeStats_pres {d m pL pS : Ptr} (qf : QuadFrame d m pL
     (hMemMkt.weaken (Nat.le_refl _) (fun _ hm => Or.inr (Or.inl hm)))
   have hMP : MktPres (Market.read s m) (Market.read s' m) := by
     rw [cL6.rm]
-    unfold MktPres mktAuthKeys MktGlobalInv; dsimp only
+    unfold MktPres mktFrozenFields MktGlobalInv; dsimp only
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun ⟨_, _, hmf, hDisj, hMf0, hRes⟩ => ⟨hL, hS, hmf, hDisj, hMf0, hRes⟩⟩
   exact ⟨cL6.rd, hMP, hPflL, hPflS, hLegsL, hLegsS, hMem,
     sp6.trans (sp5.trans (sp4.trans (sp3.trans (sp2.trans sp1)))),

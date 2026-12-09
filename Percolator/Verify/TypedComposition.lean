@@ -6,8 +6,8 @@
 
     - `tradeOpsPres (w : TypedWorld) : TradeOpsPres w` (all 6/6 TradeAndLiqOps handlers)
     - `waveHandlers (w : TypedWorld) : WaveHandlers w` (all 21/21 live handlers — ZERO hypotheses!)
-    - `programAgaveTrace_preserves_globalInv` (unconditional `ProgramAgaveTrace` invariant + frozen authorities)
-    - `typedChainTrace_preserves_globalInv` (unconditional `TypedChainTrace` invariant + frozen authorities)
+    - `programAgaveTrace_preserves_globalInv` (unconditional `ProgramAgaveTrace` invariant + frozen authorities and market rules)
+    - `typedChainTrace_preserves_globalInv` (unconditional `TypedChainTrace` invariant + frozen authorities and market rules)
     - `vault_never_insolvent` (unconditional 5-bucket conservation `C + I + R + F + B = V ≤ S` & monotone surplus)
     - `no_unauthorized_outflow` (unconditional: SPL vault drops only on Ops 7, 9, 12, 21, 25)
     - `bounty_not_claimable` (unconditional closed telescoping ledger: `unauthorisedOut = 0` and
@@ -50,7 +50,7 @@ theorem waveHandlers (w : TypedWorld) : WaveHandlers w :=
 
 /-- **Unconditional master `ProgramAgaveTrace` preservation** directly over the compiled
     `Percolator.Core.dispatch`: global 5-bucket conservation, SPL vault backing, market/portfolio
-    invariants (`MktGlobalInv`, `PflMmExact`), and frozen authority keys hold across EVERY trace. -/
+    invariants (`MktGlobalInv`, `PflMmExact`), and immutability of the authority keys and market rules hold across every trace. -/
 theorem programAgaveTrace_preserves_globalInv (w : TypedWorld) {c0 cN : AccountDb}
     (tr : ProgramAgaveTrace w.progId Percolator.Core.dispatch w.isOffCurve (fun k => k = w.vaultKey)
       w.allowedSigners w.allowedInboundPdas (fun _ => True) c0 cN) (h0 : w.Inv c0) :
@@ -97,7 +97,7 @@ theorem bounty_not_claimable (w : TypedWorld) {log : List StepRec}
     (w.vaultBal c0 = 0 → (log.map w.recAuth).sum + w.liabilities cN ≤ (log.map w.recIn).sum) :=
   TypedChainComposition.typedChainTrace_bounty_not_claimable (waveHandlers w) tr h0
 
-/-- **Unconditional `ProgramAgaveTrace` vault solvency & frozen authorities** directly from a raw
+/-- **Unconditional `ProgramAgaveTrace` vault solvency & frozen authorities and market rules** directly from a raw
     Agave execution trace (converting via `TypedChainTrace.of_programAgaveTrace`). -/
 theorem programAgaveTrace_vault_never_insolvent (w : TypedWorld) {c0 cN : AccountDb}
     (tr : ProgramAgaveTrace w.progId Percolator.Core.dispatch w.isOffCurve (fun k => k = w.vaultKey)

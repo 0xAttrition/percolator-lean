@@ -555,7 +555,7 @@ private theorem stepFacts_of_single_clean_slot {w : TypedWorld} {o : LiveOp}
     (hDirtyFrozenMkt : ∀ k a, DirtyKeys k → c.accts k = some a → IsMktAcct w.progId a →
       (mktOf a).dex = w.dexKey →
       ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧
-        ((IsMktAcct w.progId a' ∧ (mktOf a').dex = w.dexKey ∧ mktAuthKeys (mktOf a') = mktAuthKeys (mktOf a))
+        ((IsMktAcct w.progId a' ∧ (mktOf a').dex = w.dexKey ∧ mktFrozenFields (mktOf a') = mktFrozenFields (mktOf a))
           ∨ IsRetiredAcct w.progId a'))
     (hDirtyFrozenRet : ∀ k a, DirtyKeys k → c.accts k = some a → IsRetiredAcct w.progId a →
       ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧ IsRetiredAcct w.progId a') :
@@ -996,7 +996,7 @@ theorem startWindDown_pres (w : TypedWorld) : HandlerPres w .startWindDown := by
     rw [hmSome] at hka; cases hka
     refine ⟨aPost, haPost, Or.inl ⟨⟨hOwn, hSz, by unfold mktOf; rw [hReadPost]; exact b.mkt_magic⟩, ?_, ?_⟩⟩
     · unfold mktOf at hMd ⊢; rw [hReadPost]; exact hMd
-    · unfold mktAuthKeys mktOf; rw [hReadPost]
+    · unfold mktOf; rw [hReadPost]; rfl
   · intro k a hk hka hRl
     subst hk
     rw [hmSome] at hka; cases hka
@@ -1300,10 +1300,10 @@ private theorem oracle_preserves_invs_fields {s1 s2 : SvmState} {base : Ptr}
     (hMem : MemStackOr s1 s2 (oracleWriteSpan base)) :
     let m1 := Market.read s1 base; let m2 := Market.read s2 base
     m2.magic = m1.magic ∧ m2.status = m1.status ∧ m2.maxFrontBps = m1.maxFrontBps ∧
-    m2.dex = m1.dex ∧ m2.oracleAuth = m1.oracleAuth ∧ m2.adlLong = m1.adlLong ∧
-    m2.adlShort = m1.adlShort ∧ m2.realizedPool = m1.realizedPool ∧ m2.resolvedNum = m1.resolvedNum ∧
-    m2.resolvedDen = m1.resolvedDen ∧ m2.rewardRecipient = m1.rewardRecipient ∧
-    m2.insFronted = m1.insFronted ∧ m2.insuranceAuth = m1.insuranceAuth ∧ m2.bufferAuth = m1.bufferAuth := by
+    m2.dex = m1.dex ∧ m2.adlLong = m1.adlLong ∧ m2.adlShort = m1.adlShort ∧
+    m2.realizedPool = m1.realizedPool ∧ m2.resolvedNum = m1.resolvedNum ∧
+    m2.resolvedDen = m1.resolvedDen ∧ m2.insFronted = m1.insFronted ∧
+    mktFrozenFields m2 = mktFrozenFields m1 := by
   have hv1 : STACK_MEM_HI.toNat ≤ base.toNat := hv.1
   have hv2 : base.toNat + 464 < 2 ^ 64 := hv.2
   have hMS : Market.size.toNat = 464 := rfl
@@ -1360,14 +1360,19 @@ private theorem oracle_preserves_invs_fields {s1 s2 : SvmState} {base : Ptr}
     have hNW : (base + off).toNat + 32 ≤ 2 ^ 64 := by
       rw [u64_add_toNat_noWrap (by omega)]; omega
     exact readPubkey_eq_of_memEqRange hNW (hDisj off 32 hFit hNo)
-  unfold Market.read; dsimp only
   refine ⟨rU32 _ (by decide) (by decide), rU8 _ (by decide) (by decide),
     rU16 _ (by decide) (by decide), rPk _ (by decide) (by decide),
-    rPk _ (by decide) (by decide), rU64 _ (by decide) (by decide),
     rU64 _ (by decide) (by decide), rU64 _ (by decide) (by decide),
     rU64 _ (by decide) (by decide), rU64 _ (by decide) (by decide),
-    rPk _ (by decide) (by decide), rU64 _ (by decide) (by decide),
-    rPk _ (by decide) (by decide), rPk _ (by decide) (by decide)⟩
+    rU64 _ (by decide) (by decide), rU64 _ (by decide) (by decide), ?_⟩
+  simp only [mktFrozenFields, mktAuthKeys, marketRules, Prod.mk.injEq, MarketRules.mk.injEq]
+  refine ⟨⟨rPk _ (by decide) (by decide), rPk _ (by decide) (by decide),
+    rPk _ (by decide) (by decide), rPk _ (by decide) (by decide)⟩,
+    rU64 _ (by decide) (by decide), rU64 _ (by decide) (by decide),
+    rU64 _ (by decide) (by decide), rU64 _ (by decide) (by decide),
+    rU64 _ (by decide) (by decide), rU64 _ (by decide) (by decide),
+    rU64 _ (by decide) (by decide), rU64 _ (by decide) (by decide),
+    rU64 _ (by decide) (by decide), rU16 _ (by decide) (by decide)⟩
 
 private theorem applySidePay_core {mData : Ptr}
     (delta : UInt64) {s s' : SvmState} {k : Nat} (hk : 64 ≤ k) (hSp : MathSpecs.StackRoom s k)
@@ -1880,7 +1885,8 @@ theorem updateOracle_pres (w : TypedWorld) : HandlerPres w .updateOracle := by
   have hPreEq := Market.readBytes_eq_read_pre b.tx (b.allNonDup ⟨0, by decide⟩) hSzLe
   unfold TxSlotBundle.acct at hPreEq
   rw [show b.tx.key ⟨0, by decide⟩ = b.mktKey from rfl, acctOrEmpty_some_eq hold] at hPreEq
-  have hFields := oracle_preserves_invs_fields hMktHv hMem0'
+  obtain ⟨hMagic, hStatus, hMaxFront, hDex, hAdlLong, hAdlShort, hRealized, hNum, hDen,
+    hFronted, hFrozen⟩ := oracle_preserves_invs_fields hMktHv hMem0'
   change Market.readBytes aPost.data = Market.read sPost0 b.mktData at hReadPost
   change Market.readBytes old.data = Market.read b.tx.sPre b.mktData at hPreEq
   rw [← hCmt]
@@ -1901,18 +1907,18 @@ theorem updateOracle_pres (w : TypedWorld) : HandlerPres w .updateOracle := by
     subst hk
     rw [haPost] at hka'; cases hka'
     have hOldDex : (mktOf old).dex = w.dexKey := by
-      unfold mktOf at hMd ⊢; rw [hReadPost, hFields.2.2.2.1, ← hPreEq] at hMd; exact hMd
+      unfold mktOf at hMd ⊢; rw [hReadPost, hDex, ← hPreEq] at hMd; exact hMd
     have hGI := hMk b.mktKey old hold hOldM hOldDex
     unfold mktOf at hGI ⊢
     rw [hReadPost]
     rw [hPreEq] at hGI
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hFields.2.2.2.2.2.1]; exact hGI.1
-    · rw [hFields.2.2.2.2.2.2.1]; exact hGI.2.1
-    · rw [hFields.2.2.1]; exact hGI.2.2.1
-    · rw [hFields.2.2.2.2.2.2.2.1, hFields.2.2.2.2.2.2.2.2.2.2.2.1]; exact hGI.2.2.2.1
-    · intro h0; rw [hFields.2.2.1] at h0; rw [hFields.2.2.2.2.2.2.2.2.2.2.2.1]; exact hGI.2.2.2.2.1 h0
-    · intro hs; rw [hFields.2.1] at hs; rw [hFields.2.2.2.2.2.2.2.2.1, hFields.2.2.2.2.2.2.2.2.2.1]
+    · rw [hAdlLong]; exact hGI.1
+    · rw [hAdlShort]; exact hGI.2.1
+    · rw [hMaxFront]; exact hGI.2.2.1
+    · rw [hRealized, hFronted]; exact hGI.2.2.2.1
+    · intro h0; rw [hMaxFront] at h0; rw [hFronted]; exact hGI.2.2.2.2.1 h0
+    · intro hs; rw [hStatus] at hs; rw [hNum, hDen]
       exact hGI.2.2.2.2.2 hs
   · intro k a' hk hka' hPl _
     subst hk; rw [haPost] at hka'; cases hka'
@@ -1920,12 +1926,9 @@ theorem updateOracle_pres (w : TypedWorld) : HandlerPres w .updateOracle := by
   · intro k a hk hka _ hMd
     subst hk; rw [hold] at hka; cases hka
     refine ⟨aPost, haPost, Or.inl ⟨⟨hPostOwn.trans hOldOwn, hPostSz.trans hOldSz, ?_⟩, ?_, ?_⟩⟩
-    · unfold mktOf; rw [hReadPost, hFields.1, ← hPreEq]; exact hOldMag
-    · unfold mktOf at hMd ⊢; rw [hReadPost, hFields.2.2.2.1, ← hPreEq]; exact hMd
-    · unfold mktAuthKeys mktOf
-      rw [hReadPost, hPreEq]
-      simp only [hFields.2.2.2.2.1, hFields.2.2.2.2.2.2.2.2.2.2.2.2.1,
-        hFields.2.2.2.2.2.2.2.2.2.2.2.2.2, hFields.2.2.2.2.2.2.2.2.2.2.1]
+    · unfold mktOf; rw [hReadPost, hMagic, ← hPreEq]; exact hOldMag
+    · unfold mktOf at hMd ⊢; rw [hReadPost, hDex, ← hPreEq]; exact hMd
+    · unfold mktOf; rw [hReadPost, hPreEq]; exact hFrozen
   · intro k a hk hka hRl
     subst hk; rw [hold] at hka; cases hka
     exact absurd hRl (not_isRetiredAcct_of_mkt hOldMag)
@@ -2462,7 +2465,7 @@ private theorem stepFacts_of_dirty_keys {w : TypedWorld} {o : LiveOp}
     (hDirtyFrozenMkt : ∀ k a, DirtyKeys k → c.accts k = some a → IsMktAcct w.progId a →
       (mktOf a).dex = w.dexKey →
       ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧
-        ((IsMktAcct w.progId a' ∧ (mktOf a').dex = w.dexKey ∧ mktAuthKeys (mktOf a') = mktAuthKeys (mktOf a))
+        ((IsMktAcct w.progId a' ∧ (mktOf a').dex = w.dexKey ∧ mktFrozenFields (mktOf a') = mktFrozenFields (mktOf a))
           ∨ IsRetiredAcct w.progId a'))
     (hDirtyFrozenRet : ∀ k a, DirtyKeys k → c.accts k = some a → IsRetiredAcct w.progId a →
       ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧ IsRetiredAcct w.progId a') :
@@ -2656,14 +2659,13 @@ private def DexPresFields (d1 d2 : Dex) : Prop :=
 
 private def MktPresFields (m1 m2 : Market) : Prop :=
   m1.magic = m2.magic ∧ m1.status = m2.status ∧ m1.maxFrontBps = m2.maxFrontBps ∧
-  m1.dex = m2.dex ∧ m1.oracleAuth = m2.oracleAuth ∧ m1.adlLong = m2.adlLong ∧
-  m1.adlShort = m2.adlShort ∧ m1.resolvedNum = m2.resolvedNum ∧ m1.resolvedDen = m2.resolvedDen ∧
-  m1.rewardRecipient = m2.rewardRecipient ∧ m1.insuranceAuth = m2.insuranceAuth ∧
-  m1.bufferAuth = m2.bufferAuth
+  m1.dex = m2.dex ∧ m1.adlLong = m2.adlLong ∧ m1.adlShort = m2.adlShort ∧
+  m1.resolvedNum = m2.resolvedNum ∧ m1.resolvedDen = m2.resolvedDen ∧
+  mktFrozenFields m1 = mktFrozenFields m2
 
 private theorem dexPres_refl (d : Dex) : DexPresFields d d := ⟨rfl, rfl, rfl, rfl, Iff.rfl⟩
 private theorem mktPres_refl (m : Market) : MktPresFields m m :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem dexPres_trans {a b c : Dex} (h1 : DexPresFields a b) (h2 : DexPresFields b c) :
     DexPresFields a c :=
@@ -2671,14 +2673,11 @@ private theorem dexPres_trans {a b c : Dex} (h1 : DexPresFields a b) (h2 : DexPr
     h1.2.2.2.2.trans h2.2.2.2.2⟩
 
 private theorem mktPres_trans {a b c : Market} (h1 : MktPresFields a b) (h2 : MktPresFields b c) :
-    MktPresFields a c :=
-  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, h1.2.2.2.1.trans h2.2.2.2.1,
-    h1.2.2.2.2.1.trans h2.2.2.2.2.1, h1.2.2.2.2.2.1.trans h2.2.2.2.2.2.1,
-    h1.2.2.2.2.2.2.1.trans h2.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2.1.trans h2.2.2.2.2.2.2.2.1,
-    h1.2.2.2.2.2.2.2.2.1.trans h2.2.2.2.2.2.2.2.2.1,
-    h1.2.2.2.2.2.2.2.2.2.1.trans h2.2.2.2.2.2.2.2.2.2.1,
-    h1.2.2.2.2.2.2.2.2.2.2.1.trans h2.2.2.2.2.2.2.2.2.2.2.1,
-    h1.2.2.2.2.2.2.2.2.2.2.2.trans h2.2.2.2.2.2.2.2.2.2.2.2⟩
+    MktPresFields a c := by
+  obtain ⟨hm1, hs1, hf1, hd1, hl1, hr1, hn1, hden1, hfreeze1⟩ := h1
+  obtain ⟨hm2, hs2, hf2, hd2, hl2, hr2, hn2, hden2, hfreeze2⟩ := h2
+  exact ⟨hm1.trans hm2, hs1.trans hs2, hf1.trans hf2, hd1.trans hd2, hl1.trans hl2, hr1.trans hr2,
+    hn1.trans hn2, hden1.trans hden2, hfreeze1.trans hfreeze2⟩
 
 private def MktPresRes (m1 m2 : Market) : Prop :=
   MktPresFields m1 m2 ∧ m1.insFronted = m2.insFronted
@@ -3215,13 +3214,14 @@ private theorem resolveMarket_frame {c metas signers ix p t}
     hMOwn, sm, by rw [mkt_magic_eq_u32]; exact hMMag,
     b.dex_writable, b.mkt_writable, vd, vm, disj, hMktDex,
     (hFrBefore.weaken fun _ hx => Or.inr hx).trans_same hFrSw,
-    hDexSw, hMktSw, hMktSw.2.1, hInsSw, hMktSw.2.2.2.2.2.2.2.1, hMktSw.2.2.2.2.2.2.2.2.1⟩
+    hDexSw, hMktSw, hMktSw.2.1, hInsSw, hMktSw.2.2.2.2.2.2.1, hMktSw.2.2.2.2.2.2.2.1⟩
 
 theorem resolveMarket_pres (w : TypedWorld) : HandlerPres w .resolveMarket := by
   intro c metas signers ix hCpi sPost hB hInv _ _ hRun
   obtain ⟨hRun0, _⟩ := handler_of_cpiFree cpiFree_handleResolveMarket hRun
   obtain ⟨b, d, m, hd, hm, hDOwn, sd, hDMag, hMOwn, sm, hMMag, hDWrt, hMWrt, vd, vm, disj,
     hMktDex, hMem0, hDexF, hMktF, hStPost, hInsPost, hNumPost, hDenPost⟩ := resolveMarket_frame hB hRun0
+  obtain ⟨hMagic, _, hMaxFront, hDex, hAdlLong, hAdlShort, _, _, hFrozen⟩ := hMktF
   have hdSzLe : Dex.size.toNat ≤ (b.tx.acct ⟨0, by decide⟩).data.size := by
     unfold TxSlotBundle.acct; rw [show b.tx.key ⟨0, by decide⟩ = b.dexKey from rfl,
       acctOrEmpty_some_eq hd, sd]; exact Nat.le_refl _
@@ -3279,13 +3279,13 @@ theorem resolveMarket_pres (w : TypedWorld) : HandlerPres w .resolveMarket := by
       exact absurd hMl (not_isMktAcct_of_size_ne (by rw [hDPostSz, sd]; decide))
     · rw [hmPost] at hka'; cases hka'
       have hOldDex : (mktOf m).dex = w.dexKey := by
-        rw [hMRead', hMktF.2.2.2.1] at hMd; exact hMd
+        rw [hMRead', hDex] at hMd; exact hMd
       have hGI := hMk b.mktKey m hm ⟨hMOwn, sm, hMMag⟩ hOldDex
       rw [hMRead']
       refine ⟨?_, ?_, ?_, Or.inr hInsPost, fun _ => hInsPost, fun _ => ?_⟩
-      · rw [hMktF.2.2.2.2.2.1]; exact hGI.1
-      · rw [hMktF.2.2.2.2.2.2.1]; exact hGI.2.1
-      · rw [hMktF.2.2.1]; exact hGI.2.2.1
+      · rw [hAdlLong]; exact hGI.1
+      · rw [hAdlShort]; exact hGI.2.1
+      · rw [hMaxFront]; exact hGI.2.2.1
       · rw [hNumPost, hDenPost, UInt64.min_def]
         split
         · exact UInt64.le_iff_toNat_le.mp ‹_›
@@ -3302,11 +3302,9 @@ theorem resolveMarket_pres (w : TypedWorld) : HandlerPres w .resolveMarket := by
       exact absurd hMl (not_isMktAcct_of_size_ne (by rw [sd]; decide))
     · rw [hm] at hka; cases hka
       refine ⟨mPost, hmPost, Or.inl ⟨⟨hMPostOwn.trans hMOwn, hMPostSz.trans sm, ?_⟩, ?_, ?_⟩⟩
-      · rw [hMRead', hMktF.1]; exact hMMag
-      · rw [hMRead', hMktF.2.2.2.1]; exact hMd
-      · unfold mktAuthKeys
-        rw [hMRead', hMktF.2.2.2.2.1, hMktF.2.2.2.2.2.2.2.2.2.1,
-          hMktF.2.2.2.2.2.2.2.2.2.2.1, hMktF.2.2.2.2.2.2.2.2.2.2.2]
+      · rw [hMRead', hMagic]; exact hMMag
+      · rw [hMRead', hDex]; exact hMd
+      · rw [hMRead']; exact hFrozen
   · intro k a hk hka hRl
     rcases hk with rfl | rfl
     · rw [hd] at hka; cases hka; exact absurd hRl (not_isRetiredAcct_of_dex hDMag)

@@ -6,7 +6,7 @@
   `creditLegRaw`, `debitLegRaw`, `bilateralReduceCore`) with exact `MemStackOr` footprints:
 
   * `PflMmExact`   : `totalLockedMm = Σ_{j<8} lockedMm_j`   (`TypedKernelSpecs.sumLockedMm`)
-  * `MktGlobalInv`, `mktAuthKeys`, `DexBucketsConserved` (market / dex records)
+  * `MktGlobalInv`, `mktFrozenFields`, `DexBucketsConserved` (market / dex records)
   * `legSumRead_eq_chainLegSum`: bridge from the `SvmState` leg sum to the committed
     `TypedChainComposition.PflMmExact (readChainAcctFromSlot ..)`.
 
@@ -19,7 +19,7 @@ namespace Percolator.Verify.TypedKernelInvPfl
 
 open LeanSVM LeanSVM.Verify LeanSVM.Math Percolator Percolator.Core.Kernels
 open Percolator.Core.Kernels.Specs LeanSVM.Verify.MathSpecs
-open Percolator.Verify.TypedChainComposition (MktGlobalInv mktAuthKeys DexBucketsConserved)
+open Percolator.Verify.TypedChainComposition (MktGlobalInv mktFrozenFields DexBucketsConserved)
 
 /-- `Σ lockedMm` over the 8 leg slots read from `SvmState` memory (`= Specs.sumLockedMm`). -/
 abbrev legSumRead (s : SvmState) (p : Ptr) : Nat := sumLockedMm s p
@@ -398,12 +398,12 @@ theorem PflKernelInv.trans {d m p : Ptr} {s1 s2 s3 : SvmState}
 /-- Market invariants that do not mention `activeLegs` survive an `activeLegs` rewrite. -/
 theorem mkt_activeLegs_inv (M : Market) (a : UInt64) :
     (MktGlobalInv M → MktGlobalInv { M with activeLegs := a }) ∧
-    mktAuthKeys { M with activeLegs := a } = mktAuthKeys M :=
+    mktFrozenFields { M with activeLegs := a } = mktFrozenFields M :=
   ⟨fun h => h, rfl⟩
 
 theorem PflKernelInv.mkt {d m p : Ptr} {s s' : SvmState} (h : PflKernelInv d m p s s') :
     (MktGlobalInv (Market.read s m) → MktGlobalInv (Market.read s' m)) ∧
-    mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m) := by
+    mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m) := by
   obtain ⟨-, -, ⟨a, ha⟩, -⟩ := h
   rw [ha]; exact mkt_activeLegs_inv _ _
 
@@ -412,7 +412,7 @@ theorem PflKernelInv.dex {d m p : Ptr} {s s' : SvmState} (h : PflKernelInv d m p
   rw [h.2.1]; exact id
 
 /-- **Item 4a.** `creditLegRaw` preserves `PflMmExact`, `MktGlobalInv`, `DexBucketsConserved` and
-    `mktAuthKeys`; only `Market.activeLegs` and the portfolio account change. -/
+    `mktFrozenFields`; only `Market.activeLegs` and the portfolio account change. -/
 theorem creditLegRaw_preserves_inv {d m p : Ptr} (pf : PFrame d m p) {slot : UInt64}
     (hi : slot.toNat < 8) {targetSide : UInt8} {rawAdd cur : UInt64} (s s' : SvmState)
     (hSp : StackRoom s 40) (h : creditLegRaw m p slot targetSide rawAdd cur s = .ok () s') :
@@ -446,7 +446,7 @@ theorem creditLegRaw_preserves_inv {d m p : Ptr} (pf : PFrame d m p) {slot : UIn
 
 
 /-- **Item 4b.** `debitLegRaw` preserves `PflMmExact`, `MktGlobalInv`, `DexBucketsConserved` and
-    `mktAuthKeys`; only `Market.activeLegs` and the portfolio account change. -/
+    `mktFrozenFields`; only `Market.activeLegs` and the portfolio account change. -/
 theorem debitLegRaw_preserves_inv {d m p : Ptr} (pf : PFrame d m p) {slot : UInt64}
     (hi : slot.toNat < 8) {rawSub cur : UInt64} (s s' : SvmState)
     (hSp : StackRoom s 40) (h : debitLegRaw m p slot rawSub cur s = .ok () s') :
@@ -740,7 +740,7 @@ theorem reduceTail_inv {d m pL pS : Ptr} (pfL : PFrame d m pL) (pfS : PFrame d m
     (PflMmExactRead sT pL → PflMmExactRead s' pL) ∧ (PflMmExactRead sT pS → PflMmExactRead s' pS) ∧
     Dex.read s' d = Dex.read sT d ∧
     (MktGlobalInv (Market.read sT m) → MktGlobalInv (Market.read s' m)) ∧
-    mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read sT m) := by
+    mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read sT m) := by
   have f := pfL.leg hiL
   have c : Ctx sT sT d m pL (legPtrAt pL slotL) (Dex.read sT d) (Market.read sT m) (PortfolioHeader.read sT pL)
       (Leg.read sT (legPtrAt pL slotL)) := Ctx.init
@@ -784,7 +784,7 @@ def BilatInv (d m pL pS : Ptr) (s s' : SvmState) : Prop :=
   (PflMmExactRead s pL → PflMmExactRead s' pL) ∧ (PflMmExactRead s pS → PflMmExactRead s' pS) ∧
   Dex.read s' d = Dex.read s d ∧
   (MktGlobalInv (Market.read s m) → MktGlobalInv (Market.read s' m)) ∧
-  mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m)
+  mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m)
 
 /-- Transport `reduceTail_inv` from the pre-tail state `sT` back to the entry state `s`
     (they differ only by an anchored `Ctx` of pure stack / no-op changes). -/

@@ -101,7 +101,7 @@ structure DirtyOK (w : TypedWorld) (c c' : AccountDb) (k : Pubkey) : Prop where
   pfl : ∀ a', c'.accts k = some a' → IsPflAcct w.progId a' → (pflOf a').dex = w.dexKey → PflMmExact a'
   fmkt : ∀ a, c.accts k = some a → IsMktAcct w.progId a → (mktOf a).dex = w.dexKey →
     ∃ a', c'.accts k = some a' ∧
-      ((IsMktAcct w.progId a' ∧ (mktOf a').dex = w.dexKey ∧ mktAuthKeys (mktOf a') = mktAuthKeys (mktOf a))
+      ((IsMktAcct w.progId a' ∧ (mktOf a').dex = w.dexKey ∧ mktFrozenFields (mktOf a') = mktFrozenFields (mktOf a))
         ∨ IsRetiredAcct w.progId a')
   fret : ∀ a, c.accts k = some a → IsRetiredAcct w.progId a →
     ∃ a', c'.accts k = some a' ∧ IsRetiredAcct w.progId a'
@@ -248,7 +248,7 @@ theorem dirtyOK_market {w : TypedWorld} {c c' : AccountDb} {k : Pubkey} {pre pos
     (hPre : c.accts k = some pre) (hPost : c'.accts k = some post)
     (hO : post.owner = pre.owner) (hsz : post.data.size = pre.data.size)
     (hIs : IsMktAcct w.progId pre)
-    (hKeep : (mktOf post).dex = (mktOf pre).dex ∧ mktAuthKeys (mktOf post) = mktAuthKeys (mktOf pre) ∧
+    (hKeep : (mktOf post).dex = (mktOf pre).dex ∧ mktFrozenFields (mktOf post) = mktFrozenFields (mktOf pre) ∧
       (mktOf post).magic = (mktOf pre).magic ∧ (MktGlobalInv (mktOf pre) → MktGlobalInv (mktOf post)))
     (hGI : (mktOf pre).dex = w.dexKey → MktGlobalInv (mktOf pre)) : DirtyOK w c c' k where
   mkt a' h hm hd := by
@@ -519,7 +519,7 @@ theorem dirtyOK_market_upd {w : TypedWorld} {c c' : AccountDb} {k : Pubkey} {pre
     (hOwn : pre.owner = w.progId) (hSize : pre.data.size = Market.size.toNat)
     (hMag : byteArrayReadU32 pre.data 0 = MAGIC_MARKET)
     {au : Market → Market}
-    (hAu : ∀ m, (au m).dex = m.dex ∧ mktAuthKeys (au m) = mktAuthKeys m ∧ (au m).magic = m.magic ∧
+    (hAu : ∀ m, (au m).dex = m.dex ∧ mktFrozenFields (au m) = mktFrozenFields m ∧ (au m).magic = m.magic ∧
       (MktGlobalInv m → MktGlobalInv (au m)))
     (har : Market.readBytes post.data = au (Market.readBytes pre.data)) : DirtyOK w c c' k := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, hMk, _⟩ := id hInv

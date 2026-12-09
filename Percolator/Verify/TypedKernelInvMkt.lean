@@ -1,6 +1,6 @@
 /-
   Percolator.Verify.TypedKernelInvMkt
-  Market-side shared-kernel invariants (`MktGlobalInv`, `DexBucketsConserved`, `mktAuthKeys`) proved directly on the
+  Market-side shared-kernel invariants (`MktGlobalInv`, `DexBucketsConserved`, `mktFrozenFields`) proved directly on the
   compiled kernels of `Percolator.Core.Kernels`, on top of the exact `Ctx` / `MemStackOr` frames of `TypedKernelSpecs`.
 -/
 import LeanSVM
@@ -12,7 +12,7 @@ import Percolator.Verify.TypedChainComposition
 namespace Percolator.Core.Kernels.Specs.InvMkt
 
 open LeanSVM LeanSVM.Verify LeanSVM.Math LeanSVM.Verify.MathSpecs Percolator Percolator.Core.Kernels Percolator.Core.Kernels.Specs
-open Percolator.Verify.TypedChainComposition (MktGlobalInv DexBucketsConserved mktAuthKeys)
+open Percolator.Verify.TypedChainComposition (MktGlobalInv DexBucketsConserved mktFrozenFields)
 
 theorem u64_eq_zero_of_toNat {x : UInt64} (h : x.toNat = 0) : x = 0 :=
   UInt64.toNat_inj.mp (by rw [h]; rfl)
@@ -69,7 +69,7 @@ theorem creditMarketFromLoser_preserves_mktInv {d m p lp : Ptr} (f : Frame d m p
     (hD : Dex.read s d = D) (hM : Market.read s m = M) (hH : PortfolioHeader.read s p = H)
     (hL : Leg.read s lp = L) (hI : MktGlobalInv M) (hC : DexBucketsConserved D)
     (h : creditMarketFromLoser d m capDeb s = .ok () s') :
-    ∃ D' M', Ctx s s' d m p lp D' M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M ∧
+    ∃ D' M', Ctx s s' d m p lp D' M' H L ∧ MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields M ∧
       D'.quoteMint = D.quoteMint ∧ D'.vaultPda = D.vaultPda ∧ D'.vaultBalance = D.vaultBalance ∧
       D'.totalInsurance.toNat + D'.totalResidual.toNat = D.totalInsurance.toNat + D.totalResidual.toNat + capDeb.toNat ∧
       D'.totalCapital = D.totalCapital ∧ D'.totalRewards = D.totalRewards ∧ D'.totalBuffer = D.totalBuffer ∧
@@ -89,7 +89,7 @@ theorem creditMarketFromLoser_preserves_mktInv {d m p lp : Ptr} (f : Frame d m p
 
 /-- Market-side invariant bundle shared by the winner-realisation kernels. -/
 def KeepsInv (D : Dex) (M : Market) (D' : Dex) (M' : Market) : Prop :=
-  MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M ∧ D'.quoteMint = D.quoteMint ∧
+  MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields M ∧ D'.quoteMint = D.quoteMint ∧
     D'.vaultPda = D.vaultPda ∧ D'.vaultBalance = D.vaultBalance ∧ DexBucketsConserved D'
 
 theorem KeepsInv.refl {D : Dex} {M : Market} (hI : MktGlobalInv M) (hC : DexBucketsConserved D) :
@@ -135,7 +135,7 @@ theorem fronted_mkt_inv {M : Market} {pos rPool totPnl availIns : UInt64} (hI : 
 /-- **`realizeFrontedPnl` preserves the market invariant** (`MktGlobalInv` incl. the
     `realizedPool = 0 ∨ insFronted = 0` mutex and `maxFrontBps = 0 → insFronted = 0`, given that the
     caller offers no fronted liquidity (`availIns = 0`) when `maxFrontBps = 0`), `DexBucketsConserved`,
-    `mktAuthKeys`, and `quoteMint` / `vaultPda` / `vaultBalance`. -/
+    `mktFrozenFields`, and `quoteMint` / `vaultPda` / `vaultBalance`. -/
 theorem realizeFrontedPnl_preserves_mktInv {d m p lp : Ptr} (f : Frame d m p lp)
     (posPnl rPool totPnl availIns ret : UInt64) (s s' : SvmState)
     {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg}
@@ -181,7 +181,7 @@ theorem frontedFinish_inv {s s1 s' : SvmState} {d m p lp : Ptr} (f : Frame d m p
     exact Or.inr ⟨hr0, D', M', H', c.trans c', hk⟩
 
 /-- **`realizeWinnerPnl` preserves the market invariant**: it either declines (`ret = posPnl`, records unchanged)
-    or pays `posPnl` into `pfl.capital` (`ret = 0`) and then `MktGlobalInv`, `DexBucketsConserved`, `mktAuthKeys`,
+    or pays `posPnl` into `pfl.capital` (`ret = 0`) and then `MktGlobalInv`, `DexBucketsConserved`, `mktFrozenFields`,
     `quoteMint` / `vaultPda` / `vaultBalance` all hold on the resulting records.  (The fronted path is only
     entered when `maxFrontBps > 0`, which discharges the `maxFrontBps = 0 → insFronted = 0` clause.) -/
 theorem realizeWinnerPnl_preserves_mktInv {d m p lp : Ptr} (f : Frame d m p lp)
@@ -274,7 +274,7 @@ theorem close_tail_long {d m p lp : Ptr} (f : Frame d m p lp) {s0 s1 s' : SvmSta
              storeU64 m Market.rawBasisLongOff r'
              let a ← deriveAdlU64 oi' r'
              storeU64 m Market.adlLongOff a : SolanaM Unit) s1 = .ok () s') :
-    ∃ M', Ctx s0 s' d m p lp D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M := by
+    ∃ M', Ctx s0 s' d m p lp D M' H L ∧ MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields M := by
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hI
   obtain ⟨oi', _, hks, hh1⟩ := (bind_ok_iff _ _ _ _ _).mp h
   obtain ⟨hle, hv, hn, rfl⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hks
@@ -307,7 +307,7 @@ theorem closeSingleLegSide_long_preserves_inv {d m p : Ptr} (pf : PFrame d m p) 
       (H.totalLockedMm.toNat = legSum Leg.lockedMm s p → H.totalLockedMm.toNat = legSum Leg.lockedMm s' p) := by
   have f := pf.leg hi
   have c : Ctx s s d m p (legPtrAt p slotIdx) D M H L := ⟨hD, hM, hH, hL, MemStackOr.refl _ _⟩
-  have fin' : (∃ M', Ctx s s' d m p (legPtrAt p slotIdx) D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M) →
+  have fin' : (∃ M', Ctx s s' d m p (legPtrAt p slotIdx) D M' H L ∧ MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields M) →
       ∃ M', Ctx s s' d m p (legPtrAt p slotIdx) D M' H L ∧ KeepsInv D M D M' ∧
         (H.totalLockedMm.toNat = legSum Leg.lockedMm s p → H.totalLockedMm.toNat = legSum Leg.lockedMm s' p) := by
     intro ⟨M', c2, hg, ha⟩
@@ -371,7 +371,7 @@ theorem close_tail_short {d m p lp : Ptr} (f : Frame d m p lp) {s0 s1 s' : SvmSt
              storeU64 m Market.rawBasisShortOff r'
              let a ← deriveAdlU64 oi' r'
              storeU64 m Market.adlShortOff a : SolanaM Unit) s1 = .ok () s') :
-    ∃ M', Ctx s0 s' d m p lp D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M := by
+    ∃ M', Ctx s0 s' d m p lp D M' H L ∧ MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields M := by
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hI
   obtain ⟨oi', _, hks, hh1⟩ := (bind_ok_iff _ _ _ _ _).mp h
   obtain ⟨hle, hv, hn, rfl⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hks
@@ -404,7 +404,7 @@ theorem closeSingleLegSide_short_preserves_inv {d m p : Ptr} (pf : PFrame d m p)
       (H.totalLockedMm.toNat = legSum Leg.lockedMm s p → H.totalLockedMm.toNat = legSum Leg.lockedMm s' p) := by
   have f := pf.leg hi
   have c : Ctx s s d m p (legPtrAt p slotIdx) D M H L := ⟨hD, hM, hH, hL, MemStackOr.refl _ _⟩
-  have fin' : (∃ M', Ctx s s' d m p (legPtrAt p slotIdx) D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M) →
+  have fin' : (∃ M', Ctx s s' d m p (legPtrAt p slotIdx) D M' H L ∧ MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields M) →
       ∃ M', Ctx s s' d m p (legPtrAt p slotIdx) D M' H L ∧ KeepsInv D M D M' ∧
         (H.totalLockedMm.toNat = legSum Leg.lockedMm s p → H.totalLockedMm.toNat = legSum Leg.lockedMm s' p) := by
     intro ⟨M', c2, hg, ha⟩
@@ -620,7 +620,7 @@ theorem sw_R0_inv {M : Market} (hI : MktGlobalInv M) : MktGlobalInv { M with rea
   exact ⟨h1, h2, h3, Or.inl rfl, hz, h6⟩
 
 /-- **`sweepResolvedDust` preserves the market invariant**: `MktGlobalInv`, `DexBucketsConserved`,
-    `mktAuthKeys`, `quoteMint` / `vaultPda` / `vaultBalance`, with exact `Ctx` framing. -/
+    `mktFrozenFields`, `quoteMint` / `vaultPda` / `vaultBalance`, with exact `Ctx` framing. -/
 theorem sweepResolvedDust_preserves_inv {d m p lp : Ptr} (f : Frame d m p lp) (s s' : SvmState)
     {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg}
     (hD : Dex.read s d = D) (hM : Market.read s m = M) (hH : PortfolioHeader.read s p = H)
@@ -903,7 +903,7 @@ theorem st_core_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : s
     have h' : tailK d m p slotIdx curSlot L.posPnl 0 s = .ok rr s' := h
     exact st_tailK_inv pf hi curSlot _ _ _ s s' hD hM hH hL (hSp.mono (by omega)) hI hC hRW h'
 
-/-- **`settleAndRefreshLeg` preserves the market invariant**: `MktGlobalInv`, `mktAuthKeys`,
+/-- **`settleAndRefreshLeg` preserves the market invariant**: `MktGlobalInv`, `mktFrozenFields`,
     `quoteMint`/`vaultPda`/`vaultBalance`, `DexBucketsConserved`, together with the exact `Ctx` frame and
     `totalLockedMm = Σ lockedMm` transport of `settleAndRefreshLeg_spec`. -/
 theorem settleAndRefreshLeg_preserves_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64}

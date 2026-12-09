@@ -1153,7 +1153,7 @@ theorem liq_stepFacts_of_env4 (hInv : w.Inv c)
     (E : Env4 w c c' k0 k1 k2 oD oM oP aD aM aP s0 sPost d m p X Y) (fee : Nat)
     (hKeep : k0 = w.dexKey → MktGlobalInv (Market.read s0 m) → DexBucketsConserved (Dex.read s0 d) → GSum s0 p →
       MktGlobalInv (Market.read sPost m) ∧ DexBucketsConserved (Dex.read sPost d) ∧ GSum sPost p ∧
-      mktAuthKeys (Market.read sPost m) = mktAuthKeys (Market.read s0 m))
+      mktFrozenFields (Market.read sPost m) = mktFrozenFields (Market.read s0 m))
     (hDexAuth : k0 = w.dexKey → MktGlobalInv (Market.read s0 m) → DexBucketsConserved (Dex.read s0 d) →
       (Dex.read sPost d).quoteMint = (Dex.read s0 d).quoteMint ∧
       (Dex.read sPost d).vaultPda = (Dex.read s0 d).vaultPda)
@@ -1709,8 +1709,8 @@ theorem liq_stepFacts_of_cert (w : TypedWorld) (hCpi : VerifyCpiHandler) (hB : A
     (hKeep : b.key 0 = w.dexKey → MktGlobalInv (Market.read s0 (b.dataPtr 1)) →
       DexBucketsConserved (Dex.read s0 (b.dataPtr 0)) → GSum s0 (b.dataPtr 2) →
       MktGlobalInv (Market.read sPost (b.dataPtr 1)) ∧ DexBucketsConserved (Dex.read sPost (b.dataPtr 0)) ∧
-      GSum sPost (b.dataPtr 2) ∧ mktAuthKeys (Market.read sPost (b.dataPtr 1)) =
-        mktAuthKeys (Market.read s0 (b.dataPtr 1)))
+      GSum sPost (b.dataPtr 2) ∧ mktFrozenFields (Market.read sPost (b.dataPtr 1)) =
+        mktFrozenFields (Market.read s0 (b.dataPtr 1)))
     (hDexAuth : b.key 0 = w.dexKey → MktGlobalInv (Market.read s0 (b.dataPtr 1)) →
       DexBucketsConserved (Dex.read s0 (b.dataPtr 0)) →
       (Dex.read sPost (b.dataPtr 0)).quoteMint = (Dex.read s0 (b.dataPtr 0)).quoteMint ∧
@@ -1933,8 +1933,8 @@ theorem liq_stepFacts_of_cert_tk (w : TypedWorld) (hCpi : VerifyCpiHandler) (hB 
       DexBucketsConserved (Dex.read s0 (b.dataPtr 0)) → GSum s0 (b.dataPtr 2) →
       GSum s0 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) →
       MktGlobalInv (Market.read sPost (b.dataPtr 1)) ∧ DexBucketsConserved (Dex.read sPost (b.dataPtr 0)) ∧
-      GSum sPost (b.dataPtr 2) ∧ mktAuthKeys (Market.read sPost (b.dataPtr 1)) =
-        mktAuthKeys (Market.read s0 (b.dataPtr 1)) ∧
+      GSum sPost (b.dataPtr 2) ∧ mktFrozenFields (Market.read sPost (b.dataPtr 1)) =
+        mktFrozenFields (Market.read s0 (b.dataPtr 1)) ∧
       GSum sPost (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)))
     (hDexAuth : b.key 0 = w.dexKey → MktGlobalInv (Market.read s0 (b.dataPtr 1)) →
       DexBucketsConserved (Dex.read s0 (b.dataPtr 0)) →
@@ -2062,8 +2062,8 @@ theorem liq_stepFacts_of_cert_tk (w : TypedWorld) (hCpi : VerifyCpiHandler) (hB 
   have hKeep3 : b.key 0 = w.dexKey → MktGlobalInv (Market.read s0 (b.dataPtr 1)) →
       DexBucketsConserved (Dex.read s0 (b.dataPtr 0)) → GSum s0 (b.dataPtr 2) →
       MktGlobalInv (Market.read sPost (b.dataPtr 1)) ∧ DexBucketsConserved (Dex.read sPost (b.dataPtr 0)) ∧
-      GSum sPost (b.dataPtr 2) ∧ mktAuthKeys (Market.read sPost (b.dataPtr 1)) =
-        mktAuthKeys (Market.read s0 (b.dataPtr 1)) := fun hA hM hC hG => by
+      GSum sPost (b.dataPtr 2) ∧ mktFrozenFields (Market.read sPost (b.dataPtr 1)) =
+        mktFrozenFields (Market.read s0 (b.dataPtr 1)) := fun hA hM hC hG => by
     obtain ⟨r1, r2, r3, r4, -⟩ := hKeep hA hM hC hG (hGq0 hA)
     exact ⟨r1, r2, r3, r4⟩
   have hA' : b.key 0 = w.dexKey → MktGlobalInv (Market.read sPost (b.dataPtr 1)) ∧ GSum sPost (b.dataPtr 2) :=

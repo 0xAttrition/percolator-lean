@@ -54,7 +54,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Math LeanSVM.Verify.MathSpecs Percolator Per
 open Percolator.Core.Kernels.Specs Percolator.Core.Kernels.Specs.InvMkt
 open Percolator.Verify.TypedKernelInvPfl Percolator.Verify.TypedLiqPhases
 open Percolator.Core.TradeAndLiqOps
-open Percolator.Verify.TypedChainComposition (MktGlobalInv DexBucketsConserved mktAuthKeys)
+open Percolator.Verify.TypedChainComposition (MktGlobalInv DexBucketsConserved mktFrozenFields)
 
 theorem StackStep.mono' {s s' : SvmState} {k1 k2 : Nat} (h : StackStep s s' k1) (hle : k1 ≤ k2) :
     StackStep s s' k2 := ⟨by have := h.1; omega, h.2⟩
@@ -883,7 +883,7 @@ def Inv2 (d m p q : Ptr) (s : SvmState) : Prop :=
   MktGlobalInv (Market.read s m) ∧ DexBucketsConserved (Dex.read s d) ∧ PflMmExactRead s p ∧ PflMmExactRead s q
 
 def Keep2 (d m p q : Ptr) (s s' : SvmState) : Prop :=
-  Inv2 d m p q s → Inv2 d m p q s' ∧ mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m) ∧
+  Inv2 d m p q s → Inv2 d m p q s' ∧ mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m) ∧
     MemStackOr s s' (fun x => PflFoot d m p x ∨ PflFoot d m q x)
 
 theorem Keep2.refl (d m p q : Ptr) (s : SvmState) : Keep2 d m p q s s :=
@@ -900,7 +900,7 @@ theorem Keep2.of_q {d m p q : Ptr} (pf : PFrame d m p)
     (hpq : spansDisjoint p PflOff.size q PflOff.size) {s s' : SvmState}
     (hW : MemStackOr s s' (PflFoot d m q))
     (hM : MktGlobalInv (Market.read s m) → MktGlobalInv (Market.read s' m))
-    (hA : mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m))
+    (hA : mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m))
     (hD : DexBucketsConserved (Dex.read s d) → DexBucketsConserved (Dex.read s' d))
     (hQ : PflMmExactRead s q → PflMmExactRead s' q) : Keep2 d m p q s s' := by
   intro ⟨a, b, c, e⟩
@@ -1008,7 +1008,7 @@ theorem mode1Rest_keeps {d m p q : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (
 def Mode1Concl (d m p : Ptr) (tokProg : AccountView) (sFee sPost : SvmState) : Prop :=
   ∃ lq : AccountView, AccountView.nextCursor tokProg sFee = .ok lq sFee ∧
     (LiqInv d m p sFee → LiqInv d m p sPost ∧ PflMmExactRead sPost (AccountView.dataPtr lq) ∧
-      mktAuthKeys (Market.read sPost m) = mktAuthKeys (Market.read sFee m) ∧
+      mktFrozenFields (Market.read sPost m) = mktFrozenFields (Market.read sFee m) ∧
       MemStackOr sFee sPost (fun x => PflFoot d m p x ∨ PflFoot d m (AccountView.dataPtr lq) x)) ∧
     StackStep sFee sPost (56 + 40 + 192 + 40)
 
@@ -1116,7 +1116,7 @@ theorem liq_mode1_phase_preserves {d m p : Ptr} (pf : PFrame d m p) {slotIdx : U
   have tf := hTk lq lo hlq hlo ⟨g1, g2, g3, g4, g5, g6, g7, g8⟩
   have fin : ∀ oi : UInt64, mode1Rest dex mkt pfl lq side rawClose curSlot mid freshCtx slotIdx oi sFee = .ok () sPost →
       (LiqInv d m p sFee → LiqInv d m p sPost ∧ PflMmExactRead sPost (AccountView.dataPtr lq) ∧
-        mktAuthKeys (Market.read sPost m) = mktAuthKeys (Market.read sFee m) ∧
+        mktFrozenFields (Market.read sPost m) = mktFrozenFields (Market.read sFee m) ∧
         MemStackOr sFee sPost (fun x => PflFoot d m p x ∨ PflFoot d m (AccountView.dataPtr lq) x)) ∧
       StackStep sFee sPost (56 + 40 + 192 + 40) := by
     intro oi hr

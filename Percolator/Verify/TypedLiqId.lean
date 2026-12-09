@@ -40,7 +40,7 @@ namespace Percolator.Verify.TypedLiqId
 open LeanSVM LeanSVM.Verify LeanSVM.Math LeanSVM.Verify.MathSpecs Percolator Percolator.Core.Kernels
 open Percolator.Core.Kernels.Specs
 open Percolator.Verify.TypedTradeWire1 Percolator.Verify.TypedKernelInvPfl Percolator.Verify.TypedLiqPhases
-open Percolator.Verify.TypedChainComposition (MktGlobalInv mktAuthKeys DexBucketsConserved)
+open Percolator.Verify.TypedChainComposition (MktGlobalInv mktFrozenFields DexBucketsConserved)
 open Percolator.Verify.TypedLiqMode1
 open Percolator.Core.Kernels.Specs.InvMkt
 
@@ -519,7 +519,7 @@ theorem debitFree_id_frame_gsum {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UIn
     (h : debitFreeK m p slotIdx rawClose curSlot s = .ok () s') :
     DMId s s' d m p ∧ Dex.read s' d = Dex.read s d ∧ MemStackOr s s' (PflFoot d m p) ∧ StackStep s s' 40 ∧
       (MktGlobalInv (Market.read s m) → MktGlobalInv (Market.read s' m)) ∧
-      mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m) ∧
+      mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m) ∧
       ((Leg.read s (legPtrAt p slotIdx)).active ≠ 0 → GSum s p → GSum s' p) := by
   unfold debitFreeK at h
   obtain ⟨u, s1, hk1, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h
@@ -647,7 +647,7 @@ theorem U2.trans {d m p q : Ptr} {s1 s2 s3 : SvmState} (h1 : U2 d m p q s1 s2) (
 def K2 (d m : Ptr) (s s' : SvmState) : Prop :=
   MktGlobalInv (Market.read s m) → DexBucketsConserved (Dex.read s d) →
     MktGlobalInv (Market.read s' m) ∧ DexBucketsConserved (Dex.read s' d) ∧
-    mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m) ∧
+    mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m) ∧
     (Dex.read s' d).quoteMint = (Dex.read s d).quoteMint ∧ (Dex.read s' d).vaultPda = (Dex.read s d).vaultPda
 
 theorem K2.refl (d m : Ptr) (s : SvmState) : K2 d m s s := fun a b => ⟨a, b, rfl, rfl, rfl⟩
@@ -892,7 +892,7 @@ theorem liqMode1_keeps_noClean {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt
       (MktGlobalInv (Market.read sFee m) → DexBucketsConserved (Dex.read sFee d) →
         GSum sFee p → GSum sFee (AccountView.dataPtr lq) →
         MktGlobalInv (Market.read sPost m) ∧ DexBucketsConserved (Dex.read sPost d) ∧
-        mktAuthKeys (Market.read sPost m) = mktAuthKeys (Market.read sFee m) ∧
+        mktFrozenFields (Market.read sPost m) = mktFrozenFields (Market.read sFee m) ∧
         (Dex.read sPost d).quoteMint = (Dex.read sFee d).quoteMint ∧
         (Dex.read sPost d).vaultPda = (Dex.read sFee d).vaultPda ∧
         (Dex.read sPost d).vaultBalance = (Dex.read sFee d).vaultBalance ∧

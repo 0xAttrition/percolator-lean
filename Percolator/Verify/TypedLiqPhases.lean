@@ -32,7 +32,7 @@ namespace Percolator.Verify.TypedLiqPhases
 open LeanSVM LeanSVM.Verify LeanSVM.Math LeanSVM.Verify.MathSpecs Percolator Percolator.Core.Kernels
 open Percolator.Core.Kernels.Specs Percolator.Core.Kernels.Specs.InvMkt
 open Percolator.Verify.TypedKernelInvPfl
-open Percolator.Verify.TypedChainComposition (MktGlobalInv DexBucketsConserved mktAuthKeys)
+open Percolator.Verify.TypedChainComposition (MktGlobalInv DexBucketsConserved mktFrozenFields)
 
 /-- Mode-0 proportional-OI/ADL block on an `ACTIVE` market (literal copy of the `else` arm of
     `handleLiquidate`'s mode dispatch). -/
@@ -136,7 +136,7 @@ theorem adlTail_inv {d m p lp : Ptr} (f : Frame d m p lp) {s0 s1 s' : SvmState} 
     {H : PortfolioHeader} {L : Leg} (c : Ctx s0 s1 d m p lp D M H L) (hSp : StackRoom s1 16)
     (hI : MktGlobalInv M) (oiL' oiS' rL' rS' : UInt64)
     (h : adlTail m oiL' oiS' rL' rS' s1 = .ok () s') :
-    ∃ M', Ctx s0 s' d m p lp D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M := by
+    ∃ M', Ctx s0 s' d m p lp D M' H L ∧ MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields M := by
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hI
   unfold adlTail at h
   bd
@@ -268,7 +268,7 @@ theorem adlActive_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi :
     (c : Ctx s0 s1 d m p (legPtrAt p slotIdx) D M H L) (hSp : StackRoom s1 48)
     (hI : MktGlobalInv M) (hC : DexBucketsConserved D) (side : UInt8) (rawClose : UInt64)
     (h : adlActive m side rawClose s1 = .ok () s') :
-    ∃ M', Ctx s0 s' d m p (legPtrAt p slotIdx) D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M ∧
+    ∃ M', Ctx s0 s' d m p (legPtrAt p slotIdx) D M' H L ∧ MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields M ∧
       StackStep s1 s' 40 := by
   have f := pf.leg hi
   unfold adlActive at h
@@ -337,7 +337,7 @@ def LiqInv (d m p : Ptr) (s : SvmState) : Prop :=
 /-- What every liquidation phase guarantees: under `LiqInv` the post-state satisfies `LiqInv` with unchanged
     market authority keys, and memory changed only inside the `Dex`/`Market`/portfolio footprint (plus the stack). -/
 def LiqKeeps (d m p : Ptr) (s s' : SvmState) : Prop :=
-  LiqInv d m p s → LiqInv d m p s' ∧ mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m) ∧
+  LiqInv d m p s → LiqInv d m p s' ∧ mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m) ∧
     MemStackOr s s' (PflFoot d m p)
 
 theorem LiqKeeps.refl (d m p : Ptr) (s : SvmState) : LiqKeeps d m p s s :=
@@ -363,7 +363,7 @@ theorem LiqKeeps.of_mktCtx {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} 
     {s s' : SvmState} {M' : Market}
     (c : Ctx s s' d m p (legPtrAt p slotIdx) (Dex.read s d) M' (PortfolioHeader.read s p)
       (Leg.read s (legPtrAt p slotIdx)))
-    (hK : LiqInv d m p s → MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys (Market.read s m)) :
+    (hK : LiqInv d m p s → MktGlobalInv M' ∧ mktFrozenFields M' = mktFrozenFields (Market.read s m)) :
     LiqKeeps d m p s s' := by
   intro hInv
   obtain ⟨hI', hA⟩ := hK hInv
@@ -655,7 +655,7 @@ theorem liq_fee_phase_preserves {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UIn
     (h : liqFeeBlock d p (legPtrAt p slotIdx) freeCap legLock liqFee t1 t2 t3 t4 t5 s = .ok () sF) :
     (liqFee = 0 ∧ sF = s) ∨
     (0 < liqFee.toNat ∧ ∃ sD : SvmState,
-      LiqInv d m p sD ∧ mktAuthKeys (Market.read sD m) = mktAuthKeys (Market.read s m) ∧
+      LiqInv d m p sD ∧ mktFrozenFields (Market.read sD m) = mktFrozenFields (Market.read s m) ∧
       MemStackOr s sD (PflFoot d m p) ∧ sD.stackSp = s.stackSp ∧
       (Dex.read sD d).totalCapital.toNat + liqFee.toNat = (Dex.read s d).totalCapital.toNat ∧
       (Dex.read sD d).vaultBalance.toNat + liqFee.toNat = (Dex.read s d).vaultBalance.toNat ∧

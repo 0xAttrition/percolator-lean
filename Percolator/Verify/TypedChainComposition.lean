@@ -435,6 +435,36 @@ def MktGlobalInv (m : Market) : Prop :=
 def mktAuthKeys (m : Market) : Pubkey × Pubkey × Pubkey × Pubkey :=
   (m.oracleAuth, m.insuranceAuth, m.bufferAuth, m.rewardRecipient)
 
+/-- The 10 birth-frozen rule fields of a `Market`. -/
+structure MarketRules where
+  imBps : UInt64
+  mmBps : UInt64
+  liqFeeBps : UInt64
+  tradeFeeBps : UInt64
+  maxMoveBps : UInt64
+  maxOi : UInt64
+  minMm : UInt64
+  fundingCfg : UInt64
+  maxStaleness : UInt64
+  maxFrontBps : UInt16
+  deriving DecidableEq
+
+def marketRules (m : Market) : MarketRules where
+  imBps := m.imBps
+  mmBps := m.mmBps
+  liqFeeBps := m.liqFeeBps
+  tradeFeeBps := m.tradeFeeBps
+  maxMoveBps := m.maxMoveBps
+  maxOi := m.maxOi
+  minMm := m.minMm
+  fundingCfg := m.fundingCfg
+  maxStaleness := m.maxStaleness
+  maxFrontBps := m.maxFrontBps
+
+/-- The market fields preserved together by the handler and trace proofs. -/
+def mktFrozenFields (m : Market) : (Pubkey × Pubkey × Pubkey × Pubkey) × MarketRules :=
+  (mktAuthKeys m, marketRules m)
+
 /-- **Canonical typed global invariant**, parameterised by the program id and the vault token
     account key (both are recovered existentially by `TypedChainGlobalInv`). -/
 def TypedChainGlobalInvAt (progId vaultKey : Pubkey) (db : AccountDb) (dexKey : Pubkey) : Prop :=
@@ -456,16 +486,15 @@ theorem TypedChainGlobalInvAt.toInv {progId vaultKey : Pubkey} {db : AccountDb} 
     (h : TypedChainGlobalInvAt progId vaultKey db dexKey) : TypedChainGlobalInv db dexKey :=
   ⟨progId, vaultKey, h⟩
 
-/-- Two-state authority immutability (`quoteMint`, `vaultPda`, `oracleAuth`, `insuranceAuth`,
-    `bufferAuth`, `rewardRecipient`): a live object stays live with identical authorities, or
-    is retired; a retired account stays retired (so the relation is transitive). -/
+/-- Two-state immutability of the DEX authorities and the market authorities and rules.
+    A live market keeps its birth fields or is retired. A retired account stays retired. -/
 def AuthFrozen (progId dexKey : Pubkey) (c c' : AccountDb) : Prop :=
   (∀ dA, c.accts dexKey = some dA → IsDexAcct progId dA →
     ∃ dA', c'.accts dexKey = some dA' ∧ IsDexAcct progId dA' ∧
       (dexOf dA').quoteMint = (dexOf dA).quoteMint ∧ (dexOf dA').vaultPda = (dexOf dA).vaultPda) ∧
   (∀ k a, c.accts k = some a → IsMktAcct progId a → (mktOf a).dex = dexKey →
     ∃ a', c'.accts k = some a' ∧
-      ((IsMktAcct progId a' ∧ (mktOf a').dex = dexKey ∧ mktAuthKeys (mktOf a') = mktAuthKeys (mktOf a))
+      ((IsMktAcct progId a' ∧ (mktOf a').dex = dexKey ∧ mktFrozenFields (mktOf a') = mktFrozenFields (mktOf a))
         ∨ IsRetiredAcct progId a')) ∧
   (∀ k a, c.accts k = some a → IsRetiredAcct progId a →
     ∃ a', c'.accts k = some a' ∧ IsRetiredAcct progId a')

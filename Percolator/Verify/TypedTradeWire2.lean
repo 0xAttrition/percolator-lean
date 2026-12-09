@@ -400,10 +400,10 @@ structure PostFee (d m p : Ptr) (s0 sFee : SvmState) (slotIdx : UInt64) (fee : N
   id : DMId s0 sFee d m p
   inv : MktGlobalInv (Market.read s0 m) → DexBucketsConserved (Dex.read s0 d) →
     MktGlobalInv (Market.read sFee m) ∧ DexBucketsConserved (Dex.read sFee d) ∧
-      mktAuthKeys (Market.read sFee m) = mktAuthKeys (Market.read s0 m)
+      mktFrozenFields (Market.read sFee m) = mktFrozenFields (Market.read s0 m)
   keep : MktGlobalInv (Market.read s0 m) → DexBucketsConserved (Dex.read s0 d) → GSum s0 p →
     MktGlobalInv (Market.read sFee m) ∧ DexBucketsConserved (Dex.read sFee d) ∧ GSum sFee p ∧
-      mktAuthKeys (Market.read sFee m) = mktAuthKeys (Market.read s0 m)
+      mktFrozenFields (Market.read sFee m) = mktFrozenFields (Market.read s0 m)
   auth : MktGlobalInv (Market.read s0 m) → DexBucketsConserved (Dex.read s0 d) →
     (Dex.read sFee d).quoteMint = (Dex.read s0 d).quoteMint ∧ (Dex.read sFee d).vaultPda = (Dex.read s0 d).vaultPda
   vbal : (Dex.read sFee d).vaultBalance.toNat + fee = (Dex.read s0 d).vaultBalance.toNat
@@ -619,16 +619,16 @@ theorem mode0_keeps_mkt {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi
     (side : UInt8) (rawClose curSlot : UInt64) {s s' : SvmState} (hSp : StackRoom s 128)
     (h : mode0Phase m p slotIdx side rawClose curSlot s = .ok () s')
     (hI : MktGlobalInv (Market.read s m)) (hC : DexBucketsConserved (Dex.read s d)) :
-    MktGlobalInv (Market.read s' m) ∧ mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m) := by
+    MktGlobalInv (Market.read s' m) ∧ mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m) := by
   have f := pf.leg hi
   unfold mode0Phase at h
   obtain ⟨st, s1, hk1, h1⟩ := (bind_ok_iff _ _ _ _ _).mp h
   obtain ⟨hv1, hs1⟩ := (Market.get_status_ok_iff _ _ _ _).mp hk1
   have hs1' := hs1.symm; subst hs1'
   have fin : ∀ {sB : SvmState}, MktGlobalInv (Market.read sB m) →
-      mktAuthKeys (Market.read sB m) = mktAuthKeys (Market.read s m) → StackStep s sB 48 →
+      mktFrozenFields (Market.read sB m) = mktFrozenFields (Market.read s m) → StackStep s sB 48 →
       debitFreeK m p slotIdx rawClose curSlot sB = .ok () s' →
-      MktGlobalInv (Market.read s' m) ∧ mktAuthKeys (Market.read s' m) = mktAuthKeys (Market.read s m) := by
+      MktGlobalInv (Market.read s' m) ∧ mktFrozenFields (Market.read s' m) = mktFrozenFields (Market.read s m) := by
     intro sB hI1 hk1 hst h2
     obtain ⟨-, -, -, -, hm, hkeys, -⟩ := debitFree_id_frame_gsum pf hi rawClose curSlot
       (StackStep.room_after (need := 40) (k := 48) (hSp.mono (by omega)) hst) h2
@@ -637,7 +637,7 @@ theorem mode0_keeps_mkt {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi
       (if sideLong then closeSingleLegSide m Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawClose true
        else closeSingleLegSide m Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawClose true) s
         = .ok () sB → MktGlobalInv (Market.read sB m) ∧
-          mktAuthKeys (Market.read sB m) = mktAuthKeys (Market.read s m) ∧ StackStep s sB 48 := by
+          mktFrozenFields (Market.read sB m) = mktFrozenFields (Market.read s m) ∧ StackStep s sB 48 := by
     intro sideLong sB hc
     obtain ⟨M', c2, hK, -⟩ := closeSingleLegSide_preserves_inv pf hi sideLong rawClose true s sB rfl rfl rfl rfl
       (hSp.mono (by omega)) hI hC hc
@@ -1224,8 +1224,8 @@ theorem handleLiquidate_pres (w : TypedWorld) : HandlerPres w .liquidate := by
         GSum (serializeTxWithCpi c metas signers ix w.progId hCpi)
           (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) →
         MktGlobalInv (Market.read sPost (b.dataPtr 1)) ∧ DexBucketsConserved (Dex.read sPost (b.dataPtr 0)) ∧
-        GSum sPost (b.dataPtr 2) ∧ mktAuthKeys (Market.read sPost (b.dataPtr 1)) =
-          mktAuthKeys (Market.read (serializeTxWithCpi c metas signers ix w.progId hCpi) (b.dataPtr 1)) ∧
+        GSum sPost (b.dataPtr 2) ∧ mktFrozenFields (Market.read sPost (b.dataPtr 1)) =
+          mktFrozenFields (Market.read (serializeTxWithCpi c metas signers ix w.progId hCpi) (b.dataPtr 1)) ∧
         GSum sPost (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 7)) := by
       intro _ hM hC' hG hGq
       obtain ⟨m1, c1, g1, k1⟩ := FS.pf.keep hM hC' hG
@@ -1330,8 +1330,8 @@ theorem handleLiquidate_pres (w : TypedWorld) : HandlerPres w .liquidate := by
         DexBucketsConserved (Dex.read (serializeTxWithCpi c metas signers ix w.progId hCpi) (b.dataPtr 0)) →
         GSum (serializeTxWithCpi c metas signers ix w.progId hCpi) (b.dataPtr 2) →
         MktGlobalInv (Market.read sPost (b.dataPtr 1)) ∧ DexBucketsConserved (Dex.read sPost (b.dataPtr 0)) ∧
-        GSum sPost (b.dataPtr 2) ∧ mktAuthKeys (Market.read sPost (b.dataPtr 1)) =
-          mktAuthKeys (Market.read (serializeTxWithCpi c metas signers ix w.progId hCpi) (b.dataPtr 1)) := by
+        GSum sPost (b.dataPtr 2) ∧ mktFrozenFields (Market.read sPost (b.dataPtr 1)) =
+          mktFrozenFields (Market.read (serializeTxWithCpi c metas signers ix w.progId hCpi) (b.dataPtr 1)) := by
       intro _ hM hC' hG
       obtain ⟨m1, c1, g1, k1⟩ := FS.pf.keep hM hC' hG
       obtain ⟨m2, k2⟩ := mode0_keeps_mkt pf hi side _ curSlot (hSp328.mono (by omega)) hTail m1 c1
