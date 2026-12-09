@@ -13,6 +13,8 @@
   Pure kernel: `[propext, Classical.choice, Quot.sound]`. 0 sorry, 0 custom axioms.
 -/
 import LeanSVM.Verify
+import LeanSVM.Verify.FrameAuto
+import LeanSVM.Verify.MathAuto
 import Percolator.Matcher
 
 namespace Percolator.Verify.TypedMatcherSpecs
@@ -27,7 +29,7 @@ open LeanSVM.Verify.SvmPeel
 open LeanSVM.Verify.DoStep
 open LeanSVM.Input
 open LeanSVM.CPI
-open LeanSVM.Math
+open LeanSVM.Math LeanSVM.Verify.MathAuto
 open Percolator
 open Percolator.Matcher
 
@@ -65,39 +67,29 @@ elab "pk " h:ident : tactic => withMainContext do
 macro "pks " h:ident : tactic => `(tactic| repeat pk $h)
 
 private theorem step1 (i : UInt64) (hi : i.toNat + 1 < 2 ^ 64) : (i + 1).toNat = i.toNat + 1 := by
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt hi]
+  exact toNat_add_eq hi
 
 private theorem mulN (a : UInt64) (c : Nat) (hc : (UInt64.ofNat c).toNat = c)
     (h : a.toNat * c < 2 ^ 64) : (a * UInt64.ofNat c).toNat = a.toNat * c := by
-  rw [UInt64.toNat_mul, hc, Nat.mod_eq_of_lt h]
+  rw [toNat_mul_eq (by simpa only [hc] using h), hc]
 
 private theorem addN (a b : UInt64) (n : Nat) (hb : b.toNat = n) (h : a.toNat + n < 2 ^ 64) :
     (a + b).toNat = a.toNat + n := by
-  rw [u64_add_toNat_noWrap (by rw [hb]; exact h), hb]
+  rw [toNat_add_eq (by simpa only [hb] using h), hb]
 
-private theorem nat272 : PropOff.size.toNat = 272 := by decide
-private theorem nat34 : (PropOff.size >>> 3).toNat = 34 := by decide
-private theorem natBps : BPS_DEN.toNat = 10000 := by decide
+private theorem nat272 : PropOff.size.toNat = 272 := rfl
+private theorem nat34 : (PropOff.size >>> 3).toNat = 34 := rfl
+private theorem natBps : BPS_DEN.toNat = 10000 := rfl
 private theorem stack_lt_acc : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
 
 private theorem effLe (raw maxMove : UInt64) :
     (if raw > maxMove then maxMove else raw).toNat ≤ maxMove.toNat := by
-  by_cases h : maxMove < raw
-  · simp only [h, ↓reduceIte]; exact Nat.le_refl _
-  · simp only [h, ↓reduceIte]
-    have : ¬ maxMove.toNat < raw.toNat := fun hlt => h ((UInt64.lt_iff_toNat_lt).mpr hlt)
-    omega
+  split <;> u64_arith
 
 private theorem fillLe (maxQty maxFill : UInt64) :
     (if maxQty < maxFill then maxQty else maxFill).toNat ≤ maxQty.toNat ∧
     (if maxQty < maxFill then maxQty else maxFill).toNat ≤ maxFill.toNat := by
-  by_cases h : maxQty < maxFill
-  · simp only [h, ↓reduceIte]
-    exact ⟨Nat.le_refl _, Nat.le_of_lt ((UInt64.lt_iff_toNat_lt).mp h)⟩
-  · simp only [h, ↓reduceIte]
-    have : ¬ maxQty.toNat < maxFill.toNat := fun hlt => h ((UInt64.lt_iff_toNat_lt).mpr hlt)
-    exact ⟨by omega, Nat.le_refl _⟩
+  split <;> constructor <;> u64_arith
 
 private theorem spreadBuy (mark eff maxMove delta exec : Nat)
     (he : eff ≤ maxMove) (hd : delta = mark * eff / 10000) (hx : exec = mark + delta) :
@@ -114,33 +106,36 @@ private theorem spreadSell (mark eff maxMove delta exec : Nat)
 
 /-! Memory frames: a write whose bytes sit inside `[base, base + len)` preserves the outside. -/
 
+private theorem inSpanNat_of_subspan {base a w x : UInt64} {len : Nat}
+    (hLo : base.toNat ≤ a.toNat) (hHi : a.toNat + w.toNat ≤ base.toNat + len)
+    (hx : inSpan a w x) : inSpanNat base len x := by
+  unfold inSpan at hx
+  unfold inSpanNat
+  omega
+
 private theorem frameU8 (base : UInt64) (len : Nat) (s : SvmState) (a : UInt64) (v : UInt8)
     (hLo : base.toNat ≤ a.toNat) (hHi : a.toNat + 1 ≤ base.toNat + len) :
     memEqOutside (s.writeU8 a v).mem s.mem (inSpanNat base len) := by
-  intro x hx; exact mem_writeU8_outside s a x v (by
-    intro hin; apply hx; unfold inSpan at hin; unfold inSpanNat
-    have h1 : (1 : UInt64).toNat = 1 := rfl; rw [h1] at hin; omega)
+  intro x hx
+  exact mem_writeU8_outside s a x v (fun hin => hx (inSpanNat_of_subspan (w := 1) hLo hHi hin))
 
 private theorem frameU32 (base : UInt64) (len : Nat) (s : SvmState) (a : UInt64) (v : UInt32)
     (hLo : base.toNat ≤ a.toNat) (hHi : a.toNat + 4 ≤ base.toNat + len) (hNW : a.toNat + 4 ≤ 2 ^ 64) :
     memEqOutside (s.writeU32 a v).mem s.mem (inSpanNat base len) := by
-  intro x hx; exact mem_writeU32_outside s a x v hNW (by
-    intro hin; apply hx; unfold inSpan at hin; unfold inSpanNat
-    have h4 : (4 : UInt64).toNat = 4 := rfl; rw [h4] at hin; omega)
+  intro x hx
+  exact mem_writeU32_outside s a x v hNW (fun hin => hx (inSpanNat_of_subspan (w := 4) hLo hHi hin))
 
 private theorem frameU64 (base : UInt64) (len : Nat) (s : SvmState) (a v : UInt64)
     (hLo : base.toNat ≤ a.toNat) (hHi : a.toNat + 8 ≤ base.toNat + len) (hNW : a.toNat + 8 ≤ 2 ^ 64) :
     memEqOutside (s.writeU64 a v).mem s.mem (inSpanNat base len) := by
-  intro x hx; exact mem_writeU64_outside_span s a x v hNW (by
-    intro hin; apply hx; unfold inSpan at hin; unfold inSpanNat
-    have h8 : (8 : UInt64).toNat = 8 := rfl; rw [h8] at hin; omega)
+  intro x hx
+  exact mem_writeU64_outside_span s a x v hNW (fun hin => hx (inSpanNat_of_subspan (w := 8) hLo hHi hin))
 
 private theorem framePk (base : UInt64) (len : Nat) (s : SvmState) (a : UInt64) (k : Pubkey)
     (hLo : base.toNat ≤ a.toNat) (hHi : a.toNat + 32 ≤ base.toNat + len) (hNW : a.toNat + 32 ≤ 2 ^ 64) :
     memEqOutside (writePubkey s a k).mem s.mem (inSpanNat base len) := by
-  intro x hx; exact mem_writePubkey_outside_span s a x k hNW (by
-    intro hin; apply hx; unfold inSpan at hin; unfold inSpanNat
-    have h32 : (32 : UInt64).toNat = 32 := rfl; rw [h32] at hin; omega)
+  intro x hx
+  exact mem_writePubkey_outside_span s a x k hNW (fun hin => hx (inSpanNat_of_subspan (w := 32) hLo hHi hin))
 
 private theorem readU64_u64 (s : SvmState) (a b v : UInt64)
     (ha : a.toNat + 8 ≤ 2 ^ 64) (hb : b.toNat + 8 ≤ 2 ^ 64) (hd : spansDisjoint b 8 a 8) :
@@ -151,15 +146,17 @@ private theorem readU64_u8 (s : SvmState) (a b : UInt64) (v : UInt8)
     (ha : a.toNat + 8 ≤ 2 ^ 64) (h : a.toNat + 8 ≤ b.toNat) :
     (s.writeU8 b v).readU64 a = s.readU64 a := by
   apply readU64_eq_of_mem_eq_outside ha (frameU8 b 1 s b v (Nat.le_refl _) (by omega))
-  intro x hx hin; unfold inSpan at hx; unfold inSpanNat at hin
-  have h8 : (8 : UInt64).toNat = 8 := rfl; rw [h8] at hx; omega
+  intro x hx
+  change ¬ inSpan b 1 x
+  svm_disj
 
 private theorem readU64_u32 (s : SvmState) (a b : UInt64) (v : UInt32)
     (ha : a.toNat + 8 ≤ 2 ^ 64) (hb : b.toNat + 4 ≤ 2 ^ 64) (h : b.toNat + 4 ≤ a.toNat) :
     (s.writeU32 b v).readU64 a = s.readU64 a := by
   apply readU64_eq_of_mem_eq_outside ha (frameU32 b 4 s b v (Nat.le_refl _) (by omega) hb)
-  intro x hx hin; unfold inSpan at hx; unfold inSpanNat at hin
-  have h8 : (8 : UInt64).toNat = 8 := rfl; rw [h8] at hx; omega
+  intro x hx
+  change ¬ inSpan b 4 x
+  svm_disj
 
 private theorem readU32_u32 (s : SvmState) (a b : UInt64) (v : UInt32)
     (ha : a.toNat + 4 ≤ 2 ^ 64) (hb : b.toNat + 4 ≤ 2 ^ 64) (hd : spansDisjoint b 4 a 4) :
@@ -171,36 +168,41 @@ private theorem readU32_u64 (s : SvmState) (a b v : UInt64)
     (ha : a.toNat + 4 ≤ 2 ^ 64) (hb : b.toNat + 8 ≤ 2 ^ 64) (h : a.toNat + 4 ≤ b.toNat) :
     (s.writeU64 b v).readU32 a = s.readU32 a := by
   apply readU32_eq_of_mem_eq_outside ha (frameU64 b 8 s b v (Nat.le_refl _) (by omega) hb)
-  intro x hx hin; unfold inSpan at hx; unfold inSpanNat at hin
-  have h4 : (4 : UInt64).toNat = 4 := rfl; rw [h4] at hx; omega
+  intro x hx
+  change ¬ inSpan b 8 x
+  svm_disj
 
 private theorem readU32_u8 (s : SvmState) (a b : UInt64) (v : UInt8)
     (ha : a.toNat + 4 ≤ 2 ^ 64) (h : a.toNat + 4 ≤ b.toNat) :
     (s.writeU8 b v).readU32 a = s.readU32 a := by
   apply readU32_eq_of_mem_eq_outside ha (frameU8 b 1 s b v (Nat.le_refl _) (by omega))
-  intro x hx hin; unfold inSpan at hx; unfold inSpanNat at hin
-  have h4 : (4 : UInt64).toNat = 4 := rfl; rw [h4] at hx; omega
+  intro x hx
+  change ¬ inSpan b 1 x
+  svm_disj
 
 private theorem readU32_pk (s : SvmState) (a b : UInt64) (k : Pubkey)
     (ha : a.toNat + 4 ≤ 2 ^ 64) (hb : b.toNat + 32 ≤ 2 ^ 64) (h : a.toNat + 4 ≤ b.toNat) :
     (writePubkey s b k).readU32 a = s.readU32 a := by
   apply readU32_eq_of_mem_eq_outside ha (framePk b 32 s b k (Nat.le_refl _) (by omega) hb)
-  intro x hx hin; unfold inSpan at hx; unfold inSpanNat at hin
-  have h4 : (4 : UInt64).toNat = 4 := rfl; rw [h4] at hx; omega
+  intro x hx
+  change ¬ inSpan b 32 x
+  svm_disj
 
 private theorem readPk_u64 (s : SvmState) (a b v : UInt64)
     (ha : a.toNat + 32 ≤ 2 ^ 64) (hb : b.toNat + 8 ≤ 2 ^ 64) (h : a.toNat + 32 ≤ b.toNat) :
     readPubkey (s.writeU64 b v) a = readPubkey s a := by
   apply readPubkey_eq_of_mem_eq_outside ha (frameU64 b 8 s b v (Nat.le_refl _) (by omega) hb)
-  intro x hx hin; unfold inSpan at hx; unfold inSpanNat at hin
-  have h32 : (32 : UInt64).toNat = 32 := rfl; rw [h32] at hx; omega
+  intro x hx
+  change ¬ inSpan b 8 x
+  svm_disj
 
 private theorem readPk_u8 (s : SvmState) (a b : UInt64) (v : UInt8)
     (ha : a.toNat + 32 ≤ 2 ^ 64) (h : a.toNat + 32 ≤ b.toNat) :
     readPubkey (s.writeU8 b v) a = readPubkey s a := by
   apply readPubkey_eq_of_mem_eq_outside ha (frameU8 b 1 s b v (Nat.le_refl _) (by omega))
-  intro x hx hin; unfold inSpan at hx; unfold inSpanNat at hin
-  have h32 : (32 : UInt64).toNat = 32 := rfl; rw [h32] at hx; omega
+  intro x hx
+  change ¬ inSpan b 1 x
+  svm_disj
 
 private theorem mulDiv_step (a b den q : UInt64) (s s' : SvmState)
     (hLo : 8 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -209,19 +211,15 @@ private theorem mulDiv_step (a b den q : UInt64) (s s' : SvmState)
     s.stackSp.toNat ≤ s'.stackSp.toNat + 8 ∧
     s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
     memEqOutside s'.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) := by
-  have spec := mulDiv64_ok_spec a b den q s s' hLo h
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  refine ⟨spec.2.1, ?_, ?_, WritesWithin.mulDiv64_stack_frame a b den q s s' hLo hHi h⟩
-  · rcases spec.2.2.1 with hsp | hsp
-    · rw [hsp]; omega
-    · have hsub : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 :=
-        u64_sub_toNat_noWrap (by rw [h8]; exact hLo)
-      rw [hsp, hsub]; omega
-  · rcases spec.2.2.1 with hsp | hsp
-    · rw [hsp]; exact hHi
-    · have hsub : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 :=
-        u64_sub_toNat_noWrap (by rw [h8]; exact hLo)
-      rw [hsp, hsub]; omega
+  have ⟨_, hq, _, _⟩ := mulDiv64_lift hLo h
+  have hSp := (mulDiv64_ok_spec a b den q s s' hLo h).2.2.1
+  refine ⟨hq, ?_, ?_, WritesWithin.mulDiv64_stack_frame a b den q s s' hLo hHi h⟩
+  all_goals
+    rcases hSp with hSp | hSp <;> rw [hSp]
+    all_goals
+      try rw [toNat_sub_eq (b := 8) hLo]
+      try simp only [UInt64.reduceToNat] at *
+      omega
 
 /-! Loops that do not write account data, and the allowlist copy footprint. -/
 
@@ -332,6 +330,41 @@ private theorem copyAllowed_ww (dst src count : UInt64)
 
 /-! Update / init paint. -/
 
+-- The return header and configuration fields all use fixed offsets within the context.
+local macro "prop_offsets" : tactic =>
+  `(tactic| (
+    simp only [PropOff.magic, PropOff.status, PropOff.seq, PropOff.owner, PropOff.halfSpreadBps,
+      PropOff.impactBps, PropOff.maxFillQty, PropOff.paused, PropOff.allowedCount,
+      UInt64.toNat_add, UInt64.reduceToNat]
+    omega))
+
+local macro "prop_write_frame" : tactic =>
+  `(tactic| (
+    first
+    | with_reducible refine memEqOutside_trans (frameU8 _ _ _ _ _ ?_ ?_) ?_
+    | with_reducible refine memEqOutside_trans (frameU32 _ _ _ _ _ ?_ ?_ ?_) ?_
+    | with_reducible refine memEqOutside_trans (frameU64 _ _ _ _ _ ?_ ?_ ?_) ?_
+    | with_reducible refine memEqOutside_trans (framePk _ _ _ _ _ ?_ ?_ ?_) ?_
+    all_goals try prop_offsets))
+
+local macro "prop_read" : tactic =>
+  `(tactic| (
+    first
+    | with_reducible apply readU64_writeU64_same'
+    | with_reducible apply readU32_writeU32_same
+    | with_reducible refine readPubkey_writePubkey_same _ _ _ ?_
+    | with_reducible refine Eq.trans (readU64_u64 _ _ _ _ ?_ ?_ ?_) ?_
+    | with_reducible refine Eq.trans (readU32_u32 _ _ _ _ ?_ ?_ ?_) ?_
+    | with_reducible refine Eq.trans (readU32_u64 _ _ _ _ ?_ ?_ ?_) ?_
+    | with_reducible refine Eq.trans (readU32_pk _ _ _ _ ?_ ?_ ?_) ?_
+    | with_reducible refine Eq.trans (readPk_u64 _ _ _ _ ?_ ?_ ?_) ?_
+    | with_reducible refine Eq.trans (readU64_u8 _ _ _ _ ?_ ?_) ?_
+    | with_reducible refine Eq.trans (readU32_u8 _ _ _ _ ?_ ?_) ?_
+    | with_reducible refine Eq.trans (readPk_u8 _ _ _ _ ?_ ?_) ?_
+    all_goals try
+      try unfold spansDisjoint
+      prop_offsets))
+
 private def reparam (s : SvmState) (d : Ptr) (paused : UInt8) (half impact maxF : UInt64) : SvmState :=
   (((s.writeU8 (d + PropOff.paused) paused).writeU64 (d + PropOff.halfSpreadBps) half).writeU64
     (d + PropOff.impactBps) impact).writeU64 (d + PropOff.maxFillQty) maxF
@@ -342,42 +375,12 @@ private theorem reparam_spec (s : SvmState) (d : Ptr) (paused : UInt8) (half imp
     (reparam s d paused half impact maxF).readU64 (d + PropOff.halfSpreadBps) = half ∧
     (reparam s d paused half impact maxF).readU64 (d + PropOff.impactBps) = impact ∧
     (reparam s d paused half impact maxF).readU64 (d + PropOff.maxFillQty) = maxF := by
-  have a176 := addN d PropOff.halfSpreadBps 176 rfl (by omega)
-  have a184 := addN d PropOff.impactBps 184 rfl (by omega)
-  have a192 := addN d PropOff.maxFillQty 192 rfl (by omega)
-  have a200 := addN d PropOff.paused 200 rfl (by omega)
-  have aBase := addN d 176 176 rfl (by omega)
   unfold reparam
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro x hx
-    have h8 : (8 : UInt64).toNat = 8 := rfl
-    have h1 : (1 : UInt64).toNat = 1 := rfl
-    rw [mem_writeU64_outside_span _ (d + PropOff.maxFillQty) x maxF (by rw [a192]; omega) (by
-      intro hin; unfold inSpan at hin; rw [h8] at hin; rw [a192] at hin
-      apply hx; unfold inSpanNat; rw [aBase]; omega)]
-    rw [mem_writeU64_outside_span _ (d + PropOff.impactBps) x impact (by rw [a184]; omega) (by
-      intro hin; unfold inSpan at hin; rw [h8] at hin; rw [a184] at hin
-      apply hx; unfold inSpanNat; rw [aBase]; omega)]
-    rw [mem_writeU64_outside_span _ (d + PropOff.halfSpreadBps) x half (by rw [a176]; omega) (by
-      intro hin; unfold inSpan at hin; rw [h8] at hin; rw [a176] at hin
-      apply hx; unfold inSpanNat; rw [aBase]; omega)]
-    rw [mem_writeU8_outside _ (d + PropOff.paused) x paused (by
-      intro hin; unfold inSpan at hin; rw [h1] at hin; rw [a200] at hin
-      apply hx; unfold inSpanNat; rw [aBase]; omega)]
-  · have h8 : (8 : UInt64).toNat = 8 := rfl
-    rw [readU64_u64 _ (d + PropOff.halfSpreadBps) (d + PropOff.maxFillQty) maxF
-        (by rw [a176]; omega) (by rw [a192]; omega)
-        (Or.inr (by rw [a176, a192, h8]; omega)),
-      readU64_u64 _ (d + PropOff.halfSpreadBps) (d + PropOff.impactBps) impact
-        (by rw [a176]; omega) (by rw [a184]; omega)
-        (Or.inr (by rw [a176, a184, h8]; omega)),
-      readU64_writeU64_same']
-  · have h8 : (8 : UInt64).toNat = 8 := rfl
-    rw [readU64_u64 _ (d + PropOff.impactBps) (d + PropOff.maxFillQty) maxF
-        (by rw [a184]; omega) (by rw [a192]; omega)
-        (Or.inr (by rw [a184, a192, h8]; omega)),
-      readU64_writeU64_same']
-  · exact readU64_writeU64_same' _ (d + PropOff.maxFillQty) maxF
+  · repeat prop_write_frame
+    intro _ _
+    rfl
+  all_goals repeat prop_read
 
 private def painted (s : SvmState) (d : Ptr) (k : Pubkey) (half impact maxF : UInt64)
     (paused cnt : UInt8) : SvmState :=
@@ -388,123 +391,40 @@ private def painted (s : SvmState) (d : Ptr) (k : Pubkey) (half impact maxF : UI
     |>.writeU8 (d + PropOff.paused) paused
     |>.writeU8 (d + PropOff.allowedCount) cnt
 
+private theorem init_header_frame (s : SvmState) (d : Ptr) (hD : d.toNat + 272 ≤ 2 ^ 64) :
+    memEqOutside ((s.writeU32 (d + PropOff.magic) MAGIC_MRET).writeU32 (d + PropOff.status) 0).mem
+      s.mem (inSpanNat d 8) := by
+  repeat prop_write_frame
+  intro _ _
+  rfl
+
 private theorem painted_out (s : SvmState) (d : Ptr) (k : Pubkey) (half impact maxF : UInt64)
     (paused cnt : UInt8) (hD : d.toNat + 272 ≤ 2 ^ 64) :
     memEqOutside (painted s d k half impact maxF paused cnt).mem s.mem (inSpanNat d 272) := by
-  have a0 := addN d PropOff.magic 0 rfl (by omega)
-  have a4 := addN d PropOff.status 4 rfl (by omega)
-  have a144 := addN d PropOff.owner 144 rfl (by omega)
-  have a176 := addN d PropOff.halfSpreadBps 176 rfl (by omega)
-  have a184 := addN d PropOff.impactBps 184 rfl (by omega)
-  have a192 := addN d PropOff.maxFillQty 192 rfl (by omega)
-  have a200 := addN d PropOff.paused 200 rfl (by omega)
-  have a201 := addN d PropOff.allowedCount 201 rfl (by omega)
   unfold painted
-  intro x hx
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have h4 : (4 : UInt64).toNat = 4 := rfl
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  rw [mem_writeU8_outside _ (d + PropOff.allowedCount) x cnt (by
-    intro hin; unfold inSpan at hin; rw [h1] at hin; rw [a201] at hin
-    apply hx; unfold inSpanNat; omega)]
-  rw [mem_writeU8_outside _ (d + PropOff.paused) x paused (by
-    intro hin; unfold inSpan at hin; rw [h1] at hin; rw [a200] at hin
-    apply hx; unfold inSpanNat; omega)]
-  rw [mem_writeU64_outside_span _ (d + PropOff.maxFillQty) x maxF (by rw [a192]; omega) (by
-    intro hin; unfold inSpan at hin; rw [h8] at hin; rw [a192] at hin
-    apply hx; unfold inSpanNat; omega)]
-  rw [mem_writeU64_outside_span _ (d + PropOff.impactBps) x impact (by rw [a184]; omega) (by
-    intro hin; unfold inSpan at hin; rw [h8] at hin; rw [a184] at hin
-    apply hx; unfold inSpanNat; omega)]
-  rw [mem_writeU64_outside_span _ (d + PropOff.halfSpreadBps) x half (by rw [a176]; omega) (by
-    intro hin; unfold inSpan at hin; rw [h8] at hin; rw [a176] at hin
-    apply hx; unfold inSpanNat; omega)]
-  rw [mem_writePubkey_outside_span _ (d + PropOff.owner) x k (by rw [a144]; omega) (by
-    intro hin; unfold inSpan at hin; rw [h32] at hin; rw [a144] at hin
-    apply hx; unfold inSpanNat; omega)]
-  rw [mem_writeU32_outside _ (d + PropOff.status) x 0 (by rw [a4]; omega) (by
-    intro hin; unfold inSpan at hin; rw [h4] at hin; rw [a4] at hin
-    apply hx; unfold inSpanNat; omega)]
-  rw [mem_writeU32_outside _ (d + PropOff.magic) x MAGIC_MRET (by rw [a0]; omega) (by
-    intro hin; unfold inSpan at hin; rw [h4] at hin; rw [a0] at hin
-    apply hx; unfold inSpanNat; omega)]
+  repeat prop_write_frame
+  intro _ _
+  rfl
 
 private theorem painted_magic (s : SvmState) (d : Ptr) (k : Pubkey) (half impact maxF : UInt64)
     (paused cnt : UInt8) (hD : d.toNat + 272 ≤ 2 ^ 64) :
     (painted s d k half impact maxF paused cnt).readU32 (d + PropOff.magic) = MAGIC_MRET := by
-  have a0 := addN d PropOff.magic 0 rfl (by omega)
-  have a4 := addN d PropOff.status 4 rfl (by omega)
-  have a144 := addN d PropOff.owner 144 rfl (by omega)
-  have a176 := addN d PropOff.halfSpreadBps 176 rfl (by omega)
-  have a184 := addN d PropOff.impactBps 184 rfl (by omega)
-  have a192 := addN d PropOff.maxFillQty 192 rfl (by omega)
-  have a200 := addN d PropOff.paused 200 rfl (by omega)
-  have a201 := addN d PropOff.allowedCount 201 rfl (by omega)
   unfold painted
-  rw [readU32_u8 _ (d + PropOff.magic) (d + PropOff.allowedCount) _ (by rw [a0]; omega) (by rw [a201, a0]; omega),
-      readU32_u8 _ (d + PropOff.magic) (d + PropOff.paused) _ (by rw [a0]; omega) (by rw [a200, a0]; omega),
-      readU32_u64 _ (d + PropOff.magic) (d + PropOff.maxFillQty) _ (by rw [a0]; omega) (by rw [a192]; omega)
-        (by rw [a192, a0]; omega),
-      readU32_u64 _ (d + PropOff.magic) (d + PropOff.impactBps) _ (by rw [a0]; omega) (by rw [a184]; omega)
-        (by rw [a184, a0]; omega),
-      readU32_u64 _ (d + PropOff.magic) (d + PropOff.halfSpreadBps) _ (by rw [a0]; omega) (by rw [a176]; omega)
-        (by rw [a176, a0]; omega),
-      readU32_pk _ (d + PropOff.magic) (d + PropOff.owner) _ (by rw [a0]; omega) (by rw [a144]; omega)
-        (by rw [a144, a0]; omega),
-      readU32_u32 _ (d + PropOff.magic) (d + PropOff.status) _ (by rw [a0]; omega) (by rw [a4]; omega)
-        (Or.inr (by have h4 : (4 : UInt64).toNat = 4 := rfl; rw [a0, a4, h4]; omega)),
-      readU32_writeU32_same]
+  repeat prop_read
 
 private theorem painted_owner (s : SvmState) (d : Ptr) (k : Pubkey) (half impact maxF : UInt64)
     (paused cnt : UInt8) (hD : d.toNat + 272 ≤ 2 ^ 64) :
     readPubkey (painted s d k half impact maxF paused cnt) (d + PropOff.owner) = k := by
-  have a144 := addN d PropOff.owner 144 rfl (by omega)
-  have a176 := addN d PropOff.halfSpreadBps 176 rfl (by omega)
-  have a184 := addN d PropOff.impactBps 184 rfl (by omega)
-  have a192 := addN d PropOff.maxFillQty 192 rfl (by omega)
-  have a200 := addN d PropOff.paused 200 rfl (by omega)
-  have a201 := addN d PropOff.allowedCount 201 rfl (by omega)
   unfold painted
-  rw [readPk_u8 _ (d + PropOff.owner) (d + PropOff.allowedCount) _ (by rw [a144]; omega)
-        (by rw [a201, a144]; omega),
-      readPk_u8 _ (d + PropOff.owner) (d + PropOff.paused) _ (by rw [a144]; omega)
-        (by rw [a200, a144]; omega),
-      readPk_u64 _ (d + PropOff.owner) (d + PropOff.maxFillQty) _ (by rw [a144]; omega)
-        (by rw [a192]; omega) (by rw [a192, a144]; omega),
-      readPk_u64 _ (d + PropOff.owner) (d + PropOff.impactBps) _ (by rw [a144]; omega)
-        (by rw [a184]; omega) (by rw [a184, a144]; omega),
-      readPk_u64 _ (d + PropOff.owner) (d + PropOff.halfSpreadBps) _ (by rw [a144]; omega)
-        (by rw [a176]; omega) (by rw [a176, a144]; omega),
-      readPubkey_writePubkey_same _ _ _ (by rw [a144]; omega)]
+  repeat prop_read
 
 private theorem painted_u64 (s : SvmState) (d : Ptr) (k : Pubkey) (half impact maxF : UInt64)
     (paused cnt : UInt8) (hD : d.toNat + 272 ≤ 2 ^ 64) :
     (painted s d k half impact maxF paused cnt).readU64 (d + PropOff.halfSpreadBps) = half ∧
     (painted s d k half impact maxF paused cnt).readU64 (d + PropOff.impactBps) = impact ∧
     (painted s d k half impact maxF paused cnt).readU64 (d + PropOff.maxFillQty) = maxF := by
-  have a176 := addN d PropOff.halfSpreadBps 176 rfl (by omega)
-  have a184 := addN d PropOff.impactBps 184 rfl (by omega)
-  have a192 := addN d PropOff.maxFillQty 192 rfl (by omega)
-  have a200 := addN d PropOff.paused 200 rfl (by omega)
-  have a201 := addN d PropOff.allowedCount 201 rfl (by omega)
   unfold painted
-  refine ⟨?_, ?_, ?_⟩
-  · rw [readU64_u8 _ _ (d + PropOff.allowedCount) _ (by rw [a176]; omega) (by rw [a201, a176]; omega),
-        readU64_u8 _ _ (d + PropOff.paused) _ (by rw [a176]; omega) (by rw [a200, a176]; omega),
-        readU64_u64 _ _ (d + PropOff.maxFillQty) _ (by rw [a176]; omega) (by rw [a192]; omega)
-          (Or.inr (by have h8 : (8 : UInt64).toNat = 8 := rfl; rw [a176, a192, h8]; omega)),
-        readU64_u64 _ _ (d + PropOff.impactBps) _ (by rw [a176]; omega) (by rw [a184]; omega)
-          (Or.inr (by have h8 : (8 : UInt64).toNat = 8 := rfl; rw [a176, a184, h8]; omega)),
-        readU64_writeU64_same']
-  · rw [readU64_u8 _ _ (d + PropOff.allowedCount) _ (by rw [a184]; omega) (by rw [a201, a184]; omega),
-        readU64_u8 _ _ (d + PropOff.paused) _ (by rw [a184]; omega) (by rw [a200, a184]; omega),
-        readU64_u64 _ _ (d + PropOff.maxFillQty) _ (by rw [a184]; omega) (by rw [a192]; omega)
-          (Or.inr (by have h8 : (8 : UInt64).toNat = 8 := rfl; rw [a184, a192, h8]; omega)),
-        readU64_writeU64_same']
-  · rw [readU64_u8 _ _ (d + PropOff.allowedCount) _ (by rw [a192]; omega) (by rw [a201, a192]; omega),
-        readU64_u8 _ _ (d + PropOff.paused) _ (by rw [a192]; omega) (by rw [a200, a192]; omega),
-        readU64_writeU64_same']
+  refine ⟨?_, ?_, ?_⟩ <;> repeat prop_read
 
 /-- Quote-leg predicate. `buying` pays the ask (`exec ≥ mark`); selling pays the bid (`exec ≤ mark`).
     Distance from `mark` is at most `mark * maxMove / 10000`. The handler caps `effBps` by the
@@ -698,74 +618,65 @@ private theorem quote_step (d ix effLong effShort maxFill nAl k : UInt64)
     memEqOutside sR.mem s.mem
       (fun x => inSpanNat (d + (16 + i * 16)) ((n + 1) * 16) x ∨ x.toNat < STACK_MEM_HI.toNat) ∧
     ∀ j : UInt64, i ≤ j → j < k → QuoteLeg s0 sR d ix j := by
-  replace hok := bind_storeU64_ok hok
-  replace hok := bind_storeU64_ok hok
+  iterate 2 svm_peel hok
   have h16 : (16 : UInt64).toNat = 16 := rfl
   have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hi7 : i.toNat ≤ 7 := by omega
-  have hmul : (i * 16).toNat = i.toNat * 16 := by
-    rw [UInt64.toNat_mul, h16, Nat.mod_eq_of_lt (by omega)]
   have hstep := step1 i (by have := k.toNat_lt; omega)
-  have hmul1 : ((i + 1) * 16).toNat = (i.toNat + 1) * 16 := by
-    rw [UInt64.toNat_mul, hstep, h16]; exact Nat.mod_eq_of_lt (by omega)
-  have hQB : PropOff.quotesBase.toNat = 16 := rfl
-  have hOff : (PropOff.quotesBase + i * 16).toNat = 16 + i.toNat * 16 := by
-    rw [u64_add_toNat_noWrap (by rw [hQB, hmul]; omega), hQB, hmul]
-  have hExecA : (d + (PropOff.quotesBase + i * 16)).toNat = d.toNat + 16 + i.toNat * 16 := by
-    rw [u64_add_toNat_noWrap (by rw [hOff]; omega), hOff]; omega
-  have hOff8 : ((PropOff.quotesBase + i * 16) + 8).toNat = 16 + i.toNat * 16 + 8 := by
-    rw [u64_add_toNat_noWrap (by rw [hOff, h8]; omega), hOff, h8]
-  have hFillA : (d + ((PropOff.quotesBase + i * 16) + 8)).toNat =
-      d.toNat + 16 + i.toNat * 16 + 8 := by
-    rw [u64_add_toNat_noWrap (by rw [hOff8]; omega), hOff8]; omega
-  have hD16 : (d + 16).toNat = d.toNat + 16 := u64_add_toNat_noWrap (by rw [h16]; omega)
-  have h16i : (16 + i * 16).toNat = 16 + i.toNat * 16 := by
-    rw [u64_add_toNat_noWrap (by rw [h16, hmul]; omega), h16, hmul]
-  have hBase : (d + (16 + i * 16)).toNat = d.toNat + 16 + i.toNat * 16 := by
-    rw [u64_add_toNat_noWrap (by rw [h16i]; omega), h16i]; omega
-  have h16s : (16 + (i + 1) * 16).toNat = 16 + (i.toNat + 1) * 16 := by
-    rw [u64_add_toNat_noWrap (by rw [h16, hmul1]; omega), h16, hmul1]
-  have hNext : (d + (16 + (i + 1) * 16)).toNat = d.toNat + 16 + (i.toNat + 1) * 16 := by
-    rw [u64_add_toNat_noWrap (by rw [h16s]; omega), h16s]; omega
+  have addr (j : UInt64) (hj : j.toNat ≤ 8) :
+      (d + (16 + j * 16)).toNat = d.toNat + 16 + j.toNat * 16 := by
+    have hmul := mulN j 16 rfl (by omega)
+    have hoff : (16 + j * 16).toNat = 16 + j.toNat * 16 := addN 16 _ _ hmul (by omega)
+    have hfit : d.toNat + (16 + j * 16).toNat < 2 ^ 64 := by
+      rw [hoff]
+      omega
+    rw [toNat_add_eq hfit, hoff, Nat.add_assoc]
+  have hExecA : (d + (PropOff.quotesBase + i * 16)).toNat = d.toNat + 16 + i.toNat * 16 :=
+    addr i (by omega)
+  have hFillA : (d + ((PropOff.quotesBase + i * 16) + 8)).toNat = d.toNat + 16 + i.toNat * 16 + 8 := by
+    rw [← u64_add_assoc]
+    have hfit : (d + (PropOff.quotesBase + i * 16)).toNat + (8 : UInt64).toNat < 2 ^ 64 := by
+      rw [hExecA, h8]
+      omega
+    rw [toNat_add_eq hfit, hExecA, h8]
+  have hD16 : (d + 16).toNat = d.toNat + 16 := toNat_add_eq (by omega)
+  have hBase := addr i (by omega)
+  have hNext := addr (i + 1) (by rw [hstep]; omega)
+  rw [hstep] at hNext
   let fill :=
     if s.readU64 (((ix + 32) + i * 48) + 16) < maxFill
     then s.readU64 (((ix + 32) + i * 48) + 16) else maxFill
   let qE := d + (PropOff.quotesBase + i * 16)
   let qF := d + ((PropOff.quotesBase + i * 16) + 8)
   let s3 := (s2.writeU64 qE exec).writeU64 qF fill
+  have writeFrame (base : Ptr) (len : Nat) (lo : base.toNat ≤ d.toNat + 16 + i.toNat * 16)
+      (hi : d.toNat + 16 + i.toNat * 16 + 16 ≤ base.toNat + len) :
+      memEqOutside s3.mem s2.mem (inSpanNat base len) := by
+    have frameFill := frameU64 base len (s2.writeU64 qE exec) qF fill
+    have frameExec := frameU64 base len s2 qE exec
+    rw [hFillA] at frameFill
+    rw [hExecA] at frameExec
+    exact memEqOutside_trans (frameFill (by omega) (by omega) (by omega))
+      (frameExec (by omega) (by omega) (by omega))
   have hS3s : memEqOutside s3.mem s.mem
-      (fun x => inSpanNat (d + (16 + i * 16)) ((n + 1) * 16) x ∨
-        x.toNat < STACK_MEM_HI.toNat) := by
-    intro x hx
-    have hN1 : ¬ inSpan qF 8 x := by
-      intro hin; apply hx; left
-      unfold inSpan at hin; unfold inSpanNat; rw [h8] at hin; rw [hFillA] at hin; rw [hBase]; omega
-    have hN2 : ¬ inSpan qE 8 x := by
-      intro hin; apply hx; left
-      unfold inSpan at hin; unfold inSpanNat; rw [h8] at hin; rw [hExecA] at hin; rw [hBase]; omega
-    rw [mem_writeU64_outside_span _ qF x fill (by rw [hFillA]; omega) hN1,
-        mem_writeU64_outside_span _ qE x exec (by rw [hExecA]; omega) hN2]
-    exact hFr x (fun hst => hx (Or.inr hst))
-  have hS30 : memEqOutside s3.mem s0.mem
-      (fun x => inSpanNat (d + 16) ((i.toNat + 1) * 16) x ∨ x.toNat < STACK_MEM_HI.toNat) := by
-    intro x hx
-    have hN1 : ¬ inSpan qF 8 x := by
-      intro hin; apply hx; left
-      unfold inSpan at hin; unfold inSpanNat; rw [h8] at hin; rw [hFillA] at hin; rw [hD16]; omega
-    have hN2 : ¬ inSpan qE 8 x := by
-      intro hin; apply hx; left
-      unfold inSpan at hin; unfold inSpanNat; rw [h8] at hin; rw [hExecA] at hin; rw [hD16]; omega
-    rw [mem_writeU64_outside_span _ qF x fill (by rw [hFillA]; omega) hN1,
-        mem_writeU64_outside_span _ qE x exec (by rw [hExecA]; omega) hN2]
-    have hOld : ¬ (inSpanNat (d + 16) (i.toNat * 16) x ∨ x.toNat < STACK_MEM_HI.toNat) := by
-      intro hor; apply hx
-      rcases hor with h | h
-      · left; unfold inSpanNat at h ⊢; rw [hD16] at h ⊢; omega
-      · exact Or.inr h
-    rw [hFr x (fun hst => hOld (Or.inr hst)), hMem x hOld]
+      (fun x => inSpanNat (d + (16 + i * 16)) ((n + 1) * 16) x ∨ x.toNat < STACK_MEM_HI.toNat) :=
+    memEqOutside_trans
+      (memEqOutside_weaken
+        (writeFrame (d + (16 + i * 16)) ((n + 1) * 16) (Nat.le_of_eq hBase) (by rw [hBase]; omega))
+        (fun _ => Or.inl))
+      (memEqOutside_weaken hFr (fun _ => Or.inr))
   have hS30' : memEqOutside s3.mem s0.mem
       (fun x => inSpanNat (d + 16) ((i + 1).toNat * 16) x ∨ x.toNat < STACK_MEM_HI.toNat) := by
-    rw [hstep]; exact hS30
+    rw [hstep]
+    have framePrefix := writeFrame (d + 16) ((i.toNat + 1) * 16)
+    rw [hD16] at framePrefix
+    refine memEqOutside_trans
+      (memEqOutside_weaken (framePrefix (by omega) (by omega)) (fun _ => Or.inl))
+      (memEqOutside_trans (memEqOutside_weaken hFr (fun _ => Or.inr)) (memEqOutside_weaken hMem ?_))
+    rintro x (h | h)
+    · left
+      unfold inSpanNat at *
+      omega
+    · exact Or.inr h
   have hRec := ih (i + 1) s3 sR (by rw [hstep]; omega) (by rw [hstep]; omega)
     (by simp only [s3, writeU64_stackSp]; exact hSt)
     (by simp only [s3, writeU64_stackSp]; exact hHi) hS30' hok
@@ -1111,26 +1022,14 @@ theorem matcher_init_pins_authorities
     have hz : (0 : UInt64).toNat = 0 := rfl
     rw [hz, nat34]; exact hDlt
   obtain ⟨_, _, hOut⟩ := zeroWords_exact d 0 (PropOff.size >>> 3) s sZ hvalid hZw
-  replace hOk := bind_storeU32_ok hOk
-  replace hOk := bind_storeU32_ok hOk
+  iterate 2 pk hOk
   let s2 := (sZ.writeU32 (d + PropOff.magic) MAGIC_MRET).writeU32 (d + PropOff.status) 0
   have hFrZ : memEqOutside sZ.mem s.mem (inSpanNat d 272) := by
     intro x hx
     have hz : (0 : UInt64).toNat = 0 := rfl
     have hmul : (PropOff.size >>> 3).toNat * 8 = 272 := by rw [nat34]
     exact hOut x (by unfold inSpanNat at hx; rw [hz, hmul]; omega)
-  have hFr2 : memEqOutside s2.mem sZ.mem (inSpanNat d 8) := by
-    intro x hx
-    have a0 := addN d PropOff.magic 0 rfl (by omega)
-    have a4 := addN d PropOff.status 4 rfl (by omega)
-    have h4 : (4 : UInt64).toNat = 4 := rfl
-    dsimp only [s2]
-    rw [mem_writeU32_outside _ (d + PropOff.status) x 0 (by rw [a4]; omega) (by
-      intro hin; unfold inSpan at hin; rw [h4] at hin; rw [a4] at hin
-      apply hx; unfold inSpanNat; omega)]
-    rw [mem_writeU32_outside _ (d + PropOff.magic) x MAGIC_MRET (by rw [a0]; omega) (by
-      intro hin; unfold inSpan at hin; rw [h4] at hin; rw [a0] at hin
-      apply hx; unfold inSpanNat; omega)]
+  have hFr2 := init_header_frame sZ d hD
   have hFr2b : memEqOutside s2.mem sZ.mem (inSpanNat d 272) :=
     memEqOutside_weaken hFr2 (fun x hx => by unfold inSpanNat at hx ⊢; omega)
   have hS2s : memEqOutside s2.mem s.mem (inSpanNat d 272) := memEqOutside_trans hFr2b hFrZ
@@ -1159,11 +1058,7 @@ theorem matcher_init_pins_authorities
   have hCpEq := (pubkeyCopy_ok_iff (d + PropOff.owner) key s2 s3 hSub hDst hKeyFit).mp hCp
   rw [hPk0] at hCpEq
   rw [hCpEq] at hOk
-  replace hOk := bind_storeU64_ok hOk
-  replace hOk := bind_storeU64_ok hOk
-  replace hOk := bind_storeU64_ok hOk
-  replace hOk := bind_storeU8_ok hOk
-  replace hOk := bind_storeU8_ok hOk
+  pks hOk
   let k := readPubkey s key
   have hcnt : nAl.toNat ≤ 8 := by
     dsimp only [nAl]
@@ -1254,32 +1149,12 @@ private theorem retHead_spec (s : SvmState) (d seqv : UInt64) (hD : d.toNat + 16
     (retHead s d seqv).readU32 (d + PropOff.magic) = MAGIC_MRET ∧
     (retHead s d seqv).readU32 (d + PropOff.status) = 0 ∧
     (retHead s d seqv).readU64 (d + PropOff.seq) = seqv := by
-  have a0 := addN d PropOff.magic 0 rfl (by omega)
-  have a4 := addN d PropOff.status 4 rfl (by omega)
-  have a8 := addN d PropOff.seq 8 rfl (by omega)
   unfold retHead
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro x hx
-    have h8 : (8 : UInt64).toNat = 8 := rfl
-    have h4 : (4 : UInt64).toNat = 4 := rfl
-    rw [mem_writeU64_outside_span _ (d + PropOff.seq) x seqv (by rw [a8]; omega) (by
-      intro hin; unfold inSpan at hin; rw [h8] at hin; rw [a8] at hin
-      apply hx; unfold inSpanNat; omega)]
-    rw [mem_writeU32_outside _ (d + PropOff.status) x 0 (by rw [a4]; omega) (by
-      intro hin; unfold inSpan at hin; rw [h4] at hin; rw [a4] at hin
-      apply hx; unfold inSpanNat; omega)]
-    rw [mem_writeU32_outside _ (d + PropOff.magic) x MAGIC_MRET (by rw [a0]; omega) (by
-      intro hin; unfold inSpan at hin; rw [h4] at hin; rw [a0] at hin
-      apply hx; unfold inSpanNat; omega)]
-  · rw [readU32_u64 _ (d + PropOff.magic) (d + PropOff.seq) _ (by rw [a0]; omega) (by rw [a8]; omega)
-        (by rw [a0, a8]; omega),
-      readU32_u32 _ (d + PropOff.magic) (d + PropOff.status) _ (by rw [a0]; omega) (by rw [a4]; omega)
-        (Or.inr (by have h4 : (4 : UInt64).toNat = 4 := rfl; rw [a0, a4, h4]; omega)),
-      readU32_writeU32_same]
-  · rw [readU32_u64 _ (d + PropOff.status) (d + PropOff.seq) _ (by rw [a4]; omega) (by rw [a8]; omega)
-        (by rw [a4, a8]; omega),
-      readU32_writeU32_same]
-  · exact readU64_writeU64_same' _ (d + PropOff.seq) seqv
+  · repeat prop_write_frame
+    intro _ _
+    rfl
+  all_goals repeat prop_read
 
 private theorem stableU64 (s s' : SvmState) (d a : UInt64)
     (hFr : memEqOutside s'.mem s.mem
