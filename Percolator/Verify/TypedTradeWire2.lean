@@ -80,22 +80,30 @@ section Spl
 
 variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
 
+/-- The canonical slot `i` of the transaction is not a duplicate. -/
+abbrev NdSlot (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (i : Nat) (hi : i < metas.length) :
+    Prop :=
+  ((txAccSpecs c metas signers)[i]'(by rw [txAccSpecs_length]; exact hi)).isDup = false
+
+/-- `sMid` agrees with the serialized input on the first `n` bytes of canonical slot `i`. -/
+abbrev SlotAgrees (sMid : SvmState) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (progId : Pubkey) (i n : Nat) : Prop :=
+  ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i) n x →
+    sMid.mem x = (serializeTx c metas signers ix progId).mem x
+
 theorem gen_pre_core (hB : AgaveTxBounds c metas signers ix) {sMid : SvmState}
     {iTok iSrc iMint iDst iAuth : Nat} (hiTok : iTok < metas.length) (hiSrc : iSrc < metas.length)
     (hiMint : iMint < metas.length) (hiDst : iDst < metas.length) (hiAuth : iAuth < metas.length)
     (hNeSD : iSrc ≠ iDst)
-    (hNdTok : ((txAccSpecs c metas signers)[iTok]'(by rw [txAccSpecs_length]; exact hiTok)).isDup = false)
-    (hNdSrc : ((txAccSpecs c metas signers)[iSrc]'(by rw [txAccSpecs_length]; exact hiSrc)).isDup = false)
-    (hNdMint : ((txAccSpecs c metas signers)[iMint]'(by rw [txAccSpecs_length]; exact hiMint)).isDup = false)
-    (hNdDst : ((txAccSpecs c metas signers)[iDst]'(by rw [txAccSpecs_length]; exact hiDst)).isDup = false)
-    (hNdAuth : ((txAccSpecs c metas signers)[iAuth]'(by rw [txAccSpecs_length]; exact hiAuth)).isDup = false)
+    (hNdTok : NdSlot c metas signers iTok hiTok)
+    (hNdSrc : NdSlot c metas signers iSrc hiSrc)
+    (hNdMint : NdSlot c metas signers iMint hiMint)
+    (hNdDst : NdSlot c metas signers iDst hiDst)
+    (hNdAuth : NdSlot c metas signers iAuth hiAuth)
     (hTokKey : (metas[iTok]'hiTok).key = splTokenProgId)
-    (hAgreeTok : ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) iTok) 88 x →
-      sMid.mem x = (serializeTx c metas signers ix progId).mem x)
-    (hAgreeSrc : ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) iSrc) 253 x →
-      sMid.mem x = (serializeTx c metas signers ix progId).mem x)
-    (hAgreeDst : ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) iDst) 253 x →
-      sMid.mem x = (serializeTx c metas signers ix progId).mem x) :
+    (hAgreeTok : SlotAgrees sMid c metas signers ix progId iTok 88)
+    (hAgreeSrc : SlotAgrees sMid c metas signers ix progId iSrc 253)
+    (hAgreeDst : SlotAgrees sMid c metas signers ix progId iDst 253) :
     let tokP := accPtr ACC_MEM_LO (txAccSpecs c metas signers) iTok
     let srcP := accPtr ACC_MEM_LO (txAccSpecs c metas signers) iSrc
     let mintP := accPtr ACC_MEM_LO (txAccSpecs c metas signers) iMint
@@ -119,7 +127,7 @@ theorem gen_pre_core (hB : AgaveTxBounds c metas signers ix) {sMid : SvmState}
   have hMax : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
   have hDS := serializeTx_nonDup_disj_slots c metas signers ix progId hB hiSrc hiDst hNeSD hNdSrc hNdDst
   have hLenOf : ∀ (i : Nat) (hi : i < metas.length)
-      (hnd : ((txAccSpecs c metas signers)[i]'(by rw [txAccSpecs_length]; exact hi)).isDup = false),
+      (hnd : NdSlot c metas signers i hi),
       (∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i) 253 x →
         sMid.mem x = (serializeTx c metas signers ix progId).mem x) →
       (sMid.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i + ABI.accDataLenOffset)).toNat =
@@ -163,18 +171,15 @@ theorem fee_spl_present {w : TypedWorld} {hCpi : VerifyCpiHandler} (hB : AgaveTx
     {iTok iSrc iMint iDst iAuth : Nat} (hiTok : iTok < metas.length) (hiSrc : iSrc < metas.length)
     (hiMint : iMint < metas.length) (hiDst : iDst < metas.length) (hiAuth : iAuth < metas.length)
     (hNeSD : iSrc ≠ iDst)
-    (hNdTok : ((txAccSpecs c metas signers)[iTok]'(by rw [txAccSpecs_length]; exact hiTok)).isDup = false)
-    (hNdSrc : ((txAccSpecs c metas signers)[iSrc]'(by rw [txAccSpecs_length]; exact hiSrc)).isDup = false)
-    (hNdMint : ((txAccSpecs c metas signers)[iMint]'(by rw [txAccSpecs_length]; exact hiMint)).isDup = false)
-    (hNdDst : ((txAccSpecs c metas signers)[iDst]'(by rw [txAccSpecs_length]; exact hiDst)).isDup = false)
-    (hNdAuth : ((txAccSpecs c metas signers)[iAuth]'(by rw [txAccSpecs_length]; exact hiAuth)).isDup = false)
+    (hNdTok : NdSlot c metas signers iTok hiTok)
+    (hNdSrc : NdSlot c metas signers iSrc hiSrc)
+    (hNdMint : NdSlot c metas signers iMint hiMint)
+    (hNdDst : NdSlot c metas signers iDst hiDst)
+    (hNdAuth : NdSlot c metas signers iAuth hiAuth)
     (hTokKey : (metas[iTok]'hiTok).key = splTokenProgId)
-    (hAgreeTok : ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) iTok) 88 x →
-      sMid.mem x = (serializeTx c metas signers ix w.progId).mem x)
-    (hAgreeSrc : ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) iSrc) 253 x →
-      sMid.mem x = (serializeTx c metas signers ix w.progId).mem x)
-    (hAgreeDst : ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) iDst) 253 x →
-      sMid.mem x = (serializeTx c metas signers ix w.progId).mem x)
+    (hAgreeTok : SlotAgrees sMid c metas signers ix w.progId iTok 88)
+    (hAgreeSrc : SlotAgrees sMid c metas signers ix w.progId iSrc 253)
+    (hAgreeDst : SlotAgrees sMid c metas signers ix w.progId iDst 253)
     (hHand : sMid.cpiHandler = hCpi) (hSpLo : 449 ≤ sMid.stackSp.toNat)
     (hSpHi : sMid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     {amount : UInt64} {dec : UInt8} {keySeedPtr : Ptr} {bump : UInt8}
@@ -211,7 +216,7 @@ theorem fee_spl_present {w : TypedWorld} {hCpi : VerifyCpiHandler} (hB : AgaveTx
 
 /-- Agreement of a state with the serialized input on a window of a slot that is not in the dirty list `ds0`. -/
 theorem agree_slot (hB : AgaveTxBounds c metas signers ix) {i : Nat} (hi : i < metas.length)
-    (hnd : ((txAccSpecs c metas signers)[i]'(by rw [txAccSpecs_length]; exact hi)).isDup = false)
+    (hnd : NdSlot c metas signers i hi)
     {ds0 : List Nat} (hnot : i ∉ ds0) {n : Nat} (hn : n ≤ 253) {W : Ptr → Prop}
     (hW : ∀ x, W x → DF c metas signers ds0 x) {sD : SvmState}
     (hAgr : ∀ x : Ptr, ACC_MEM_LO.toNat ≤ x.toNat → ¬ W x → sD.mem x = (serializeTx c metas signers ix progId).mem x) :
@@ -234,7 +239,7 @@ theorem mid_agrees (hB : AgaveTxBounds c metas signers ix) {ds0 : List Nat} {W :
     (hAgr : ∀ x : Ptr, ACC_MEM_LO.toNat ≤ x.toNat → ¬ W x → sD.mem x = (serializeTx c metas signers ix progId).mem x)
     {k : Pubkey} {a : ChainAcct} (hk : c.accts k = some a)
     (hkne : ∀ (j : Nat) (hj : j < metas.length), j ∈ ds0 →
-      ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
+      NdSlot c metas signers j hj →
       (metas[j]'hj).key ≠ k) :
     MidAgrees c metas signers ix progId sD k a := by
   intro j hj hkj hnd x hx
@@ -284,7 +289,7 @@ theorem fee_spl_out (w : TypedWorld) {hCpi : VerifyCpiHandler} (hB : AgaveTxBoun
         sD.mem x = (serializeTx c metas signers ix w.progId).mem x := fun i hi n h3 hn =>
     agree_slot hB (by omega) (b.hNonDup ⟨i, hi⟩ (hnd ⟨i, hi⟩)) (by simp; omega) hn hW hAgr
   have nd : ∀ (i : Nat) (hi : i < 7),
-      ((txAccSpecs c metas signers)[i]'(by rw [txAccSpecs_length]; omega)).isDup = false := fun i hi =>
+      NdSlot c metas signers i (by omega) := fun i hi =>
     b.hNonDup ⟨i, hi⟩ (hnd ⟨i, hi⟩)
   have hI0 := serializeTx_slot_info c metas signers ix w.progId hB (j := 0) (by omega) (nd 0 (by omega))
   have hK0 := keyPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0)
@@ -489,10 +494,10 @@ open LeanSVM.Verify.DoStep in
 theorem commit_transport_key (hB : AgaveTxBounds c metas signers ix) {sFee sPost : SvmState} {ds : List Nat}
     (hMem : MemStackOr sFee sPost (DF c metas signers ds)) {k : Pubkey}
     (hkne : ∀ (j : Nat) (hj : j < metas.length),
-      ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
+      NdSlot c metas signers j hj →
       (metas[j]'hj).key = k → j ∉ ds)
     (hn : ∀ (j : Nat) (hj : j < metas.length),
-      ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
+      NdSlot c metas signers j hj →
       (metas[j]'hj).key = k →
       (sFee.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accDataLenOffset)).toNat =
         (c.acctOrEmpty (metas[j]'hj).key).data.size) :
@@ -507,19 +512,22 @@ theorem commit_transport_key (hB : AgaveTxBounds c metas signers ix) {sFee sPost
 section Chain2
 
 variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
+  {w : TypedWorld} (hB : AgaveTxBounds c metas signers ix)
+  (b : TxSlotBundle c metas signers ix w.progId 7) (hnd : ∀ i, b.nonDup i = true)
+  {dsS : List Nat} {SP : Ptr → Prop} (hdsS : ∀ j, j ∈ dsS → j = 3 ∨ j = 5)
+  (hSPsub : ∀ x, SP x → DF c metas signers dsS x)
+  (hSPhdr : ∀ j : Nat, j < 7 → j ∈ dsS → ∀ x, SP x →
+    ¬ inSpanNat (b.slotPtr j + 40) 32 x ∧ ¬ inSpanNat (b.slotPtr j + 80) 8 x ∧
+      ¬ inSpanNat (b.slotPtr j + 88) 4 x)
+
+include hB b hnd hdsS hSPsub hSPhdr
 
 /-- The header fields (`owner`, `dataLen`) of **any** non-duplicate slot `j` are outside the footprint
 `b.inDirtyDataSlots [0,1,2] ∪ SP` of everything up to the fee CPI (`SP ⊆ DF dsS`, missing the owner/`dataLen`/head
 spans of its own slots). -/
-theorem hdr_clear {w : TypedWorld} (hB : AgaveTxBounds c metas signers ix)
-    (b : TxSlotBundle c metas signers ix w.progId 7) (hnd : ∀ i, b.nonDup i = true)
-    {dsS : List Nat} {SP : Ptr → Prop} (hdsS : ∀ j, j ∈ dsS → j = 3 ∨ j = 5)
-    (hSPsub : ∀ x, SP x → DF c metas signers dsS x)
-    (hSPhdr : ∀ j : Nat, j < 7 → j ∈ dsS → ∀ x, SP x →
-      ¬ inSpanNat (b.slotPtr j + 40) 32 x ∧ ¬ inSpanNat (b.slotPtr j + 80) 8 x ∧
-        ¬ inSpanNat (b.slotPtr j + 88) 4 x)
+theorem hdr_clear
     {j : Nat} (hj : j < metas.length)
-    (hndj : ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false)
+    (hndj : NdSlot c metas signers j hj)
     {x : Ptr}
     (hx : inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40) 32 x ∨
       inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 80) 8 x) :
@@ -558,18 +566,12 @@ theorem hdr_clear {w : TypedWorld} (hB : AgaveTxBounds c metas signers ix)
     · exact inSlotFull_disjoint_of_ne c metas signers ix w.progId hB hi hj hij hndi hndj hxf hfull
 
 /-- `dataLen` of **any** non-duplicate slot at the post-fee state is the serialized one. -/
-theorem dlen_fee {w : TypedWorld} (hB : AgaveTxBounds c metas signers ix)
-    (b : TxSlotBundle c metas signers ix w.progId 7) (hnd : ∀ i, b.nonDup i = true)
-    {dsS : List Nat} {SP : Ptr → Prop} (hdsS : ∀ j, j ∈ dsS → j = 3 ∨ j = 5)
-    (hSPsub : ∀ x, SP x → DF c metas signers dsS x)
-    (hSPhdr : ∀ j : Nat, j < 7 → j ∈ dsS → ∀ x, SP x →
-      ¬ inSpanNat (b.slotPtr j + 40) 32 x ∧ ¬ inSpanNat (b.slotPtr j + 80) 8 x ∧
-        ¬ inSpanNat (b.slotPtr j + 88) 4 x)
+theorem dlen_fee
     {sFee : SvmState}
     (hfoot : ∀ x : Ptr, ACC_MEM_LO.toNat ≤ x.toNat → ¬ (b.inDirtyDataSlots [0, 1, 2] x ∨ SP x) →
       sFee.mem x = (serializeTx c metas signers ix w.progId).mem x)
     {j : Nat} (hj : j < metas.length)
-    (hndj : ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false) :
+    (hndj : NdSlot c metas signers j hj) :
     (sFee.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accDataLenOffset)).toNat =
       (c.acctOrEmpty (metas[j]'hj).key).data.size :=
   (slot_hdr_intact_split (progId := w.progId) hB (W := fun x => b.inDirtyDataSlots [0, 1, 2] x ∨ SP x) hfoot hj hndj
@@ -578,23 +580,17 @@ theorem dlen_fee {w : TypedWorld} (hB : AgaveTxBounds c metas signers ix)
 
 /-- Transport of the fee `FeeSplOut` across the mode tail (footprint `DF dsT`), for the vault and the (foreign) dex
 key, whose slots lie outside the tail's dirty slots. -/
-theorem feeSplOut_c2 {w : TypedWorld} (hB : AgaveTxBounds c metas signers ix)
-    (b : TxSlotBundle c metas signers ix w.progId 7) (hnd : ∀ i, b.nonDup i = true)
-    {dsS : List Nat} {SP : Ptr → Prop} (hdsS : ∀ j, j ∈ dsS → j = 3 ∨ j = 5)
-    (hSPsub : ∀ x, SP x → DF c metas signers dsS x)
-    (hSPhdr : ∀ j : Nat, j < 7 → j ∈ dsS → ∀ x, SP x →
-      ¬ inSpanNat (b.slotPtr j + 40) 32 x ∧ ¬ inSpanNat (b.slotPtr j + 80) 8 x ∧
-        ¬ inSpanNat (b.slotPtr j + 88) 4 x)
+theorem feeSplOut_c2
     {sFee sPost : SvmState} {dsT : List Nat} {fee : Nat} {sameDex : Prop}
     (hfoot : ∀ x : Ptr, ACC_MEM_LO.toNat ≤ x.toNat → ¬ (b.inDirtyDataSlots [0, 1, 2] x ∨ SP x) →
       sFee.mem x = (serializeTx c metas signers ix w.progId).mem x)
     (hMem : MemStackOr sFee sPost (DF c metas signers dsT))
     (hOut : FeeSplOut w c (commitTx c metas signers sFee) fee sameDex)
     (hV : ∀ (j : Nat) (hj : j < metas.length),
-      ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
+      NdSlot c metas signers j hj →
       (metas[j]'hj).key = w.vaultKey → j ∉ dsT)
     (hD : ¬ sameDex → ∀ (j : Nat) (hj : j < metas.length),
-      ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
+      NdSlot c metas signers j hj →
       (metas[j]'hj).key = w.dexKey → j ∉ dsT) :
     FeeSplOut w c (commitTx c metas signers sPost) fee sameDex := by
   have tV := commit_transport_key hB hMem (k := w.vaultKey) hV
@@ -846,8 +842,8 @@ theorem fee_stage_zero (w : TypedWorld) (hCpi : VerifyCpiHandler) (hB : AgaveTxB
 
 /-- The fee-CPI footprint (`src = slot 5`, `dst = slot 3`) misses the owner, `dataLen` and data head of slots 3 / 5. -/
 theorem spl_hdr_pos {progId : Pubkey} (hB : AgaveTxBounds c metas signers ix) (h7 : 7 ≤ metas.length)
-    (nd5 : ((txAccSpecs c metas signers)[5]'(by rw [txAccSpecs_length]; omega)).isDup = false)
-    (nd3 : ((txAccSpecs c metas signers)[3]'(by rw [txAccSpecs_length]; omega)).isDup = false) :
+    (nd5 : NdSlot c metas signers 5 (by omega))
+    (nd3 : NdSlot c metas signers 3 (by omega)) :
     ∀ j : Nat, j ∈ [3, 5] → ∀ x, SplTransferFootprintGen (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 5)
         (accPtr ACC_MEM_LO (txAccSpecs c metas signers) 3) x →
       ¬ inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40) 32 x ∧
@@ -1022,7 +1018,7 @@ theorem fee_stage_pos (w : TypedWorld) (hCpi : VerifyCpiHandler) (hB : AgaveTxBo
     fee_spl_out w hB hPol hSig hInv b hnd hAgr hHandD hCallerD hb.1 hb.2 hTok ⟨a0, e0, z0⟩ ⟨a1, e1, z1⟩ ⟨a2, e2, z2⟩
       hCPI hAuthA
   have nd : ∀ (i : Nat) (hi : i < 7),
-      ((txAccSpecs c metas signers)[i]'(by rw [txAccSpecs_length]; omega)).isDup = false := fun i hi =>
+      NdSlot c metas signers i (by omega) := fun i hi =>
     b.hNonDup ⟨i, hi⟩ (hnd ⟨i, hi⟩)
   have hz5 : (c.acctOrEmpty (metas[5]'(by omega)).key).data.size = 165 := by
     have e5' : c.accts (metas[5]'(by omega)).key = some a5 := e5
@@ -1053,7 +1049,7 @@ theorem fee_stage_pos (w : TypedWorld) (hCpi : VerifyCpiHandler) (hB : AgaveTxBo
 
 /-- A data span of a non-duplicate slot (within the account's data size) lies in the slot's full extent. -/
 theorem dataspan_full (hB : AgaveTxBounds c metas signers ix) {progId : Pubkey} {i : Nat} (hi : i < metas.length)
-    (hnd : ((txAccSpecs c metas signers)[i]'(by rw [txAccSpecs_length]; exact hi)).isDup = false)
+    (hnd : NdSlot c metas signers i hi)
     {n : UInt64} (hn : n.toNat ≤ (c.acctOrEmpty (metas[i]'hi).key).data.size) {x : Ptr}
     (hx : inSpan (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i)) n x) :
     inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i) (c.acctOrEmpty (metas[i]'hi).key).data.size x := by
@@ -1133,7 +1129,7 @@ theorem handleLiquidate_pres (w : TypedWorld) : HandlerPres w .liquidate := by
       have h9' : (9 : UInt64).toNat = 9 := rfl
       omega
     have nd : ∀ (i : Nat) (hi : i < 7),
-        ((txAccSpecs c metas signers)[i]'(by rw [txAccSpecs_length]; omega)).isDup = false := fun i hi =>
+        NdSlot c metas signers i (by omega) := fun i hi =>
       b.hNonDup ⟨i, hi⟩ (hnd ⟨i, hi⟩)
     have hWfoot : ∀ x : Ptr, PflFoot (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 2) x ∨ SP x →
         x.toNat < (b.slotPtr 6).toNat := by

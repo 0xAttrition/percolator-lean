@@ -36,7 +36,13 @@ local macro "readWord " h:ident : tactic =>
 local macro "passCheck " h:ident " with " hc:ident : tactic =>
   `(tactic| obtain ⟨$hc, $h⟩ := LeanSVM.Verify.bind_require_ok $h)
 
-private theorem ifRun {α : Type} {p : Prop} [Decidable p] {a b : SolanaM α}
+local macro "skipSteps " h:ident n:num : tactic => `(tactic| iterate $n skipStep $h)
+
+local macro "readWords " h:ident n:num : tactic => `(tactic| iterate $n readWord $h)
+
+local macro "readBytes " h:ident n:num : tactic => `(tactic| iterate $n readByte $h)
+
+theorem ifRun {α : Type} {p : Prop} [Decidable p] {a b : SolanaM α}
     {s t : SvmState} {v : α} (h : (if p then a else b) s = .ok v t) :
     (p ∧ a s = .ok v t) ∨ (¬ p ∧ b s = .ok v t) := by
   by_cases hp : p
@@ -47,7 +53,7 @@ private theorem ifRun {α : Type} {p : Prop} [Decidable p] {a b : SolanaM α}
 abbrev legAt (s : SvmState) (portfolio i : Ptr) : Leg :=
   portfolioLayout.readSlot s portfolio i
 
-private theorem nextIndex {i : UInt64} (hi : i.toNat < 8) :
+theorem nextIndex {i : UInt64} (hi : i.toNat < 8) :
     (i + 1).toNat = i.toNat + 1 := by
   rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl,
     Nat.mod_eq_of_lt (by omega)]
@@ -199,7 +205,7 @@ decreasing_by
     change (rem - 1).toNat < rem.toNat
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]; omega
 
-private theorem verifyLegMktFresh_spec (pflData lp freshCtx curSlot : UInt64)
+theorem verifyLegMktFresh_spec (pflData lp freshCtx curSlot : UInt64)
     (requireLocked : Bool) (s s' : SvmState) (hSp : StackRoom s 24)
     (hok : verifyLegMktFresh pflData lp freshCtx curSlot requireLocked s = .ok () s') :
     KernelSpecs.AccMemUnchanged s s' ∧ StackStep s s' 24 := by
@@ -361,49 +367,34 @@ theorem tradeCore_openImChecks {dex market long short args : Ptr} {s post : SvmS
   readWord h
   readByte h
   readByte h
-  readWord h
-  readWord h
-  readWord h
+  readWords h 3
   passCheck h with hQuantity
   readByte h
   peel h with slot clockState hClock
   readWord h
   simp only [mode, beq_self_eq_true, ↓reduceIte] at h
   passCheck h with hActive
-  skipStep h -- oracle freshness
-  skipStep h -- long slot
-  skipStep h -- short slot
+  skipSteps h 3 -- oracle freshness; long slot; short slot
   readByte h
   readByte h
   passCheck h with hLongSide
   passCheck h with hShortSide
-  skipStep h -- long settlement
-  skipStep h -- short settlement
-  skipStep h -- execution spread
-  readWord h -- long OI
-  readWord h -- short OI
-  readWord h -- long raw basis
-  readWord h -- short raw basis
-  readWord h -- maximum OI
+  skipSteps h 3 -- long settlement; short settlement; execution spread
+  readWords h 5 -- long OI; short OI; long raw basis; short raw basis; maximum OI
   skipStep h -- new long OI
   skipStep h -- new short OI
   passCheck h with hOi
   readWord h -- mark price
   skipStep h -- opening notional
   passCheck h with hNotional
-  skipStep h -- long raw addition
-  skipStep h -- short raw addition
-  skipStep h -- new long raw basis
-  skipStep h -- new short raw basis
+  skipSteps h 4 -- long raw addition … new short raw basis
   passCheck h with hRaw
   skipStep h -- long ADL
   skipStep h -- short ADL
   readWord h
   skipStep h -- new long leg basis
   readWord h
-  skipStep h -- new short leg basis
-  skipStep h -- long effective quantity
-  skipStep h -- short effective quantity
+  skipSteps h 3 -- new short leg basis … short effective quantity
   passCheck h with hEffective
   readWord h -- fee rate
   skipStep h -- fee calculation
@@ -413,20 +404,10 @@ theorem tradeCore_openImChecks {dex market long short args : Ptr} {s post : SvmS
        readWord h
        readWord h
        passCheck h with hFunds
-       skipStep h
-       skipStep h
-       skipStep h
-       skipStep h
+       skipSteps h 4
      | skip)
   all_goals
-    skipStep h -- six market writes
-    skipStep h
-    skipStep h
-    skipStep h
-    skipStep h
-    skipStep h
-    skipStep h -- credit the long leg
-    skipStep h -- credit the short leg
+    skipSteps h 8 -- six market writes; credit the long leg; credit the short leg
     peel h with im beforeShort hLong
     exact ⟨_, slot, _, beforeShort, by cases im; exact hLong, h⟩
 
@@ -501,48 +482,51 @@ private theorem feeFromCheckedAdd {freeCap legLock avail maxFee : UInt64} {s t :
   · have hle := Nat.le_of_not_gt (fun hh => hlt (UInt64.lt_iff_toNat_lt.mpr hh))
     rw [ite_eq_right hlt, liquidationFee, ← hSum, Nat.min_eq_right hle]
 
+/-- The shared tail of `handleLiquidate`: the partial-close health check, the fee charge and its
+vault-signed SPL transfer, then the mode-specific `tail`. -/
+private def liqFeeTail (dex mkt victim liqTok mint vault tokProg : AccountView)
+    (leg avail posPnl remRaw mark fee freeCap legLock : UInt64) (side : UInt8)
+    (tail : SolanaM Unit) : SolanaM Unit := do
+  if remRaw > 0 then
+    let minMm ← Market.get_minMm (AccountView.dataPtr mkt)
+    let mmBps ← Market.get_mmBps (AccountView.dataPtr mkt)
+    let isLong := side == SIDE_LONG
+    let oiSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.oiLongOff else Market.oiShortOff)
+    let rawSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
+    let remEff ← effQtyCeil remRaw oiSide rawSide
+    let remCap ← legCloseCap remRaw oiSide rawSide
+    let remMm ← computeMarginWithAdlFloor remEff oiSide rawSide mark mmBps minMm
+    let postEq ← checkedAdd64 (avail - fee) posPnl
+    SolanaM.require (remCap > 0 && remEff > 0 && avail - fee > 0 && postEq ≥ remMm && remMm ≥ minMm) PErr.invalidParams
+  if fee > 0 then
+    let feeFree := if fee < freeCap then fee else freeCap
+    let feeLock := fee - feeFree
+    if feeFree > 0 then
+      PortfolioHeader.set_capital (AccountView.dataPtr victim) (freeCap - feeFree)
+    if feeLock > 0 then
+      Leg.set_lockedMm leg (legLock - feeLock)
+      let _ ← PortfolioHeader.sub_totalLockedMm (AccountView.dataPtr victim) feeLock
+    let _ ← Dex.sub_totalCapital (AccountView.dataPtr dex) fee
+    let _ ← Dex.sub_vaultBalance (AccountView.dataPtr dex) fee
+    let dec ← Dex.get_decimals (AccountView.dataPtr dex)
+    let bump ← Dex.get_vaultBump (AccountView.dataPtr dex)
+    LeanSVM.CPI.tokenTransferCheckedSigned tokProg vault mint liqTok vault fee dec
+      TAG_DEX_VAULT (AccountView.keyPtr dex) bump
+  tail
+
 private theorem feeTransfer_of_success {dex mkt victim liqTok mint vault tokProg : AccountView}
     {leg avail posPnl remRaw mark fee freeCap legLock : UInt64} {side : UInt8}
     {tail : SolanaM Unit} {s post : SvmState}
-    (h : (do
-      if remRaw > 0 then
-        let minMm ← Market.get_minMm (AccountView.dataPtr mkt)
-        let mmBps ← Market.get_mmBps (AccountView.dataPtr mkt)
-        let isLong := side == SIDE_LONG
-        let oiSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.oiLongOff else Market.oiShortOff)
-        let rawSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
-        let remEff ← effQtyCeil remRaw oiSide rawSide
-        let remCap ← legCloseCap remRaw oiSide rawSide
-        let remMm ← computeMarginWithAdlFloor remEff oiSide rawSide mark mmBps minMm
-        let postEq ← checkedAdd64 (avail - fee) posPnl
-        SolanaM.require (remCap > 0 && remEff > 0 && avail - fee > 0 && postEq ≥ remMm && remMm ≥ minMm) PErr.invalidParams
-      if fee > 0 then
-        let feeFree := if fee < freeCap then fee else freeCap
-        let feeLock := fee - feeFree
-        if feeFree > 0 then
-          PortfolioHeader.set_capital (AccountView.dataPtr victim) (freeCap - feeFree)
-        if feeLock > 0 then
-          Leg.set_lockedMm leg (legLock - feeLock)
-          let _ ← PortfolioHeader.sub_totalLockedMm (AccountView.dataPtr victim) feeLock
-        let _ ← Dex.sub_totalCapital (AccountView.dataPtr dex) fee
-        let _ ← Dex.sub_vaultBalance (AccountView.dataPtr dex) fee
-        let dec ← Dex.get_decimals (AccountView.dataPtr dex)
-        let bump ← Dex.get_vaultBump (AccountView.dataPtr dex)
-        LeanSVM.CPI.tokenTransferCheckedSigned tokProg vault mint liqTok vault fee dec
-          TAG_DEX_VAULT (AccountView.keyPtr dex) bump
-      tail) s = .ok () post) :
+    (h : liqFeeTail dex mkt victim liqTok mint vault tokProg leg avail posPnl remRaw mark fee
+      freeCap legLock side tail s = .ok () post) :
     LiquidationFeeTransfer dex liqTok mint vault tokProg fee := by
+  unfold liqFeeTail at h
   rcases ifRun h with ⟨hPartial, h⟩ | ⟨_, h⟩ <;>
     (first
      | have hRem := hPartial
        readWord h
        readWord h
-       skipStep h
-       skipStep h
-       skipStep h
-       skipStep h
-       skipStep h
-       skipStep h
+       skipSteps h 6
        passCheck h with hPostFee
      | skip)
   all_goals
@@ -577,32 +561,8 @@ private theorem liquidation_after_fresh {dex mkt victim liqTok mint vault tokPro
       let notional ← mulDiv64Ceil closeEff mark POS_SCALE
       let maxFee ← mulDiv64 notional (← Market.get_liqFeeBps (AccountView.dataPtr mkt)) BPS_DEN
       let fee := if maxFee < avail then maxFee else avail
-      if remRaw > 0 then
-        let minMm ← Market.get_minMm (AccountView.dataPtr mkt)
-        let mmBps ← Market.get_mmBps (AccountView.dataPtr mkt)
-        let isLong := side == SIDE_LONG
-        let oiSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.oiLongOff else Market.oiShortOff)
-        let rawSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
-        let remEff ← effQtyCeil remRaw oiSide rawSide
-        let remCap ← legCloseCap remRaw oiSide rawSide
-        let remMm ← computeMarginWithAdlFloor remEff oiSide rawSide mark mmBps minMm
-        let postEq ← checkedAdd64 (avail - fee) posPnl
-        SolanaM.require (remCap > 0 && remEff > 0 && avail - fee > 0 && postEq ≥ remMm && remMm ≥ minMm) PErr.invalidParams
-      if fee > 0 then
-        let feeFree := if fee < freeCap then fee else freeCap
-        let feeLock := fee - feeFree
-        if feeFree > 0 then
-          PortfolioHeader.set_capital (AccountView.dataPtr victim) (freeCap - feeFree)
-        if feeLock > 0 then
-          Leg.set_lockedMm leg (legLock - feeLock)
-          let _ ← PortfolioHeader.sub_totalLockedMm (AccountView.dataPtr victim) feeLock
-        let _ ← Dex.sub_totalCapital (AccountView.dataPtr dex) fee
-        let _ ← Dex.sub_vaultBalance (AccountView.dataPtr dex) fee
-        let dec ← Dex.get_decimals (AccountView.dataPtr dex)
-        let bump ← Dex.get_vaultBump (AccountView.dataPtr dex)
-        LeanSVM.CPI.tokenTransferCheckedSigned tokProg vault mint liqTok vault fee dec
-          TAG_DEX_VAULT (AccountView.keyPtr dex) bump
-      tail) s = .ok () post) :
+      liqFeeTail dex mkt victim liqTok mint vault tokProg leg avail posPnl remRaw mark fee
+        freeCap legLock side tail) s = .ok () post) :
     ∃ maxFee fee : UInt64, fee.toNat = liquidationFee maxFee.toNat freeCap.toNat legLock.toNat ∧
       LiquidationFeeTransfer dex liqTok mint vault tokProg fee := by
   peel h with avail afterAvail hAvail
@@ -644,12 +604,7 @@ theorem handleLiquidate_spec {input : Ptr} {s post : SvmState}
   skipStep h -- number of accounts
   skipStep h -- mode
   passCheck h with hMode
-  skipStep h -- requested quantity
-  skipStep h -- DEX, market and portfolio account checks
-  skipStep h -- market DEX association
-  skipStep h -- portfolio DEX association
-  skipStep h -- vault and mint
-  skipStep h -- liquidator destination differs from vault
+  skipSteps h 6 -- requested quantity … liquidator destination differs from vault
   readByte h
   passCheck h with hActive
   peel h with slot afterClock hClock
@@ -662,10 +617,7 @@ theorem handleLiquidate_spec {input : Ptr} {s post : SvmState}
   readWord h
   passCheck h with hOpen
   peel h with shortfall settled hSettle -- settle victim
-  readWord h
-  readWord h
-  readWord h
-  readWord h
+  readWords h 4
   skipStep h -- market pointer array allocation
   skipStep h -- market pointer array initialization
   rcases ifRun h with ⟨_, h⟩ | ⟨_, h⟩ <;>
@@ -680,11 +632,7 @@ theorem handleLiquidate_spec {input : Ptr} {s post : SvmState}
     rcases trail with ⟨trailStart, trailCount⟩
     dsimp only at h
     peel h with context stContext hContext
-    skipStep h
-    skipStep h
-    skipStep h
-    skipStep h
-    skipStep h
+    skipSteps h 5
     peel h with fresh beforeFee hFresh
     refine ⟨dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid, parsed, slot, context,
       _, beforeFee, hParse, hFresh, ?_, ?_⟩
@@ -784,9 +732,7 @@ theorem handleClaimResolved_spec {input : Ptr} {s post : SvmState}
   peel h with accounts parsed hParse
   rcases accounts with ⟨dex, mkt, pfl, slice, pid⟩
   dsimp only at h
-  skipStep h -- DEX, market and portfolio account checks
-  skipStep h -- market's DEX key
-  skipStep h -- portfolio's DEX key
+  skipSteps h 3 -- DEX, market and portfolio account checks … portfolio's DEX key
   readByte h
   passCheck h with hResolved
   readWord h
@@ -804,9 +750,7 @@ theorem handleClaimResolved_spec {input : Ptr} {s post : SvmState}
   refine ⟨dex, mkt, pfl, slice, pid, parsed, _, i, hParse,
     UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hIndex),
     beq_iff_eq.mp hResolved, hFlat.1, hFlat.2, ?_⟩
-  readWord h
-  readWord h
-  readWord h
+  readWords h 3
   rcases ifRun h with ⟨hZero, h⟩ | ⟨hNonzero, h⟩
   · peel h with pay beforePay hPay
     obtain ⟨hPayValue, hBefore⟩ := (pure_ok_iff _ _ _ _).mp hPay
@@ -850,9 +794,7 @@ theorem handleRefreshLeg_spec {input : Ptr} {s post : SvmState}
   peel h with accounts parsed hParse
   rcases accounts with ⟨dex, mkt, pfl, slice, pid⟩
   dsimp only at h
-  skipStep h
-  skipStep h
-  skipStep h
+  skipSteps h 3
   readByte h
   passCheck h with hStatus
   peel h with slot clockPost hClock
@@ -1075,9 +1017,7 @@ theorem handleClearDeadLeg_spec {input : Ptr} {s post : SvmState}
   peel h with accounts parsed hParse
   rcases accounts with ⟨dex, mkt, pfl, slice, pid⟩
   dsimp only at h
-  skipStep h
-  skipStep h
-  skipStep h
+  skipSteps h 3
   readByte h
   passCheck h with hStatus
   simp only [Bool.or_eq_true, beq_iff_eq] at hStatus
@@ -1095,9 +1035,7 @@ theorem handleClearDeadLeg_spec {input : Ptr} {s post : SvmState}
   rcases ifRun h with ⟨hShortfall, h⟩ | ⟨hSolvent, h⟩ <;>
     (first
      | have hPositive := hShortfall
-       skipStep h -- number of accounts
-       skipStep h -- market array
-       skipStep h -- market pointer
+       skipSteps h 3 -- number of accounts; market array; market pointer
        rcases ifRun h with ⟨_, h⟩ | ⟨_, h⟩ <;>
          skipStep h <;> -- trailing cursor or zero
          skipStep h <;> -- freshness context
@@ -1159,10 +1097,7 @@ theorem settleMatcherOffersLoop_spec {dex taker lp ctx : Ptr} {i : UInt64} {s po
     readWord h
     rcases ifRun h with ⟨hk, h⟩ | ⟨hk, h⟩
     · readWord h
-      readWord h
-      readWord h
-      readWord h
-      readWord h
+      readWords h 4
       readByte h
       readByte h
       readWord h
@@ -1171,11 +1106,7 @@ theorem settleMatcherOffersLoop_spec {dex taker lp ctx : Ptr} {i : UInt64} {s po
       rcases quote with ⟨price, qty⟩
       dsimp only at h
       have hv := matcherLeg_valid hQuote
-      skipStep h
-      skipStep h
-      skipStep h
-      skipStep h
-      skipStep h
+      skipSteps h 5
       rcases ifRun h with ⟨hNet, h⟩ | ⟨hPlain, h⟩
       · peel h with traded corePost hTrade
         have hTail := settleMatcherOffersLoop_spec h
@@ -1225,27 +1156,12 @@ theorem handleTradeWithMatcher_spec {input : Ptr} {s post : SvmState}
   peel h with accounts parsed hAccounts
   rcases accounts with ⟨dex, taker, owner, lp, prog, ctx, otherIx, otherProg⟩
   dsimp only at h
-  skipStep h -- first market cursor
-  skipStep h -- taker signature
-  skipStep h -- DEX writable
-  skipStep h -- taker writable
-  skipStep h -- LP writable
-  skipStep h -- context writable
-  skipStep h -- distinct portfolios
-  skipStep h -- DEX owner and magic
-  skipStep h -- taker owner and magic
-  skipStep h -- LP owner and magic
-  skipStep h -- taker DEX key
-  skipStep h -- LP DEX key
-  skipStep h -- taker owner key
-  skipStep h -- zero matcher context probe
+  skipSteps h 14 -- first market cursor … zero matcher context probe
   passCheck h with hBound
   skipStep h -- LP context key
   skipStep h -- executable flag
   passCheck h with hExec
-  skipStep h -- external program
-  skipStep h -- context owner
-  skipStep h -- context size
+  skipSteps h 3 -- external program; context owner; context size
   passCheck h with hSize
   readWord h -- previous sequence
   skipStep h -- clock
@@ -1255,16 +1171,7 @@ theorem handleTradeWithMatcher_spec {input : Ptr} {s post : SvmState}
   skipStep h -- request tag
   skipStep h -- request count
   readWord h -- LP capital
-  skipStep h -- request capital
-  skipStep h -- request slot
-  skipStep h -- request sequence
-  skipStep h -- context DEX key
-  skipStep h -- context program ID
-  skipStep h -- context instruction
-  skipStep h -- context markets
-  skipStep h -- context request
-  skipStep h -- context count
-  skipStep h -- context slot
+  skipSteps h 10 -- request capital … context slot
   peel h with extra afterMarkets hOffers
   rcases ifRun h with ⟨hExtraPresent, h⟩ | ⟨hExtraMissing, h⟩ <;>
     (first
@@ -1276,18 +1183,7 @@ theorem handleTradeWithMatcher_spec {input : Ptr} {s post : SvmState}
   all_goals
     peel h with validated headerState hHeader
     have hHeaderFields := matcherHeader_valid hHeader
-    skipStep h -- freshness buffer
-    skipStep h -- freshness program ID
-    skipStep h -- freshness market array
-    skipStep h -- freshness array count
-    skipStep h -- freshness trail start
-    skipStep h -- freshness trail count
-    skipStep h -- core arguments buffer
-    skipStep h -- core arguments freshness pointer
-    skipStep h -- settlement context instruction
-    skipStep h -- settlement context markets
-    skipStep h -- settlement context matcher output
-    skipStep h -- settlement context count
+    skipSteps h 12 -- freshness buffer … settlement context count
     peel h with stored settlePre hStore
     first
     | exact ⟨dex, taker, lp, prog, ctx, k8.toUInt64, _, request, context, _, afterCpi, settlePre,

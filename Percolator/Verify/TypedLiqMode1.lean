@@ -54,6 +54,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Math LeanSVM.Verify.MathSpecs Percolator Per
 open Percolator.Core.Kernels.Specs Percolator.Core.Kernels.Specs.InvMkt
 open Percolator.Verify.TypedKernelInvPfl Percolator.Verify.TypedLiqPhases
 open Percolator.Core.TradeAndLiqOps
+open Percolator.Verify.TypedTradeAndLiqSpecs (ifRun nextIndex verifyLegMktFresh_spec)
 open Percolator.Verify.TypedChainComposition (MktGlobalInv DexBucketsConserved mktFrozenFields)
 
 theorem StackStep.mono' {s s' : SvmState} {k1 k2 : Nat} (h : StackStep s s' k1) (hle : k1 ≤ k2) :
@@ -159,140 +160,6 @@ theorem settleAndRefreshLeg_stack {d m p : Ptr} (pf : PFrame d m p) {slotIdx : U
 
 /-! ### 2. Stack accounting of the freshness loop (`checkAllLegsFreshLoop`, `requirePortfolioIm`) -/
 
-private theorem verifyLegFreshAgainstMkt_stack (pflData lp mkt progId curSlot : UInt64)
-    (requireLocked : Bool) (s s' : SvmState) (hSp : StackRoom s 24)
-    (hok : verifyLegFreshAgainstMkt pflData lp mkt progId curSlot requireLocked s = .ok () s') :
-    KernelSpecs.AccMemUnchanged s s' ∧ StackStep s s' 24 := by
-  unfold verifyLegFreshAgainstMkt at hok
-  rcases LeanSVM.Verify.bind_pureM_ok (PureM.requireKeyEq _ _ _) hok with ⟨_, _, hok⟩
-  rcases bind_pureM_ok (PureM.dataLen _) hok with ⟨_, _, hok⟩
-  have ⟨_, hok⟩ := bind_require_ok hok
-  have hok := bind_loadU32_ok hok
-  have ⟨_, hok⟩ := bind_require_ok hok
-  have hok := bind_loadU8_ok hok
-  have hok := bind_loadU64_ok hok
-  have hok := bind_loadU64_ok hok
-  have hok := bind_loadU8_ok hok
-  by_cases hNorm : (s.readU8 (lp + Leg.bankruptMarkOff) == 0 || requireLocked) = true
-  · simp only [hNorm, ↓reduceIte] at hok
-    have ⟨_, hok⟩ := bind_require_ok hok
-    have ⟨_, hok⟩ := bind_require_ok hok
-    have hok := bind_loadU64_ok hok
-    have hok := bind_loadU8_ok hok
-    have ⟨_, hok⟩ := bind_require_ok hok
-    have hok := bind_loadU64_ok hok
-    have hok := bind_loadU64_ok hok
-    have hok := bind_loadU64_ok hok
-    have hok := bind_loadU64_ok hok
-    have hok := bind_loadU64_ok hok
-    have hok := bind_loadU64_ok hok
-    rw [bind_ok_iff] at hok; rcases hok with ⟨effRaw, s1, hEff, hok⟩
-    have ⟨hAcc1, hSt1⟩ : KernelSpecs.AccMemUnchanged s s1 ∧ StackStep s s1 8 := by
-      have ⟨_, hStep1⟩ := Percolator.Core.Kernels.Specs.effQtyCeil_spec (hSp.mono (by omega)) hEff
-      exact ⟨fun x hx => hStep1.2.1 x (fun h => h.elim hx False.elim), hStep1.1⟩
-    rw [bind_ok_iff] at hok; rcases hok with ⟨expMm, s2, hMm, hok⟩
-    have ⟨_, hStep2⟩ := Percolator.Core.Kernels.Specs.computeMarginWithAdlFloor_spec (hSt1.room_after (need := 16) hSp) hMm
-    have hAcc2 : KernelSpecs.AccMemUnchanged s1 s2 := fun x hx => hStep2.2.1 x (fun h => h.elim hx False.elim)
-    have hSt2 : StackStep s1 s2 16 := hStep2.1
-    have hok := bind_loadU64_ok hok
-    rw [require_ok_iff] at hok; rcases hok with ⟨_, hs'⟩; subst s'
-    exact ⟨memEqOutside_trans hAcc2 hAcc1, hSt1.trans hSt2⟩
-  · simp only [hNorm, Bool.false_eq_true, ↓reduceIte] at hok
-    have ⟨_, hok⟩ := bind_require_ok hok
-    have hok := bind_loadU64_ok hok
-    rw [bind_ok_iff] at hok; rcases hok with ⟨loss, s1, hCeil, hok⟩
-    have ⟨_, hStepC⟩ := Percolator.Core.Kernels.Specs.mulDiv64CeilSat_spec (d := POS_SCALE * K_SCALE) (by decide) (hSp.mono (by omega)) hCeil
-    have hAcc1 : KernelSpecs.AccMemUnchanged s s1 := fun x hx => hStepC.2.1 x (fun h => h.elim hx False.elim)
-    have hSt1 : StackStep s s1 8 := hStepC.1
-    have hok := bind_loadU64_ok hok
-    have hok := bind_loadU64_ok hok
-    rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hok with ⟨_, _, hok⟩
-    have hok := bind_loadU64_ok hok
-    rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hok with ⟨_, _, hok⟩
-    rw [require_ok_iff] at hok; rcases hok with ⟨_, hs'⟩; subst s'
-    exact ⟨hAcc1, KernelSpecs.stackStep_mono hSt1 (by omega)⟩
-
-private theorem findMktInArrLoop_pure (mktArr lpKey i count : UInt64) :
-    PureM (findMktInArrLoop mktArr lpKey i count) := by
-  intro s r s' hok
-  unfold findMktInArrLoop at hok
-  by_cases hlt : i < count
-  · simp only [hlt, ↓reduceDIte] at hok
-    have hok := bind_loadU64_ok hok
-    rcases bind_pureM_ok (PureM.pubkeyEq _ _) hok with ⟨eqB, _, hok⟩
-    cases eqB
-    · simp only [Bool.false_eq_true, ↓reduceIte] at hok
-      exact findMktInArrLoop_pure mktArr lpKey (i + 1) count s r s' hok
-    · simp only [↓reduceIte, pure_ok_iff] at hok; exact hok.2
-  · simp only [hlt, ↓reduceDIte, pure_ok_iff] at hok; exact hok.2
-termination_by (count.toNat - i.toNat)
-decreasing_by
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hltN : i.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp hlt
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
-  omega
-
-private theorem findMktInTrailLoop_pure (cur lpKey rem : UInt64) :
-    PureM (findMktInTrailLoop cur lpKey rem) := by
-  intro s r s' hok
-  unfold findMktInTrailLoop at hok
-  by_cases hpos : rem > 0
-  · simp only [hpos, ↓reduceDIte] at hok
-    rw [bind_ok_iff] at hok; rcases hok with ⟨tag, s1, hTag, hok⟩
-    rw [rawLoadU8_ok_iff] at hTag; rcases hTag with ⟨_, hs1⟩; subst s1
-    by_cases hnd : (tag == ABI.nonDupMarker) = true
-    · simp only [hnd, ↓reduceIte] at hok
-      rcases bind_pureM_ok (PureM.pubkeyEq _ _) hok with ⟨eqB, _, hok⟩
-      cases eqB
-      · simp only [Bool.false_eq_true, ↓reduceIte] at hok
-        rcases bind_pureM_ok (PureM.nextCursor _) hok with ⟨nxt, _, hok⟩
-        exact findMktInTrailLoop_pure nxt lpKey (rem - 1) s r s' hok
-      · simp only [↓reduceIte, pure_ok_iff] at hok; exact hok.2
-    · simp only [hnd, Bool.false_eq_true, ↓reduceIte] at hok
-      rcases bind_pureM_ok (PureM.nextCursor _) hok with ⟨nxt, _, hok⟩
-      exact findMktInTrailLoop_pure nxt lpKey (rem - 1) s r s' hok
-  · simp only [hpos, ↓reduceDIte, pure_ok_iff] at hok; exact hok.2
-termination_by rem.toNat
-decreasing_by
-  all_goals
-    have hposN : 0 < rem.toNat := UInt64.lt_iff_toNat_lt.mp hpos
-    have h1 : (1 : UInt64).toNat = 1 := rfl
-    change (rem - 1).toNat < rem.toNat
-    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]; omega
-
-private theorem verifyLegMktFresh_stack (pflData lp freshCtx curSlot : UInt64)
-    (requireLocked : Bool) (s s' : SvmState) (hSp : StackRoom s 24)
-    (hok : verifyLegMktFresh pflData lp freshCtx curSlot requireLocked s = .ok () s') :
-    KernelSpecs.AccMemUnchanged s s' ∧ StackStep s s' 24 := by
-  unfold verifyLegMktFresh at hok
-  have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
-  have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok; have hok := bind_loadU64_ok hok
-  rcases KernelSpecs.do_if_val_jp_ok hok with ⟨m1, s1, hM1, hok⟩
-  have hs1 : s1 = s := by
-    by_cases hna : s.readU64 (freshCtx + 16) > 0
-    · simp only [hna, ↓reduceIte] at hM1; exact findMktInArrLoop_pure _ _ _ _ s m1 s1 hM1
-    · simp only [hna, ↓reduceIte, pure_ok_iff] at hM1; exact hM1.2
-  subst s1
-  dsimp only at hok
-  have hTail : ∃ mFound,
-      (do
-        SolanaM.require (mFound != 0) PErr.stalePortfolioLeg
-        verifyLegFreshAgainstMkt pflData lp mFound (s.readU64 (freshCtx + 0)) curSlot requireLocked) s = .ok () s' := by
-    by_cases hm1 : (m1 != 0) = true
-    · simp only [hm1, ↓reduceIte] at hok; rw [bind_ok_iff] at hok; rcases hok with ⟨mF, s2, hP, hT⟩
-      rw [pure_ok_iff] at hP; rcases hP with ⟨_, rfl⟩; exact ⟨mF, hT⟩
-    · simp only [hm1, Bool.false_eq_true, ↓reduceIte] at hok
-      by_cases htc : s.readU64 (freshCtx + 32) > 0
-      · simp only [htc, ↓reduceIte] at hok; rw [bind_ok_iff] at hok; rcases hok with ⟨mF, s2, hTr, hT⟩
-        have hs2 : s2 = s := findMktInTrailLoop_pure _ _ _ s mF s2 hTr; subst s2; exact ⟨mF, hT⟩
-      · simp only [htc, ↓reduceIte] at hok; rw [bind_ok_iff] at hok; rcases hok with ⟨mF, s2, hP, hT⟩
-        rw [pure_ok_iff] at hP; rcases hP with ⟨_, rfl⟩; exact ⟨mF, hT⟩
-  rcases hTail with ⟨mFound, hok⟩
-  have ⟨_, hok⟩ := bind_require_ok hok
-  exact verifyLegFreshAgainstMkt_stack pflData lp mFound _ curSlot requireLocked s s' hSp hok
-
-
 local macro "peel " h:ident " with " v:ident st:ident run:ident : tactic =>
   `(tactic| obtain ⟨$v, $st, $run, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
 
@@ -308,15 +175,7 @@ local macro "readByte " h:ident : tactic =>
 local macro "readWord " h:ident : tactic =>
   `(tactic| have $h := LeanSVM.Verify.bind_loadU64_ok $h)
 
-private theorem ifRun {α : Type} {p : Prop} [Decidable p] {a b : SolanaM α}
-    {s t : SvmState} {v : α} (h : (if p then a else b) s = .ok v t) :
-    (p ∧ a s = .ok v t) ∨ (¬ p ∧ b s = .ok v t) := by
-  by_cases hp : p
-  · exact Or.inl ⟨hp, by simpa only [ite_eq_left hp] using h⟩
-  · exact Or.inr ⟨hp, by simpa only [ite_eq_right hp] using h⟩
-
-private theorem nextIdx {i : UInt64} (hi : i.toNat < 8) : (i + 1).toNat = i.toNat + 1 := by
-  rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
+local macro "readWords " h:ident n:num : tactic => `(tactic| iterate $n readWord $h)
 
 /-- **Freshness loop frame**: from `idx`, `checkAllLegsFreshLoop` writes only stack memory and lowers the stack
     pointer by at most `(8 - idx) * 24` bytes (`24` per leg visit). -/
@@ -330,7 +189,7 @@ theorem checkAllLegsFreshLoop_stack (pflData freshCtx curSlot idx : UInt64) (rl 
     exact ⟨MemStackOr.refl _ _, StackStep.refl _ _⟩
   · have hi : idx.toNat < 8 := Nat.lt_of_not_ge fun hh => hge (UInt64.le_iff_toNat_le.mpr hh)
     rw [checkAllLegsFreshLoop, dite_eq_right hge] at h
-    have hN : (8 - idx.toNat) * 24 = 24 + (8 - (idx + 1).toNat) * 24 := by rw [nextIdx hi]; omega
+    have hN : (8 - idx.toNat) * 24 = 24 + (8 - (idx + 1).toNat) * 24 := by rw [nextIndex hi]; omega
     have visit : ∀ s1, MemStackOr s s1 (fun _ => False) → StackStep s s1 24 →
         checkAllLegsFreshLoop pflData freshCtx curSlot (idx + 1) rl s1 = .ok () s' →
         MemStackOr s s' (fun _ => False) ∧ StackStep s s' ((8 - idx.toNat) * 24) := by
@@ -344,7 +203,7 @@ theorem checkAllLegsFreshLoop_stack (pflData freshCtx curSlot idx : UInt64) (rl 
     have live : ∀ {mid : SvmState},
         verifyLegMktFresh pflData (legPtrAt pflData idx) freshCtx curSlot rl s = .ok () mid →
         MemStackOr s mid (fun _ => False) ∧ StackStep s mid 24 := fun hv => by
-      obtain ⟨hMem, hStk⟩ := verifyLegMktFresh_stack _ _ _ _ _ _ _ (hSp.mono (by omega)) hv
+      obtain ⟨hMem, hStk⟩ := verifyLegMktFresh_spec _ _ _ _ _ _ _ (hSp.mono (by omega)) hv
       exact ⟨MemStackOr.of_stack_writes _ hMem, hStk⟩
     have noW : ∀ (hr : checkAllLegsFreshLoop pflData freshCtx curSlot (idx + 1) rl s = .ok () s'),
         MemStackOr s s' (fun _ => False) ∧ StackStep s s' ((8 - idx.toNat) * 24) :=
@@ -373,7 +232,7 @@ theorem checkAllLegsFreshLoop_stack (pflData freshCtx curSlot idx : UInt64) (rl 
       · exact noW h
     · exact noW h
 termination_by 8 - idx.toNat
-decreasing_by rw [nextIdx hi]; omega
+decreasing_by rw [nextIndex hi]; omega
 
 /-- `requirePortfolioIm` = the freshness loop (`requireLocked = true`) plus three loads and a `require`. -/
 theorem requirePortfolioIm_stack (pfl fc cur : UInt64) {s s' : SvmState} (hSp : StackRoom s 192)
@@ -856,9 +715,7 @@ theorem freeLegIfEmpty_sp (p i : UInt64) : PreservesStackSp (freeLegIfEmpty p i)
   by_cases ha : (s.readU8 (legPtrAt p i + Leg.activeOff) != 0) = true
   · simp only [ha, ↓reduceIte] at h
     readByte h
-    readWord h
-    readWord h
-    readWord h
+    readWords h 3
     split at h
     · exact zeroWordsLoop_sp _ _ _ _ rfl _ _ _ h
     · obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
