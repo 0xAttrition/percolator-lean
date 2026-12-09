@@ -787,7 +787,7 @@ theorem settleAndRefreshLeg_preserves_of_covered_posting {d m p : Ptr} {idx slot
     MarketPnlSolvent (Market.read t m) (xs ++ [Leg.read t (legPtrAt p idx)] ++ ys) ∧
     bucketSum (Dex.read t d) = bucketSum (Dex.read s d) ∧
     (∀ j : UInt64, j.toNat < 8 → j ≠ idx → Leg.read t (legPtrAt p j) = Leg.read s (legPtrAt p j)) := by
-  obtain ⟨⟨_, _, _, _, _, _, ctx, buckets, _⟩, _, other⟩ :=
+  obtain ⟨⟨_, _, _, _, _, _, _, _, _, ctx, _, buckets, _⟩, _, other⟩ :=
     settleAndRefreshLeg_spec pf hi slot ab s t rr rfl rfl rfl rfl sp sf rwinner run
   exact ⟨kernel_settle_preserves_pnlSolvent h fields side raw entry posting coverage,
     ctx.rd ▸ buckets, other⟩

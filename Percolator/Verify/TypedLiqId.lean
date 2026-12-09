@@ -676,7 +676,7 @@ theorem settle_id_frame {d m q : Ptr} (tf : PFrame d m q) {slot : UInt64} (hi : 
       (Dex.read s' d).vaultBalance = (Dex.read s d).vaultBalance ∧ MemStackOr s s' (PflFoot d m q) ∧
       StackStep s s' 56 := by
   obtain ⟨hSF, hRW⟩ := TypedCommitAndSplBridge.settleAndRefreshLeg_hSF_hRW_discharge d m q slot false
-  obtain ⟨⟨D', M', H', L', M1, g, c, -, hV, -⟩, -, -⟩ :=
+  obtain ⟨⟨D', M', H', L', _, _, _, _, _, c, -, -, hV, -⟩, -, -⟩ :=
     settleAndRefreshLeg_spec tf hi curSlot false s s' sh rfl rfl rfl rfl hSp hSF hRW h
   obtain ⟨d1, a1⟩ := settleAndRefreshLeg_id tf hi hSp h
   have st := settleAndRefreshLeg_stack tf hi curSlot false hSp hSF hRW h

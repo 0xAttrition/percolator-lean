@@ -2718,23 +2718,28 @@ def PreOut (d m p lp : Ptr) (s s1 : SvmState) (D : Dex) (M : Market) (H : Portfo
   (L.lockedMm.toNat ≤ H.totalLockedMm.toNat →
     H1.totalLockedMm.toNat + L.lockedMm.toNat = H.totalLockedMm.toNat + L1.lockedMm.toNat)
 
-/-- Whole-kernel conclusion (conservation form). `M1` is the market after the gain/loss prefix. -/
+/-- Whole-kernel conclusion (conservation form). `s1`/`M1` is the intermediate state/market after the gain/loss prefix. -/
 def MainConcl (d m p lp : Ptr) (s s' : SvmState) (D : Dex) (M : Market) (H : PortfolioHeader) : Prop :=
-  ∃ (D' : Dex) (M' : Market) (H' : PortfolioHeader) (L' : Leg) (M1 : Market) (g : Nat),
-    Ctx s s' d m p lp D' M' H' L' ∧ bucketSum D' = bucketSum D ∧ D'.vaultBalance = D.vaultBalance ∧
-    (MktPnlSolvent M → M1.totalPosPnl.toNat + M1.insFronted.toNat ≤ M1.realizedPool.toNat + g) ∧
+  ∃ (D' : Dex) (M' : Market) (H' : PortfolioHeader) (L' : Leg)
+    (s1 : SvmState) (D1 : Dex) (M1 : Market) (H1 : PortfolioHeader) (L1 : Leg),
+    Ctx s s' d m p lp D' M' H' L' ∧ Ctx s s1 d m p lp D1 M1 H1 L1 ∧
+    bucketSum D' = bucketSum D ∧ D'.vaultBalance = D.vaultBalance ∧
+    (MktPnlSolvent M → M1.totalPosPnl.toNat + M1.insFronted.toNat ≤
+      M1.realizedPool.toNat + (M1.totalPosPnl.toNat - M.totalPosPnl.toNat)) ∧
     (MktPnlSolvent M1 → MktPnlSolvent M') ∧
     (H.totalLockedMm.toNat = sumLockedMm s p → H'.totalLockedMm.toNat = sumLockedMm s' p)
 
 theorem compose {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : slotIdx.toNat < 8)
     {s s1 s' : SvmState} {D D1 : Dex} {M M1 : Market} {H H1 : PortfolioHeader} {L L1 : Leg} {g : Nat}
     {r0 r : UInt64} (hL : Leg.read s (legPtrAt p slotIdx) = L)
+    (hg : g ≤ M1.totalPosPnl.toNat - M.totalPosPnl.toNat)
     (pre : PreOut d m p (legPtrAt p slotIdx) s s1 D M H L D1 M1 H1 L1 g)
     (fin : FinOut d m p (legPtrAt p slotIdx) s1 s' D1 M1 H1 r0 r) :
     MainConcl d m p (legPtrAt p slotIdx) s s' D M H := by
   obtain ⟨c1, hb1, hV1, hsol1, hlk1⟩ := pre
   obtain ⟨-, D', M', H', L', c2, hb2, hV2, hsol2, hlk2⟩ := fin
-  refine ⟨D', M', H', L', M1, g, c1.trans c2, hb2.trans hb1, hV2.trans hV1, hsol1, hsol2, ?_⟩
+  refine ⟨D', M', H', L', s1, D1, M1, H1, L1, c1.trans c2, c1, hb2.trans hb1, hV2.trans hV1,
+    fun hs => Nat.le_trans (hsol1 hs) (Nat.add_le_add_left hg _), hsol2, ?_⟩
   intro hT
   have hs := legSum_upd Leg.lockedMm pf hi c1
   rw [hL, c1.rl] at hs
@@ -2789,7 +2794,9 @@ theorem settleAndRefreshLeg_core {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UI
       have hst : StackStep s _ 8 := StackStep.of_sp hstep.1 hspB
       obtain ⟨hr, hF⟩ := finK_spec pf hi curSlot kS pn 0 rr _ s' c.rd c.rm c.rh c.rl
         (StackStep.room_after hSp hst) hRW h'
-      refine ⟨compose (g := (satAddGain rg L.posPnl M.totalPosPnl).toNat) pf hi hL ⟨c, rfl, rfl, ?_, fun _ => by omega⟩ ⟨hr, hF⟩, fun hne => absurd hr hne⟩
+      refine ⟨compose (g := (satAddGain rg L.posPnl M.totalPosPnl).toNat) pf hi hL
+        (by dsimp only; rw [u64_add_toNat (by omega)]; omega)
+        ⟨c, rfl, rfl, ?_, fun _ => by omega⟩ ⟨hr, hF⟩, fun hne => absurd hr hne⟩
       intro hs
       unfold MktPnlSolvent at hs
       dsimp only
@@ -2831,27 +2838,27 @@ theorem settleAndRefreshLeg_core {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UI
             have h' : finK d m p slotIdx curSlot kS x.fst x.snd _ = .ok rr s' := h
             obtain ⟨hr, hF⟩ := finK_spec pf hi curSlot kS x.fst x.snd rr _ s' c.rd c.rm c.rh c.rl
               (StackStep.room_after hSp hst2) hRW h'
-            exact ⟨compose pf hi hL (mk _ _ c rfl rfl rfl) ⟨hr, hF⟩, fun hne => hab (hr ▸ hne)⟩
+            exact ⟨compose pf hi hL (Nat.zero_le _) (mk _ _ c rfl rfl rfl) ⟨hr, hF⟩, fun hne => hab (hr ▸ hne)⟩
           · simp only [hw, Bool.false_eq_true, ↓reduceIte] at h
             have h' : finK d m p slotIdx curSlot kS x.fst x.snd _ = .ok rr s' := h
             obtain ⟨hr, hF⟩ := finK_spec pf hi curSlot kS x.fst x.snd rr _ s' c.rd c.rm c.rh c.rl
               (StackStep.room_after hSp hst) hRW h'
-            exact ⟨compose pf hi hL (mk _ _ c rfl rfl rfl) ⟨hr, hF⟩, fun hne => hab (hr ▸ hne)⟩
+            exact ⟨compose pf hi hL (Nat.zero_le _) (mk _ _ c rfl rfl rfl) ⟨hr, hF⟩, fun hne => hab (hr ▸ hne)⟩
         · simp only [hs, ↓reduceIte] at h
           have h' : finK d m p slotIdx curSlot kS x.fst x.snd _ = .ok rr s' := h
           obtain ⟨hr, hF⟩ := finK_spec pf hi curSlot kS x.fst x.snd rr _ s' c.rd c.rm c.rh c.rl
             (StackStep.room_after hSp hst) hRW h'
-          exact ⟨compose pf hi hL (mk _ _ c rfl rfl rfl) ⟨hr, hF⟩, fun hne => hab (hr ▸ hne)⟩
+          exact ⟨compose pf hi hL (Nat.zero_le _) (mk _ _ c rfl rfl rfl) ⟨hr, hF⟩, fun hne => hab (hr ▸ hne)⟩
       · simp only [hl, ↓reduceIte] at h
         have h' : finK d m p slotIdx curSlot kS L.posPnl 0 s = .ok rr s' := h
         obtain ⟨hr, hF⟩ := finK_spec pf hi curSlot kS _ 0 rr s s' hD hM hH hL (hSp.mono (by omega)) hRW h'
-        refine ⟨compose (g := 0) pf hi hL ⟨c, rfl, rfl, fun hs => ?_, fun _ => by omega⟩ ⟨hr, hF⟩, fun hne => absurd hr hne⟩
+        refine ⟨compose (g := 0) pf hi hL (Nat.zero_le _) ⟨c, rfl, rfl, fun hs => ?_, fun _ => by omega⟩ ⟨hr, hF⟩, fun hne => absurd hr hne⟩
         unfold MktPnlSolvent at hs; omega
   · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
     have h' : tailK d m p slotIdx curSlot L.posPnl 0 s = .ok rr s' := h
     obtain ⟨hr, hF⟩ : FinOut d m p (legPtrAt p slotIdx) s s' D M H 0 rr :=
       tailK_spec pf hi curSlot _ _ _ s s' hD hM hH hL (hSp.mono (by omega)) hRW h'
-    refine ⟨compose (g := 0) pf hi hL ⟨c, rfl, rfl, fun hs => ?_, fun _ => by omega⟩ ⟨hr, hF⟩, fun hne => absurd hr hne⟩
+    refine ⟨compose (g := 0) pf hi hL (Nat.zero_le _) ⟨c, rfl, rfl, fun hs => ?_, fun _ => by omega⟩ ⟨hr, hF⟩, fun hne => absurd hr hne⟩
     unfold MktPnlSolvent at hs; omega
 
 /-- **`settleAndRefreshLeg` spec** (conservation form): exact `Ctx` framing, 5-bucket conservation
@@ -2867,17 +2874,20 @@ theorem settleAndRefreshLeg_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UI
       sb.stackSp = sa.stackSp)
     (hRW : ∀ pp' sa sb x, StackRoom sa 8 → realizeWinnerPnl d m p pp' sa = .ok x sb → StackStep sa sb 8)
     (h : settleAndRefreshLeg d m p slotIdx curSlot ab s = .ok rr s') :
-    (∃ (D' : Dex) (M' : Market) (H' : PortfolioHeader) (L' : Leg) (M1 : Market) (g : Nat),
+    (∃ (D' : Dex) (M' : Market) (H' : PortfolioHeader) (L' : Leg)
+      (s1 : SvmState) (D1 : Dex) (M1 : Market) (H1 : PortfolioHeader) (L1 : Leg),
       Ctx s s' d m p (legPtrAt p slotIdx) D' M' H' L' ∧
+      Ctx s s1 d m p (legPtrAt p slotIdx) D1 M1 H1 L1 ∧
       bucketSum D' = bucketSum D ∧ D'.vaultBalance = D.vaultBalance ∧ (Cons5 D → Cons5 D') ∧
-      (MktPnlSolvent M → M1.totalPosPnl.toNat + M1.insFronted.toNat ≤ M1.realizedPool.toNat + g) ∧
+      (MktPnlSolvent M → M1.totalPosPnl.toNat + M1.insFronted.toNat ≤
+        M1.realizedPool.toNat + (M1.totalPosPnl.toNat - M.totalPosPnl.toNat)) ∧
       (MktPnlSolvent M1 → MktPnlSolvent M') ∧
       (H.totalLockedMm.toNat = sumLockedMm s p → H'.totalLockedMm.toNat = sumLockedMm s' p)) ∧
     (rr ≠ 0 → ab = true) ∧
     (∀ j : UInt64, j.toNat < 8 → j ≠ slotIdx → Leg.read s' (legPtrAt p j) = Leg.read s (legPtrAt p j)) := by
-  obtain ⟨⟨D', M', H', L', M1, g, c, hb, hV, hs1, hs2, hlk⟩, hab⟩ :=
+  obtain ⟨⟨D', M', H', L', s1, D1, M1, H1, L1, c, c1, hb, hV, hs1, hs2, hlk⟩, hab⟩ :=
     settleAndRefreshLeg_core pf hi curSlot ab s s' rr hD hM hH hL hSp hSF hRW h
-  refine ⟨⟨D', M', H', L', M1, g, c, hb, hV, fun h5 => ?_, hs1, hs2, hlk⟩, hab,
+  refine ⟨⟨D', M', H', L', s1, D1, M1, H1, L1, c, c1, hb, hV, fun h5 => ?_, hs1, hs2, hlk⟩, hab,
     fun j hj hne => Ctx.other_leg pf hi hj (Ne.symm hne) c⟩
   unfold Cons5 at *
   rw [hb, hV]; exact h5

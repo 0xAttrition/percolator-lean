@@ -1076,14 +1076,14 @@ private theorem payoutJoin {α : Type} {cap burn shares : UInt64} {next : UInt64
     {s t : SvmState} {v : α}
     (h : (if (cap == 0) = true then pure 0 >>= next else mulDiv64 burn cap shares >>= next)
       s = .ok v t) :
-    ∃ payout st, (cap = 0 → payout = 0) ∧ (cap ≠ 0 → mulDiv64 burn cap shares s = .ok payout st) ∧
+    ∃ payout st, ((cap = 0 ∧ payout = 0) ∨ (cap ≠ 0 ∧ mulDiv64 burn cap shares s = .ok payout st)) ∧
       next payout st = .ok v t := by
   rcases (do_ite_ok_iff ..).mp h with ⟨hc, h⟩ | ⟨hc, h⟩
   · obtain ⟨_, st, hZero, tail⟩ := (bind_ok_iff ..).mp h
     obtain ⟨rfl, rfl⟩ := (pure_ok_iff ..).mp hZero
-    exact ⟨0, _, fun _ => rfl, fun hn => (hn (beq_iff_eq.mp hc)).elim, tail⟩
+    exact ⟨0, _, Or.inl ⟨beq_iff_eq.mp hc, rfl⟩, tail⟩
   · obtain ⟨payout, st, hPay, tail⟩ := (bind_ok_iff ..).mp h
-    exact ⟨payout, st, fun hz => (hc (beq_iff_eq.mpr hz)).elim, fun _ => hPay, tail⟩
+    exact ⟨payout, st, Or.inr ⟨fun hz => hc (beq_iff_eq.mpr hz), hPay⟩, tail⟩
 
 def WithdrawChecks (input : Ptr) (s : SvmState) : Prop :=
     ∃ (n : UInt64) (vault : AccountView) (ix : LeanSVM.ByteSlice) (prog : Ptr),
@@ -1094,8 +1094,7 @@ def WithdrawChecks (input : Ptr) (s : SvmState) : Prop :=
         let burn := navOut.readU64 (ix.ptr + 1)
         let shares := navOut.readU64 (vault.dataPtr + PvOff.totalShares)
         0 < burn ∧ burn ≤ shares ∧ DEAD_PV_SHARES ≤ shares - burn ∧
-        (cap = 0 → payout = 0) ∧
-        (cap ≠ 0 → mulDiv64 burn cap shares navOut = .ok payout afterPayout) ∧
+        ((cap = 0 ∧ payout = 0) ∨ (cap ≠ 0 ∧ mulDiv64 burn cap shares navOut = .ok payout afterPayout)) ∧
         storeU64 vault.dataPtr PvOff.totalShares (shares - burn) afterPayout = .ok () afterBurn ∧
         (8 ≤ navOut.stackSp.toNat →
           payout.toNat = pvWithdrawPayoutNat burn.toNat shares.toNat cap.toNat ∧
@@ -1123,24 +1122,24 @@ private theorem withdrawChecks {input : Ptr} {s t : SvmState}
   iterate 3 (readWord h)
   guard h with hb
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
-  obtain ⟨payout, afterPayout, hz, hDiv, h⟩ := payoutJoin h
+  obtain ⟨payout, afterPayout, hPayout, h⟩ := payoutJoin h
   obtain ⟨⟨⟩, afterBurn, hBurn, _⟩ := (bind_ok_iff ..).mp h
   have hle := UInt64.le_iff_toNat_le.mp hb.1.1.2
   have hTot := UInt64.le_iff_toNat_le.mp hb.1.2
   have hBurnTotal := Nat.le_trans hle hTot
   refine ⟨n, vault, ix, prog, hp, _, _, mCtx, slot, cap, nav, _, navOut, afterPayout,
-    afterBurn, payout, hNav, hb.1.1.1, UInt64.le_iff_toNat_le.mpr hBurnTotal, hb.2, hz, hDiv,
+    afterBurn, payout, hNav, hb.1.1.1, UInt64.le_iff_toNat_le.mpr hBurnTotal, hb.2, hPayout,
     hBurn, fun room => ?_⟩
   have he : payout.toNat = pvWithdrawPayoutNat (navOut.readU64 (ix.ptr + 1)).toNat
       (navOut.readU64 (vault.dataPtr + PvOff.totalShares)).toNat cap.toNat := by
-    by_cases hc : cap = 0
-    · simp [hc, hz hc, pvWithdrawPayoutNat]
+    rcases hPayout with ⟨hc, hp0⟩ | ⟨_, hDiv⟩
+    · simp [hc, hp0, pvWithdrawPayoutNat]
     · have htPos : (navOut.readU64 (vault.dataPtr + PvOff.totalShares)).toNat ≠ 0 := by
         have hbPos := UInt64.lt_iff_toNat_lt.mp hb.1.1.1
         rw [show (0 : UInt64).toNat = 0 from rfl] at hbPos
         omega
       simpa [pvWithdrawPayoutNat, htPos] using
-        (Math.mulDiv64_ok_spec _ _ _ _ _ _ room (hDiv hc)).2.1
+        (Math.mulDiv64_ok_spec _ _ _ _ _ _ room hDiv).2.1
   exact ⟨he, he ▸ pv_withdraw_le_capital _ _ _ hBurnTotal⟩
 
 /-- Deposit checks the receipt signature and uses symmetric NAV. Withdrawal deducts the

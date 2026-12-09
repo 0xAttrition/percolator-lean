@@ -1997,15 +1997,14 @@ local macro "prove_market_debit" run:ident ix:ident handler:ident policy:ident p
         (b.sPreCpi_readPubkey _ _).symm.trans (hauth.trans (congrArg $authority (cpi_market b _)))
       rw [← hauth]
       exact b.lift_read_keyPtr (i := 2) (nd 2)
-    have hpda' : ∃ bump : UInt8, b.key $src ∉ signers →
+    have hpda' : b.key $src ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key $src) := by
-      by_cases hn : b.key $src ∈ signers
-      · exact ⟨0, fun hNot => absurd hn hNot⟩
-      · have := hpda hn
-        rw [show readPubkey _ (AccountView.keyPtr (b.slotPtr 0)) = b.key 0 from
-          (b.slot_hdr_info_of_unchanged (nd 0) (b.hdr_unchanged_of_inDirtyDataSlots fw (nd 0))).1] at this
-        exact ⟨_, fun _ => this⟩
+      intro hn
+      have := hpda hn
+      rw [show readPubkey _ (AccountView.keyPtr (b.slotPtr 0)) = b.key 0 from
+        (b.slot_hdr_info_of_unchanged (nd 0) (b.hdr_unchanged_of_inDirtyDataSlots fw (nd 0))).1] at this
+      exact ⟨_, this⟩
     have hPre := pre_gen (svm_codec Market) nd d a fd fa
     have hleV' : ($amount).toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat := by
       have h1 := leV
@@ -2058,7 +2057,7 @@ private theorem handleWithdrawInsurance_complete (hB : AgaveTxBounds c metas sig
       Authorization b vaultSlots ∧ m.dex = b.key 0 ∧
       m.insuranceAuth ≠ Pubkey.zero ∧ m.insuranceAuth = b.key 2 ∧
       0 < amount ∧ amount ≤ m.insurance ∧
-      (∃ bump : UInt8, b.key 5 ∉ signers →
+      (b.key 5 ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key 5)) ∧
       amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧
@@ -2097,7 +2096,7 @@ theorem handleWithdrawInsurance_gen (hB : AgaveTxBounds c metas signers ix)
       Authorization b vaultSlots ∧ m.dex = b.key 0 ∧
       m.insuranceAuth ≠ Pubkey.zero ∧ m.insuranceAuth = b.key 2 ∧
       0 < amount ∧ amount ≤ m.insurance ∧
-      (∃ bump : UInt8, b.key 5 ∉ signers →
+      (b.key 5 ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key 5)) ∧
       amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧
@@ -2168,7 +2167,7 @@ private theorem handleWithdrawBuffer_complete (hB : AgaveTxBounds c metas signer
       Authorization b vaultSlots ∧ m.dex = b.key 0 ∧
       m.bufferAuth ≠ Pubkey.zero ∧ m.bufferAuth = b.key 2 ∧
       0 < amount ∧ amount ≤ m.buffer ∧
-      (∃ bump : UInt8, b.key 5 ∉ signers →
+      (b.key 5 ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key 5)) ∧
       amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧
@@ -2207,7 +2206,7 @@ theorem handleWithdrawBuffer_gen (hB : AgaveTxBounds c metas signers ix)
       Authorization b vaultSlots ∧ m.dex = b.key 0 ∧
       m.bufferAuth ≠ Pubkey.zero ∧ m.bufferAuth = b.key 2 ∧
       0 < amount ∧ amount ≤ m.buffer ∧
-      (∃ bump : UInt8, b.key 5 ∉ signers →
+      (b.key 5 ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key 5)) ∧
       amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧
@@ -2227,7 +2226,7 @@ private theorem handleClaimReward_complete (hB : AgaveTxBounds c metas signers i
       Authorization b rewardSlots ∧ m.dex = b.key 0 ∧
       m.rewardRecipient ≠ Pubkey.zero ∧ m.rewardRecipient = b.key 2 ∧
       0 < amount ∧ amount ≤ m.rewardAccrued ∧
-      (∃ bump : UInt8, b.key 4 ∉ signers →
+      (b.key 4 ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key 4)) ∧
       amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧
@@ -2285,7 +2284,7 @@ theorem handleClaimReward_gen (hB : AgaveTxBounds c metas signers ix)
       Authorization b rewardSlots ∧ m.dex = b.key 0 ∧
       m.rewardRecipient ≠ Pubkey.zero ∧ m.rewardRecipient = b.key 2 ∧
       0 < amount ∧ amount ≤ m.rewardAccrued ∧
-      (∃ bump : UInt8, b.key 4 ∉ signers →
+      (b.key 4 ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key 4)) ∧
       amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧
@@ -2591,7 +2590,7 @@ private theorem wcC_tail (b : Slots c metas signers ix pid)
         fresh = .ok () post) :
     let p := PortfolioHeader.read b.sPre (b.dataPtr 1)
     amount ≤ p.capital ∧ p.totalIm.toNat ≤ p.capital.toNat - amount.toNat + p.totalLockedMm.toNat ∧
-    (∃ bump : UInt8, b.key 5 ∉ signers →
+    (b.key 5 ∉ signers → ∃ bump : UInt8,
       pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
         pubkeyToBytes (b.key 5)) ∧
     amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧
@@ -2664,15 +2663,14 @@ private theorem wcC_tail (b : Slots c metas signers ix pid)
   have frameAll : FrameGen b 5 3 [0, 1] b.sPre post :=
     FrameGen.ofPhases (ys := []) fw eff.frame (fun _ _ => rfl)
       (by intro n hn; simpa [or_comm] using hn)
-  have hpda' : ∃ bump : UInt8, b.key 5 ∉ signers →
+  have hpda' : b.key 5 ∉ signers → ∃ bump : UInt8,
       pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
         pubkeyToBytes (b.key 5) := by
-    by_cases hn : b.key 5 ∈ signers
-    · exact ⟨0, fun h => absurd hn h⟩
-    · have := hpda hn
-      rw [show readPubkey _ (AccountView.keyPtr (b.slotPtr 0)) = b.key 0 from
-        (b.slot_hdr_info_of_unchanged (nd 0) (b.hdr_unchanged_of_inDirtyDataSlots fw (nd 0))).1] at this
-      exact ⟨_, fun _ => this⟩
+    intro hn
+    have := hpda hn
+    rw [show readPubkey _ (AccountView.keyPtr (b.slotPtr 0)) = b.key 0 from
+      (b.slot_hdr_info_of_unchanged (nd 0) (b.hdr_unchanged_of_inDirtyDataSlots fw (nd 0))).1] at this
+    exact ⟨_, this⟩
   have dp0 := codec_pre (svm_codec Dex) b (nd 0) d.present d.span d.fits
   have hleV' : amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat := by
     have h1 := leV
@@ -2710,7 +2708,7 @@ private theorem handleWithdrawCollateral_complete (hB : AgaveTxBounds c metas si
       let count := UInt64.ofNat (b.specs.length - 7)
       let start := if count > 0 then nthCursorAt ACC_MEM_LO b.specs 7 else 0
       Authorization b vaultSlots ∧ 0 < amount ∧ amount ≤ p.capital ∧
-      (∃ bump : UInt8, b.key 5 ∉ signers →
+      (b.key 5 ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key 5)) ∧
       amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧
@@ -2836,7 +2834,7 @@ theorem handleWithdrawCollateral_gen (hB : AgaveTxBounds c metas signers ix)
       let amount := byteArrayReadU64 ix 1
       let p := PortfolioHeader.read b.sPre (b.dataPtr 1)
       Authorization b vaultSlots ∧ 0 < amount ∧ amount ≤ p.capital ∧
-      (∃ bump : UInt8, b.key 5 ∉ signers →
+      (b.key 5 ∉ signers → ∃ bump : UInt8,
         pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes pid) =
           pubkeyToBytes (b.key 5)) ∧
       amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat ∧

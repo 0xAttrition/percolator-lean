@@ -392,7 +392,7 @@ theorem stepFacts_withdraw {w : TypedWorld} {o : LiveOp} (hOut : o.isOutflow = t
     (b : TxSlotBundle c metas signers ix w.progId 7)
     {amount : UInt64} {du : Dex → Dex} {au : α → α}
     (Auth : Authorization b vaultSlots)
-    (hPda : ∃ bump : UInt8, b.key 5 ∉ signers →
+    (hPda : b.key 5 ∉ signers → ∃ bump : UInt8,
       pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes w.progId) =
         pubkeyToBytes (b.key 5))
     (hLeV : amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat)
@@ -447,8 +447,7 @@ theorem stepFacts_withdraw {w : TypedWorld} {o : LiveOp} (hOut : o.isOutflow = t
   by_cases hk5 : b.key 5 = w.vaultKey
   · -- the vault is the source: the PDA seeds force the DEX slot to be our DEX
     have hA5 : b.acct 5 = vA := same_acct hP5 hk5 hV
-    obtain ⟨bump, hpd⟩ := hPda
-    have hpd' := hpd (by rw [hk5]; exact w.vaultKey_not_mem_signers hSig)
+    obtain ⟨bump, hpd'⟩ := hPda (by rw [hk5]; exact w.vaultKey_not_mem_signers hSig)
     rw [hk5] at hpd'
     have hk0 : b.key 0 = w.dexKey := (w.vaultPdaTargetSeedUnique (b.key 0) bump hpd').1
     have hA0 : b.acct 0 = dA := same_acct hP0 hk0 hD
@@ -665,7 +664,7 @@ theorem stepFacts_withdrawRw {w : TypedWorld} {o : LiveOp} (hOut : o.isOutflow =
     (b : TxSlotBundle c metas signers ix w.progId 7)
     {amount : UInt64} {du : Dex → Dex} {au : α → α}
     (Auth : Authorization b rewardSlots)
-    (hPda : ∃ bump : UInt8, b.key 4 ∉ signers →
+    (hPda : b.key 4 ∉ signers → ∃ bump : UInt8,
       pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (b.key 0) bump) (pubkeyToBytes w.progId) =
         pubkeyToBytes (b.key 4))
     (hLeV : amount.toNat ≤ (Dex.readBytes (b.acct 0).data).vaultBalance.toNat)
@@ -720,8 +719,7 @@ theorem stepFacts_withdrawRw {w : TypedWorld} {o : LiveOp} (hOut : o.isOutflow =
   by_cases hk5 : b.key 4 = w.vaultKey
   · -- the vault is the source: the PDA seeds force the DEX slot to be our DEX
     have hA5 : b.acct 4 = vA := same_acct hP5 hk5 hV
-    obtain ⟨bump, hpd⟩ := hPda
-    have hpd' := hpd (by rw [hk5]; exact w.vaultKey_not_mem_signers hSig)
+    obtain ⟨bump, hpd'⟩ := hPda (by rw [hk5]; exact w.vaultKey_not_mem_signers hSig)
     rw [hk5] at hpd'
     have hk0 : b.key 0 = w.dexKey := (w.vaultPdaTargetSeedUnique (b.key 0) bump hpd').1
     have hA0 : b.acct 0 = dA := same_acct hP0 hk0 hD

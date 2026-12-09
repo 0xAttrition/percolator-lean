@@ -551,7 +551,7 @@ theorem insModule_deposit_fresh_receipt_requires_signer {input : Ptr} {s s' : Sv
         s.readU32 (r + InsRecOff.magic) = 0 →
         AccountView.isSigner a.receipt s = .ok true s) := by
   obtain ⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog,
-    _, _, hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9, _, _, _, _, _, _, _,
+    hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9, _, _, _, _, _, _, _,
     hActive, hSigner, _, _, hCap, _, _⟩ := compiled_deposit_pricing_and_cpi hStack hRun
   refine ⟨⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog⟩,
     ⟨hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩,
@@ -587,11 +587,11 @@ theorem insModule_deposit_share_mint {input : Ptr} {s s' : SvmState}
     (hRun : handleDeposit input s = .ok () s') :
     InsDepositSpec input s s' := by
   obtain ⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog,
-    _, _, hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9,
+    hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9,
     _, _, _, _, _, _, _, hRef⟩ := compiled_insDeposit_refines_insPoolStep hStack hStackHi hRun
   refine ⟨⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog⟩,
     ⟨hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩, fun hLayout hCore => ?_⟩
-  obtain ⟨_, hCash, hFronted, _, _, hRec, hMint⟩ := hRef hLayout hCore
+  obtain ⟨_, _, _, hCash, hFronted, _, _, hRec, hMint⟩ := hRef hLayout hCore
   dsimp only
   rcases hMint with ⟨hZero, hAmt, hMint, hTotal, _, _⟩ | ⟨hTotalPos, hNav, hPos, hMint, hTotal, _⟩
   · simp only [insDepositMintNat, hZero, ite_true, ← hMint]
@@ -630,13 +630,13 @@ theorem insModule_withdraw_share_burn {input : Ptr} {s s' : SvmState}
     (hRun : handleWithdraw input s = .ok () s') :
     InsWithdrawSpec input s s' := by
   obtain ⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog,
-    _, hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9,
+    hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9,
     _, _, _, _, _, _, _, _, _, hRef⟩ :=
     compiled_insWithdraw_refines_insPoolStep hStack hStackHi hRun
   refine ⟨⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog⟩,
     ⟨hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩,
     fun hOwner hLen hMagic hLayout hCore => ?_⟩
-  obtain ⟨hBurn, hShares, hLe, _, hCooldown, hPrice, hPay, hCash, _, hTotal, _, hRec, _⟩ :=
+  obtain ⟨_, hBurn, hShares, hLe, _, hCooldown, hPrice, hPay, hCash, _, hTotal, _, hRec, _⟩ :=
     hRef hOwner hLen hMagic hLayout hCore
   rw [hPrice] at hPay hCash
   exact ⟨hBurn, hShares, hLe, hCooldown, hPay, hRec, hTotal, hCash⟩
@@ -810,14 +810,18 @@ theorem compiled_gain_rounding {a b d q : UInt64} {s s' : SvmState}
     cash payout is covered by the realized pool immediately before payment. -/
 theorem compiled_resolved_claim_le_realized_pool {input : Ptr} {s s' : SvmState}
     (h : Core.TradeAndLiqOps.handleClaimResolved input s = .ok () s') :
-    ∃ (market portfolio : AccountView) (checked beforePay : SvmState) (i pay : UInt64),
+    ∃ (dex market portfolio : AccountView) (slice : LeanSVM.ByteSlice) (pid : Ptr)
+      (parsed checked beforePay : SvmState) (i pay : UInt64),
+      Core.TradeAndLiqOps.DexMarketPortfolioAccs.unpack input s = .ok (dex, market, portfolio, slice, pid) parsed ∧
+      (Market.read checked (AccountView.dataPtr market)).status = STATUS_RESOLVED ∧
+      (TypedTradeAndLiqSpecs.legAt checked (AccountView.dataPtr portfolio) i).side = SIDE_FLAT ∧
       (8 ≤ checked.stackSp.toNat → pay.toNat =
         TypedTradeAndLiqSpecs.resolvedPayout (Market.read checked (AccountView.dataPtr market))
           (TypedTradeAndLiqSpecs.legAt checked (AccountView.dataPtr portfolio) i)) ∧
       pay.toNat ≤ (Market.read beforePay (AccountView.dataPtr market)).realizedPool.toNat := by
-  obtain ⟨_, market, portfolio, _, _, _, checked, i, _, _, _, _, _, pay, beforePay, _, _, _,
-    hFloor, hBound, _⟩ := TypedTradeAndLiqSpecs.handleClaimResolved_spec h
-  exact ⟨market, portfolio, checked, beforePay, i, pay, hFloor, hBound⟩
+  obtain ⟨dex, market, portfolio, slice, pid, parsed, checked, i, hUnpack, _, hRes, hSide, _,
+    pay, beforePay, _, _, _, hFloor, hBound, _⟩ := TypedTradeAndLiqSpecs.handleClaimResolved_spec h
+  exact ⟨dex, market, portfolio, slice, pid, parsed, checked, beforePay, i, pay, hUnpack, hRes, hSide, hFloor, hBound⟩
 
 /-- Splitting losses and gains across legs preserves the zero-sum bound,
     including the dust created independently at each leg. -/

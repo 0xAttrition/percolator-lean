@@ -66,7 +66,7 @@ theorem prefix_chain {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : 
   have hP := pfl_read_frame pf hMem (fun _ _ h => h)
   have hVb : (Dex.read sFeeIn d).vaultBalance = (Dex.read s d).vaultBalance := by
     obtain ⟨hSF, hRW⟩ := TypedCommitAndSplBridge.settleAndRefreshLeg_hSF_hRW_discharge d m p slotIdx ab
-    obtain ⟨⟨D', M', H', L', M1, g, c, -, hV, -⟩, -, -⟩ :=
+    obtain ⟨⟨D', M', H', L', _, _, _, _, _, c, -, -, hV, -⟩, -, -⟩ :=
       settleAndRefreshLeg_spec pf hi curSlot ab sIn sSettle shortfall rfl rfl rfl rfl hSpIn hSF hRW hSettle
     have e1 : Dex.read sIn d = Dex.read s d := Dex.read_eq_of_memStackOr pf.vd hIn.1 (fun _ _ h => h)
     have e2 : Dex.read sFeeIn d = Dex.read sSettle d := Dex.read_eq_of_memStackOr pf.vd hMem (fun _ _ h => h)

@@ -861,6 +861,8 @@ theorem oracleAdapter_crank_respects_pin_and_auth
     (h : handleCrank input s = .ok () s') :
     ∃ n adp ix progId mkt feed perc aData s1 feedType flags,
       Input.parseIxOnly input s = .ok (n, adp, ix, progId) s ∧
+      AccountView.nextCursor adp s = .ok mkt s ∧
+      AccountView.nextCursor mkt s = .ok feed s ∧
       aData = AccountView.dataPtr adp ∧
       readPubkey s (AccountView.keyPtr perc) = readPubkey s (aData + AdpOff.percProg) ∧
       readPubkey s (AccountView.keyPtr mkt) = readPubkey s (aData + AdpOff.market) ∧
@@ -873,8 +875,8 @@ theorem oracleAdapter_crank_respects_pin_and_auth
   obtain ⟨⟨n, adp, ix, progId⟩, hParse, h⟩ := bind_pureM_ok h
   dsimp only at h
   svm_peel h
-  obtain ⟨mkt, _, h⟩ := bind_pureM_ok h
-  obtain ⟨feed, _, h⟩ := bind_pureM_ok h
+  obtain ⟨mkt, hMkt, h⟩ := bind_pureM_ok h
+  obtain ⟨feed, hFeed, h⟩ := bind_pureM_ok h
   obtain ⟨orac, _, h⟩ := bind_pureM_ok h
   obtain ⟨perc, _, h⟩ := bind_pureM_ok h
   svm_peel_all h
@@ -883,7 +885,7 @@ theorem oracleAdapter_crank_respects_pin_and_auth
   svm_peel_all h
   rw [bind_ok_iff] at h
   obtain ⟨pr, _, hP, _⟩ := h
-  refine ⟨n, adp, ix, progId, mkt, feed, perc, AccountView.dataPtr adp, s1, _, _, hParse, rfl,
+  refine ⟨n, adp, ix, progId, mkt, feed, perc, AccountView.dataPtr adp, s1, _, _, hParse, hMkt, hFeed, rfl,
     by assumption, by assumption, rfl, rfl, fun hty hnz => ?_⟩
   exact pyth_pin_before_body _ _ _ _ _ _ _ _ _ _ pr s1 _ hP hty ((bne_iff_ne).mpr hnz)
 
@@ -1865,8 +1867,11 @@ theorem oracleAdapter_init_pins_feed_and_market
     (input : Ptr) (s s' : SvmState)
     (h : handleInitAdapter input s = .ok () s') :
     ∃ (n : UInt64) (adp : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
-      (perc mkt : AccountView) (aData : Ptr) (feedType : UInt8),
+      (admin perc mkt : AccountView) (aData : Ptr) (feedType : UInt8),
       Input.parseIxOnly input s = .ok (n, adp, ix, progId) s ∧
+      AccountView.nextCursor adp s = .ok admin s ∧
+      AccountView.nextCursor admin s = .ok perc s ∧
+      AccountView.nextCursor perc s = .ok mkt s ∧
       aData = AccountView.dataPtr adp ∧
       feedType = s.readU8 (ix.ptr + 2) ∧
       (SpanValid aData AdpOff.hybridSize →
@@ -1887,9 +1892,9 @@ theorem oracleAdapter_init_pins_feed_and_market
   dsimp only at h
   svm_peel h
   svm_peel h
-  obtain ⟨admin, _, h⟩ := bind_pureM_ok h
-  obtain ⟨percProg, _, h⟩ := bind_pureM_ok h
-  obtain ⟨mkt, _, h⟩ := bind_pureM_ok h
+  obtain ⟨admin, hAdmin, h⟩ := bind_pureM_ok h
+  obtain ⟨percProg, hPerc, h⟩ := bind_pureM_ok h
+  obtain ⟨mkt, hMkt, h⟩ := bind_pureM_ok h
   obtain ⟨feed, _, h⟩ := bind_pureM_ok h
   svm_peel_all h
   have hSz : validAdapterSize (s.readU64 (adp + ABI.accDataLenOffset)) = true := by assumption
@@ -1906,7 +1911,8 @@ theorem oracleAdapter_init_pins_feed_and_market
       unfold initTail; exact h
   rw [bind_ok_iff] at hRun
   obtain ⟨_, sz, hZ, hT⟩ := hRun
-  refine ⟨n, adp, ix, progId, percProg, mkt, aData, s.readU8 (ix.ptr + 2), hParse, rfl, rfl, ?_⟩
+  refine ⟨n, adp, ix, progId, admin, percProg, mkt, aData, s.readU8 (ix.ptr + 2),
+    hParse, hAdmin, hPerc, hMkt, rfl, rfl, ?_⟩
   intro hvH hDPH hDMH hDFH hNP hNM hNF
   have h312 : AdpOff.size.toNat = 312 := rfl
   have h328 : AdpOff.hybridSize.toNat = 328 := rfl

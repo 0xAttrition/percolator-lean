@@ -1269,14 +1269,15 @@ theorem rewardModule_init_pins_authorities
     (input : Ptr) (s s' : SvmState)
     (hSp : 144 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : handleInitReward input s = .ok () s') :
-    ∃ (cfg dex mkt percProg rewAuthPda quoteMint : AccountView) (progId : Ptr) (ix : LeanSVM.ByteSlice),
+    ∃ (n : UInt64) (cfg dex mkt percProg rewAuthPda quoteMint : AccountView) (progId : Ptr) (ix : LeanSVM.ByteSlice),
+      Input.parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
       s.readU8 (cfg + ABI.accIsSignerOffset) ≠ 0 ∧
       readPubkey s (AccountView.ownerPtr cfg) = readPubkey s progId ∧
       s.readU64 (cfg + ABI.accDataLenOffset) = RewOff.size ∧
       s.readU32 (AccountView.dataPtr cfg + 0) = 0 ∧
       InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
   unfold handleInitReward at h
-  obtain ⟨⟨n, cfg, ix, progId⟩, -, h⟩ := bind_pureM_ok h
+  obtain ⟨⟨n, cfg, ix, progId⟩, hParse, h⟩ := bind_pureM_ok h
   pk h; pk h
   obtain ⟨_mktAdmin, -, h⟩ := bind_pureM_ok h
   obtain ⟨percProg, -, h⟩ := bind_pureM_ok h
@@ -1292,7 +1293,7 @@ theorem rewardModule_init_pins_authorities
   iterate 18 pk h
   have stamp := from_mint cfg percProg dex mkt rewAuthPda quoteMint quoteVault quoteTokProg
     targetMint targetEscrow targetTokProg n progId ix s s' hSp hHi h
-  exact ⟨cfg, dex, mkt, percProg, rewAuthPda, quoteMint, progId, ix, by assumption, by assumption,
+  exact ⟨n, cfg, dex, mkt, percProg, rewAuthPda, quoteMint, progId, ix, hParse, by assumption, by assumption,
     by assumption, by assumption, stamp⟩
 
 #print axioms rewardModule_init_pins_authorities

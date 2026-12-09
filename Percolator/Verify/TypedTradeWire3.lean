@@ -715,7 +715,7 @@ theorem verifyLegFreshAgainstMkt_stepB (pflData lp mkt progId curSlot : UInt64)
   unfold verifyLegFreshAgainstMkt at hok
   obtain ⟨_, _, hok⟩ := SvmPeel.bind_pureM_ok (hm := ⟨PureM.requireKeyEq _ _ _⟩) hok
   svm_peel_all hok
-  by_cases hNorm : (s.mem (lp + Leg.bankruptMarkOff) == 0 || rl) = true
+  by_cases hNorm : (s.readU8 (lp + Leg.bankruptMarkOff) == 0 || rl) = true
   · simp only [hNorm, ↓reduceIte] at hok
     svm_peel_all hok
     obtain ⟨effRaw, s1, hEff, hok⟩ := (bind_ok_iff _ _ _ _ _).mp hok

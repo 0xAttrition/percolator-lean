@@ -919,7 +919,7 @@ theorem settleAndRefreshLeg_preserves_inv {d m p : Ptr} (pf : PFrame d m p) {slo
     ∃ (D' : Dex) (M' : Market) (H' : PortfolioHeader) (L' : Leg),
       Ctx s s' d m p (legPtrAt p slotIdx) D' M' H' L' ∧ KeepsInv D M D' M' ∧
       (H.totalLockedMm.toNat = sumLockedMm s p → H'.totalLockedMm.toNat = sumLockedMm s' p) := by
-  obtain ⟨⟨D1, M1, H1, L1, _, _, c1, _, _, _, _, _, hlk⟩, -, -⟩ :=
+  obtain ⟨⟨D1, M1, H1, L1, _, _, _, _, _, c1, _, _, _, _, _, _, hlk⟩, -, -⟩ :=
     settleAndRefreshLeg_spec pf hi curSlot ab s s' rr hD hM hH hL hSp hSF hRW h
   obtain ⟨D2, M2, H2, L2, c2, hk⟩ := st_core_inv pf hi curSlot ab s s' rr hD hM hH hL hSp hI hC hSF hRW h
   have e1 : D2 = D1 := c2.rd.symm.trans c1.rd

@@ -240,18 +240,16 @@ theorem verifyLegMktFresh_spec (pflData lp freshCtx curSlot : UInt64)
 for a live market is kept explicit so the statement also applies to arbitrary
 SVM states before deriving a common account-memory snapshot. -/
 private def FreshVisits (portfolio slot : Ptr) (first : Nat) (s : SvmState) : Prop :=
-  ∀ j : UInt64, first ≤ j.toNat → j.toNat < 8 →
-    ∃ visit : SvmState,
-      (j.toNat = first → visit = s) ∧
-      (StackRoom s ((8 - first) * 24) → KernelSpecs.AccMemUnchanged s visit) ∧
-      ((legAt visit portfolio j).active ≠ 0 →
-        (legAt visit portfolio j).side ≠ SIDE_FLAT →
-        (legAt visit portfolio j).lastRefreshSlot = slot)
+  portfolioLayout.frame portfolio → StackRoom s ((8 - first) * 24) →
+    ∀ j : UInt64, first ≤ j.toNat → j.toNat < 8 →
+      (legAt s portfolio j).active ≠ 0 →
+      (legAt s portfolio j).side ≠ SIDE_FLAT →
+      (legAt s portfolio j).lastRefreshSlot = slot
 
 private theorem freshVisits {portfolio context slot i : Ptr} {locked : Bool} {s t : SvmState}
     (h : checkAllLegsFreshLoop portfolio context slot i locked s = .ok () t) :
     FreshVisits portfolio slot i.toNat s := by
-  intro j hij hj
+  intro hp hRoom j hij hj
   have hi : i.toNat < 8 := by omega
   have hin : ¬ i ≥ MAX_LEGS := fun hh => Nat.not_le_of_lt hi (UInt64.le_iff_toNat_le.mp hh)
   rw [checkAllLegsFreshLoop, dite_eq_right hin] at h
@@ -261,15 +259,17 @@ private theorem freshVisits {portfolio context slot i : Ptr} {locked : Bool} {s 
       (hne : j ≠ i)
       (hFrame : StackRoom s ((8 - i.toNat) * 24) →
         KernelSpecs.AccMemUnchanged s mid ∧ StackRoom mid ((8 - (i + 1).toNat) * 24)) :
-      ∃ visit, (j.toNat = i.toNat → visit = s) ∧
-        (StackRoom s ((8 - i.toNat) * 24) → KernelSpecs.AccMemUnchanged s visit) ∧
-        ((legAt visit portfolio j).active ≠ 0 →
-          (legAt visit portfolio j).side ≠ SIDE_FLAT →
-          (legAt visit portfolio j).lastRefreshSlot = slot) := by
+      (legAt s portfolio j).active ≠ 0 →
+      (legAt s portfolio j).side ≠ SIDE_FLAT →
+      (legAt s portfolio j).lastRefreshSlot = slot := by
     have hn : i.toNat ≠ j.toNat := fun hh => hne (UInt64.toNat_inj.mp hh.symm)
-    obtain ⟨visit, _, hNextFrame, hv⟩ := freshVisits hNext j (by rw [nextIndex hi]; omega) hj
-    exact ⟨visit, fun heq => by omega, fun hr =>
-      (hFrame hr).1.trans (hNextFrame (hFrame hr).2), hv⟩
+    obtain ⟨hMem, hNextRoom⟩ := hFrame hRoom
+    have hSpan := portfolioLayout.slot_spanValid hp hj
+    have hSame : legAt s portfolio j = legAt mid portfolio j :=
+      Leg.read_eq_of_mem_agree hSpan
+        (fun x hx => hMem x (Nat.not_lt_of_ge (Nat.le_trans hSpan.1 hx.1)))
+    rw [hSame]
+    exact freshVisits hNext hp hNextRoom j (by rw [nextIndex hi]; omega) hj
   have hNoWrite : StackRoom s ((8 - i.toNat) * 24) →
       KernelSpecs.AccMemUnchanged s s ∧ StackRoom s ((8 - (i + 1).toNat) * 24) := by
     intro hr
@@ -288,7 +288,7 @@ private theorem freshVisits {portfolio context slot i : Ptr} {locked : Bool} {s 
       passCheck h with hSlot
       by_cases he : j = i
       · subst j
-        exact ⟨s, fun _ => rfl, fun _ => KernelSpecs.AccMemUnchanged.refl _, fun _ _ => beq_iff_eq.mp hSlot⟩
+        exact fun _ _ => beq_iff_eq.mp hSlot
       · rcases ifRun h with ⟨_, h⟩ | ⟨_, h⟩
         · readByte h
           readWord h
@@ -304,11 +304,11 @@ private theorem freshVisits {portfolio context slot i : Ptr} {locked : Bool} {s 
           · exact visitRest s h he hNoWrite
     · by_cases he : j = i
       · subst j
-        exact ⟨s, fun _ => rfl, fun _ => KernelSpecs.AccMemUnchanged.refl _, fun _ hn => False.elim (hs (bne_iff_ne.mpr hn))⟩
+        exact fun _ hn => False.elim (hs (bne_iff_ne.mpr hn))
       · exact visitRest s h he hNoWrite
   · by_cases he : j = i
     · subst j
-      exact ⟨s, fun _ => rfl, fun _ => KernelSpecs.AccMemUnchanged.refl _, fun hn => False.elim (ha (bne_iff_ne.mpr hn))⟩
+      exact fun hn => False.elim (ha (bne_iff_ne.mpr hn))
     · exact visitRest s h he hNoWrite
 termination_by 8 - i.toNat
 decreasing_by rw [nextIndex hi]; omega
@@ -319,15 +319,8 @@ theorem checkAllLegsFreshLoop_snapshot {portfolio context slot : Ptr} {locked : 
     {s post : SvmState} (hp : portfolioLayout.frame portfolio) (room : StackRoom s 192)
     (h : checkAllLegsFreshLoop portfolio context slot 0 locked s = .ok () post) :
     ∀ j : UInt64, j.toNat < 8 → (legAt s portfolio j).active ≠ 0 →
-      (legAt s portfolio j).side ≠ SIDE_FLAT → (legAt s portfolio j).lastRefreshSlot = slot := by
-  intro j hj
-  obtain ⟨visit, _, hFrame, hFresh⟩ := freshVisits h j (Nat.zero_le _) hj
-  have hSpan := portfolioLayout.slot_spanValid hp hj
-  have hEq := Leg.read_eq_of_mem_agree hSpan
-    (fun x hx => (hFrame room) x (Nat.not_lt_of_ge (Nat.le_trans hSpan.1 hx.1)))
-  have hSame : legAt s portfolio j = legAt visit portfolio j := hEq
-  rw [hSame]
-  exact hFresh
+      (legAt s portfolio j).side ≠ SIDE_FLAT → (legAt s portfolio j).lastRefreshSlot = slot :=
+  fun j hj => freshVisits h hp room j (Nat.zero_le _) hj
 
 /-- Successful IM checking yields the exact capital inequality on the header
 read after the freshness walk. -/
