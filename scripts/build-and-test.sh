@@ -6,7 +6,7 @@ lake build Percolator.Core.Dispatch Percolator.Matcher Percolator.OracleAdapter 
   Percolator.RewardModule Percolator.InsuranceModule Percolator.PercolatorVault \
   Percolator.EvilMatcher Percolator.LimitMatcher Percolator.OracleAmmMatcher \
   Percolator.EwmaOracle Examples.Noop \
-  Percolator.Verify.TypedCompanionFixes Percolator.Verify.T5OracleAuth
+  Percolator.Verify.TypedCompanionFixes Percolator.Verify.TypedHygieneCheck
 lake build lean-svm:lean-svm
 
 LEAN_SVM_DIR=".lake/packages/lean-svm"
