@@ -9,105 +9,55 @@ import LeanSVM.Verify.PeelFrameAuto
 import LeanSVM.Verify.WireAuto
 import LeanSVM.Verify.FrameAuto
 import LeanSVM.Verify.MathAuto
-
-/-!
-# Successful executions of the typed trading handlers
-
-The observations below use the layout codecs at the actual states where the
-handlers read or write the corresponding fields. In particular, liquidation
-freshness concerns the state after victim settlement and before fee deduction.
--/
-
+import LeanSVM.Verify.SymExec
+import LeanSVM.Verify.StructFrameAuto
+import LeanSVM.Verify.HandlerAuto
+/-! Successful executions of the typed trading handlers, at the states where handlers read/write. -/
 namespace Percolator.Verify.TypedTradeAndLiqSpecs
-
-open LeanSVM LeanSVM.Input LeanSVM.Math LeanSVM.Verify LeanSVM.Verify.MathSpecs
+open LeanSVM LeanSVM.Input LeanSVM.Math LeanSVM.Verify LeanSVM.Verify.MathSpecs LeanSVM.Verify.SymExec
 open WireAuto.CpiBufAuto
 open Percolator.Core.TradeAndLiqOps
 open Percolator.Core.Kernels hiding getClockSlot
-
-
 local macro "peel " h:ident " with " v:rcasesPat st:ident run:ident : tactic =>
   `(tactic| obtain ⟨$v, $st, $run, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
-
-local macro "skipStep " h:ident : tactic =>
-  `(tactic| obtain ⟨_, _, _, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
-
-local macro "readByte " h:ident : tactic =>
-  `(tactic| have $h := LeanSVM.Verify.bind_loadU8_ok $h)
-
-local macro "readWord " h:ident : tactic =>
-  `(tactic| have $h := LeanSVM.Verify.bind_loadU64_ok $h)
-
+local macro "skipStep " h:ident : tactic => `(tactic| obtain ⟨_, _, _, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
+local macro "readByte " h:ident : tactic => `(tactic| have $h := LeanSVM.Verify.bind_loadU8_ok $h)
+local macro "readWord " h:ident : tactic => `(tactic| have $h := LeanSVM.Verify.bind_loadU64_ok $h)
 local macro "passCheck " h:ident " with " hc:ident : tactic =>
   `(tactic| obtain ⟨$hc, $h⟩ := LeanSVM.Verify.bind_require_ok $h)
-
 local macro "skipSteps " h:ident n:num : tactic => `(tactic| iterate $n skipStep $h)
-
 local macro "readWords " h:ident n:num : tactic => `(tactic| iterate $n readWord $h)
-
 local macro "readBytes " h:ident n:num : tactic => `(tactic| iterate $n readByte $h)
-
 theorem ifRun {α : Type} {p : Prop} [Decidable p] {a b : SolanaM α}
-    {s t : SvmState} {v : α} (h : (if p then a else b) s = .ok v t) :
-    (p ∧ a s = .ok v t) ∨ (¬ p ∧ b s = .ok v t) := by
+    {s t : SvmState} {v : α} (h : (if p then a else b) s = .ok v t) : (p ∧ a s = .ok v t) ∨ (¬ p ∧ b s = .ok v t) := by
   by_cases hp : p
   · exact Or.inl ⟨hp, by simpa only [ite_eq_left hp] using h⟩
   · exact Or.inr ⟨hp, by simpa only [ite_eq_right hp] using h⟩
-
 /-- A typed view of the portfolio slot at the runtime address. -/
-abbrev legAt (s : SvmState) (portfolio i : Ptr) : Leg :=
-  portfolioLayout.readSlot s portfolio i
-
-theorem nextIndex {i : UInt64} (hi : i.toNat < 8) :
-    (i + 1).toNat = i.toNat + 1 := by
-  rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl,
-    Nat.mod_eq_of_lt (by omega)]
-
+abbrev legAt (s : SvmState) (portfolio i : Ptr) : Leg := portfolioLayout.readSlot s portfolio i
+theorem nextIndex {i : UInt64} (hi : i.toNat < 8) : (i + 1).toNat = i.toNat + 1 :=
+  Percolator.Core.Kernels.Specs.succ_toNat hi
 /-- The quote header in any successful validation has the requested sequence. -/
-theorem matcherHeader_valid {p seq : UInt64} {s t : SvmState}
-    (h : validateMatcherHeader p seq s = .ok () t) :
+theorem matcherHeader_valid {p seq : UInt64} {s t : SvmState} (h : validateMatcherHeader p seq s = .ok () t) :
     let hdr := MatcherRetHeader.read s p
     hdr.magic = MAGIC_MRET ∧ hdr.status = 0 ∧ hdr.seq = seq ∧ t = s := by
   unfold validateMatcherHeader at h
-  have h := LeanSVM.Verify.bind_loadU32_ok h
-  have h := LeanSVM.Verify.bind_loadU32_ok h
-  readWord h
-  obtain ⟨hc, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h
-  simp only [Bool.and_eq_true, beq_iff_eq] at hc
-  exact ⟨hc.1.1, hc.1.2, hc.2, rfl⟩
-
+  svm_symexec h
+  exact ⟨hreq.1.1, hreq.1.2, hreq.2, hpost⟩
 /-- Exact bounds, including the economic buy/sell limit, on a returned quote. -/
-theorem matcherLeg_valid {p maxQty limitPrice : UInt64} {buy : UInt8}
-    {price qty : UInt64} {s t : SvmState}
+theorem matcherLeg_valid {p maxQty limitPrice : UInt64} {buy : UInt8} {price qty : UInt64} {s t : SvmState}
     (h : validateMatcherLeg p maxQty limitPrice buy s = .ok (price, qty) t) :
-    price = s.readU64 (p + 0) ∧ qty = s.readU64 (p + 8) ∧
-    0 < price ∧ price ≤ MAX_PRICE ∧ 0 < qty ∧ qty ≤ maxQty ∧
-    (limitPrice ≠ 0 → buy ≠ 0 → price ≤ limitPrice) ∧
+    price = s.readU64 (p + 0) ∧ qty = s.readU64 (p + 8) ∧ 0 < price ∧ price ≤ MAX_PRICE ∧ 0 < qty ∧
+    qty ≤ maxQty ∧ (limitPrice ≠ 0 → buy ≠ 0 → price ≤ limitPrice) ∧
     (limitPrice ≠ 0 → buy = 0 → limitPrice ≤ price) ∧ t = s := by
   unfold validateMatcherLeg at h
-  readWord h
-  readWord h
-  passCheck h with hb
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
-  rcases ifRun h with ⟨hl, h⟩ | ⟨hl, h⟩
-  · rcases ifRun h with ⟨hd, h⟩ | ⟨hd, h⟩
-    · passCheck h with hLimit
-      obtain ⟨he, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
-      cases he
-      exact ⟨rfl, rfl, hb.1.1.1, hb.1.1.2, hb.1.2, hb.2,
-        fun _ _ => of_decide_eq_true hLimit, fun _ hz => by simp [hz] at hd, rfl⟩
-    · passCheck h with hLimit
-      obtain ⟨he, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
-      cases he
-      exact ⟨rfl, rfl, hb.1.1.1, hb.1.1.2, hb.1.2, hb.2,
-        fun _ hn => by simp [hn] at hd, fun _ _ => of_decide_eq_true hLimit, rfl⟩
-  · obtain ⟨he, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
-    cases he
-    exact ⟨rfl, rfl, hb.1.1.1, hb.1.1.2, hb.1.2, hb.2,
-      fun hn => by simp [hn] at hl, fun hn => by simp [hn] at hl, rfl⟩
-
+  svm_symexec +split h
+  all_goals
+    simp only [Prod.mk.injEq] at hret
+    obtain ⟨rfl, rfl⟩ := hret
+    refine ⟨rfl, rfl, hreq.1.1.1, hreq.1.1.2, hreq.1.2, hreq.2, ?_, ?_, hpost⟩ <;> intro hl hb <;>
+      first | exact hreq_1 | exact absurd hl hc | exact absurd hb hc_1
 /-! These local frame proofs follow the checks in the typed freshness kernels. -/
-
 private theorem verifyLegFreshAgainstMkt_spec (pflData lp mkt progId curSlot : UInt64)
     (requireLocked : Bool) (s s' : SvmState) (hSp : StackRoom s 24)
     (hok : verifyLegFreshAgainstMkt pflData lp mkt progId curSlot requireLocked s = .ok () s') :
@@ -132,7 +82,6 @@ private theorem verifyLegFreshAgainstMkt_spec (pflData lp mkt progId curSlot : U
     svm_peel_ext_all hok
     obtain ⟨_, rfl⟩ := (require_ok_iff ..).mp hok
     exact ⟨fun x hx => stackOnly_preserves_accMem loss.2.1 (x := x) (Nat.le_of_not_lt hx), loss.1.mono (by decide)⟩
-
 private theorem findMktInArrLoop_pure (mktArr lpKey i count : UInt64) :
     PureM (findMktInArrLoop mktArr lpKey i count) := by
   intro s r t h
@@ -152,7 +101,6 @@ decreasing_by
   have cap := count.toNat_lt
   rw [u64_add_toNat_noWrap (by omega), one]
   omega
-
 /-- Trailing market lookup reads memory and identifies a matching canonical slot on a hit. -/
 theorem findMktInTrailLoop_readback {cur key count m : Ptr} {s t : SvmState}
     (h : findMktInTrailLoop cur key count s = .ok m t) :
@@ -181,11 +129,8 @@ decreasing_by
     have one : (1 : UInt64).toNat = 1 := rfl
     rw [u64_sub_toNat_noWrap (by omega), one]
     omega
-
-private theorem findMktInTrailLoop_pure (cur key count : Ptr) :
-    PureM (findMktInTrailLoop cur key count) :=
+private theorem findMktInTrailLoop_pure (cur key count : Ptr) : PureM (findMktInTrailLoop cur key count) :=
   fun _ _ _ h => (findMktInTrailLoop_readback h).1
-
 theorem verifyLegMktFresh_spec (pflData lp freshCtx curSlot : UInt64)
     (requireLocked : Bool) (s s' : SvmState) (hSp : StackRoom s 24)
     (hok : verifyLegMktFresh pflData lp freshCtx curSlot requireLocked s = .ok () s') :
@@ -197,11 +142,9 @@ theorem verifyLegMktFresh_spec (pflData lp freshCtx curSlot : UInt64)
     (PureM.ite _ (fun _ => findMktInArrLoop_pure _ _ _ _) (fun _ => PureM.pure _)) hM1
   subst s1
   dsimp only at hok
-  have hTail : ∃ mFound,
-      (do
+  have hTail : ∃ mFound, (do
         SolanaM.require (mFound != 0) PErr.stalePortfolioLeg
-        verifyLegFreshAgainstMkt pflData lp mFound (s.readU64 (freshCtx + 0)) curSlot requireLocked) s =
-        .ok () s' := by
+        verifyLegFreshAgainstMkt pflData lp mFound (s.readU64 (freshCtx + 0)) curSlot requireLocked) s = .ok () s' := by
     split at hok
     · exact ⟨m1, bind_pure_ok hok⟩
     · obtain ⟨mFound, st, hFind, rest⟩ := KernelSpecs.do_if_val_jp_ok hok
@@ -211,17 +154,13 @@ theorem verifyLegMktFresh_spec (pflData lp freshCtx curSlot : UInt64)
       exact ⟨mFound, rest⟩
   obtain ⟨mFound, _, rest⟩ := hTail.imp fun _ => bind_require_ok
   exact verifyLegFreshAgainstMkt_spec pflData lp mFound _ curSlot requireLocked s s' hSp rest
-
 /-- A successful check certifies each open slot at its own visit. The callback
 for a live market is kept explicit so the statement also applies to arbitrary
 SVM states before deriving a common account-memory snapshot. -/
 private def FreshVisits (portfolio slot : Ptr) (first : Nat) (s : SvmState) : Prop :=
-  portfolioLayout.frame portfolio → StackRoom s ((8 - first) * 24) →
-    ∀ j : UInt64, first ≤ j.toNat → j.toNat < 8 →
-      (legAt s portfolio j).active ≠ 0 →
-      (legAt s portfolio j).side ≠ SIDE_FLAT →
+  portfolioLayout.frame portfolio → StackRoom s ((8 - first) * 24) → ∀ j : UInt64, first ≤ j.toNat → j.toNat < 8 →
+      (legAt s portfolio j).active ≠ 0 → (legAt s portfolio j).side ≠ SIDE_FLAT →
       (legAt s portfolio j).lastRefreshSlot = slot
-
 private theorem freshVisits {portfolio context slot i : Ptr} {locked : Bool} {s t : SvmState}
     (h : checkAllLegsFreshLoop portfolio context slot i locked s = .ok () t) :
     FreshVisits portfolio slot i.toNat s := by
@@ -236,14 +175,12 @@ private theorem freshVisits {portfolio context slot i : Ptr} {locked : Bool} {s 
       (hne : j ≠ i)
       (hFrame : StackRoom s ((8 - i.toNat) * 24) →
         KernelSpecs.AccMemUnchanged s mid ∧ StackRoom mid ((8 - (i + 1).toNat) * 24)) :
-      (legAt s portfolio j).active ≠ 0 →
-      (legAt s portfolio j).side ≠ SIDE_FLAT →
+      (legAt s portfolio j).active ≠ 0 → (legAt s portfolio j).side ≠ SIDE_FLAT →
       (legAt s portfolio j).lastRefreshSlot = slot := by
     have hn : i.toNat ≠ j.toNat := fun hh => hne (UInt64.toNat_inj.mp hh.symm)
     obtain ⟨hMem, hNextRoom⟩ := hFrame hRoom
     have hSpan := portfolioLayout.slot_spanValid hp hj
-    have hSame : legAt s portfolio j = legAt mid portfolio j :=
-      Leg.read_eq_of_mem_agree hSpan
+    have hSame : legAt s portfolio j = legAt mid portfolio j := Leg.read_eq_of_mem_agree hSpan
         (fun x hx => hMem x (Nat.not_lt_of_ge (Nat.le_trans hSpan.1 hx.1)))
     rw [hSame]
     exact freshVisits hNext hp hNextRoom j (by omega) hj
@@ -286,50 +223,38 @@ private theorem freshVisits {portfolio context slot i : Ptr} {locked : Bool} {s 
     · exact visitRest s h he hNoWrite
 termination_by 8 - i.toNat
 decreasing_by omega
-
 /-- On a portfolio account, the per-index observations refer to a single
 snapshot whenever the freshness loop has its stack budget. -/
 theorem checkAllLegsFreshLoop_snapshot {portfolio context slot : Ptr} {locked : Bool}
     {s post : SvmState} (hp : portfolioLayout.frame portfolio) (room : StackRoom s 192)
     (h : checkAllLegsFreshLoop portfolio context slot 0 locked s = .ok () post) :
     ∀ j : UInt64, j.toNat < 8 → (legAt s portfolio j).active ≠ 0 →
-      (legAt s portfolio j).side ≠ SIDE_FLAT → (legAt s portfolio j).lastRefreshSlot = slot :=
+    (legAt s portfolio j).side ≠ SIDE_FLAT → (legAt s portfolio j).lastRefreshSlot = slot :=
   fun j hj => freshVisits h hp room j (Nat.zero_le _) hj
-
 /-- Successful IM checking yields the exact capital inequality on the header
 read after the freshness walk. -/
 theorem requirePortfolioIm_header {portfolio context slot : Ptr} {s post : SvmState}
     (h : requirePortfolioIm portfolio context slot s = .ok () post) :
     checkAllLegsFreshLoop portfolio context slot 0 true s = .ok () post ∧
-      (PortfolioHeader.read post portfolio).totalIm.toNat ≤
-        (PortfolioHeader.read post portfolio).capital.toNat +
-          (PortfolioHeader.read post portfolio).totalLockedMm.toNat := by
+    (PortfolioHeader.read post portfolio).totalIm.toNat ≤ (PortfolioHeader.read post portfolio).capital.toNat +
+    (PortfolioHeader.read post portfolio).totalLockedMm.toNat := by
   unfold requirePortfolioIm at h
   peel h with fresh checked hFresh
-  readWord h
-  readWord h
-  peel h with total afterAdd hAdd
-  have hAddSpec := (checkedAdd64_ok_iff _ _ _ _ _).mp hAdd
-  have hs := hAddSpec.2.2.2
-  subst afterAdd
-  readWord h
-  obtain ⟨hGe, he⟩ := (require_ok_iff _ _ _ _ _).mp h
-  subst post
+  svm_symexec h
+  subst hpost
   refine ⟨?_, ?_⟩
   · cases fresh
     exact hFresh
-  · have hLe := UInt64.le_iff_toNat_le.mp (of_decide_eq_true hGe)
-    rw [hAddSpec.2.2.1] at hLe
+  · have hLe := UInt64.le_iff_toNat_le.mp hreq
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt hadd] at hLe
     exact hLe
-
 /-- An opening execution of the bilateral core runs both IM checks after
 crediting both legs. This applies to a mode-zero matcher settlement. -/
 theorem tradeCore_openImChecks {dex market long short args : Ptr} {s post : SvmState}
-    (mode : s.readU8 (args + TradeArgs.modeOff) = 0)
-    (h : tradeCore dex market long short args s = .ok () post) :
+    (mode : s.readU8 (args + TradeArgs.modeOff) = 0) (h : tradeCore dex market long short args s = .ok () post) :
     ∃ (context slot : UInt64) (beforeLong beforeShort : SvmState),
-      requirePortfolioIm long context slot beforeLong = .ok () beforeShort ∧
-      requirePortfolioIm short context slot beforeShort = .ok () post := by
+    requirePortfolioIm long context slot beforeLong = .ok () beforeShort ∧
+    requirePortfolioIm short context slot beforeShort = .ok () post := by
   unfold tradeCore at h
   readWord h
   readByte h
@@ -377,71 +302,57 @@ theorem tradeCore_openImChecks {dex market long short args : Ptr} {s post : SvmS
     skipSteps h 8 -- six market writes; credit the long leg; credit the short leg
     peel h with ⟨⟩ beforeShort hLong
     exact ⟨_, slot, _, beforeShort, hLong, h⟩
-
 /-- The bilateral trail starts after the raw slot 5 cursor. Advancing from
 the canonical short-owner pointer would be wrong in the self-owner case. -/
 theorem tradeTrailingCursor {s pre : SvmState} {input : Ptr} {specs : List SerializedAccSpec}
     {ixLen : UInt64} {W : Ptr → Prop} (hv : ValidSerializedInput pre input specs ixLen)
     (hf : MemStackOr pre s W) (h4 : 4 < specs.length) (h5 : 5 < specs.length)
     (hFrame4 : ∀ x, inSpan (nthCursorAt input specs 4) (accHeaderSize (specs[4]'h4)) x → ¬ W x)
-    (hFrame5 : ∀ x, inSpan (nthCursorAt input specs 5) (accHeaderSize (specs[5]'h5)) x → ¬ W x) :
-    (do
+    (hFrame5 : ∀ x, inSpan (nthCursorAt input specs 5) (accHeaderSize (specs[5]'h5)) x → ¬ W x) : (do
         let ownerRaw ← AccountView.nextCursor (nthCursorAt input specs 4)
         AccountView.nextCursor ownerRaw) s = .ok (nthCursorAt input specs 6) s := by
   have hNext4 := (hf.validInput_cursor_readback hv h4 hFrame4).1
   have hNext5 := (hf.validInput_cursor_readback hv h5 hFrame5).1
   exact (bind_ok_iff _ _ _ _ _).mpr ⟨_, s, hNext4, hNext5⟩
-
 /-- The signer and alias checks are consequences of the handler's own successful
 prefix. The short owner is stated at the logical slot, including a slot-3 stub. -/
-theorem handleTrade_spec
-    {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
-    {ix : ByteArray} {progId : Pubkey} {post : SvmState}
-    (bounds : AgaveTxBounds c metas signers ix)
+theorem handleTrade_spec {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} {post : SvmState} (bounds : AgaveTxBounds c metas signers ix)
     (h : handleTrade ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () post) :
-    ∃ b : TradePrefixAccs.Bundle c metas signers ix progId,
-      b.ownerLKey ∈ signers ∧ b.ownerSKey ∈ signers ∧
-      (b.ownerSCanon.val = 5 ∨ b.ownerSCanon.val = 3) ∧
-      b.pflLKey ≠ b.pflSKey := by
+    ∃ b : TradePrefixAccs.Bundle c metas signers ix progId, b.ownerLKey ∈ signers ∧ b.ownerSKey ∈ signers ∧
+    (b.ownerSCanon.val = 5 ∨ b.ownerSCanon.val = 3) ∧ b.pflLKey ≠ b.pflSKey := by
   unfold handleTrade at h
   peel h with accounts pre hParse
   rcases accounts with ⟨dex, mkt, pflL, ownerL, pflS, ownerS, slice, pid⟩
-  obtain ⟨rfl, b, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ :=
-    TradePrefixAccs.unpack_sound bounds hParse
+  obtain ⟨rfl, b, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := TradePrefixAccs.unpack_sound bounds hParse
   dsimp only at h
-  passCheck h with hLen
-  peel h with signedL stateL hSigL
-  obtain ⟨hL, rfl⟩ := b.tx.lift_checkSigner b.ownerL_nonDup hSigL
-  peel h with signedS stateS hSigS
-  obtain ⟨hS, rfl⟩ := b.tx.lift_checkSigner b.ownerS_canon_nonDup hSigS
-  iterate 4 obtain ⟨_, _, h⟩ := LeanSVM.Verify.bind_pureM_ok (PureM.requireWritable _) h
-  obtain ⟨hne, _⟩ := PeelFrameAuto.bind_requireKeyNe_ok h
-  rw [b.tx.lift_read_keyPtr b.pflL_nonDup, b.tx.lift_read_keyPtr b.pflS_nonDup] at hne
-  exact ⟨b, hL, by simpa only [TradePrefixAccs.Bundle.ownerSKey, ← b.ownerS_canon_key] using hS,
-    b.ownerS_canon_cases, hne⟩
-
+  svm_symexec h
+  refine ⟨b, ?_, ?_, b.ownerS_canon_cases, ?_⟩
+  · exact (b.tx.lift_checkSigner (err := Err.missingRequiredSignature) b.ownerL_nonDup
+      ((requireSigner_ok_iff ..).mpr ⟨hsigner, rfl⟩)).1
+  · have hS := (b.tx.lift_checkSigner (err := Err.missingRequiredSignature) b.ownerS_canon_nonDup
+      ((requireSigner_ok_iff ..).mpr ⟨hsigner_1, rfl⟩)).1
+    simpa only [TradePrefixAccs.Bundle.ownerSKey, ← b.ownerS_canon_key] using hS
+  · have hNe : readPubkey b.tx.sPre (AccountView.keyPtr (b.tx.slotPtr 2)) ≠
+        readPubkey b.tx.sPre (AccountView.keyPtr (b.tx.slotPtr 4)) := hkeyNe
+    rw [b.tx.lift_read_keyPtr b.pflL_nonDup, b.tx.lift_read_keyPtr b.pflS_nonDup] at hNe
+    exact hNe
 /-- Amount selected by the fee cap, using the checked sum read after settlement. -/
-def liquidationFee (maxFee freeCap legLock : Nat) : Nat :=
-  min maxFee (freeCap + legLock)
-
+def liquidationFee (maxFee freeCap legLock : Nat) : Nat := min maxFee (freeCap + legLock)
 /-- A zero fee skips the transfer. A positive fee is the exact requested SPL amount. -/
 def LiquidationFeeTransfer (dex liqTok mint vault tokProg : AccountView)
     (fee : UInt64) : Prop :=
   fee = 0 ∨ ∃ (decimals bump : UInt8) (pre post : SvmState),
     LeanSVM.CPI.tokenTransferCheckedSigned tokProg vault mint liqTok vault fee decimals
       TAG_DEX_VAULT (AccountView.keyPtr dex) bump pre = .ok () post
-
 private theorem feeFromCheckedAdd {freeCap legLock avail maxFee : UInt64} {s t : SvmState}
-    (h : checkedAdd64 freeCap legLock s = .ok avail t) :
-    (if maxFee < avail then maxFee else avail).toNat =
-      liquidationFee maxFee.toNat freeCap.toNat legLock.toNat := by
+    (h : checkedAdd64 freeCap legLock s = .ok avail t) : (if maxFee < avail then maxFee else avail).toNat =
+    liquidationFee maxFee.toNat freeCap.toNat legLock.toNat := by
   have hSum := ((checkedAdd64_ok_iff _ _ _ _ _).mp h).2.2.1
   by_cases hlt : maxFee < avail
-  · rw [ite_eq_left hlt, liquidationFee, ← hSum,
-      Nat.min_eq_left (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hlt))]
+  · rw [ite_eq_left hlt, liquidationFee, ← hSum, Nat.min_eq_left (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hlt))]
   · have hle := Nat.le_of_not_gt (fun hh => hlt (UInt64.lt_iff_toNat_lt.mpr hh))
     rw [ite_eq_right hlt, liquidationFee, ← hSum, Nat.min_eq_right hle]
-
 /-- The shared tail of `handleLiquidate`: the partial-close health check, the fee charge and its
 vault-signed SPL transfer, then the mode-specific `tail`. -/
 private def liqFeeTail (dex mkt victim liqTok mint vault tokProg : AccountView)
@@ -473,13 +384,10 @@ private def liqFeeTail (dex mkt victim liqTok mint vault tokProg : AccountView)
     LeanSVM.CPI.tokenTransferCheckedSigned tokProg vault mint liqTok vault fee dec
       TAG_DEX_VAULT (AccountView.keyPtr dex) bump
   tail
-
 private theorem feeTransfer_of_success {dex mkt victim liqTok mint vault tokProg : AccountView}
-    {leg avail posPnl remRaw mark fee freeCap legLock : UInt64} {side : UInt8}
-    {tail : SolanaM Unit} {s post : SvmState}
+    {leg avail posPnl remRaw mark fee freeCap legLock : UInt64} {side : UInt8} {tail : SolanaM Unit} {s post : SvmState}
     (h : liqFeeTail dex mkt victim liqTok mint vault tokProg leg avail posPnl remRaw mark fee
-      freeCap legLock side tail s = .ok () post) :
-    LiquidationFeeTransfer dex liqTok mint vault tokProg fee := by
+    freeCap legLock side tail s = .ok () post) : LiquidationFeeTransfer dex liqTok mint vault tokProg fee := by
   unfold liqFeeTail at h
   rcases ifRun h with ⟨hPartial, h⟩ | ⟨_, h⟩ <;>
     (first
@@ -513,11 +421,9 @@ private theorem feeTransfer_of_success {dex mkt victim liqTok mint vault tokProg
     · left
       exact UInt64.toNat_inj.mp
         (Nat.eq_zero_of_not_pos (fun hn => hZero (UInt64.lt_iff_toNat_lt.mpr hn)))
-
 private theorem liquidation_after_fresh {dex mkt victim liqTok mint vault tokProg : AccountView}
     {leg posPnl rawClose remRaw freeCap legLock legMm shortfall : UInt64} {mode side : UInt8}
-    {tail : SolanaM Unit} {s post : SvmState}
-    (h : (do
+    {tail : SolanaM Unit} {s post : SvmState} (h : (do
       let avail ← checkedAdd64 freeCap legLock
       let eq ← checkedAdd64 avail posPnl
       SolanaM.require (shortfall > 0 || eq < legMm) PErr.positionHealthy
@@ -530,7 +436,7 @@ private theorem liquidation_after_fresh {dex mkt victim liqTok mint vault tokPro
       liqFeeTail dex mkt victim liqTok mint vault tokProg leg avail posPnl remRaw mark fee
         freeCap legLock side tail) s = .ok () post) :
     ∃ maxFee fee : UInt64, fee.toNat = liquidationFee maxFee.toNat freeCap.toNat legLock.toNat ∧
-      LiquidationFeeTransfer dex liqTok mint vault tokProg fee := by
+    LiquidationFeeTransfer dex liqTok mint vault tokProg fee := by
   peel h with avail afterAvail hAvail
   skipStep h
   passCheck h with hUnhealthy
@@ -541,28 +447,22 @@ private theorem liquidation_after_fresh {dex mkt victim liqTok mint vault tokPro
   readWord h
   peel h with maxFee beforePartial hMax
   exact ⟨maxFee, _, feeFromCheckedAdd hAvail, feeTransfer_of_success h⟩
-
 /-- The liquidation reaches the unconditional freshness check in both modes.
 Each active non-flat leg is checked before either fee charging or position
 takeover. Flat claim slots are outside the loop's freshness requirement. -/
-theorem handleLiquidate_spec {input : Ptr} {s post : SvmState}
-    (h : handleLiquidate input s = .ok () post) :
+theorem handleLiquidate_spec {input : Ptr} {s post : SvmState} (h : handleLiquidate input s = .ok () post) :
     ∃ (dex mkt victim liqTok mint vault tokProg : AccountView) (slice : LeanSVM.ByteSlice)
-      (pid : Ptr) (parsed : SvmState) (slot context : UInt64) (beforeFresh afterFresh : SvmState),
-      LiquidateBaseAccs.unpack input s =
-        .ok (dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid) parsed ∧
-      checkAllLegsFreshLoop (AccountView.dataPtr victim) context slot 0 false beforeFresh =
-        .ok () afterFresh ∧
-      (portfolioLayout.frame (AccountView.dataPtr victim) → StackRoom beforeFresh 192 →
-        ∀ j : UInt64, j.toNat < 8 →
-          (legAt beforeFresh (AccountView.dataPtr victim) j).active ≠ 0 →
-          (legAt beforeFresh (AccountView.dataPtr victim) j).side ≠ SIDE_FLAT →
-          (legAt beforeFresh (AccountView.dataPtr victim) j).lastRefreshSlot = slot) ∧
-      ∃ (i : UInt64) (settled : SvmState) (maxFee fee : UInt64),
-        fee.toNat = liquidationFee maxFee.toNat
-          (PortfolioHeader.read settled (AccountView.dataPtr victim)).capital.toNat
-          (legAt settled (AccountView.dataPtr victim) i).lockedMm.toNat ∧
-        LiquidationFeeTransfer dex liqTok mint vault tokProg fee := by
+    (pid : Ptr) (parsed : SvmState) (slot context : UInt64) (beforeFresh afterFresh : SvmState),
+    LiquidateBaseAccs.unpack input s = .ok (dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid) parsed ∧
+    checkAllLegsFreshLoop (AccountView.dataPtr victim) context slot 0 false beforeFresh = .ok () afterFresh ∧
+    (portfolioLayout.frame (AccountView.dataPtr victim) → StackRoom beforeFresh 192 → ∀ j : UInt64, j.toNat < 8 →
+    (legAt beforeFresh (AccountView.dataPtr victim) j).active ≠ 0 →
+    (legAt beforeFresh (AccountView.dataPtr victim) j).side ≠ SIDE_FLAT →
+    (legAt beforeFresh (AccountView.dataPtr victim) j).lastRefreshSlot = slot) ∧
+    ∃ (i : UInt64) (settled : SvmState) (maxFee fee : UInt64), fee.toNat = liquidationFee maxFee.toNat
+    (PortfolioHeader.read settled (AccountView.dataPtr victim)).capital.toNat
+    (legAt settled (AccountView.dataPtr victim) i).lockedMm.toNat ∧
+    LiquidationFeeTransfer dex liqTok mint vault tokProg fee := by
   unfold handleLiquidate at h
   peel h with accounts parsed hParse
   rcases accounts with ⟨dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid⟩
@@ -606,7 +506,6 @@ theorem handleLiquidate_spec {input : Ptr} {s post : SvmState}
       exact checkAllLegsFreshLoop_snapshot layout room hFresh
     · obtain ⟨maxFee, fee, hFee, hTransfer⟩ := liquidation_after_fresh h
       exact ⟨i, settled, maxFee, fee, hFee, hTransfer⟩
-
 private theorem findLeg_readOnly {f mid i found : UInt64} {s t : SvmState}
     (h : findLegLoop f mid i s = .ok found t) : t = s := by
   rw [findLegLoop] at h
@@ -627,15 +526,11 @@ decreasing_by
   all_goals
     rw [nextIndex hi8]
     omega
-
 /-- The pro-rata formula used for a resolved market, including the zero
 denominator convention. -/
 def resolvedPayout (market : Market) (leg : Leg) : Nat :=
   leg.posPnl.toNat * market.resolvedNum.toNat / market.resolvedDen.toNat
-
-private theorem claimStores_of_success {dex mkt pfl i : Ptr} {pay posPnl : UInt64}
-    {s post : SvmState}
-    (h : (do
+private theorem claimStores_of_success {dex mkt pfl i : Ptr} {pay posPnl : UInt64} {s post : SvmState} (h : (do
       if pay > 0 then
         let _ ← Market.sub_realizedPool mkt pay
         let _ ← Dex.sub_totalResidual dex pay
@@ -646,11 +541,9 @@ private theorem claimStores_of_success {dex mkt pfl i : Ptr} {pay posPnl : UInt6
       Leg.set_posPnl (legPtrAt pfl i) 0
       freeLegIfEmpty pfl i
       sweepResolvedDust dex mkt) s = .ok () post) :
-    pay.toNat ≤ (Market.read s mkt).realizedPool.toNat ∧
-    ∃ beforeZero afterZero afterFree : SvmState,
-      Leg.set_posPnl (legPtrAt pfl i) 0 beforeZero = .ok () afterZero ∧
-      freeLegIfEmpty pfl i afterZero = .ok () afterFree ∧
-      sweepResolvedDust dex mkt afterFree = .ok () post := by
+    pay.toNat ≤ (Market.read s mkt).realizedPool.toNat ∧ ∃ beforeZero afterZero afterFree : SvmState,
+    Leg.set_posPnl (legPtrAt pfl i) 0 beforeZero = .ok () afterZero ∧
+    freeLegIfEmpty pfl i afterZero = .ok () afterFree ∧ sweepResolvedDust dex mkt afterFree = .ok () post := by
   have recoverTail (mid : SvmState)
       (h : (do
         if posPnl > 0 then
@@ -658,10 +551,8 @@ private theorem claimStores_of_success {dex mkt pfl i : Ptr} {pay posPnl : UInt6
         Leg.set_posPnl (legPtrAt pfl i) 0
         freeLegIfEmpty pfl i
         sweepResolvedDust dex mkt) mid = .ok () post) :
-      ∃ beforeZero afterZero afterFree : SvmState,
-        Leg.set_posPnl (legPtrAt pfl i) 0 beforeZero = .ok () afterZero ∧
-        freeLegIfEmpty pfl i afterZero = .ok () afterFree ∧
-        sweepResolvedDust dex mkt afterFree = .ok () post := by
+      ∃ beforeZero afterZero afterFree : SvmState, Leg.set_posPnl (legPtrAt pfl i) 0 beforeZero = .ok () afterZero ∧
+        freeLegIfEmpty pfl i afterZero = .ok () afterFree ∧ sweepResolvedDust dex mkt afterFree = .ok () post := by
     rcases ifRun h with ⟨hPos, h⟩ | ⟨_, h⟩ <;>
       (first
        | have hPositive := hPos
@@ -678,28 +569,21 @@ private theorem claimStores_of_success {dex mkt pfl i : Ptr} {pay posPnl : UInt6
     skipStep h
     peel h with capital mid hCredit
     exact ⟨hLe, recoverTail mid h⟩
-  · have hZero : pay.toNat = 0 :=
-      Nat.eq_zero_of_not_pos fun hz => hNoPay (UInt64.lt_iff_toNat_lt.mpr hz)
+  · have hZero : pay.toNat = 0 := Nat.eq_zero_of_not_pos fun hz => hNoPay (UInt64.lt_iff_toNat_lt.mpr hz)
     exact ⟨hZero ▸ Nat.zero_le _, recoverTail s h⟩
-
 /-- A successful claim observes a resolved market and a flat target leg. -/
-theorem handleClaimResolved_spec {input : Ptr} {s post : SvmState}
-    (h : handleClaimResolved input s = .ok () post) :
-    ∃ (dex mkt pfl : AccountView) (slice : LeanSVM.ByteSlice) (pid : Ptr)
-        (parsed checked : SvmState) (i : UInt64),
-      DexMarketPortfolioAccs.unpack input s = .ok (dex, mkt, pfl, slice, pid) parsed ∧
-      i.toNat < 8 ∧
-      (Market.read checked (AccountView.dataPtr mkt)).status = STATUS_RESOLVED ∧
-      (legAt checked (AccountView.dataPtr pfl) i).side = SIDE_FLAT ∧
-      (legAt checked (AccountView.dataPtr pfl) i).rawBasis = 0 ∧
-      ∃ (pay : UInt64) (beforePay beforeZero afterZero afterFree : SvmState),
-        (8 ≤ checked.stackSp.toNat → pay.toNat =
-          resolvedPayout (Market.read checked (AccountView.dataPtr mkt))
-            (legAt checked (AccountView.dataPtr pfl) i)) ∧
-        pay.toNat ≤ (Market.read beforePay (AccountView.dataPtr mkt)).realizedPool.toNat ∧
-        Leg.set_posPnl (legPtrAt (AccountView.dataPtr pfl) i) 0 beforeZero = .ok () afterZero ∧
-        freeLegIfEmpty (AccountView.dataPtr pfl) i afterZero = .ok () afterFree ∧
-        sweepResolvedDust (AccountView.dataPtr dex) (AccountView.dataPtr mkt) afterFree = .ok () post := by
+theorem handleClaimResolved_spec {input : Ptr} {s post : SvmState} (h : handleClaimResolved input s = .ok () post) :
+    ∃ (dex mkt pfl : AccountView) (slice : LeanSVM.ByteSlice) (pid : Ptr) (parsed checked : SvmState) (i : UInt64),
+    DexMarketPortfolioAccs.unpack input s = .ok (dex, mkt, pfl, slice, pid) parsed ∧ i.toNat < 8 ∧
+    (Market.read checked (AccountView.dataPtr mkt)).status = STATUS_RESOLVED ∧
+    (legAt checked (AccountView.dataPtr pfl) i).side = SIDE_FLAT ∧
+    (legAt checked (AccountView.dataPtr pfl) i).rawBasis = 0 ∧
+    ∃ (pay : UInt64) (beforePay beforeZero afterZero afterFree : SvmState), (8 ≤ checked.stackSp.toNat → pay.toNat =
+    resolvedPayout (Market.read checked (AccountView.dataPtr mkt)) (legAt checked (AccountView.dataPtr pfl) i)) ∧
+    pay.toNat ≤ (Market.read beforePay (AccountView.dataPtr mkt)).realizedPool.toNat ∧
+    Leg.set_posPnl (legPtrAt (AccountView.dataPtr pfl) i) 0 beforeZero = .ok () afterZero ∧
+    freeLegIfEmpty (AccountView.dataPtr pfl) i afterZero = .ok () afterFree ∧
+    sweepResolvedDust (AccountView.dataPtr dex) (AccountView.dataPtr mkt) afterFree = .ok () post := by
   unfold handleClaimResolved at h
   peel h with accounts parsed hParse
   rcases accounts with ⟨dex, mkt, pfl, slice, pid⟩
@@ -719,8 +603,7 @@ theorem handleClaimResolved_spec {input : Ptr} {s post : SvmState}
   simp only [Bool.and_eq_true, beq_iff_eq] at hFlat
   have hFindEq := findLeg_readOnly hFind
   subst checked
-  refine ⟨dex, mkt, pfl, slice, pid, parsed, _, i, hParse,
-    UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hIndex),
+  refine ⟨dex, mkt, pfl, slice, pid, parsed, _, i, hParse, UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hIndex),
     beq_iff_eq.mp hResolved, hFlat.1, hFlat.2, ?_⟩
   readWords h 3
   obtain ⟨pay, beforePay, hPay, h⟩ := KernelSpecs.do_if_val_jp_ok h
@@ -736,23 +619,20 @@ theorem handleClaimResolved_spec {input : Ptr} {s post : SvmState}
     · change ((legAt _ _ _).posPnl == 0) = true at hPnl
       simp [resolvedPayout, beq_iff_eq.mp hPnl, show (0 : UInt64).toNat = 0 from rfl]
   · exact (MathAuto.mulDiv64_lift room hPay).2.1
-
 /-- The selected slot and the clock sample are shared by both successful
 refresh branches. A normal refresh may subsequently free the slot. -/
-theorem handleRefreshLeg_spec {input : Ptr} {s post : SvmState}
-    (h : handleRefreshLeg input s = .ok () post) :
+theorem handleRefreshLeg_spec {input : Ptr} {s post : SvmState} (h : handleRefreshLeg input s = .ok () post) :
     ∃ (dex mkt pfl : AccountView) (slice : LeanSVM.ByteSlice) (pid : Ptr)
-      (parsed clockPre clockPost afterFind : SvmState) (slot i : UInt64) (flag : UInt8),
-      DexMarketPortfolioAccs.unpack input s = .ok (dex, mkt, pfl, slice, pid) parsed ∧
-      Percolator.Core.Kernels.getClockSlot clockPre = .ok slot clockPost ∧ i.toNat < 8 ∧
-      flag = (if slice.len ≥ 2 then afterFind.readU8 (slice.ptr + 1) else 0) ∧
-      ((flag = 2 ∧ ∃ probePre marked : SvmState,
-        Leg.set_bankruptMark (legPtrAt (AccountView.dataPtr pfl) i) 1 probePre = .ok () marked ∧
-        Leg.set_lastRefreshSlot (legPtrAt (AccountView.dataPtr pfl) i) slot marked = .ok () post) ∨
-       (flag = 0 ∧ ∃ shortfall : UInt64, ∃ settled : SvmState,
-        settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
-          (AccountView.dataPtr pfl) i slot false afterFind = .ok shortfall settled ∧
-        freeLegIfEmpty (AccountView.dataPtr pfl) i settled = .ok () post)) := by
+    (parsed clockPre clockPost afterFind : SvmState) (slot i : UInt64) (flag : UInt8),
+    DexMarketPortfolioAccs.unpack input s = .ok (dex, mkt, pfl, slice, pid) parsed ∧
+    Percolator.Core.Kernels.getClockSlot clockPre = .ok slot clockPost ∧ i.toNat < 8 ∧
+    flag = (if slice.len ≥ 2 then afterFind.readU8 (slice.ptr + 1) else 0) ∧ ((flag = 2 ∧ ∃ probePre marked : SvmState,
+    Leg.set_bankruptMark (legPtrAt (AccountView.dataPtr pfl) i) 1 probePre = .ok () marked ∧
+    Leg.set_lastRefreshSlot (legPtrAt (AccountView.dataPtr pfl) i) slot marked = .ok () post) ∨
+    (flag = 0 ∧ ∃ shortfall : UInt64, ∃ settled : SvmState,
+    settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
+    (AccountView.dataPtr pfl) i slot false afterFind = .ok shortfall settled ∧
+    freeLegIfEmpty (AccountView.dataPtr pfl) i settled = .ok () post)) := by
   unfold handleRefreshLeg at h
   peel h with accounts parsed hParse
   rcases accounts with ⟨dex, mkt, pfl, slice, pid⟩
@@ -769,15 +649,13 @@ theorem handleRefreshLeg_spec {input : Ptr} {s post : SvmState}
   subst matchState
   have hi := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hIndex)
   obtain ⟨flag, flagState, hFlag, h⟩ := KernelSpecs.do_if_val_jp_ok h
-  have flagRead : flag = (if slice.len ≥ 2 then afterFind.readU8 (slice.ptr + 1) else 0) ∧
-      flagState = afterFind := by
+  have flagRead : flag = (if slice.len ≥ 2 then afterFind.readU8 (slice.ptr + 1) else 0) ∧ flagState = afterFind := by
     split at hFlag <;> rename_i hc
     · simpa only [ite_eq_left hc, loadU8_ok_iff] using hFlag
     · simpa only [ite_eq_right hc, pure_ok_iff] using hFlag
   obtain ⟨flagRead, sameState⟩ := flagRead
   subst flagState
-  refine ⟨dex, mkt, pfl, slice, pid, parsed, _, clockPost, afterFind, slot, i, flag,
-    hParse, hClock, hi, flagRead, ?_⟩
+  refine ⟨dex, mkt, pfl, slice, pid, parsed, _, clockPost, afterFind, slot, i, flag, hParse, hClock, hi, flagRead, ?_⟩
   rcases ifRun h with ⟨probe, h⟩ | ⟨_, h⟩
   · refine Or.inl ⟨beq_iff_eq.mp probe, ?_⟩
     skipSteps h 3
@@ -788,7 +666,6 @@ theorem handleRefreshLeg_spec {input : Ptr} {s post : SvmState}
   · passCheck h with zero
     peel h with shortfall settled hSet
     exact Or.inr ⟨beq_iff_eq.mp zero, shortfall, settled, hSet, h⟩
-
 /-- Typed record readback and array frame for the two stores of a bankruptcy
 probe. The frame hypotheses describe the account layout, independently of the
 probe's arithmetic checks. -/
@@ -798,38 +675,37 @@ theorem bankruptProbe_readback {d f i slot : Ptr} {pre marked post : SvmState}
     (hMark : Leg.set_bankruptMark (legPtrAt f i) 1 pre = .ok () marked)
     (hStamp : Leg.set_lastRefreshSlot (legPtrAt f i) slot marked = .ok () post) :
     legAt post f i = { legAt pre f i with bankruptMark := 1, lastRefreshSlot := slot } ∧
-    PortfolioHeader.read post f = PortfolioHeader.read pre f ∧
-    Dex.read post d = Dex.read pre d ∧
+    PortfolioHeader.read post f = PortfolioHeader.read pre f ∧ Dex.read post d = Dex.read pre d ∧
     ∀ j : UInt64, j.toNat < 8 → j ≠ i → legAt post f j = legAt pre f j := by
   have hArray := portfolioLayout.frame_of_spanValid hf
   have hv := portfolioLayout.slot_spanValid hArray hi
   have mark := Leg.set_bankruptMark_memStackOr_struct _ _ _ _ hv hMark
   have stamp := Leg.set_lastRefreshSlot_memStackOr_struct _ _ _ _ hv hStamp
-  have within : (legPtrAt f i).toNat = f.toNat + 144 + i.toNat * 104 := hArray.slotPtr_toNat hi
-  change d.toNat + 136 ≤ f.toNat ∨ f.toNat + 976 ≤ d.toNat at hdf
-  have dh : spansDisjoint d Dex.size f PortfolioHeader.size := by
-    change d.toNat + 136 ≤ f.toNat ∨ f.toNat + 144 ≤ d.toNat
-    omega
-  have dl : spansDisjoint d Dex.size (portfolioLayout.slotPtr f i) Leg.size := by
-    change d.toNat + 136 ≤ (legPtrAt f i).toNat ∨ (legPtrAt f i).toNat + 104 ≤ d.toNat
-    omega
-  let geo : PeelFrameAuto.StructFrame3 (svm_codec Dex) (svm_codec PortfolioHeader) (svm_codec Leg)
-      d f (portfolioLayout.slotPtr f i) :=
-    ⟨hd, portfolioLayout.hdr_spanValid hArray, hv, dh, dl, portfolioLayout.hdr_disj_slot hArray hi⟩
-  let before := PeelFrameAuto.FrameCtx3.refl
-    (svm_codec Dex) (svm_codec PortfolioHeader) (svm_codec Leg) pre d f (portfolioLayout.slotPtr f i)
-  have markedCtx := before.upd3 geo (Leg.read_after_set_bankruptMark _ _ _ _ hv hMark).1 mark
-  have stampRead := (Leg.read_after_set_lastRefreshSlot _ _ _ _ hv hStamp).1
-  have markedRead : Leg.read marked (portfolioLayout.slotPtr f i) = _ := markedCtx.r3
-  rw [markedRead] at stampRead
-  have after := markedCtx.upd3 geo stampRead stamp
-  refine ⟨after.r3, after.r2, after.r1, ?_⟩
-  intro j hj hne
-  exact readStruct_outside_writes (svm_codec Leg) (mark.trans_same stamp) (portfolioLayout.slot_spanValid hArray hj)
-    (Avoids.span (portfolioLayout.slot_disj_other hArray hj hi hne))
-
-private theorem packedMask (size tag : UInt64) (ht : tag &&& 3 = tag) :
-    (((size <<< 8) ||| tag) &&& 3) = tag := by
+  have h1 := (Leg.read_after_set_bankruptMark _ _ _ _ hv hMark).1
+  have h2 := (Leg.read_after_set_lastRefreshSlot _ _ _ _ hv hStamp).1
+  rw [h1] at h2
+  have hhs : spansDisjoint f PortfolioHeader.size (portfolioLayout.slotPtr f i) Leg.size :=
+    portfolioLayout.hdr_disj_slot hArray hi
+  refine ⟨h2, ?_, ?_, ?_⟩
+  · svm_frame_close
+  · have within : (legPtrAt f i).toNat = f.toNat + 144 + i.toNat * 104 := hArray.slotPtr_toNat hi
+    have hd2 : spansDisjoint d Dex.size (portfolioLayout.slotPtr f i) Leg.size := by
+      change d.toNat + 136 ≤ (legPtrAt f i).toNat ∨ (legPtrAt f i).toNat + 104 ≤ d.toNat
+      change d.toNat + 136 ≤ f.toNat ∨ f.toNat + 976 ≤ d.toNat at hdf
+      omega
+    have hd3 : spansDisjoint d Dex.size f PortfolioHeader.size := by
+      change d.toNat + 136 ≤ f.toNat ∨ f.toNat + 144 ≤ d.toNat
+      change d.toNat + 136 ≤ f.toNat ∨ f.toNat + 976 ≤ d.toNat at hdf
+      omega
+    svm_frame_close
+  · intro j hj hne
+    have hjv := portfolioLayout.slot_spanValid hArray hj
+    have hdisj : spansDisjoint (portfolioLayout.slotPtr f i) Leg.size
+        (portfolioLayout.slotPtr f j) Leg.size :=
+      portfolioLayout.slot_disj_other hArray hi hj (Ne.symm hne)
+    show Leg.read post (portfolioLayout.slotPtr f j) = Leg.read pre (portfolioLayout.slotPtr f j)
+    svm_frame_close
+private theorem packedMask (size tag : UInt64) (ht : tag &&& 3 = tag) : (((size <<< 8) ||| tag) &&& 3) = tag := by
   apply UInt64.toBitVec_inj.mp
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
@@ -845,113 +721,89 @@ private theorem packedMask (size tag : UInt64) (ht : tag &&& 3 = tag) :
       rw [Nat.testBit_two_pow_sub_one, decide_eq_false h]
     rw [hz, Bool.and_false]
     rwa [hz, Bool.and_false] at ht'
-
 /-- The two account counts used by this handler have the same executable CPI
 body as the TypedCpiExt wrapper. The wrapper's additional count guard reduces
 to true in both cases. -/
-theorem matcherCpi_single {prog ctx req : Ptr} {size : UInt64} :
-    cpiCallMatcher prog ctx 0 0 req ((size <<< 8) ||| 1) =
-      callExternalSigned1 prog ⟨req, ((size <<< 8) ||| 1) >>> 8⟩ ctx 1 := by
+theorem matcherCpi_single {prog ctx req : Ptr} {size : UInt64} : cpiCallMatcher prog ctx 0 0 req ((size <<< 8) ||| 1) =
+    callExternalSigned1 prog ⟨req, ((size <<< 8) ||| 1) >>> 8⟩ ctx 1 := by
   unfold cpiCallMatcher callExternalSigned1 callExternalSigned
   simp only [packedMask size 1 (by decide), show ¬ (1 : UInt64) ≥ 2 by decide,
     show ((1 : UInt64) == 3) = false by decide, show ((1 : UInt64) == 2) = false by decide,
     show ((1 : UInt64) == 1) = true by decide, Bool.true_or, Bool.or_self, Bool.false_eq_true,
     ↓reduceIte, show SolanaM.require true Err.invalidInstructionData = pure () by rfl, pure_bind]
-
 theorem matcherCpi_three {prog ctx extra lp req : Ptr} {size : UInt64} :
     cpiCallMatcher prog ctx extra lp req ((size <<< 8) ||| 3) =
-      callExternalSigned3 prog ⟨req, ((size <<< 8) ||| 3) >>> 8⟩ ctx 1 extra 0 lp 0 := by
+    callExternalSigned3 prog ⟨req, ((size <<< 8) ||| 3) >>> 8⟩ ctx 1 extra 0 lp 0 := by
   unfold cpiCallMatcher callExternalSigned3 callExternalSigned
   simp only [packedMask size 3 (by decide), show (3 : UInt64) ≥ 2 by decide, show ((3 : UInt64) == 3) = true by decide,
     show ((3 : UInt64) == 1) = false by decide, show ((3 : UInt64) == 2) = false by decide,
     Bool.false_or, ↓reduceIte, show SolanaM.require true Err.invalidInstructionData = pure () by rfl, pure_bind]
   simp only [bind_assoc]
-
 section MatcherCpiFrame
-
 variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
   {ix : ByteArray} {progId : Pubkey} {n : Nat}
   (b : TxSlotBundle c metas signers ix progId n)
-
 /-- Every canonical account other than the context keeps its account data
 across the one-account matcher call. The frame applies to any CPI handler,
 including one governed by `CpiPolicyAgave`. -/
-theorem matcherCpi_single_preserves {ctx : Fin n} {callee request size : Ptr}
-    {pre post : SvmState} {dirty : List Nat}
-    (hCtx : b.nonDup ctx = true)
-    (hPre : MemStackOr b.sPre pre (b.inDirtySlots dirty))
-    (hHeader : AccMemUnchanged b.sPre pre (b.slotPtr ctx.val) 88)
-    (room : StackRoom pre 257)
-    (h : cpiCallMatcher callee (b.slotPtr ctx.val) 0 0 request
-      ((size <<< 8) ||| 1) pre = .ok () post) :
+theorem matcherCpi_single_preserves {ctx : Fin n} {callee request size : Ptr} {pre post : SvmState} {dirty : List Nat}
+    (hCtx : b.nonDup ctx = true) (hPre : MemStackOr b.sPre pre (b.inDirtySlots dirty))
+    (hHeader : AccMemUnchanged b.sPre pre (b.slotPtr ctx.val) 88) (room : StackRoom pre 257)
+    (h : cpiCallMatcher callee (b.slotPtr ctx.val) 0 0 request ((size <<< 8) ||| 1) pre = .ok () post) :
     ∀ j : Fin n, b.nonDup j = true → j ≠ ctx →
-      AccMemUnchanged pre post (b.dataPtr j.val) (UInt64.ofNat (b.acct j).data.size) := by
+    AccMemUnchanged pre post (b.dataPtr j.val) (UInt64.ofNat (b.acct j).data.size) := by
   rw [matcherCpi_single] at h
   have frame := b.callExternalSigned1_bundle_preserves_other_slots hCtx hPre hHeader room.1 room.2 h
   intro j hNd hNe
   exact (frame.2.2.2.2.2.2 j hNd (by
-    simp only [show ((1 : UInt8) != 0) = true by decide, ↓reduceIte,
-      List.mem_singleton]
+    simp only [show ((1 : UInt8) != 0) = true by decide, ↓reduceIte, List.mem_singleton]
     exact fun he => hNe (Fin.ext he))).2
-
 /-- The same isolation holds with the extra account and the LP portfolio passed
 read-only. The quantified slots include the DEX, both portfolios and the markets. -/
 theorem matcherCpi_three_preserves {ctx extra lp : Fin n} {callee request size : Ptr}
     {pre post : SvmState} {dirty : List Nat}
     (hCtx : b.nonDup ctx = true) (hExtra : b.nonDup extra = true) (hLp : b.nonDup lp = true)
-    (hPre : MemStackOr b.sPre pre (b.inDirtySlots dirty))
-    (hHeader : AccMemUnchanged b.sPre pre (b.slotPtr ctx.val) 88)
+    (hPre : MemStackOr b.sPre pre (b.inDirtySlots dirty)) (hHeader : AccMemUnchanged b.sPre pre (b.slotPtr ctx.val) 88)
     (hExtraHeader : AccMemUnchanged b.sPre pre (b.slotPtr extra.val) 88)
-    (hLpHeader : AccMemUnchanged b.sPre pre (b.slotPtr lp.val) 88)
-    (room : StackRoom pre 257)
+    (hLpHeader : AccMemUnchanged b.sPre pre (b.slotPtr lp.val) 88) (room : StackRoom pre 257)
     (h : cpiCallMatcher callee (b.slotPtr ctx.val) (b.slotPtr extra.val) (b.slotPtr lp.val)
-      request ((size <<< 8) ||| 3) pre = .ok () post) :
-    ∀ j : Fin n, b.nonDup j = true → j ≠ ctx →
-      AccMemUnchanged pre post (b.dataPtr j.val) (UInt64.ofNat (b.acct j).data.size) := by
+    request ((size <<< 8) ||| 3) pre = .ok () post) : ∀ j : Fin n, b.nonDup j = true → j ≠ ctx →
+    AccMemUnchanged pre post (b.dataPtr j.val) (UInt64.ofNat (b.acct j).data.size) := by
   rw [matcherCpi_three] at h
   have frame := b.callExternalSigned3_bundle_preserves_other_slots hCtx hExtra hLp
     hPre hHeader hExtraHeader hLpHeader room.1 room.2 h
   intro j hNd hNe
   exact (frame.2.2.2.2.2.2 j hNd (by
     simp only [show ((1 : UInt8) != 0) = true by decide,
-      show ((0 : UInt8) != 0) = false by decide, ↓reduceIte, Bool.false_eq_true,
-      List.append_nil, List.mem_singleton]
+      show ((0 : UInt8) != 0) = false by decide, ↓reduceIte, Bool.false_eq_true, List.append_nil, List.mem_singleton]
     exact fun he => hNe (Fin.ext he))).2
-
 end MatcherCpiFrame
-
-private theorem closeSide_run {m raw : Ptr} {side : UInt8} {wd : Bool} {s t : SvmState}
-    (h : (if side == SIDE_LONG then
-        closeSingleLegSide m Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff raw wd
-      else closeSingleLegSide m Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff raw wd) s = .ok () t) :
+private theorem closeSide_run {m raw : Ptr} {side : UInt8} {wd : Bool} {s t : SvmState} (h : (if side == SIDE_LONG then
+    closeSingleLegSide m Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff raw wd
+    else closeSingleLegSide m Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff raw wd) s = .ok () t) :
     closeSingleLegSide m (if side = SIDE_LONG then Market.oiLongOff else Market.oiShortOff)
-      (if side = SIDE_LONG then Market.rawBasisLongOff else Market.rawBasisShortOff)
-      (if side = SIDE_LONG then Market.adlLongOff else Market.adlShortOff) raw wd s = .ok () t := by
+    (if side = SIDE_LONG then Market.rawBasisLongOff else Market.rawBasisShortOff)
+    (if side = SIDE_LONG then Market.adlLongOff else Market.adlShortOff) raw wd s = .ok () t := by
   by_cases he : side = SIDE_LONG <;> simpa only [beq_iff_eq, he, ↓reduceIte] using h
-
 /-- Successful clearing flattens the target position and decreases the market's
 active-position count by one at the checked subtraction. In an active market,
 the close kernel additionally requires the selected side's OI to be zero. -/
-theorem handleClearDeadLeg_spec {input : Ptr} {s post : SvmState}
-    (h : handleClearDeadLeg input s = .ok () post) :
+theorem handleClearDeadLeg_spec {input : Ptr} {s post : SvmState} (h : handleClearDeadLeg input s = .ok () post) :
     ∃ (dex mkt pfl : AccountView) (slice : LeanSVM.ByteSlice) (pid : Ptr)
-      (parsed beforeClose beforeFlat afterSide beforeCount afterCount : SvmState)
-      (i slot raw count : UInt64) (status side : UInt8),
-      DexMarketPortfolioAccs.unpack input s = .ok (dex, mkt, pfl, slice, pid) parsed ∧
-      i.toNat < 8 ∧ (status = STATUS_ACTIVE ∨ status = STATUS_WINDDOWN) ∧ side ≠ SIDE_FLAT ∧
-      0 < raw ∧
-      closeSingleLegSide (AccountView.dataPtr mkt)
-        (if side = SIDE_LONG then Market.oiLongOff else Market.oiShortOff)
-        (if side = SIDE_LONG then Market.rawBasisLongOff else Market.rawBasisShortOff)
-        (if side = SIDE_LONG then Market.adlLongOff else Market.adlShortOff)
-        raw (status == STATUS_WINDDOWN) beforeClose = .ok () beforeFlat ∧
-      Leg.set_side (legPtrAt (AccountView.dataPtr pfl) i) SIDE_FLAT beforeFlat = .ok () afterSide ∧
-      Leg.set_rawBasis (legPtrAt (AccountView.dataPtr pfl) i) 0 afterSide = .ok () beforeCount ∧
-      (Market.sub_activeLegs (AccountView.dataPtr mkt) 1) beforeCount = .ok count afterCount ∧
-      count.toNat + 1 = (Market.read beforeCount (AccountView.dataPtr mkt)).activeLegs.toNat ∧
-      ∃ synced : SvmState,
-        syncLegMargins (AccountView.dataPtr mkt) (AccountView.dataPtr pfl) i slot afterCount = .ok () synced ∧
-        freeLegIfEmpty (AccountView.dataPtr pfl) i synced = .ok () post := by
+    (parsed beforeClose beforeFlat afterSide beforeCount afterCount : SvmState)
+    (i slot raw count : UInt64) (status side : UInt8),
+    DexMarketPortfolioAccs.unpack input s = .ok (dex, mkt, pfl, slice, pid) parsed ∧
+    i.toNat < 8 ∧ (status = STATUS_ACTIVE ∨ status = STATUS_WINDDOWN) ∧ side ≠ SIDE_FLAT ∧ 0 < raw ∧
+    closeSingleLegSide (AccountView.dataPtr mkt) (if side = SIDE_LONG then Market.oiLongOff else Market.oiShortOff)
+    (if side = SIDE_LONG then Market.rawBasisLongOff else Market.rawBasisShortOff)
+    (if side = SIDE_LONG then Market.adlLongOff else Market.adlShortOff)
+    raw (status == STATUS_WINDDOWN) beforeClose = .ok () beforeFlat ∧
+    Leg.set_side (legPtrAt (AccountView.dataPtr pfl) i) SIDE_FLAT beforeFlat = .ok () afterSide ∧
+    Leg.set_rawBasis (legPtrAt (AccountView.dataPtr pfl) i) 0 afterSide = .ok () beforeCount ∧
+    (Market.sub_activeLegs (AccountView.dataPtr mkt) 1) beforeCount = .ok count afterCount ∧
+    count.toNat + 1 = (Market.read beforeCount (AccountView.dataPtr mkt)).activeLegs.toNat ∧ ∃ synced : SvmState,
+    syncLegMargins (AccountView.dataPtr mkt) (AccountView.dataPtr pfl) i slot afterCount = .ok () synced ∧
+    freeLegIfEmpty (AccountView.dataPtr pfl) i synced = .ok () post := by
   unfold handleClearDeadLeg at h
   peel h with accounts parsed hParse
   rcases accounts with ⟨dex, mkt, pfl, slice, pid⟩
@@ -990,7 +842,6 @@ theorem handleClearDeadLeg_spec {input : Ptr} {s post : SvmState}
     refine ⟨dex, mkt, pfl, slice, pid, parsed, _, beforeFlat, afterSide, beforeCount, afterCount,
       i, slot, raw, count, _, side, hParse, UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hIndex),
       hStatus, hOpen.1, hOpen.2, closeSide_run hClose, hSetSide, hSetRaw, hCount, by omega, synced, hSync, h⟩
-
 /-- Each actual iteration validates its quote before entering either trade core.
 The trace retains both the quote state and the core entry and exit states. -/
 inductive MatcherSettlement (dex taker lp ctx : Ptr) : UInt64 → SvmState → SvmState → Prop
@@ -999,20 +850,15 @@ inductive MatcherSettlement (dex taker lp ctx : Ptr) : UInt64 → SvmState → S
   | leg {i : UInt64} {s quotePost corePre corePost post : SvmState}
       {market args quotePtr maxQty limitPrice price qty : UInt64} {mode buy : UInt8}
       {long short : Ptr} :
-      i.toNat < 8 →
-      i < s.readU64 (ctx + 24) →
+      i.toNat < 8 → i < s.readU64 (ctx + 24) →
       validateMatcherLeg quotePtr maxQty limitPrice buy s = .ok (price, qty) quotePost →
-      0 < price → price ≤ MAX_PRICE → 0 < qty → qty ≤ maxQty →
-      (limitPrice ≠ 0 → buy ≠ 0 → price ≤ limitPrice) →
+      0 < price → price ≤ MAX_PRICE → 0 < qty → qty ≤ maxQty → (limitPrice ≠ 0 → buy ≠ 0 → price ≤ limitPrice) →
       (limitPrice ≠ 0 → buy = 0 → limitPrice ≤ price) →
       ((mode = 4 ∧ tradeNettedCore dex market long short args corePre = .ok () corePost) ∨
         (mode ≠ 4 ∧ tradeCore dex market long short args corePre = .ok () corePost)) →
-      MatcherSettlement dex taker lp ctx (i + 1) corePost post →
-      MatcherSettlement dex taker lp ctx i s post
-
+      MatcherSettlement dex taker lp ctx (i + 1) corePost post → MatcherSettlement dex taker lp ctx i s post
 theorem settleMatcherOffersLoop_spec {dex taker lp ctx : Ptr} {i : UInt64} {s post : SvmState}
-    (h : settleMatcherOffersLoop dex taker lp ctx i s = .ok () post) :
-    MatcherSettlement dex taker lp ctx i s post := by
+    (h : settleMatcherOffersLoop dex taker lp ctx i s = .ok () post) : MatcherSettlement dex taker lp ctx i s post := by
   rw [settleMatcherOffersLoop] at h
   by_cases hi : i < MAX_LEGS
   · rw [dite_eq_left hi] at h
@@ -1052,23 +898,19 @@ decreasing_by
   all_goals
     rw [nextIndex hi8]
     omega
-
 /-- Successful matching gives a CPI result at which the returned header is
 valid and from which the actual settlement loop is reached. -/
 theorem handleTradeWithMatcher_spec {input : Ptr} {s post : SvmState}
-    (h : handleTradeWithMatcher input s = .ok () post) :
-    ∃ (dex taker lp prog ctx : AccountView) (k seq : UInt64)
-      (request args : Ptr) (beforeCpi afterCpi settlePre : SvmState),
-      1 ≤ k ∧ k ≤ MAX_LEGS ∧
-      ((∃ extra : AccountView, cpiCallMatcher prog ctx extra lp request
-          (((32 + k * 48) <<< 8) ||| 3) beforeCpi = .ok () afterCpi) ∨
-        cpiCallMatcher prog ctx 0 0 request
-          (((32 + k * 48) <<< 8) ||| 1) beforeCpi = .ok () afterCpi) ∧
-      (MatcherRetHeader.read afterCpi (AccountView.dataPtr ctx)).magic = MAGIC_MRET ∧
-      (MatcherRetHeader.read afterCpi (AccountView.dataPtr ctx)).status = 0 ∧
-      (MatcherRetHeader.read afterCpi (AccountView.dataPtr ctx)).seq = seq ∧
-      MatcherSettlement (AccountView.dataPtr dex) (AccountView.dataPtr taker)
-        (AccountView.dataPtr lp) args 0 settlePre post := by
+    (h : handleTradeWithMatcher input s = .ok () post) : ∃ (dex taker lp prog ctx : AccountView) (k seq : UInt64)
+    (request args : Ptr) (beforeCpi afterCpi settlePre : SvmState), 1 ≤ k ∧ k ≤ MAX_LEGS ∧
+    ((∃ extra : AccountView, cpiCallMatcher prog ctx extra lp request
+    (((32 + k * 48) <<< 8) ||| 3) beforeCpi = .ok () afterCpi) ∨ cpiCallMatcher prog ctx 0 0 request
+    (((32 + k * 48) <<< 8) ||| 1) beforeCpi = .ok () afterCpi) ∧
+    (MatcherRetHeader.read afterCpi (AccountView.dataPtr ctx)).magic = MAGIC_MRET ∧
+    (MatcherRetHeader.read afterCpi (AccountView.dataPtr ctx)).status = 0 ∧
+    (MatcherRetHeader.read afterCpi (AccountView.dataPtr ctx)).seq = seq ∧
+    MatcherSettlement (AccountView.dataPtr dex) (AccountView.dataPtr taker)
+    (AccountView.dataPtr lp) args 0 settlePre post := by
   unfold handleTradeWithMatcher at h
   peel h with source parsePre hParse
   rcases source with ⟨n, first, slice, pid⟩
@@ -1118,12 +960,10 @@ theorem handleTradeWithMatcher_spec {input : Ptr} {s post : SvmState}
     | exact ⟨dex, taker, lp, prog, ctx, k8.toUInt64, _, request, context, _, afterCpi, settlePre,
         hK.1, hK.2, Or.inr hCpi, hHeaderFields.1, hHeaderFields.2.1, hHeaderFields.2.2.1,
         settleMatcherOffersLoop_spec h⟩
-
 #print axioms handleRefreshLeg_spec
 #print axioms handleTrade_spec
 #print axioms handleLiquidate_spec
 #print axioms handleClearDeadLeg_spec
 #print axioms handleClaimResolved_spec
 #print axioms handleTradeWithMatcher_spec
-
 end Percolator.Verify.TypedTradeAndLiqSpecs
