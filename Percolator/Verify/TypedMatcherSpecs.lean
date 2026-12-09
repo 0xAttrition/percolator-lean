@@ -240,8 +240,7 @@ private theorem scan_pure (ix k i maxFill : UInt64) (buy sell : Notional) :
     rw [scanBatchNotionals.eq_def] at hok
     simp only [hlt, ↓reduceDIte] at hok
     first | dsimp only at hok | skip
-    svm_peel hok; svm_peel hok; svm_peel hok; svm_peel hok
-    obtain ⟨_, hok⟩ := bind_require_ok hok
+    svm_peel_all hok
     have hstep := step1 i (by have := k.toNat_lt; omega)
     rcases (do_ite_ok_iff _ _ _ _ _ _).mp hok with ⟨_, hok⟩ | ⟨_, hok⟩
     · exact ih (i + 1) _ _ s r s' (by rw [hstep]; omega) hok
@@ -295,7 +294,6 @@ private theorem copyAllowed_ww (dst src count : UInt64)
     rw [copyAllowedMarketsLoop.eq_def] at hok
     simp only [hlt, ↓reduceDIte] at hok
     svm_peel hok
-    obtain ⟨_, hok⟩ := bind_require_ok hok
     replace hok := bind_storeU64_ok hok
     have hstep := step1 i (by have := count.toNat_lt; omega)
     have hmul := mulN i 8 rfl (by omega)
@@ -851,10 +849,12 @@ private theorem quote_loop (d ix ixLen effLong effShort maxFill nAl k : UInt64) 
     rw [quoteBatchOffersLoop.eq_def] at hok
     simp only [hltI, ↓reduceDIte] at hok
     first | dsimp only at hok | skip
-    svm_peel hok; svm_peel hok; svm_peel hok; svm_peel hok; svm_peel hok; svm_peel hok
+    replace hok := bind_loadU8_ok hok; replace hok := bind_loadU8_ok hok
+    replace hok := bind_loadU64_ok hok; replace hok := bind_loadU64_ok hok
+    replace hok := bind_loadU64_ok hok; replace hok := bind_loadU64_ok hok
     obtain ⟨hReq, hok⟩ := bind_require_ok hok
     obtain ⟨_, hok⟩ := bind_pureM_unit_ok (check_pure d _ 0 nAl) hok
-    svm_peel hok
+    replace hok := bind_loadU64_ok hok
     simp only [offerIsBuying_leg, cappedFill, u64_add_0] at hok
     rw [bind_ok_iff] at hok; rcases hok with ⟨imp, s1, hmd1, hok⟩
     have h8s : 8 ≤ s.stackSp.toNat := by omega
