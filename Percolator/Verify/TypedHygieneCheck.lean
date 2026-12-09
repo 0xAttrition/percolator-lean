@@ -35,6 +35,7 @@ import Percolator.Verify.TypedGeneralLiveness
 import Percolator.Verify.TypedGenesisReachable
 import Percolator.Verify.TypedCompanionStrengthened
 import Percolator.Verify.TypedMultiMarketOutageExit
+import Percolator.Verify.TypedCoreExactRules
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -121,6 +122,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedGenesisReachable.",
     "Percolator.Verify.TypedCompanionStrengthened.",
     "Percolator.Verify.TypedMultiMarketOutageExit.",
+    "Percolator.Verify.TypedCoreExactRules.",
     "Percolator.Verify.PureKernels.",
     "Percolator.Verify.PureTradeCore.",
     "Percolator.Verify.PureLiquidateAndWindDown.",
