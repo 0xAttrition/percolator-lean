@@ -1,4 +1,5 @@
 import Percolator.Core.TradeAndLiqOps
+import Percolator.Verify.TypedKernelSpecs
 import Percolator.Verify.KernelSpecs.Primitives
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedCpiExt
@@ -120,30 +121,16 @@ private theorem verifyLegFreshAgainstMkt_spec (pflData lp mkt progId curSlot : U
     have hok := bind_loadU64_ok hok
     have hok := bind_loadU64_ok hok
     have hok := bind_loadU64_ok hok
+    have hok := bind_loadU64_ok hok
+    have hok := bind_loadU64_ok hok
     rw [bind_ok_iff] at hok; rcases hok with ⟨effRaw, s1, hEff, hok⟩
     have ⟨hAcc1, hSt1⟩ : KernelSpecs.AccMemUnchanged s s1 ∧ StackStep s s1 8 := by
-      unfold sideEffQty effQtyCeil at hEff
-      have hEff := bind_loadU64_ok hEff
-      have hEff := bind_loadU64_ok hEff
-      by_cases hr : (s.readU64 (AccountView.dataPtr mkt + if (s.readU8 (lp + Leg.sideOff) == SIDE_LONG) = true then Market.rawBasisLongOff else Market.rawBasisShortOff) == 0) = true
-      · simp only [hr, ↓reduceIte] at hEff
-        obtain ⟨_, hs1⟩ := (pure_ok_iff _ _ _ _).mp hEff
-        subst s1
-        exact ⟨fun _ _ => rfl, StackStep.refl s 8⟩
-      · simp only [hr] at hEff
-        by_cases hge : s.readU64 (AccountView.dataPtr mkt + if (s.readU8 (lp + Leg.sideOff) == SIDE_LONG) = true then Market.oiLongOff else Market.oiShortOff) ≥
-            s.readU64 (AccountView.dataPtr mkt + if (s.readU8 (lp + Leg.sideOff) == SIDE_LONG) = true then Market.rawBasisLongOff else Market.rawBasisShortOff)
-        · simp only [hge, ↓reduceIte] at hEff
-          obtain ⟨_, hs1⟩ := (pure_ok_iff _ _ _ _).mp hEff
-          subst s1
-          exact ⟨fun _ _ => rfl, StackStep.refl s 8⟩
-        · simp only [hge, ↓reduceIte] at hEff
-          have ⟨_, _, _, _, _, hSt1, hAcc1, _, _⟩ :=
-            MathSpecs.mulDiv64Ceil_full_spec _ _ _ effRaw s s1 (hSp.mono (by omega)) hEff
-          exact ⟨hAcc1, hSt1⟩
+      have ⟨_, hStep1⟩ := Percolator.Core.Kernels.Specs.effQtyCeil_spec (hSp.mono (by omega)) hEff
+      exact ⟨fun x hx => hStep1.2.1 x (fun h => h.elim hx False.elim), hStep1.1⟩
     rw [bind_ok_iff] at hok; rcases hok with ⟨expMm, s2, hMm, hok⟩
-    change Program.computeMarginWithFloor _ _ _ _ _ = _ at hMm
-    have ⟨_, hAcc2, hSt2⟩ := KernelSpecs.computeMarginWithFloor_spec effRaw _ _ _ expMm s1 s2 (hSt1.room_after (need := 16) hSp) hMm
+    have ⟨_, hStep2⟩ := Percolator.Core.Kernels.Specs.computeMarginWithAdlFloor_spec (hSt1.room_after (need := 16) hSp) hMm
+    have hAcc2 : KernelSpecs.AccMemUnchanged s1 s2 := fun x hx => hStep2.2.1 x (fun h => h.elim hx False.elim)
+    have hSt2 : StackStep s1 s2 16 := hStep2.1
     have hok := bind_loadU64_ok hok
     rw [require_ok_iff] at hok; rcases hok with ⟨_, hs'⟩; subst s'
     exact ⟨memEqOutside_trans hAcc2 hAcc1, hSt1.trans hSt2⟩
@@ -519,9 +506,12 @@ private theorem feeTransfer_of_success {dex mkt victim liqTok mint vault tokProg
       if remRaw > 0 then
         let minMm ← Market.get_minMm (AccountView.dataPtr mkt)
         let mmBps ← Market.get_mmBps (AccountView.dataPtr mkt)
-        let remEff ← sideEffQty (AccountView.dataPtr mkt) side remRaw
-        let remCap ← sideCloseCap (AccountView.dataPtr mkt) side remRaw
-        let remMm ← computeMarginWithFloor remEff mark mmBps minMm
+        let isLong := side == SIDE_LONG
+        let oiSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.oiLongOff else Market.oiShortOff)
+        let rawSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
+        let remEff ← effQtyCeil remRaw oiSide rawSide
+        let remCap ← legCloseCap remRaw oiSide rawSide
+        let remMm ← computeMarginWithAdlFloor remEff oiSide rawSide mark mmBps minMm
         let postEq ← checkedAdd64 (avail - fee) posPnl
         SolanaM.require (remCap > 0 && remEff > 0 && avail - fee > 0 && postEq ≥ remMm && remMm ≥ minMm) PErr.invalidParams
       if fee > 0 then
@@ -545,6 +535,8 @@ private theorem feeTransfer_of_success {dex mkt victim liqTok mint vault tokProg
      | have hRem := hPartial
        readWord h
        readWord h
+       skipStep h
+       skipStep h
        skipStep h
        skipStep h
        skipStep h
@@ -586,9 +578,12 @@ private theorem liquidation_after_fresh {dex mkt victim liqTok mint vault tokPro
       if remRaw > 0 then
         let minMm ← Market.get_minMm (AccountView.dataPtr mkt)
         let mmBps ← Market.get_mmBps (AccountView.dataPtr mkt)
-        let remEff ← sideEffQty (AccountView.dataPtr mkt) side remRaw
-        let remCap ← sideCloseCap (AccountView.dataPtr mkt) side remRaw
-        let remMm ← computeMarginWithFloor remEff mark mmBps minMm
+        let isLong := side == SIDE_LONG
+        let oiSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.oiLongOff else Market.oiShortOff)
+        let rawSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
+        let remEff ← effQtyCeil remRaw oiSide rawSide
+        let remCap ← legCloseCap remRaw oiSide rawSide
+        let remMm ← computeMarginWithAdlFloor remEff oiSide rawSide mark mmBps minMm
         let postEq ← checkedAdd64 (avail - fee) posPnl
         SolanaM.require (remCap > 0 && remEff > 0 && avail - fee > 0 && postEq ≥ remMm && remMm ≥ minMm) PErr.invalidParams
       if fee > 0 then

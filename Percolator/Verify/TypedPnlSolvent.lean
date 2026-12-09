@@ -231,7 +231,7 @@ private theorem moveK_preserves {m : Market} {legs : List Leg} (h : MarketPnlSol
     omega
 
 private def sidePayName : Lean.Name :=
-  Lean.mkPrivateNameCore `Percolator.Core.SimpleOps `Percolator.Core.SimpleOps.applySidePay
+  `Percolator.Core.SimpleOps.applySidePay
 
 open Lean in
 local elab "coreSidePay" : term => pure (mkConst sidePayName)

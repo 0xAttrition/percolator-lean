@@ -1448,7 +1448,7 @@ private theorem applySidePay_core {mData : Ptr}
 private theorem applySidePay_frame (mData : Ptr) (hv : SpanValid mData Market.size)
     (winLong : Bool) (delta : UInt64) {s s' : SvmState} {k : Nat} (hk : 64 ≤ k)
     (hSp : MathSpecs.StackRoom s k)
-    (h : (simplePrivate% applySidePay) mData winLong delta s = .ok () s') :
+    (h : Percolator.Core.SimpleOps.applySidePay mData winLong delta s = .ok () s') :
     MemStackOr s s' (inSpan (mData + Market.kLongOff) 16) ∧
     MathSpecs.StackRoom s' (k - 16) := by
   have hv2 : mData.toNat + 464 < 2 ^ 64 := hv.2
@@ -1543,7 +1543,7 @@ private theorem cpiFree_winnerGainK (a b c : UInt64) : CpiHandlerFree (winnerGai
   exact cpiFree_ite _ (cpiFree_pure _) (cpiFree_mulDiv64 _ _ _)
 
 private theorem cpiFree_applySidePay (m : Ptr) (w : Bool) (d : UInt64) :
-    CpiHandlerFree ((simplePrivate% applySidePay) m w d) := by
+    CpiHandlerFree (Percolator.Core.SimpleOps.applySidePay m w d) := by
   intro h2 s s' b h
   change (if d == 0 then return () else do
     let oiW ← if w then Market.get_oiLong m else Market.get_oiShort m
@@ -1605,16 +1605,24 @@ private theorem cpiFree_oracleTail (mData : Ptr) (oiL oiS newPrice oldPrice fund
     (fundSign : UInt8) :
     CpiHandlerFree (have maxOiCur := if oiL > oiS then oiL else oiS;
       have __do_jp := fun _ : Unit =>
-        have __do_jp := fun _ : Unit =>
-          have __do_jp := fun _ : Unit => do
-            Market.set_markPrice mData newPrice
-            Market.set_lastOracleSlot mData curSlot
-          if fundE6 > 0 then (simplePrivate% applySidePay) mData (fundSign != 0) fundE6 >>= __do_jp
-          else __do_jp ()
-        if newPrice > oldPrice then
-          (simplePrivate% applySidePay) mData true (if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice) >>= __do_jp
-        else if oldPrice > newPrice then
-          (simplePrivate% applySidePay) mData false (if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice) >>= __do_jp
+        have diff := if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice;
+        have net :=
+          if newPrice > oldPrice then
+            if fundE6 == 0 then (true, diff)
+            else if fundSign != 0 then (true, diff + fundE6)
+            else if diff ≥ fundE6 then (true, diff - fundE6)
+            else (false, fundE6 - diff)
+          else if oldPrice > newPrice then
+            if fundE6 == 0 then (false, diff)
+            else if fundSign == 0 then (false, diff + fundE6)
+            else if diff ≥ fundE6 then (false, diff - fundE6)
+            else (true, fundE6 - diff)
+          else
+            (fundSign != 0, fundE6);
+        have __do_jp := fun _ : Unit => do
+          Market.set_markPrice mData newPrice
+          Market.set_lastOracleSlot mData curSlot
+        if net.2 > 0 then Percolator.Core.SimpleOps.applySidePay mData net.1 net.2 >>= __do_jp
         else __do_jp ()
       if maxOiCur > 0 then
         mulDiv64Ceil maxOiCur newPrice POS_SCALE >>= fun curNot =>
@@ -1622,24 +1630,12 @@ private theorem cpiFree_oracleTail (mData : Ptr) (oiL oiS newPrice oldPrice fund
       else __do_jp ()) := by
   have hTail3 : CpiHandlerFree (do Market.set_markPrice mData newPrice; Market.set_lastOracleSlot mData curSlot) :=
     cpiFree_bind (cpiFree_storeU64 _ _ _) fun _ => cpiFree_storeU64 _ _ _
-  have hTail2 : CpiHandlerFree (have __do_jp := fun _ : Unit => do
+  have hTail1 : ∀ (net : Bool × UInt64), CpiHandlerFree (have __do_jp := fun _ : Unit => do
         Market.set_markPrice mData newPrice; Market.set_lastOracleSlot mData curSlot;
-      if fundE6 > 0 then (simplePrivate% applySidePay) mData (fundSign != 0) fundE6 >>= __do_jp
-      else __do_jp ()) :=
+      if net.2 > 0 then Percolator.Core.SimpleOps.applySidePay mData net.1 net.2 >>= __do_jp
+      else __do_jp ()) := fun _ =>
     cpiFree_ite _ (cpiFree_bind (cpiFree_applySidePay _ _ _) fun _ => hTail3) hTail3
-  have hTail1 : CpiHandlerFree (have __do_jp := fun _ : Unit =>
-        (have __do_jp := fun _ : Unit => do
-          Market.set_markPrice mData newPrice; Market.set_lastOracleSlot mData curSlot;
-        if fundE6 > 0 then (simplePrivate% applySidePay) mData (fundSign != 0) fundE6 >>= __do_jp
-        else __do_jp ());
-      if newPrice > oldPrice then
-        (simplePrivate% applySidePay) mData true (if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice) >>= __do_jp
-      else if oldPrice > newPrice then
-        (simplePrivate% applySidePay) mData false (if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice) >>= __do_jp
-      else __do_jp ()) :=
-    cpiFree_ite _ (cpiFree_bind (cpiFree_applySidePay _ _ _) fun _ => hTail2)
-      (cpiFree_ite _ (cpiFree_bind (cpiFree_applySidePay _ _ _) fun _ => hTail2) hTail2)
-  exact cpiFree_ite _ (cpiFree_bind (cpiFree_mulDiv64Ceil _ _ _) fun _ => cpiFree_bind (cpiFree_require _ _) fun _ => hTail1) hTail1
+  exact cpiFree_ite _ (cpiFree_bind (cpiFree_mulDiv64Ceil _ _ _) fun _ => cpiFree_bind (cpiFree_require _ _) fun _ => hTail1 _) (hTail1 _)
 
 private theorem cpiFree_handleUpdateOracle (i : Ptr) : CpiHandlerFree (handleUpdateOracle i) := by
   unfold handleUpdateOracle
@@ -1679,16 +1675,24 @@ private theorem oracleTail_frame {mData : Ptr} (hv : SpanValid mData Market.size
     {s2 t : SvmState} (hRoom2 : MathSpecs.StackRoom s2 500)
     (hTail : (have maxOiCur := if oiL > oiS then oiL else oiS;
       have __do_jp := fun _ : Unit =>
-        have __do_jp := fun _ : Unit =>
-          have __do_jp := fun _ : Unit => do
-            Market.set_markPrice mData newPrice
-            Market.set_lastOracleSlot mData curSlot
-          if fundE6 > 0 then (simplePrivate% applySidePay) mData (fundSign != 0) fundE6 >>= __do_jp
-          else __do_jp ()
-        if newPrice > oldPrice then
-          (simplePrivate% applySidePay) mData true (if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice) >>= __do_jp
-        else if oldPrice > newPrice then
-          (simplePrivate% applySidePay) mData false (if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice) >>= __do_jp
+        have diff := if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice;
+        have net :=
+          if newPrice > oldPrice then
+            if fundE6 == 0 then (true, diff)
+            else if fundSign != 0 then (true, diff + fundE6)
+            else if diff ≥ fundE6 then (true, diff - fundE6)
+            else (false, fundE6 - diff)
+          else if oldPrice > newPrice then
+            if fundE6 == 0 then (false, diff)
+            else if fundSign == 0 then (false, diff + fundE6)
+            else if diff ≥ fundE6 then (false, diff - fundE6)
+            else (true, fundE6 - diff)
+          else
+            (fundSign != 0, fundE6);
+        have __do_jp := fun _ : Unit => do
+          Market.set_markPrice mData newPrice
+          Market.set_lastOracleSlot mData curSlot
+        if net.2 > 0 then Percolator.Core.SimpleOps.applySidePay mData net.1 net.2 >>= __do_jp
         else __do_jp ()
       if maxOiCur > 0 then
         mulDiv64Ceil maxOiCur newPrice POS_SCALE >>= fun curNot =>
@@ -1696,18 +1700,26 @@ private theorem oracleTail_frame {mData : Ptr} (hv : SpanValid mData Market.size
       else __do_jp ()) s2 = .ok () t) :
     MemStackOr s2 t (oracleWriteSpan mData) := by
   dsimp only at hTail
-  have ⟨s3, hFr3, hRoom3, hSide1⟩ : ∃ s3, MemStackOr s2 s3 (fun _ => False) ∧
+  let diff := if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice
+  let net : Bool × UInt64 :=
+    if newPrice > oldPrice then
+      if fundE6 == 0 then (true, diff)
+      else if fundSign != 0 then (true, diff + fundE6)
+      else if diff ≥ fundE6 then (true, diff - fundE6)
+      else (false, fundE6 - diff)
+    else if oldPrice > newPrice then
+      if fundE6 == 0 then (false, diff)
+      else if fundSign == 0 then (false, diff + fundE6)
+      else if diff ≥ fundE6 then (false, diff - fundE6)
+      else (true, fundE6 - diff)
+    else
+      (fundSign != 0, fundE6)
+  have ⟨s3, hFr3, hRoom3, hSide⟩ : ∃ s3, MemStackOr s2 s3 (fun _ => False) ∧
       MathSpecs.StackRoom s3 200 ∧
-      (have __do_jp := fun _ : Unit =>
-        have __do_jp := fun _ : Unit => do
-          Market.set_markPrice mData newPrice
-          Market.set_lastOracleSlot mData curSlot
-        if fundE6 > 0 then (simplePrivate% applySidePay) mData (fundSign != 0) fundE6 >>= __do_jp
-        else __do_jp ()
-      if newPrice > oldPrice then
-        (simplePrivate% applySidePay) mData true (if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice) >>= __do_jp
-      else if oldPrice > newPrice then
-        (simplePrivate% applySidePay) mData false (if newPrice ≥ oldPrice then newPrice - oldPrice else oldPrice - newPrice) >>= __do_jp
+      (have __do_jp := fun _ : Unit => do
+        Market.set_markPrice mData newPrice
+        Market.set_lastOracleSlot mData curSlot
+      if net.2 > 0 then Percolator.Core.SimpleOps.applySidePay mData net.1 net.2 >>= __do_jp
       else __do_jp ()) s3 = .ok () t := by
     by_cases hgt : 0 < (if oiL > oiS then oiL else oiS)
     · simp only [hgt, ↓reduceIte] at hTail
@@ -1719,36 +1731,15 @@ private theorem oracleTail_frame {mData : Ptr} (hv : SpanValid mData Market.size
         (hf.2.2.2.2.2.1.room_after hRoom2).mono (by decide), hTail⟩
     · simp only [hgt, ↓reduceIte] at hTail
       exact ⟨s2, MemStackOr.refl s2 _, hRoom2.mono (by decide), hTail⟩
-  dsimp only at hSide1
-  have ⟨s4, hFr4, hRoom4, hSide2⟩ : ∃ s4, MemStackOr s3 s4 (inSpan (mData + Market.kLongOff) 16) ∧
-      MathSpecs.StackRoom s4 100 ∧
-      (have __do_jp := fun _ : Unit => do
-        Market.set_markPrice mData newPrice
-        Market.set_lastOracleSlot mData curSlot
-      if fundE6 > 0 then (simplePrivate% applySidePay) mData (fundSign != 0) fundE6 >>= __do_jp
-      else __do_jp ()) s4 = .ok () t := by
-    by_cases h1 : newPrice > oldPrice
-    · simp only [h1, ↓reduceIte] at hSide1
-      step hSide1 into ⟨⟩, s4, hs1
-      have ha := applySidePay_frame mData hv true _ (by decide) hRoom3 hs1
-      exact ⟨s4, ha.1, ha.2.mono (by decide), hSide1⟩
-    · simp only [h1, ↓reduceIte] at hSide1
-      by_cases h2 : oldPrice > newPrice
-      · simp only [h2, ↓reduceIte] at hSide1
-        step hSide1 into ⟨⟩, s4, hs1
-        have ha := applySidePay_frame mData hv false _ (by decide) hRoom3 hs1
-        exact ⟨s4, ha.1, ha.2.mono (by decide), hSide1⟩
-      · simp only [h2, ↓reduceIte] at hSide1
-        exact ⟨s3, MemStackOr.refl s3 _, hRoom3.mono (by decide), hSide1⟩
-  dsimp only at hSide2
-  have ⟨s5, hFr5, hSet⟩ : ∃ s5, MemStackOr s4 s5 (inSpan (mData + Market.kLongOff) 16) ∧
+  dsimp only at hSide
+  have ⟨s5, hFr5, hSet⟩ : ∃ s5, MemStackOr s3 s5 (inSpan (mData + Market.kLongOff) 16) ∧
       (do Market.set_markPrice mData newPrice; Market.set_lastOracleSlot mData curSlot) s5 = .ok () t := by
-    by_cases hf : fundE6 > 0
-    · simp only [hf, ↓reduceIte] at hSide2
-      step hSide2 into ⟨⟩, s5, hs2
-      exact ⟨s5, (applySidePay_frame mData hv _ _ (by decide) hRoom4 hs2).1, hSide2⟩
-    · simp only [hf, ↓reduceIte] at hSide2
-      exact ⟨s4, MemStackOr.refl s4 _, hSide2⟩
+    by_cases hn : net.2 > 0
+    · simp only [hn, ↓reduceIte] at hSide
+      step hSide into ⟨⟩, s5, hs1
+      exact ⟨s5, (applySidePay_frame mData hv net.1 net.2 (by decide) hRoom3 hs1).1, hSide⟩
+    · simp only [hn, ↓reduceIte] at hSide
+      exact ⟨s3, MemStackOr.refl s3 _, hSide⟩
   step hSet into ⟨⟩, s6, hSetP
   obtain ⟨_, wP⟩ := Market.read_after_set_markPrice _ _ _ _ hv hSetP
   obtain ⟨_, wS⟩ := Market.read_after_set_lastOracleSlot _ _ _ _ hv hSet
@@ -1769,8 +1760,7 @@ private theorem oracleTail_frame {mData : Ptr} (hv : SpanValid mData Market.size
       · rw [h80, hM80, h8, h16] at *; omega
       · have h88 := u64_add_toNat_noWrap (a := mData) (b := Market.lastOracleSlotOff) (by omega)
         rw [h88, hM88, h8] at hx; rw [h80, hM80, h16]; omega) hw
-  exact (((hFr3.weaken fun _ h => h.elim).trans_same
-    (hFr4.weaken fun _ h => Or.inr h)).trans_same
+  exact ((hFr3.weaken fun _ h => h.elim).trans_same
     (hFr5.weaken fun _ h => Or.inr h)).trans_same
     ((hLift80 (Or.inl rfl) wP).trans_same (hLift80 (Or.inr rfl) wS))
 

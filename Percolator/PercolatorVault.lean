@@ -508,7 +508,19 @@ def checkPvVault (vault : AccountView) (progId : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen vault) == PvOff.size) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr vault) PvOff.magic) == MAGIC_PVAULT) PErr.invalidMagic
 
-/-- Exact margin requirement helper matching core `computeMarginWithFloor` (for live ADL/margin verification). -/
+/-- Post-ADL 5-move keeper rounding cushion matching `Core.Kernels.adlDustMargin` bit-for-bit. -/
+@[inline] def pvAdlDustMargin (eff oi raw : UInt64) : UInt64 :=
+  if raw == 0 || oi >= raw || eff == 0 then 0
+  else (eff - 1) / 2_000_000 + 1
+
+/-- Exact margin requirement helper matching core `computeMarginWithAdlFloor` (for live ADL/margin verification). -/
+def pvComputeMarginWithAdlFloor (effQty oi raw markPrice bps floor : UInt64) : SolanaM UInt64 := do
+  if effQty == 0 then return 0
+  let r0 ← mulDiv64Ceil (← mulDiv64Ceil effQty markPrice POS_SCALE) bps BPS_DEN
+  let r  ← checkedAdd64 r0 (pvAdlDustMargin effQty oi raw)
+  return if r < floor then floor else r
+
+/-- Exact margin requirement helper matching core `computeMarginWithFloor`. -/
 def pvComputeMarginWithFloor (effQty markPrice bps floor : UInt64) : SolanaM UInt64 := do
   if effQty == 0 then return 0
   let r ← mulDiv64Ceil (← mulDiv64Ceil effQty markPrice POS_SCALE) bps BPS_DEN
@@ -532,12 +544,16 @@ def verifyLegMarketEntryKLoop (mktCur lp percProgKeyPtr curSlot rem : UInt64) : 
       let lastOrac ← loadU64 mData MktOff.lastOracleSlot
       SolanaM.require (lastOrac != curSlot || (← loadU8 lp LegOff.postOracle) == 1) PErr.stalePortfolioLeg
       let rawB    ← loadU64 lp LegOff.rawBasis
-      let adlSide ← loadU64 mData (if side == SIDE_LONG then MktOff.adlLong else MktOff.adlShort)
+      let oiSide  ← loadU64 mData (if side == SIDE_LONG then MktOff.oiLong else MktOff.oiShort)
+      let rawSide ← loadU64 mData (if side == SIDE_LONG then MktOff.rawBasisLong else MktOff.rawBasisShort)
       let markP   ← loadU64 mData MktOff.markPrice
       let mmBps   ← loadU64 mData MktOff.mmBps
       let minMm   ← loadU64 mData MktOff.minMm
-      let effRaw  ← mulDiv64 rawB adlSide ADL_ONE
-      let expMm0  ← pvComputeMarginWithFloor effRaw markP mmBps minMm
+      let effRaw  ←
+        if rawSide == 0 then pure 0
+        else if oiSide >= rawSide then pure rawB
+        else mulDiv64Ceil rawB oiSide rawSide
+      let expMm0  ← pvComputeMarginWithAdlFloor effRaw oiSide rawSide markP mmBps minMm
       let expMm   := if rawB > 0 && expMm0 < minMm then minMm else expMm0
       SolanaM.require ((← loadU64 lp LegOff.cachedMm) == expMm) PErr.stalePortfolioLeg
       return ()

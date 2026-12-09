@@ -1845,13 +1845,55 @@ theorem sync_total {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : i.toNat 
   gL Leg.get_cachedIm_ok_iff L.cachedIm
   gL Leg.get_side_ok_iff L.side
   gL Leg.get_rawBasis_ok_iff L.rawBasis
-  refine bind_totP 0 (legEff_zero c.rl c.rm h0) ?_
+  have hOiRd : loadU64 m (if (L.side == SIDE_LONG) = true then Market.oiLongOff else Market.oiShortOff) s =
+      .ok (if L.side = SIDE_LONG then M.oiLong else M.oiShort) s := by
+    rw [loadU64_ok_iff]; refine ⟨?_, rfl⟩; rw [← c.rm]; by_cases hL : L.side = SIDE_LONG
+    · simp only [hL, ↓reduceIte, beq_self_eq_true]; rfl
+    · simp only [hL, ↓reduceIte, beq_eq_false_iff_ne.mpr hL, Bool.false_eq_true]; rfl
+  have hRawRd : loadU64 m (if (L.side == SIDE_LONG) = true then Market.rawBasisLongOff else Market.rawBasisShortOff) s =
+      .ok (if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) s := by
+    rw [loadU64_ok_iff]; refine ⟨?_, rfl⟩; rw [← c.rm]; by_cases hL : L.side = SIDE_LONG
+    · simp only [hL, ↓reduceIte, beq_self_eq_true]; rfl
+    · simp only [hL, ↓reduceIte, beq_eq_false_iff_ne.mpr hL, Bool.false_eq_true]; rfl
+  refine bind_totP _ hOiRd ?_
+  refine bind_totP _ hRawRd ?_
+  have hActZ : Core.Kernels.activeEffQty (L.side != SIDE_FLAT && decide (L.rawBasis > 0)) L.rawBasis
+      (if L.side = SIDE_LONG then M.oiLong else M.oiShort)
+      (if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) s = .ok 0 s := by
+    unfold Core.Kernels.activeEffQty
+    by_cases hact : (L.side != SIDE_FLAT && decide (L.rawBasis > 0)) = true
+    · simp only [hact, ↓reduceIte]
+      have hact' : L.side ≠ SIDE_FLAT ∧ 0 < L.rawBasis.toNat := by
+        simpa [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq, UInt64.lt_iff_toNat_lt] using hact
+      have hOi0 : (if L.side = SIDE_LONG then M.oiLong else M.oiShort) = 0 := by
+        rcases h0 with h | h | h
+        · exact absurd h hact'.1
+        · rw [h] at hact'; exact absurd hact'.2 (Nat.lt_irrefl 0)
+        · exact h
+      rw [hOi0]; unfold Core.Kernels.effQtyCeil
+      by_cases hr : ((if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) == 0) = true
+      · simp [hr]
+      · simp only [hr, Bool.false_eq_true, ↓reduceIte]
+        have hlt : ¬ (0 : UInt64) ≥ (if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) := by
+          intro hge; apply hr
+          have h0le : (if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort).toNat ≤ 0 := UInt64.le_iff_toNat_le.mp hge
+          have hzr : (if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) = 0 := UInt64.toNat_inj.mp (Nat.eq_zero_of_le_zero h0le)
+          simp [hzr]
+        simp only [hlt, ↓reduceIte]
+        unfold LeanSVM.Math.mulDiv64Ceil
+        have hrb : ((if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) == 0) = false := Bool.eq_false_iff.mpr hr
+        have hne : ((if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) != 0) = true := by simp [bne, hrb]
+        simp only [hne, beq_self_eq_true, Bool.or_true, ↓reduceIte, SolanaM.require, pure, Bind.bind]; rfl
+    · simp only [hact, Bool.false_eq_true, ↓reduceIte]; rfl
+  refine bind_totP 0 hActZ ?_
   gM Market.get_markPrice_ok_iff M.markPrice
   gM Market.get_minMm_ok_iff M.minMm
   gM Market.get_mmBps_ok_iff M.mmBps
-  refine bind_totP 0 (cmf_zero _ _ _ _) ?_
+  have hCmafZ : ∀ o r a b c, Core.Kernels.computeMarginWithAdlFloor 0 o r a b c s = .ok 0 s := fun _ _ _ _ _ => by
+    unfold Core.Kernels.computeMarginWithAdlFloor; rfl
+  refine bind_totP 0 (hCmafZ _ _ _ _ _) ?_
   gM Market.get_imBps_ok_iff M.imBps
-  refine bind_totP 0 (cmf_zero _ _ _ _) ?_
+  refine bind_totP 0 (hCmafZ _ _ _ _ _) ?_
   gH PortfolioHeader.get_totalMm_ok_iff H.totalMm
   gH PortfolioHeader.get_totalIm_ok_iff H.totalIm
   generalize hNM : (if (L.side != SIDE_FLAT && decide (L.rawBasis > 0) && decide (0 < M.minMm)) = true
@@ -2084,15 +2126,17 @@ theorem effNat_zero {L : Leg} {M : Market}
 theorem newMargin_le {L : Leg} {M : Market} (bps : UInt64) (he : effNat L M = 0) :
     newMarginNat L M bps ≤ M.minMm.toNat := by
   unfold newMarginNat
+  dsimp only
   rw [he]
-  simp only [marginFloorNat, ↓reduceIte]
+  simp only [marginAdlFloorNat, ↓reduceIte]
   split <;> omega
 
 theorem newMargin_flat {L : Leg} {M : Market} (bps : UInt64) (he : effNat L M = 0)
     (hf : L.side = SIDE_FLAT) : newMarginNat L M bps = 0 := by
   unfold newMarginNat
+  dsimp only
   rw [he]
-  simp [marginFloorNat, hf]
+  simp [marginAdlFloorNat, hf]
 
 theorem sync_run {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : i.toNat < 8) (curSlot : UInt64)
     {s0 s : SvmState} {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg}

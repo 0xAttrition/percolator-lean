@@ -659,7 +659,7 @@ theorem mode0_keeps_mkt {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi
       exact fin a b' c' h2
   · simp only [hw, Bool.false_eq_true, ↓reduceIte] at h1
     obtain ⟨u, sB, hkc, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h1
-    obtain ⟨M', c2, hM', hA', stA⟩ := adlActive_inv f (Ctx.init (s := s)) (hSp.mono (by omega)) hI side rawClose hkc
+    obtain ⟨M', c2, hM', hA', stA⟩ := adlActive_inv pf hi (Ctx.init (s := s)) (hSp.mono (by omega)) hI hC side rawClose hkc
     exact fin (by rw [c2.rm]; exact hM') (by rw [c2.rm]; exact hA') ⟨by have := stA.1; omega, stA.2⟩ h2
 
 end Mode0

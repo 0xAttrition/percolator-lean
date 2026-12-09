@@ -458,13 +458,19 @@ theorem adl_idk2 {d m p : Ptr} (pf : PFrame d m p) (side : UInt8) (rawClose : UI
   have c := cl2 pf
   apply IdK.mono
   · unfold adlActive proportionalOiForRawU64 deriveAdlU64; ikunf; ik2
+    all_goals first | exact close_idk_long pf _ _ | exact close_idk_short pf _ _ | ik2
   · omega
 
 theorem adl_idk3 {d m p : Ptr} (pf : PFrame d m p) (side : UInt8) (rawClose : UInt64) :
     IdK (Q3 false d m) 64 (adlActive m side rawClose) := by
   have c := cl3 false d m
+  have hCL : IdK (Q3 false d m) 16 (closeSingleLegSide m Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawClose true) := by
+    apply IdK.mono (by unfold closeSingleLegSide deriveAdlU64; ik3) (by omega)
+  have hCS : IdK (Q3 false d m) 16 (closeSingleLegSide m Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawClose true) := by
+    apply IdK.mono (by unfold closeSingleLegSide deriveAdlU64; ik3) (by omega)
   apply IdK.mono
   · unfold adlActive proportionalOiForRawU64 deriveAdlU64; ikunf; ik3
+    all_goals first | exact hCL | exact hCS | ik3
   · omega
 
 theorem dex_frame_mkt {d m p : Ptr} (pf : PFrame d m p) {s s' : SvmState}

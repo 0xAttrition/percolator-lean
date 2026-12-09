@@ -45,22 +45,30 @@ def adlActive (mData : Ptr) (side : UInt8) (rawClose : UInt64) : SolanaM Unit :=
   let oiSide  := if side == SIDE_LONG then oiL else oiS
   let rawSide := if side == SIDE_LONG then rL  else rS
   let effProp ← proportionalOiForRawU64 rawClose oiSide rawSide
-  let mut eff := if effProp < minOi then effProp else minOi
+  let eff := if effProp < minOi then effProp else minOi
   let rL' ← checkedSub64 rL (if side == SIDE_LONG  then rawClose else 0)
   let rS' ← checkedSub64 rS (if side == SIDE_SHORT then rawClose else 0)
-  if eff < minOi then
-    let remOi := minOi - eff
-    if (rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) || (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN) then
-      eff := minOi
-  let oiL' := oiL - eff
-  let oiS' := oiS - eff
-  SolanaM.require (oiL' <= rL' && oiS' <= rS') PErr.invalidParams
-  Market.set_oiLong mData oiL'
-  Market.set_oiShort mData oiS'
-  Market.set_rawBasisLong mData rL'
-  Market.set_rawBasisShort mData rS'
-  Market.set_adlLong mData (← deriveAdlU64 oiL' rL')
-  Market.set_adlShort mData (← deriveAdlU64 oiS' rS')
+  let remOi := minOi - eff
+  let belowFloor :=
+    eff < minOi &&
+    ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
+     (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN))
+  if belowFloor then
+    Market.set_status mData STATUS_WINDDOWN
+    if side == SIDE_LONG then
+      closeSingleLegSide mData Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawClose true
+    else
+      closeSingleLegSide mData Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawClose true
+  else
+    let oiL' := oiL - eff
+    let oiS' := oiS - eff
+    SolanaM.require (oiL' <= rL' && oiS' <= rS') PErr.invalidParams
+    Market.set_oiLong mData oiL'
+    Market.set_oiShort mData oiS'
+    Market.set_rawBasisLong mData rL'
+    Market.set_rawBasisShort mData rS'
+    Market.set_adlLong mData (← deriveAdlU64 oiL' rL')
+    Market.set_adlShort mData (← deriveAdlU64 oiS' rS')
 
 /-- `adlActive` with the join-point continuation `k` appended after the last store (this is how the compiled
     handler sequences the victim-leg debit / free after the ADL block). -/
@@ -73,22 +81,30 @@ def adlActiveK (mData : Ptr) (side : UInt8) (rawClose : UInt64) (k : SolanaM Uni
   let oiSide  := if side == SIDE_LONG then oiL else oiS
   let rawSide := if side == SIDE_LONG then rL  else rS
   let effProp ← proportionalOiForRawU64 rawClose oiSide rawSide
-  let mut eff := if effProp < minOi then effProp else minOi
+  let eff := if effProp < minOi then effProp else minOi
   let rL' ← checkedSub64 rL (if side == SIDE_LONG  then rawClose else 0)
   let rS' ← checkedSub64 rS (if side == SIDE_SHORT then rawClose else 0)
-  if eff < minOi then
-    let remOi := minOi - eff
-    if (rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) || (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN) then
-      eff := minOi
-  let oiL' := oiL - eff
-  let oiS' := oiS - eff
-  SolanaM.require (oiL' <= rL' && oiS' <= rS') PErr.invalidParams
-  Market.set_oiLong mData oiL'
-  Market.set_oiShort mData oiS'
-  Market.set_rawBasisLong mData rL'
-  Market.set_rawBasisShort mData rS'
-  Market.set_adlLong mData (← deriveAdlU64 oiL' rL')
-  Market.set_adlShort mData (← deriveAdlU64 oiS' rS')
+  let remOi := minOi - eff
+  let belowFloor :=
+    eff < minOi &&
+    ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
+     (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN))
+  if belowFloor then
+    Market.set_status mData STATUS_WINDDOWN
+    if side == SIDE_LONG then
+      closeSingleLegSide mData Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawClose true
+    else
+      closeSingleLegSide mData Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawClose true
+  else
+    let oiL' := oiL - eff
+    let oiS' := oiS - eff
+    SolanaM.require (oiL' <= rL' && oiS' <= rS') PErr.invalidParams
+    Market.set_oiLong mData oiL'
+    Market.set_oiShort mData oiS'
+    Market.set_rawBasisLong mData rL'
+    Market.set_rawBasisShort mData rS'
+    Market.set_adlLong mData (← deriveAdlU64 oiL' rL')
+    Market.set_adlShort mData (← deriveAdlU64 oiS' rS')
   k
 
 theorem ite_bind_solana {α β : Type} (c : Prop) [Decidable c] (a b : SolanaM α) (f : α → SolanaM β) :
@@ -174,15 +190,87 @@ theorem adlTail_stack (m : Ptr) (oiL' oiS' rL' rS' : UInt64) {s s' : SvmState} (
   have e25 : s5.stackSp = s.stackSp := by rw [e5, e4, e3, e2]
   exact StackStep.of_eq e25 q3
 
+/-- `deriveAdlU64` followed by the `adl` store lowers the stack by at most `8`. -/
+theorem adl_store_step (oi r : UInt64) (m adlOff : UInt64) {s s' : SvmState} (hSp : StackRoom s 8)
+    (h : (do storeU64 m adlOff (← deriveAdlU64 oi r) : SolanaM Unit) s = .ok () s') : StackStep s s' 8 := by
+  obtain ⟨a, s1, hk, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨-, -, hst⟩ := deriveAdlU64_spec hSp hk
+  exact StackStep.of_sp hst.1 (storeU64_sp h2)
+
+/-- Tail of the wind-down `closeSingleLegSide`: three stores and one `deriveAdlU64`. -/
+theorem cs_tail (m oiOff rawOff adlOff oiRed oi r' : UInt64) {s s' : SvmState} (hSp : StackRoom s 8)
+    (h : (do let oi' ← checkedSub64 oi oiRed
+             storeU64 m oiOff oi'
+             storeU64 m rawOff r'
+             storeU64 m adlOff (← deriveAdlU64 oi' r') : SolanaM Unit) s = .ok () s') : StackStep s s' 8 := by
+  obtain ⟨oi', s1, hk1, h1⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨-, -, -, hs1⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hk1
+  have hs1' := hs1.symm; subst hs1'
+  obtain ⟨_, s2, hk2, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h1
+  have e2 := storeU64_sp hk2
+  obtain ⟨_, s3, hk3, h3⟩ := (bind_ok_iff _ _ _ _ _).mp h2
+  have e3 := storeU64_sp hk3
+  exact StackStep.of_eq (by rw [e3, e2]) (adl_store_step _ _ _ _ (sr_of_sp (sr_of_sp hSp e2) e3) h3)
+
+/-- `closeSingleLegSide` lowers the stack pointer by at most `16` bytes. -/
+theorem closeSingleLegSide_stack (m oiOff rawOff adlOff rawB : UInt64) (w : Bool) {s s' : SvmState}
+    (hSp : StackRoom s 16) (h : closeSingleLegSide m oiOff rawOff adlOff rawB w s = .ok () s') :
+    StackStep s s' 16 := by
+  unfold closeSingleLegSide at h
+  obtain ⟨oi, s1, hk1, h1⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨-, hs1⟩ := (loadU64_ok_iff _ _ _ _ _).mp hk1
+  have hs1' := hs1.symm; subst hs1'
+  obtain ⟨r, s2, hk2, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h1
+  obtain ⟨-, hs2⟩ := (loadU64_ok_iff _ _ _ _ _).mp hk2
+  have hs2' := hs2.symm; subst hs2'
+  cases w
+  · simp only [Bool.not_false, ↓reduceIte] at h2
+    obtain ⟨_, s3, hk3, h3⟩ := (bind_ok_iff _ _ _ _ _).mp h2
+    obtain ⟨-, hs3⟩ := (require_ok_iff _ _ _ _ _).mp hk3
+    have hs3' := hs3.symm; subst hs3'
+    obtain ⟨r', s4, hk4, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h3
+    obtain ⟨-, -, -, hs4⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hk4
+    have hs4' := hs4.symm; subst hs4'
+    obtain ⟨_, s5, hk5, h5⟩ := (bind_ok_iff _ _ _ _ _).mp h4
+    have e5 := storeU64_sp hk5
+    have hq := StackStep.of_eq e5 (adl_store_step _ _ _ _ (sr_of_sp (hSp.mono (by omega)) e5) h5)
+    exact ⟨by have := hq.1; omega, hq.2⟩
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h2
+    obtain ⟨r', s3, hk3, h3⟩ := (bind_ok_iff _ _ _ _ _).mp h2
+    obtain ⟨-, -, -, hs3⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hk3
+    have hs3' := hs3.symm; subst hs3'
+    by_cases c1 : (oi == 0 || r == 0) = true
+    · simp only [c1, ↓reduceIte] at h3
+      obtain ⟨_, s4, hk4, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h3
+      obtain ⟨-, hs⟩ := (pure_ok_iff _ _ _ _).mp hk4
+      have hs' := hs.symm; subst hs'
+      have := cs_tail m oiOff rawOff adlOff _ oi r' (hSp.mono (by omega)) h4
+      exact ⟨by have := this.1; omega, this.2⟩
+    · simp only [c1, Bool.false_eq_true, ↓reduceIte] at h3
+      by_cases c2 : (rawB == r) = true
+      · simp only [c2, ↓reduceIte] at h3
+        obtain ⟨_, s4, hk4, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h3
+        obtain ⟨-, hs⟩ := (pure_ok_iff _ _ _ _).mp hk4
+        have hs' := hs.symm; subst hs'
+        have := cs_tail m oiOff rawOff adlOff _ oi r' (hSp.mono (by omega)) h4
+        exact ⟨by have := this.1; omega, this.2⟩
+      · simp only [c2, Bool.false_eq_true, ↓reduceIte] at h3
+        obtain ⟨oiRed, s4, hk4, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h3
+        obtain ⟨-, -, hst⟩ := mulDiv64_step (hSp.mono (by omega)) hk4
+        have hR4 := StackStep.room_after (need := 8) (k := 8) (hSp.mono (by omega)) hst.1
+        exact StackStep.trans hst.1 (cs_tail m oiOff rawOff adlOff oiRed oi r' hR4 h4)
+
 theorem stackLe {s1 s2 s3 s4 : SvmState} (h1 : StackStep s1 s2 8) (h2 : StackStep s2 s3 8)
     (h3 : StackStep s3 s4 8) : StackStep s1 s4 24 := (h1.trans h2).trans h3
 
-theorem adlActive_inv {d m p lp : Ptr} (f : Frame d m p lp) {s0 s1 s' : SvmState} {D : Dex} {M : Market}
-    {H : PortfolioHeader} {L : Leg} (c : Ctx s0 s1 d m p lp D M H L) (hSp : StackRoom s1 48)
-    (hI : MktGlobalInv M) (side : UInt8) (rawClose : UInt64)
+theorem adlActive_inv {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : slotIdx.toNat < 8)
+    {s0 s1 s' : SvmState} {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg}
+    (c : Ctx s0 s1 d m p (legPtrAt p slotIdx) D M H L) (hSp : StackRoom s1 48)
+    (hI : MktGlobalInv M) (hC : DexBucketsConserved D) (side : UInt8) (rawClose : UInt64)
     (h : adlActive m side rawClose s1 = .ok () s') :
-    ∃ M', Ctx s0 s' d m p lp D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M ∧
+    ∃ M', Ctx s0 s' d m p (legPtrAt p slotIdx) D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M ∧
       StackStep s1 s' 40 := by
+  have f := pf.leg hi
   unfold adlActive at h
   gtM Market.get_oiLong_ok_iff
   gtM Market.get_oiShort_ok_iff
@@ -200,31 +288,45 @@ theorem adlActive_inv {d m p lp : Ptr} (f : Frame d m p lp) {s0 s1 s' : SvmState
   obtain ⟨hle2, hv2, hn2, hs4⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hk4
   subst hs4
   clear h h1 h3 hP hk3 hk4
-  have key : ∀ (eff : UInt64) (sx : SvmState), Ctx s0 sx d m p lp D M H L → StackRoom sx 16 →
-      StackStep s1 sx 24 → adlTail m (M.oiLong - eff) (M.oiShort - eff) rL' rS' sx = .ok () s' →
-      ∃ M', Ctx s0 s' d m p lp D M' H L ∧ MktGlobalInv M' ∧ mktAuthKeys M' = mktAuthKeys M ∧
-        StackStep s1 s' 40 :=
-    fun eff sx cx hx hs hT => by
-      obtain ⟨M', c', hM', hA'⟩ := adlTail_inv f cx hx hI _ _ _ _ hT
-      exact ⟨M', c', hM', hA', hs.trans (adlTail_stack _ _ _ _ _ hx hT)⟩
-  generalize hmn : (if M.oiLong < M.oiShort then M.oiLong else M.oiShort) = mn at h4
-  by_cases hlt : (if eP < mn then eP else mn) < mn
-  · simp only [hlt, ↓reduceIte] at h4
-    obtain ⟨a1, s5, hk5, h5⟩ := (bind_ok_iff _ _ _ _ _).mp h4
-    obtain ⟨-, -, hst5⟩ := deriveAdlU64_spec (hSp1.mono (by omega)) hk5
-    have c5 := c1.stackOnly f hst5.2.1
-    have hSp5 := StackStep.room_after (need := 24) (k := 8) (hSp1.mono (by omega)) hst5.1
-    obtain ⟨a2, s6, hk6, h6⟩ := (bind_ok_iff _ _ _ _ _).mp h5
-    obtain ⟨-, -, hst6⟩ := deriveAdlU64_spec (hSp5.mono (by omega)) hk6
-    have c6 := c5.stackOnly f hst6.2.1
-    have hSp6 := StackStep.room_after (need := 16) (k := 8) (hSp5.mono (by omega)) hst6.1
-    by_cases hc : (decide (rL' > 0) && decide (a1 < ADL_MIN) || decide (rS' > 0) && decide (a2 < ADL_MIN)) = true
-    · simp only [hc, ↓reduceIte] at h6
-      exact key mn s6 c6 hSp6 (stackLe hst.1 hst5.1 hst6.1) (by rw [← hmn] at h6 ⊢; exact h6)
-    · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h6
-      exact key _ s6 c6 hSp6 (stackLe hst.1 hst5.1 hst6.1) h6
-  · simp only [hlt, ↓reduceIte] at h4
-    exact key _ s4 c1 (hSp1.mono (by omega)) ⟨by have := hst.1.1; omega, hst.1.2⟩ h4
+  obtain ⟨a1, s5, hk5, h5⟩ := (bind_ok_iff _ _ _ _ _).mp h4
+  obtain ⟨-, -, hst5⟩ := deriveAdlU64_spec (hSp1.mono (by omega)) hk5
+  have c5 := c1.stackOnly f hst5.2.1
+  have hSp5 := StackStep.room_after (need := 24) (k := 8) (hSp1.mono (by omega)) hst5.1
+  obtain ⟨a2, s6, hk6, h6⟩ := (bind_ok_iff _ _ _ _ _).mp h5
+  obtain ⟨-, -, hst6⟩ := deriveAdlU64_spec (hSp5.mono (by omega)) hk6
+  have c6 := c5.stackOnly f hst6.2.1
+  have hSp6 := StackStep.room_after (need := 16) (k := 8) (hSp5.mono (by omega)) hst6.1
+  have hSt6 : StackStep s1 s6 24 := stackLe hst.1 hst5.1 hst6.1
+  generalize hmn : (if M.oiLong < M.oiShort then M.oiLong else M.oiShort) = mn at h6
+  generalize heff : (if eP < mn then eP else mn) = eff at h6
+  by_cases hbf : (decide (eff < mn) && (decide (rL' > 0) && decide (a1 < ADL_MIN) || decide (rS' > 0) && decide (a2 < ADL_MIN))) = true
+  · simp only [hbf, ↓reduceIte] at h6
+    obtain ⟨_, s7, hk7, h7⟩ := (bind_ok_iff _ _ _ _ _).mp h6
+    have hsp7 := storeU8_sp hk7
+    obtain ⟨r7, w7⟩ := Market.read_after_set_status m STATUS_WINDDOWN s6 s7 f.vm hk7
+    rw [c6.rm] at r7
+    have c7 := c6.wM f (by decide) (by decide) r7 w7
+    have hSp7 : StackRoom s7 16 := sr_of_sp hSp6 hsp7
+    have hI7 : MktGlobalInv { M with status := STATUS_WINDDOWN } :=
+      ⟨hI.1, hI.2.1, hI.2.2.1, hI.2.2.2.1, hI.2.2.2.2.1,
+        fun hs => absurd hs (by decide : STATUS_WINDDOWN ≠ STATUS_RESOLVED)⟩
+    have hClose : (if (side == SIDE_LONG) = true
+        then closeSingleLegSide m Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawClose true
+        else closeSingleLegSide m Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawClose true) s7 = .ok () s' := h7
+    obtain ⟨M', cClose, hK, -⟩ :=
+      closeSingleLegSide_preserves_inv pf hi (side == SIDE_LONG) rawClose true s7 s' c7.rd c7.rm c7.rh c7.rl
+        hSp7 hI7 hC hClose
+    have hStClose : StackStep s7 s' 16 := by
+      cases hSL : (side == SIDE_LONG)
+      · simp only [hSL, Bool.false_eq_true, ↓reduceIte] at hClose
+        exact closeSingleLegSide_stack _ _ _ _ _ _ hSp7 hClose
+      · simp only [hSL, ↓reduceIte] at hClose
+        exact closeSingleLegSide_stack _ _ _ _ _ _ hSp7 hClose
+    refine ⟨M', ⟨cClose.rd, cClose.rm, cClose.rh, cClose.rl, MemStackOr.trans_same c7.w cClose.w⟩,
+      hK.1, hK.2.1, (StackStep.of_sp hSt6 hsp7).trans hStClose⟩
+  · simp only [hbf, Bool.false_eq_true, ↓reduceIte] at h6
+    obtain ⟨M', c', hM', hA'⟩ := adlTail_inv f c6 hSp6 hI _ _ _ _ h6
+    exact ⟨M', c', hM', hA', hSt6.trans (adlTail_stack _ _ _ _ _ hSp6 h6)⟩
 
 /-! ### Shared phase-conclusion shape -/
 
@@ -311,76 +413,6 @@ theorem debitFree_keeps {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi
       omega
   exact k1.trans k2
 
-/-- `deriveAdlU64` followed by the `adl` store lowers the stack by at most `8`. -/
-theorem adl_store_step (oi r : UInt64) (m adlOff : UInt64) {s s' : SvmState} (hSp : StackRoom s 8)
-    (h : (do storeU64 m adlOff (← deriveAdlU64 oi r) : SolanaM Unit) s = .ok () s') : StackStep s s' 8 := by
-  obtain ⟨a, s1, hk, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  obtain ⟨-, -, hst⟩ := deriveAdlU64_spec hSp hk
-  exact StackStep.of_sp hst.1 (storeU64_sp h2)
-
-/-- Tail of the wind-down `closeSingleLegSide`: three stores and one `deriveAdlU64`. -/
-theorem cs_tail (m oiOff rawOff adlOff oiRed oi r' : UInt64) {s s' : SvmState} (hSp : StackRoom s 8)
-    (h : (do let oi' ← checkedSub64 oi oiRed
-             storeU64 m oiOff oi'
-             storeU64 m rawOff r'
-             storeU64 m adlOff (← deriveAdlU64 oi' r') : SolanaM Unit) s = .ok () s') : StackStep s s' 8 := by
-  obtain ⟨oi', s1, hk1, h1⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  obtain ⟨-, -, -, hs1⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hk1
-  have hs1' := hs1.symm; subst hs1'
-  obtain ⟨_, s2, hk2, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h1
-  have e2 := storeU64_sp hk2
-  obtain ⟨_, s3, hk3, h3⟩ := (bind_ok_iff _ _ _ _ _).mp h2
-  have e3 := storeU64_sp hk3
-  exact StackStep.of_eq (by rw [e3, e2]) (adl_store_step _ _ _ _ (sr_of_sp (sr_of_sp hSp e2) e3) h3)
-
-/-- `closeSingleLegSide` lowers the stack pointer by at most `16` bytes. -/
-theorem closeSingleLegSide_stack (m oiOff rawOff adlOff rawB : UInt64) (w : Bool) {s s' : SvmState}
-    (hSp : StackRoom s 16) (h : closeSingleLegSide m oiOff rawOff adlOff rawB w s = .ok () s') :
-    StackStep s s' 16 := by
-  unfold closeSingleLegSide at h
-  obtain ⟨oi, s1, hk1, h1⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  obtain ⟨-, hs1⟩ := (loadU64_ok_iff _ _ _ _ _).mp hk1
-  have hs1' := hs1.symm; subst hs1'
-  obtain ⟨r, s2, hk2, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h1
-  obtain ⟨-, hs2⟩ := (loadU64_ok_iff _ _ _ _ _).mp hk2
-  have hs2' := hs2.symm; subst hs2'
-  cases w
-  · simp only [Bool.not_false, ↓reduceIte] at h2
-    obtain ⟨_, s3, hk3, h3⟩ := (bind_ok_iff _ _ _ _ _).mp h2
-    obtain ⟨-, hs3⟩ := (require_ok_iff _ _ _ _ _).mp hk3
-    have hs3' := hs3.symm; subst hs3'
-    obtain ⟨r', s4, hk4, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h3
-    obtain ⟨-, -, -, hs4⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hk4
-    have hs4' := hs4.symm; subst hs4'
-    obtain ⟨_, s5, hk5, h5⟩ := (bind_ok_iff _ _ _ _ _).mp h4
-    have e5 := storeU64_sp hk5
-    have hq := StackStep.of_eq e5 (adl_store_step _ _ _ _ (sr_of_sp (hSp.mono (by omega)) e5) h5)
-    exact ⟨by have := hq.1; omega, hq.2⟩
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h2
-    obtain ⟨r', s3, hk3, h3⟩ := (bind_ok_iff _ _ _ _ _).mp h2
-    obtain ⟨-, -, -, hs3⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hk3
-    have hs3' := hs3.symm; subst hs3'
-    by_cases c1 : (oi == 0 || r == 0) = true
-    · simp only [c1, ↓reduceIte] at h3
-      obtain ⟨_, s4, hk4, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h3
-      obtain ⟨-, hs⟩ := (pure_ok_iff _ _ _ _).mp hk4
-      have hs' := hs.symm; subst hs'
-      have := cs_tail m oiOff rawOff adlOff _ oi r' (hSp.mono (by omega)) h4
-      exact ⟨by have := this.1; omega, this.2⟩
-    · simp only [c1, Bool.false_eq_true, ↓reduceIte] at h3
-      by_cases c2 : (rawB == r) = true
-      · simp only [c2, ↓reduceIte] at h3
-        obtain ⟨_, s4, hk4, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h3
-        obtain ⟨-, hs⟩ := (pure_ok_iff _ _ _ _).mp hk4
-        have hs' := hs.symm; subst hs'
-        have := cs_tail m oiOff rawOff adlOff _ oi r' (hSp.mono (by omega)) h4
-        exact ⟨by have := this.1; omega, this.2⟩
-      · simp only [c2, Bool.false_eq_true, ↓reduceIte] at h3
-        obtain ⟨oiRed, s4, hk4, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h3
-        obtain ⟨-, -, hst⟩ := mulDiv64_step (hSp.mono (by omega)) hk4
-        have hR4 := StackStep.room_after (need := 8) (k := 8) (hSp.mono (by omega)) hst.1
-        exact StackStep.trans hst.1 (cs_tail m oiOff rawOff adlOff oiRed oi r' hR4 h4)
-
 /-- **Phase 3 (`liq_mode0_phase_preserves`)**: the mode-0 ADL/OI branch (`WINDDOWN` single-leg close or the active
     proportional OI reduction with `deriveAdlU64`, `ADL_MIN` dust snap and the six market stores), followed by
     `debitLegRaw` and `freeLegIfEmpty`, preserves `MktGlobalInv`, the market authority keys,
@@ -435,7 +467,7 @@ theorem liq_mode0_phase_preserves {d m p : Ptr} (pf : PFrame d m p) {slotIdx : U
     obtain ⟨u, sB, hkc, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h1
     intro hInv
     obtain ⟨hI, hC, -⟩ := id hInv
-    obtain ⟨M', c2, hM', hA', stA⟩ := adlActive_inv f c (hSp.mono (by omega)) hI side rawClose hkc
+    obtain ⟨M', c2, hM', hA', stA⟩ := adlActive_inv pf hi c (hSp.mono (by omega)) hI hC side rawClose hkc
     exact wrap (LiqKeeps.of_mktCtx pf hi c2 (fun _ => ⟨hM', hA'⟩))
       ⟨by have := stA.1; omega, stA.2⟩ h2 hInv
 
@@ -736,9 +768,12 @@ def liqPostFresh (dex mkt victim liqTok mint vault tokProg : AccountView) (lp : 
   if remRaw > 0 then
     let minMm ← Market.get_minMm (AccountView.dataPtr mkt)
     let mmBps ← Market.get_mmBps (AccountView.dataPtr mkt)
-    let remEff ← sideEffQty (AccountView.dataPtr mkt) side remRaw
-    let remCap ← sideCloseCap (AccountView.dataPtr mkt) side remRaw
-    let remMm ← computeMarginWithFloor remEff mark mmBps minMm
+    let isLong := side == SIDE_LONG
+    let oiSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.oiLongOff else Market.oiShortOff)
+    let rawSide ← loadU64 (AccountView.dataPtr mkt) (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
+    let remEff ← effQtyCeil remRaw oiSide rawSide
+    let remCap ← legCloseCap remRaw oiSide rawSide
+    let remMm ← computeMarginWithAdlFloor remEff oiSide rawSide mark mmBps minMm
     let postEq ← checkedAdd64 (avail - fee) posPnl
     SolanaM.require (remCap > 0 && remEff > 0 && avail - fee > 0 && postEq ≥ remMm && remMm ≥ minMm) PErr.invalidParams
   liqFeeThen dex victim liqTok mint vault tokProg lp freeCap legLock fee tail
@@ -816,17 +851,23 @@ theorem liqPostFresh_split (dex mkt victim liqTok mint vault tokProg : AccountVi
     obtain ⟨mmBps, s11, h21, h22⟩ := (bind_ok_iff _ _ _ _ _).mp h20
     obtain ⟨-, hs11⟩ := (Market.get_mmBps_ok_iff _ _ _ _).mp h21
     have hs11' := hs11.symm; subst hs11'
-    obtain ⟨remEff, s12, h23, h24⟩ := (bind_ok_iff _ _ _ _ _).mp h22
-    have st12 := sideEffQty_stepOK _ _ _ _ (hR24.mono (by omega)) h23
-    have m12 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_sEff _ _ _) h23
+    obtain ⟨oiSide, s11a, h22a, h22b⟩ := (bind_ok_iff _ _ _ _ _).mp h22
+    obtain ⟨-, hs11a⟩ := (loadU64_ok_iff _ _ _ _ _).mp h22a
+    have hs11a' := hs11a.symm; subst hs11a'
+    obtain ⟨rawSide, s11b, h22c, h22d⟩ := (bind_ok_iff _ _ _ _ _).mp h22b
+    obtain ⟨-, hs11b⟩ := (loadU64_ok_iff _ _ _ _ _).mp h22c
+    have hs11b' := hs11b.symm; subst hs11b'
+    obtain ⟨remEff, s12, h23, h24⟩ := (bind_ok_iff _ _ _ _ _).mp h22d
+    obtain ⟨-, st12⟩ := effQtyCeil_spec (hR24.mono (by omega)) h23
+    have m12 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_eqc _ _ _) h23
     obtain ⟨remCap, s13, h25, h26⟩ := (bind_ok_iff _ _ _ _ _).mp h24
     have hR12 : StackRoom s12 32 := StackStep.room_after (need := 32) (k := 8) (hR24.mono (by omega)) st12.1
-    have st13 := sideCloseCap_stepOK _ _ _ _ (hR12.mono (by omega)) h25
-    have m13 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_scc _ _ _) h25
+    obtain ⟨-, st13⟩ := legCloseCap_spec (hR12.mono (by omega)) h25
+    have m13 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_lcc _ _ _) h25
     obtain ⟨remMm, s14, h27, h28⟩ := (bind_ok_iff _ _ _ _ _).mp h26
     have hR13 : StackRoom s13 16 := StackStep.room_after (need := 16) (k := 8) (hR12.mono (by omega)) st13.1
-    obtain ⟨-, st14⟩ := computeMarginWithFloor_spec hR13 h27
-    have m14 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_cmf _ _ _ _) h27
+    obtain ⟨-, st14⟩ := computeMarginWithAdlFloor_spec hR13 h27
+    have m14 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_cmaf _ _ _ _ _ _) h27
     obtain ⟨postEq, s15, h29, h30⟩ := (bind_ok_iff _ _ _ _ _).mp h28
     obtain ⟨-, -, -, hs15⟩ := (checkedAdd64_ok_iff _ _ _ _ _).mp h29
     have hs15' := hs15.symm; subst hs15'

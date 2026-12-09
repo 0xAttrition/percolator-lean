@@ -44,7 +44,8 @@ macro "mps" : tactic => `(tactic| first
   | with_reducible exact mp_csg _ _ _ | with_reducible exact mp_cml _ _ _
   | with_reducible exact mp_wos _ _ _ _ | with_reducible exact mp_sfl _ _ _ _ _ _ _
   | with_reducible exact mp_rfp _ _ _ _ _ _ _ | with_reducible exact mp_rwp _ _ _ _
-  | with_reducible exact mp_eqc _ _ _ | with_reducible exact mp_cmr _ _ _ | with_reducible exact mp_cmf _ _ _ _
+  | with_reducible exact mp_eqc _ _ _ | with_reducible exact mp_aeq _ _ _ _
+  | with_reducible exact mp_cmr _ _ _ | with_reducible exact mp_cmf _ _ _ _ | with_reducible exact mp_cmaf _ _ _ _ _ _
   | with_reducible exact mp_sEff _ _ _ | with_reducible exact mp_lEff _ _
   | with_reducible exact mp_sync _ _ _ _
   | with_reducible exact SvmMetaPres.of_pureM (PureM.nextCursor _)
@@ -79,11 +80,14 @@ theorem mp_rfp (d m f a b c e : UInt64) : SvmMetaPres (realizeFrontedPnl d m f a
 theorem mp_rwp (d m f a : UInt64) : SvmMetaPres (realizeWinnerPnl d m f a) := by
   unfold realizeWinnerPnl; mpk
 theorem mp_eqc (a b c : UInt64) : SvmMetaPres (effQtyCeil a b c) := by unfold effQtyCeil; mpk
+theorem mp_aeq (p : Bool) (a b c : UInt64) : SvmMetaPres (activeEffQty p a b c) := by unfold activeEffQty; mpk
 theorem mp_sEff (m : UInt64) (s : UInt8) (r : UInt64) : SvmMetaPres (sideEffQty m s r) := by unfold sideEffQty; mpk
 theorem mp_lEff (a b : UInt64) : SvmMetaPres (legEffectiveQty a b) := by unfold legEffectiveQty; mpk
 theorem mp_cmr (a b c : UInt64) : SvmMetaPres (computeMarginReq a b c) := by unfold computeMarginReq; mpk
 theorem mp_cmf (a b c d : UInt64) : SvmMetaPres (computeMarginWithFloor a b c d) := by
   unfold computeMarginWithFloor; mpk
+theorem mp_cmaf (a b c d e f : UInt64) : SvmMetaPres (computeMarginWithAdlFloor a b c d e f) := by
+  unfold computeMarginWithAdlFloor; mpk
 theorem mp_sync (m p i c : UInt64) : SvmMetaPres (syncLegMargins m p i c) := by unfold syncLegMargins; mpk
 
 theorem mp_clock : SvmMetaPres Core.Kernels.getClockSlot := by

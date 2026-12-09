@@ -421,13 +421,28 @@ decreasing_by
   have hle : (off + 4 + extLen.toUInt64).toNat ≤ mintLen.toNat := UInt64.le_iff_toNat_le.mp _hnext.2
   omega
 
+def NATIVE_MINT_W0 : UInt64 := 0x8481ABFE57889B06
+def NATIVE_MINT_W1 : UInt64 := 0x35C01846637F68FB
+def NATIVE_MINT_W2 : UInt64 := 0x553BEB1ADC39C4DA
+def NATIVE_MINT_W3 : UInt64 := 0x0100000000F0A098
+
+def isNativeMint (mint : AccountView) : SolanaM Bool := do
+  let kp := AccountView.keyPtr mint
+  let w0 ← loadU64 kp 0
+  let w1 ← loadU64 kp 8
+  let w2 ← loadU64 kp 16
+  let w3 ← loadU64 kp 24
+  return (w0 == NATIVE_MINT_W0 && w1 == NATIVE_MINT_W1 && w2 == NATIVE_MINT_W2 && w3 == NATIVE_MINT_W3)
+
 def checkInitializedTokAcc (tokAcc tokProg mint ownerKeyPtr : AccountView) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr tokAcc) (AccountView.keyPtr tokProg)) RErr.vaultMismatch
   SolanaM.require ((← AccountView.dataLen tokAcc) >= 165) RErr.vaultMismatch
   let tData := AccountView.dataPtr tokAcc
   SolanaM.require (← pubkeyEq tData (AccountView.keyPtr mint)) RErr.mintMismatch
   SolanaM.require (← pubkeyEq (tData + 32) (AccountView.keyPtr ownerKeyPtr)) RErr.vaultMismatch
-  SolanaM.require ((← loadU8 tData 108) == 1) RErr.vaultMismatch -- AccountState::Initialized
+  SolanaM.require ((← loadU32 tData 72) == 0) RErr.vaultMismatch   -- COption::None delegate
+  SolanaM.require ((← loadU8 tData 108) == 1) RErr.vaultMismatch   -- AccountState::Initialized
+  SolanaM.require ((← loadU32 tData 129) == 0) RErr.vaultMismatch  -- COption::None close_authority
 
 /-- Cryptographically verify that `rewAuthPda` is NOT a top-level signer AND matches the exact
     Solana PDA `SHA-256("rewm"(4B) || cfg.key(32B) || bump(1B) || progId(32B) || "ProgramDerivedAddress"(21B))`.
@@ -637,6 +652,11 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
   let initReserveRateE6 ← loadU64 ix.ptr 20
   verifyRewAuthPda cfg rewAuthPda bump progId
   SolanaM.require (burnMode <= 1) RErr.badBurnMode
+  if burnMode == 0 then
+    -- SPL Token forbids Burn on wSOL NativeMint (must use burnMode = 1 dead-sink)
+    -- and a mint with active freeze_authority could permanently freeze targetEscrow!
+    SolanaM.require (!(← isNativeMint effTargetMint)) RErr.badBurnMode
+    SolanaM.require ((← loadU32 (AccountView.dataPtr effTargetMint) 46) == 0) RErr.mintMismatch
   SolanaM.require (epochSlots >= MIN_EPOCH_SLOTS && epochSlots <= MAX_EPOCH_SLOTS) PErr.invalidParams
   SolanaM.require (minBatchQuote >= 1) PErr.invalidParams
   SolanaM.require (initReserveRateE6 >= MIN_RATE_E6 && initReserveRateE6 <= MAX_RATE_E6) PErr.invalidParams

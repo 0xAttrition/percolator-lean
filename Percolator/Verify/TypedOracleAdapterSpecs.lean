@@ -18,17 +18,13 @@ open Percolator Percolator.Core.SimpleOps Percolator.TypedAccounts Percolator.Or
 namespace Percolator.Verify.TypedOracleAdapterSpecs
 
 elab "expand_sidePay" h:ident : tactic => withMainContext do
-  let n := (((`_private).append `Percolator.Core.SimpleOps).num 0).append
-    `Percolator.Core.SimpleOps.applySidePay
+  let n := `Percolator.Core.SimpleOps.applySidePay
   let ld ← getLocalDeclFromUserName h.getId
   let ty ← instantiateMVars ld.type
   let ty' ← deltaExpand ty (fun c => c == n)
   liftMetaTactic1 fun mvarId => mvarId.changeLocalDecl ld.fvarId ty'
 
-elab "sidePay" : term => do
-  let n := (((`_private).append `Percolator.Core.SimpleOps).num 0).append
-    `Percolator.Core.SimpleOps.applySidePay
-  return mkConst n
+abbrev sidePay := Percolator.Core.SimpleOps.applySidePay
 
 private theorem scratch_keep (mData : Ptr) (s s' : SvmState)
     (hv : SpanValid mData Market.size)
@@ -190,7 +186,7 @@ private theorem side_long (mData delta : UInt64) (s s' : SvmState)
     ∃ kL kS, Market.read s' mData = { Market.read s mData with kLong := kL, kShort := kS } ∧
       s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
       s.stackSp.toNat ≤ s'.stackSp.toNat + 16 := by
-  expand_sidePay h
+  unfold sidePay Percolator.Core.SimpleOps.applySidePay at h
   have hne : (delta == 0) = false := by simpa [beq_eq_false_iff_ne] using hZ
   simp only [hne, Bool.false_eq_true, ↓reduceIte, Market.get_oiLong, Market.get_rawBasisLong,
     Market.get_oiShort, Market.get_rawBasisShort, Market.add_kLong, Market.sub_kShort] at h
@@ -263,7 +259,7 @@ private theorem side_short (mData delta : UInt64) (s s' : SvmState)
     ∃ kL kS, Market.read s' mData = { Market.read s mData with kLong := kL, kShort := kS } ∧
       s'.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
       s.stackSp.toNat ≤ s'.stackSp.toNat + 16 := by
-  expand_sidePay h
+  unfold sidePay Percolator.Core.SimpleOps.applySidePay at h
   have hne : (delta == 0) = false := by simpa [beq_eq_false_iff_ne] using hZ
   simp only [hne, Bool.false_eq_true, ↓reduceIte, Market.get_oiShort, Market.get_rawBasisShort,
     Market.get_oiLong, Market.get_rawBasisLong, Market.add_kShort, Market.sub_kLong] at h
@@ -345,11 +341,23 @@ private def oracleFund (mData : Ptr) (newPrice : UInt64) (fundSign : UInt8) (fun
 
 private def oraclePrice (mData : Ptr) (newPrice oldPrice diff : UInt64) (fundSign : UInt8) (fundE6 curSlot : UInt64) :
     SolanaM Unit := do
-  if newPrice > oldPrice then
-    sidePay mData true diff
-  else if oldPrice > newPrice then
-    sidePay mData false diff
-  oracleFund mData newPrice fundSign fundE6 curSlot
+  let (netLong, netDelta) : Bool × UInt64 :=
+    if newPrice > oldPrice then
+      if fundE6 == 0 then (true, diff)
+      else if fundSign != 0 then (true, diff + fundE6)
+      else if diff >= fundE6 then (true, diff - fundE6)
+      else (false, fundE6 - diff)
+    else if oldPrice > newPrice then
+      if fundE6 == 0 then (false, diff)
+      else if fundSign == 0 then (false, diff + fundE6)
+      else if diff >= fundE6 then (false, diff - fundE6)
+      else (true, fundE6 - diff)
+    else
+      (fundSign != 0, fundE6)
+  if netDelta > 0 then
+    sidePay mData netLong netDelta
+  Market.set_markPrice mData newPrice
+  Market.set_lastOracleSlot mData curSlot
 
 private def oracleJoin (mData : Ptr) (newPrice oldPrice diff : UInt64) (fundSign : UInt8) (fundE6 oiL oiS curSlot : UInt64) :
     SolanaM Unit := do
@@ -443,39 +451,38 @@ private theorem price_ok (mData newPrice oldPrice diff : UInt64) (fundSign : UIn
     (base : Market) (s s' : SvmState) (hv : SpanValid mData Market.size)
     (hLo : 40 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hRead : Market.read s mData = base)
-    (hUp : newPrice > oldPrice → diff ≠ 0) (hDn : oldPrice > newPrice → diff ≠ 0)
+    (_hUp : newPrice > oldPrice → diff ≠ 0) (_hDn : oldPrice > newPrice → diff ≠ 0)
     (h : oraclePrice mData newPrice oldPrice diff fundSign fundE6 curSlot s = .ok () s') :
     ∃ kL kS, Market.read s' mData =
       { base with kLong := kL, kShort := kS, markPrice := newPrice, lastOracleSlot := curSlot } := by
   unfold oraclePrice at h
   dsimp only at h
-  by_cases hu : newPrice > oldPrice
-  · simp only [hu, ↓reduceIte] at h
+  generalize hNet : (if newPrice > oldPrice then
+      if fundE6 == 0 then (true, diff)
+      else if fundSign != 0 then (true, diff + fundE6)
+      else if diff >= fundE6 then (true, diff - fundE6)
+      else (false, fundE6 - diff)
+    else if oldPrice > newPrice then
+      if fundE6 == 0 then (false, diff)
+      else if fundSign == 0 then (false, diff + fundE6)
+      else if diff >= fundE6 then (false, diff - fundE6)
+      else (true, fundE6 - diff)
+    else
+      (fundSign != 0, fundE6)) = net at h
+  rcases net with ⟨netLong, netDelta⟩
+  dsimp only at h
+  by_cases hn : netDelta > 0
+  · simp only [hn, ↓reduceIte] at h
     rw [bind_ok_iff] at h
     rcases h with ⟨_, s1, hSide, h⟩
-    have ⟨kL, kS, hR, hHi1, hBk⟩ :=
-      side_k mData true diff s s1 hv (by omega) hHi (hUp hu) hSide
-    have hLo1 : 24 ≤ s1.stackSp.toNat := by omega
+    have hZ : netDelta ≠ 0 := by intro hz; rw [hz] at hn; exact UInt64.lt_irrefl _ hn
+    have ⟨kL, kS, hR, _, _⟩ := side_k mData netLong netDelta s s1 hv (by omega) hHi hZ hSide
     have hRead1 : Market.read s1 mData = { base with kLong := kL, kShort := kS } := by rw [hR, hRead]
-    have ⟨kL', kS', hF⟩ :=
-      fund_ok mData newPrice fundSign fundE6 curSlot _ s1 s' hv hLo1 hHi1 hRead1 h
-    refine ⟨kL', kS', ?_⟩
-    rw [hF, flatK]
-  · simp only [hu, ↓reduceIte] at h
-    by_cases hd : oldPrice > newPrice
-    · simp only [hd, ↓reduceIte] at h
-      rw [bind_ok_iff] at h
-      rcases h with ⟨_, s1, hSide, h⟩
-      have ⟨kL, kS, hR, hHi1, hBk⟩ :=
-        side_k mData false diff s s1 hv (by omega) hHi (hDn hd) hSide
-      have hLo1 : 24 ≤ s1.stackSp.toNat := by omega
-      have hRead1 : Market.read s1 mData = { base with kLong := kL, kShort := kS } := by rw [hR, hRead]
-      have ⟨kL', kS', hF⟩ :=
-        fund_ok mData newPrice fundSign fundE6 curSlot _ s1 s' hv hLo1 hHi1 hRead1 h
-      refine ⟨kL', kS', ?_⟩
-      rw [hF, flatK]
-    · simp only [hd, ↓reduceIte] at h
-      exact fund_ok mData newPrice fundSign fundE6 curSlot base s s' hv (by omega) hHi hRead h
+    have hS := sets_ok mData newPrice curSlot ({ base with kLong := kL, kShort := kS }) s1 s' hv hRead1 h
+    exact ⟨kL, kS, by rw [hS, flat4]⟩
+  · simp only [hn, ↓reduceIte] at h
+    have hS := sets_ok mData newPrice curSlot base s s' hv hRead h
+    exact ⟨base.kLong, base.kShort, by rw [hS, flat0]⟩
 
 private theorem join_ok (mData newPrice oldPrice diff : UInt64) (fundSign : UInt8) (fundE6 oiL oiS curSlot : UInt64)
     (base : Market) (s s' : SvmState) (hv : SpanValid mData Market.size)
@@ -1965,7 +1972,7 @@ theorem oracleAdapter_init_pins_feed_and_market
   have hRun : (LeanSVM.CPI.zeroWords aData 0 (adpLen >>> 3) >>= fun _ =>
       initTail n ix aData percProg mkt feed pdaBump feedType qFeedType
         maxFeedAge maxConfBps fundBpsStep adpLen) s = .ok () s' := by
-    by_cases hPy : (decide (ix.len ≥ 117) && feedType == FEED_PYTH_V2) = true
+    by_cases hPy : (decide (ix.len ≥ 60) && feedType == FEED_PYTH_V2) = true
     · simp only [hPy, ↓reduceIte] at h
       rcases bind_pureM_ok (PureM.loadU64 ix.ptr 28) h with ⟨_, _, h⟩
       rcases bind_pureM_ok (PureM.loadU64 ix.ptr 36) h with ⟨_, _, h⟩

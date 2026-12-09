@@ -642,6 +642,72 @@ theorem computeMarginWithFloor_spec {eff mark bps floor r : UInt64} {s s' : SvmS
     · have : ¬ q.toNat < floor.toNat := fun x => hl (UInt64.lt_iff_toNat_lt.mpr x)
       simp only [hl, ↓reduceIte]; omega
 
+/-- Post-ADL 5-move keeper rounding cushion in `Nat`. -/
+def adlDustNat (eff oi raw : Nat) : Nat :=
+  if raw = 0 ∨ raw ≤ oi ∨ eff = 0 then 0 else (eff - 1) / 2_000_000 + 1
+
+/-- `max floor (marginReqNat … + adlDustNat …)` (`0` for `eff = 0`). -/
+def marginAdlFloorNat (eff oi raw mark bps floor : Nat) : Nat :=
+  if eff = 0 then 0 else max floor (marginReqNat eff mark bps + adlDustNat eff oi raw)
+
+theorem adlDustMargin_toNat (eff oi raw : UInt64) :
+    (adlDustMargin eff oi raw).toNat = adlDustNat eff.toNat oi.toNat raw.toNat := by
+  unfold adlDustMargin adlDustNat
+  by_cases hc : (raw == 0 || oi >= raw || eff == 0) = true
+  · simp only [hc, ↓reduceIte]
+    have hc' : raw.toNat = 0 ∨ raw.toNat ≤ oi.toNat ∨ eff.toNat = 0 := by
+      rcases Bool.or_eq_true_iff.mp hc with h1 | h3
+      · rcases Bool.or_eq_true_iff.mp h1 with h1a | h1b
+        · left; have := beq_iff_eq.mp h1a; subst this; rfl
+        · right; left; exact UInt64.le_iff_toNat_le.mp (by simpa using h1b)
+      · right; right; have := beq_iff_eq.mp h3; subst this; rfl
+    simp [hc']
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+    have hc' : ¬ (raw.toNat = 0 ∨ raw.toNat ≤ oi.toNat ∨ eff.toNat = 0) := by
+      intro hh; apply hc
+      rcases hh with h0 | hle | he0
+      · have : raw = 0 := UInt64.toNat_inj.mp (by rw [h0]; rfl); simp [this]
+      · have : oi >= raw := UInt64.le_iff_toNat_le.mpr hle; simp [this]
+      · have : eff = 0 := UInt64.toNat_inj.mp (by rw [he0]; rfl); simp [this]
+    simp only [hc', ↓reduceIte]
+    have hePos : 1 ≤ eff.toNat := by omega
+    have hsub : (eff - 1).toNat = eff.toNat - 1 := u64_sub_toNat hePos
+    have h2m : (2_000_000 : UInt64).toNat = 2_000_000 := rfl
+    have hdiv : ((eff - 1) / 2_000_000).toNat = (eff.toNat - 1) / 2_000_000 := by
+      rw [UInt64.toNat_div, hsub, h2m]
+    have hlt : eff.toNat < 2 ^ 64 := eff.toNat_lt
+    have hno : ((eff - 1) / 2_000_000).toNat + (1 : UInt64).toNat < 2 ^ 64 := by
+      rw [hdiv]; have : (1 : UInt64).toNat = 1 := rfl; omega
+    rw [u64_add_toNat hno, hdiv]; rfl
+
+theorem computeMarginWithAdlFloor_spec {eff oi raw mark bps floor r : UInt64} {s s' : SvmState}
+    (hSp : StackRoom s 16)
+    (h : computeMarginWithAdlFloor eff oi raw mark bps floor s = .ok r s') :
+    r.toNat = marginAdlFloorNat eff.toNat oi.toNat raw.toNat mark.toNat bps.toNat floor.toNat ∧
+    StepOK s s' 16 := by
+  unfold computeMarginWithAdlFloor at h
+  by_cases he : (eff == 0) = true
+  · simp only [he, ↓reduceIte] at h
+    obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
+    have : eff = 0 := beq_iff_eq.mp he
+    subst this
+    exact ⟨by simp [marginAdlFloorNat], StepOK.refl _ _⟩
+  · simp only [he, Bool.false_eq_true, ↓reduceIte] at h
+    have hne : eff.toNat ≠ 0 := fun e => he (by simp [UInt64.toNat_inj.mp (by rw [e]; rfl : eff.toNat = (0 : UInt64).toNat)])
+    obtain ⟨q0, s1, h1, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
+    obtain ⟨hq0, hs⟩ := computeMarginReq_spec hSp h1
+    obtain ⟨q, s2, hadd, h2⟩ := (bind_ok_iff _ _ _ _ _).mp hb
+    obtain ⟨_, _, hq, rfl⟩ := MathSpecs.checkedAdd64_exact_spec _ _ _ _ _ hadd
+    obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h2
+    refine ⟨?_, hs⟩
+    simp only [marginAdlFloorNat, hne, ↓reduceIte]
+    rw [hq0, adlDustMargin_toNat] at hq
+    by_cases hl : q < floor
+    · have := UInt64.lt_iff_toNat_lt.mp hl
+      simp only [hl, ↓reduceIte]; omega
+    · have : ¬ q.toNat < floor.toNat := fun x => hl (UInt64.lt_iff_toNat_lt.mpr x)
+      simp only [hl, ↓reduceIte]; omega
+
 /-! ### ADL / proportional-reduction helpers -/
 
 theorem deriveAdlU64_spec {oi raw r : UInt64} {s s' : SvmState} (hSp : StackRoom s 8)
@@ -854,6 +920,46 @@ theorem effQtyCeil_step {rawB oi raw r : UInt64} {s s' : SvmState} (hSp : StackR
     · simp only [hge, ↓reduceIte] at h ⊢
       obtain ⟨-, hq, hs⟩ := mulDiv64Ceil_step hSp h
       exact ⟨hq, hs⟩
+
+theorem effQtyCeil_spec {rawB oi raw r : UInt64} {s s' : SvmState} (hSp : StackRoom s 8)
+    (h : effQtyCeil rawB oi raw s = .ok r s') :
+    r.toNat = (if raw = 0 then 0 else if oi ≥ raw then rawB.toNat
+      else (rawB.toNat * oi.toNat + raw.toNat - 1) / raw.toNat) ∧ StepOK s s' 8 :=
+  effQtyCeil_step hSp h
+
+theorem legCloseCap_spec {rawB oi raw r : UInt64} {s s' : SvmState} (hSp : StackRoom s 8)
+    (h : legCloseCap rawB oi raw s = .ok r s') :
+    r.toNat = (if raw = 0 then 0 else if oi ≥ raw then rawB.toNat
+      else rawB.toNat * oi.toNat / raw.toNat) ∧ StepOK s s' 8 := by
+  unfold legCloseCap at h
+  by_cases hr : (raw == 0) = true
+  · simp only [hr, ↓reduceIte] at h
+    obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
+    have : raw = 0 := beq_iff_eq.mp hr
+    exact ⟨by simp [this], StepOK.refl _ _⟩
+  · simp only [hr, Bool.false_eq_true, ↓reduceIte] at h
+    have hne : raw ≠ 0 := fun e => hr (by simp [e])
+    by_cases hge : oi ≥ raw
+    · simp only [hge, ↓reduceIte] at h
+      obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
+      exact ⟨by simp [hne, hge], StepOK.refl _ _⟩
+    · simp only [hge, ↓reduceIte] at h
+      obtain ⟨-, hq, hs⟩ := mulDiv64_step hSp h
+      exact ⟨by simp [hne, hge, hq], hs⟩
+
+theorem activeEffQty_spec {isActive : Bool} {rawB oi raw r : UInt64} {s s' : SvmState} (hSp : StackRoom s 8)
+    (h : activeEffQty isActive rawB oi raw s = .ok r s') :
+    r.toNat = (if isActive = true then
+      (if raw = 0 then 0 else if oi ≥ raw then rawB.toNat
+        else (rawB.toNat * oi.toNat + raw.toNat - 1) / raw.toNat) else 0) ∧ StepOK s s' 8 := by
+  unfold activeEffQty at h
+  cases isActive
+  · simp only [Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
+    exact ⟨by simp, StepOK.refl _ _⟩
+  · simp only [↓reduceIte] at h
+    obtain ⟨hq, hs⟩ := effQtyCeil_step hSp h
+    exact ⟨by simp [hq], hs⟩
 
 theorem legEffectiveQty_spec {d m p lp : Ptr} (f : Frame d m p lp) {s0 s s' : SvmState}
     {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg} {r : UInt64}
@@ -1357,8 +1463,10 @@ theorem verifyLegFreshAgainstMkt_spec (pfl lp mkt progId cur : UInt64) (rl : Boo
     let M := Market.read s (AccountView.dataPtr mkt)
     let L := Leg.read s lp
     (L.bankruptMark = 0 ∧ L.entryK = kSideOf M L.side ∧ (M.lastOracleSlot ≠ cur ∨ L.postOracle = 1) ∧
-      ∃ s1 effRaw s2 expMm0, sideEffQty (AccountView.dataPtr mkt) L.side L.rawBasis s = .ok effRaw s1 ∧
-        computeMarginWithFloor effRaw M.markPrice M.mmBps M.minMm s1 = .ok expMm0 s2 ∧
+      let oiSide  := if L.side == SIDE_LONG then M.oiLong else M.oiShort
+      let rawSide := if L.side == SIDE_LONG then M.rawBasisLong else M.rawBasisShort
+      ∃ s1 effRaw s2 expMm0, effQtyCeil L.rawBasis oiSide rawSide s = .ok effRaw s1 ∧
+        computeMarginWithAdlFloor effRaw oiSide rawSide M.markPrice M.mmBps M.minMm s1 = .ok expMm0 s2 ∧
         (Leg.read s2 lp).cachedMm = (if L.rawBasis > 0 && expMm0 < M.minMm then M.minMm else expMm0)) ∨
     (L.bankruptMark ≠ 0 ∧ rl = false ∧ kSideOf M L.side < L.entryK ∧
       ∃ s1 loss, mulDiv64CeilSat L.rawBasis (L.entryK - kSideOf M L.side) (POS_SCALE * K_SCALE) s = .ok loss s1 ∧
@@ -1415,6 +1523,12 @@ theorem verifyLegFreshAgainstMkt_spec (pfl lp mkt progId cur : UInt64) (rl : Boo
     obtain ⟨rB, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
     clear h; have h := hb; clear hb
     obtain ⟨hrB, rfl⟩ := (Leg.get_rawBasis_ok_iff _ _ _ _).mp h8
+    obtain ⟨oiS, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
+    clear h; have h := hb; clear hb
+    obtain ⟨hoiS, rfl⟩ := (loadU64_ok_iff _ _ _ _ _).mp h8
+    obtain ⟨rawS, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
+    clear h; have h := hb; clear hb
+    obtain ⟨hrawS, rfl⟩ := (loadU64_ok_iff _ _ _ _ _).mp h8
     obtain ⟨mp, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
     clear h; have h := hb; clear hb
     obtain ⟨hmp, rfl⟩ := (Market.get_markPrice_ok_iff _ _ _ _).mp h8
@@ -1432,7 +1546,11 @@ theorem verifyLegFreshAgainstMkt_spec (pfl lp mkt progId cur : UInt64) (rl : Boo
     clear h; have h := hb; clear hb
     obtain ⟨hcmv, rfl⟩ := (Leg.get_cachedMm_ok_iff _ _ _ _).mp hC
     obtain ⟨hq, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h
-    subst hrB hmp hmb hmm hsd
+    have hoiEq : oiS = (if L.side == SIDE_LONG then M.oiLong else M.oiShort) := by
+      rw [hoiS, hsd]; split <;> rfl
+    have hrawEq : rawS = (if L.side == SIDE_LONG then M.rawBasisLong else M.rawBasisShort) := by
+      rw [hrawS, hsd]; split <;> rfl
+    subst hrB hmp hmb hmm hsd hoiEq hrawEq
     refine Or.inl ⟨?_, ?_, ?_, sA, eff, _, e0, hA, hB, ?_⟩
     · rw [← hbk]; simpa using hb0
     · rw [← heK, ← hk]; simpa using hek
@@ -1866,11 +1984,13 @@ def effNat (L : Leg) (M : Market) : Nat :=
     if raw = 0 then 0 else if oi ≥ raw then L.rawBasis.toNat
     else (L.rawBasis.toNat * oi.toNat + raw.toNat - 1) / raw.toNat
 
-/-- `isActivePos`-floored margin requirement (`bps` = `mmBps` or `imBps`). -/
+/-- `isActivePos`-floored margin requirement (`bps` = `mmBps` or `imBps`), including post-ADL keeper dust cushion. -/
 def newMarginNat (L : Leg) (M : Market) (bps : UInt64) : Nat :=
+  let oi  := if L.side = SIDE_LONG then M.oiLong else M.oiShort
+  let raw := if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort
   if (L.side ≠ SIDE_FLAT ∧ 0 < L.rawBasis.toNat) ∧
-      marginFloorNat (effNat L M) M.markPrice.toNat bps.toNat M.minMm.toNat < M.minMm.toNat
-  then M.minMm.toNat else marginFloorNat (effNat L M) M.markPrice.toNat bps.toNat M.minMm.toNat
+      marginAdlFloorNat (effNat L M) oi.toNat raw.toNat M.markPrice.toNat bps.toNat M.minMm.toNat < M.minMm.toNat
+  then M.minMm.toNat else marginAdlFloorNat (effNat L M) oi.toNat raw.toNat M.markPrice.toNat bps.toNat M.minMm.toNat
 
 /-- Rebalance of the leg's isolated `lockedMm` against free capital: `(lockedMm', capital', totalLockedMm')`. -/
 def lockRebal (oldLock newMm cap tlm : UInt64) : UInt64 × UInt64 × UInt64 :=
@@ -1920,11 +2040,14 @@ theorem lockFacts_B0 {oldLock newMm cap tlm : UInt64} (hA : ¬ oldLock > newMm) 
 /-- `newMm` computed by the kernel, in Nat form. -/
 theorem newMargin_toNat {L : Leg} {M : Market} {bps eff n0 newMm : UInt64}
     (heff : eff.toNat = effNat L M)
-    (hq : n0.toNat = marginFloorNat eff.toNat M.markPrice.toNat bps.toNat M.minMm.toNat)
+    (hq : n0.toNat = marginAdlFloorNat eff.toNat (if L.side = SIDE_LONG then M.oiLong else M.oiShort).toNat
+            (if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort).toNat
+            M.markPrice.toNat bps.toNat M.minMm.toNat)
     (hNM : (if (L.side != SIDE_FLAT && decide (L.rawBasis > 0) && decide (n0 < M.minMm)) = true
             then M.minMm else n0) = newMm) : newMm.toNat = newMarginNat L M bps := by
   subst hNM
   unfold newMarginNat
+  dsimp only
   rw [← heff, ← hq]
   by_cases hc : (L.side ≠ SIDE_FLAT ∧ 0 < L.rawBasis.toNat) ∧ n0.toNat < M.minMm.toNat
   · have h1 : (L.side != SIDE_FLAT && decide (L.rawBasis > 0) && decide (n0 < M.minMm)) = true := by
@@ -1980,23 +2103,60 @@ theorem syncLegMargins_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64}
   getL Leg.get_cachedIm_ok_iff
   getL Leg.get_side_ok_iff
   getL Leg.get_rawBasis_ok_iff
-  bd
-  obtain ⟨hq0, hs, c⟩ := legEffectiveQty_spec f c (hSp.mono (by omega)) hk
+  obtain ⟨oiS, s_oi, hkOi, h1⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨hoiS, rfl⟩ := (loadU64_ok_iff _ _ _ _ _).mp hkOi
+  obtain ⟨rawS, s_raw, hkRaw, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h1
+  obtain ⟨hrawS, rfl⟩ := (loadU64_ok_iff _ _ _ _ _).mp hkRaw
+  have hoiEq : oiS = (if L.side = SIDE_LONG then M.oiLong else M.oiShort) := by
+    rw [hoiS, ← c.rm]; by_cases hL : L.side = SIDE_LONG
+    · simp only [hL, ↓reduceIte, beq_self_eq_true]; rfl
+    · simp only [hL, ↓reduceIte, beq_eq_false_iff_ne.mpr hL, Bool.false_eq_true]; rfl
+  have hrawEq : rawS = (if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) := by
+    rw [hrawS, ← c.rm]; by_cases hL : L.side = SIDE_LONG
+    · simp only [hL, ↓reduceIte, beq_self_eq_true]; rfl
+    · simp only [hL, ↓reduceIte, beq_eq_false_iff_ne.mpr hL, Bool.false_eq_true]; rfl
+  subst hoiEq hrawEq
+  obtain ⟨eff, s_eff, hkEff, h3⟩ := (bind_ok_iff _ _ _ _ _).mp h2
+  obtain ⟨hqEff, hs⟩ := activeEffQty_spec (hSp.mono (by omega)) hkEff
+  have hq0 : eff.toNat = effNat L M := by
+    rw [hqEff]; unfold effNat
+    by_cases hact : (L.side != SIDE_FLAT && decide (L.rawBasis > 0)) = true
+    · have hact' : L.side ≠ SIDE_FLAT ∧ 0 < L.rawBasis.toNat := by
+        simpa [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq, UInt64.lt_iff_toNat_lt] using hact
+      have hne : ¬ (L.side = SIDE_FLAT ∨ L.rawBasis = 0) := fun hh => by
+        rcases hh with h0 | h0
+        · exact hact'.1 h0
+        · rw [h0] at hact'; exact Nat.lt_irrefl 0 hact'.2
+      simp only [hact, hne, ↓reduceIte]
+    · have hflat : L.side = SIDE_FLAT ∨ L.rawBasis = 0 := by
+        by_cases hs0 : L.side = SIDE_FLAT
+        · exact Or.inl hs0
+        · right
+          by_cases hr0 : L.rawBasis = 0
+          · exact hr0
+          · exfalso; apply hact
+            simp only [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
+            exact ⟨hs0, Nat.pos_of_ne_zero (fun hz => hr0 (UInt64.toNat_inj.mp (by rw [hz]; rfl)))⟩
+      simp only [hact, hflat, Bool.false_eq_true, ↓reduceIte]
+  have c := c.stackOnly f hs.2.1
+  clear h h1 h2; have h := h3; clear h3
   getM Market.get_markPrice_ok_iff
   getM Market.get_minMm_ok_iff
   getM Market.get_mmBps_ok_iff
-  bd
+  obtain ⟨newMm0, s_mm, hkMm, h4⟩ := (bind_ok_iff _ _ _ _ _).mp h
   have hR : StackRoom _ 32 := StackStep.room_after (need := 32) (k := 8) (hSp.mono (by omega)) hs.1
   have hs0 := hs
-  obtain ⟨hq1, hs1⟩ := computeMarginWithFloor_spec (hR.mono (by omega)) hk
+  obtain ⟨hq1, hs1⟩ := computeMarginWithAdlFloor_spec (hR.mono (by omega)) hkMm
   have c := c.stackOnly f hs1.2.1
   have hR2 : StackRoom _ 16 := StackStep.room_after (need := 16) (k := 16) hR hs1.1
+  clear h; have h := h4; clear h4
   getM Market.get_imBps_ok_iff
-  bd
-  obtain ⟨hq2, hs2⟩ := computeMarginWithFloor_spec hR2 hk
+  obtain ⟨newIm0, s_im, hkIm, h5⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨hq2, hs2⟩ := computeMarginWithAdlFloor_spec hR2 hkIm
   have c := c.stackOnly f hs2.2.1
-  generalize hNM : (if (L.side != SIDE_FLAT && decide (L.rawBasis > 0) && decide (_ < M.minMm)) = true then M.minMm else _) = newMm at h
-  generalize hNI : (if (L.side != SIDE_FLAT && decide (L.rawBasis > 0) && decide (v < M.minMm)) = true then M.minMm else v) = newIm at h
+  clear h; have h := h5; clear h5
+  generalize hNM : (if (L.side != SIDE_FLAT && decide (L.rawBasis > 0) && decide (newMm0 < M.minMm)) = true then M.minMm else newMm0) = newMm at h
+  generalize hNI : (if (L.side != SIDE_FLAT && decide (L.rawBasis > 0) && decide (newIm0 < M.minMm)) = true then M.minMm else newIm0) = newIm at h
   getH PortfolioHeader.get_totalMm_ok_iff
   getH PortfolioHeader.get_totalIm_ok_iff
   ck
@@ -2011,8 +2171,8 @@ theorem syncLegMargins_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64}
   setL Leg.read_after_set_postOracle
   getL Leg.get_lockedMm_ok_iff
   dsimp only at h
-  have hMm := newMargin_toNat (L := L) (M := M) (bps := M.mmBps) (by rw [hq0]; rfl) hq1 hNM
-  have hIm := newMargin_toNat (L := L) (M := M) (bps := M.imBps) (by rw [hq0]; rfl) hq2 hNI
+  have hMm := newMargin_toNat (L := L) (M := M) (bps := M.mmBps) hq0 hq1 hNM
+  have hIm := newMargin_toNat (L := L) (M := M) (bps := M.imBps) hq0 hq2 hNI
   have hSt : StackStep _ _ 40 := (hs0.1.trans hs1.1).trans hs2.1
   by_cases hA : L.lockedMm > newMm
   · simp only [hA, ↓reduceIte] at h

@@ -82,11 +82,11 @@ end InsPoolOff
 namespace InsRecOff
   def size              : UInt64 := 88
   def magic             : UInt64 := 0  -- u32 ("INSR"; permanently stamped "DEAD" on CloseReceipt)
-  def lastDepositBucket : UInt64 := 4  -- u32 ((curSlot >>> 4) &&& 0xFFFFFFFF)
+  def lastDepositBucket : UInt64 := 4  -- u32 ((curSlot >>> 4) &&& 0xFFFFFFFF; legacy compatibility)
   def shares            : UInt64 := 8  -- u64
   def pool              : UInt64 := 16 -- Pubkey (32)
   def owner             : UInt64 := 48 -- Pubkey (32)
-  -- bytes 80..87: zero padding
+  def lastDepositSlot   : UInt64 := 80 -- u64 (exact full-precision deposit slot; zero truncation/wrap)
 end InsRecOff
 
 theorem ins_layout_sizes_valid :
@@ -467,6 +467,7 @@ def handleDeposit (input : Ptr) : SolanaM Unit := do
   storeU64 pData InsPoolOff.totalShares newTotSh
   storeU64 rData InsRecOff.shares newRecSh
   storeU32 rData InsRecOff.lastDepositBucket curBucket.toUInt32
+  storeU64 rData InsRecOff.lastDepositSlot curSlot
 
   -- CPI into Core `Op 8 DepositInsurance(amount)` (forwarding `owner` signature)
   let accs7 ← stackAlloc 56
@@ -528,11 +529,11 @@ def handleWithdraw (input : Ptr) : SolanaM Unit := do
   SolanaM.require (burnShares <= curSh) PErr.insufficientFunds
   SolanaM.require (totSh > 0) PErr.nonzeroState
 
-  -- Enforce optional anti-JIT withdraw cooldown
+  -- Enforce optional anti-JIT withdraw cooldown (exact full-precision UInt64 slot!)
   let cd ← loadU64 pData InsPoolOff.cooldownSlots
   if cd > 0 then
     let curSlot ← getClockSlot
-    let depSlot := (← loadU32 rData InsRecOff.lastDepositBucket).toUInt64 <<< 4
+    let depSlot ← loadU64 rData InsRecOff.lastDepositSlot
     let unlockSlot ← checkedAdd64 depSlot cd
     SolanaM.require (curSlot >= unlockSlot) IErr.cooldownActive
 

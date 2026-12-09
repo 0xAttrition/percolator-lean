@@ -641,17 +641,20 @@ theorem handleUpdateOracle_spec {c metas signers ix p t}
     rw [pre, ← same]
     rw [show b.tx.dataPtr i.val = AccountView.dataPtr (b.tx.slotPtr 0) from rfl]
     intro loaded
-    split at run
-    · rename_i empty
-      exact False.elim (loaded (by
-        simpa only [Bool.and_eq_true, beq_iff_eq, and_assoc] using empty))
-    · getField run via Market.get_maxMoveBps_ok_iff
-      step run into q, mState, computed
-      obtain ⟨priceGuard, _⟩ := bind_require_ok run
-      have qValue := (MathSpecs.mulDiv64_full_spec _ _ _ _ _ _ (room.mono (by decide)) computed).2.1
-      have le := UInt64.le_iff_toNat_le.mp (of_decide_eq_true priceGuard)
-      rw [qValue] at le
-      exact le
+    have hF : ∀ (a b c d : UInt64), ¬ (a = 0 ∧ b = 0 ∧ c = 0 ∧ d = 0) →
+        (a == 0 && b == 0 && c == 0 && d == 0) = false := by
+      intro a b c d hne
+      cases hc : (a == 0 && b == 0 && c == 0 && d == 0)
+      · rfl
+      · exact False.elim (hne (by simpa only [Bool.and_eq_true, beq_iff_eq, and_assoc] using hc))
+    rw [ite_eq_right (fun hc => False.elim (by rw [hF _ _ _ _ loaded] at hc; cases hc))] at run
+    getField run via Market.get_maxMoveBps_ok_iff
+    step run into q, mState, computed
+    obtain ⟨priceGuard, _⟩ := bind_require_ok run
+    have qValue := (MathSpecs.mulDiv64_full_spec _ _ _ _ _ _ (room.mono (by decide)) computed).2.1
+    have le := UInt64.le_iff_toNat_le.mp (of_decide_eq_true priceGuard)
+    rw [qValue] at le
+    exact le
 
 private theorem headerSpan {c metas sg ix p k} (b : TxSlotBundle c metas sg ix p k)
     {i : Fin k} (nd : b.nonDup i = true) : SpanValid (b.slotPtr i.val) 88 := by

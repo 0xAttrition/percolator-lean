@@ -532,6 +532,29 @@ theorem computeMarginReq_stepB {eff mark bps r : UInt64} {s s' : SvmState}
     have hs2 := (mulDiv64Ceil_stepB (hs1.1.room_after (need := 8) (k := 8) hSp) h2).2.2
     exact hs1.trans hs2
 
+theorem computeMarginWithAdlFloor_stepB {eff oi raw mark bps floor r : UInt64} {s s' : SvmState}
+    (hSp : StackRoom s 16) (h : computeMarginWithAdlFloor eff oi raw mark bps floor s = .ok r s') :
+    StepOKB s s' 16 := by
+  unfold computeMarginWithAdlFloor at h
+  split at h
+  · obtain ⟨_, rfl⟩ := (pure_ok_iff _ _ _ _).mp h; exact StepOKB.refl _ _
+  · obtain ⟨q0, s1, h1, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
+    have hs1 := computeMarginReq_stepB hSp h1
+    obtain ⟨q, s2, hadd, h2⟩ := (bind_ok_iff _ _ _ _ _).mp hb
+    obtain ⟨_, _, _, rfl⟩ := MathSpecs.checkedAdd64_exact_spec _ _ _ _ _ hadd
+    obtain ⟨_, rfl⟩ := (pure_ok_iff _ _ _ _).mp h2
+    exact hs1
+
+theorem activeEffQty_stepB {isAct : Bool} {rawB oi raw r : UInt64} {s s' : SvmState}
+    (hSp : StackRoom s 8) (h : activeEffQty isAct rawB oi raw s = .ok r s') :
+    StepOKB s s' 8 := by
+  unfold activeEffQty at h
+  cases isAct
+  · simp only [Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨_, rfl⟩ := (pure_ok_iff _ _ _ _).mp h; exact StepOKB.refl _ _
+  · simp only [↓reduceIte] at h
+    exact effQtyCeil_stepB hSp h
+
 theorem computeMarginWithFloor_stepB {eff mark bps floor r : UInt64} {s s' : SvmState}
     (hSp : StackRoom s 16) (h : computeMarginWithFloor eff mark bps floor s = .ok r s') :
     StepOKB s s' 16 := by
@@ -713,10 +736,12 @@ theorem verifyLegFreshAgainstMkt_stepB (pflData lp mkt progId curSlot : UInt64)
     have hok := bind_loadU64_ok hok
     have hok := bind_loadU64_ok hok
     have hok := bind_loadU64_ok hok
+    have hok := bind_loadU64_ok hok
+    have hok := bind_loadU64_ok hok
     obtain ⟨effRaw, s1, hEff, hok⟩ := (bind_ok_iff _ _ _ _ _).mp hok
-    have h1 := sideEffQty_stepB (hSp.mono (by omega)) hEff
+    have h1 := effQtyCeil_stepB (hSp.mono (by omega)) hEff
     obtain ⟨expMm, s2, hMm, hok⟩ := (bind_ok_iff _ _ _ _ _).mp hok
-    have h2 := computeMarginWithFloor_stepB (h1.1.room_after (need := 16) hSp) hMm
+    have h2 := computeMarginWithAdlFloor_stepB (h1.1.room_after (need := 16) hSp) hMm
     have hok := bind_loadU64_ok hok
     obtain ⟨_, rfl⟩ := (require_ok_iff _ _ _ _ _).mp hok
     exact h1.trans h2
@@ -1126,16 +1151,18 @@ private theorem syncLegMargins_belowSp {d m p : Ptr} (pf : PFrame d m p)
   pbind' h _ s02 h2; obtain ⟨_, hs02⟩ := (Leg.get_cachedIm_ok_iff _ _ _ _).mp h2; subst s02
   pbind' h _ s03 h3; obtain ⟨_, hs03⟩ := (Leg.get_side_ok_iff _ _ _ _).mp h3; subst s03
   pbind' h _ s04 h4; obtain ⟨_, hs04⟩ := (Leg.get_rawBasis_ok_iff _ _ _ _).mp h4; subst s04
+  pbind' h _ s04a h4a; obtain ⟨_, hs04a⟩ := (loadU64_ok_iff _ _ _ _ _).mp h4a; subst s04a
+  pbind' h _ s04b h4b; obtain ⟨_, hs04b⟩ := (loadU64_ok_iff _ _ _ _ _).mp h4b; subst s04b
   pbind' h eff s1 hEff
-  have hs1 := legEffectiveQty_stepB (hSp.mono (by omega)) hEff
+  have hs1 := activeEffQty_stepB (hSp.mono (by omega)) hEff
   pbind' h _ s05 h5; obtain ⟨_, hs05⟩ := (Market.get_markPrice_ok_iff _ _ _ _).mp h5; subst s05
   pbind' h _ s06 h6; obtain ⟨_, hs06⟩ := (Market.get_minMm_ok_iff _ _ _ _).mp h6; subst s06
   pbind' h _ s07 h7; obtain ⟨_, hs07⟩ := (Market.get_mmBps_ok_iff _ _ _ _).mp h7; subst s07
   pbind' h newMm0 s2 hMm
-  have hs2 := computeMarginWithFloor_stepB ((hs1.1.room_after (need := 32) hSp).mono (by omega)) hMm
+  have hs2 := computeMarginWithAdlFloor_stepB ((hs1.1.room_after (need := 32) hSp).mono (by omega)) hMm
   pbind' h _ s08 h8; obtain ⟨_, hs08⟩ := (Market.get_imBps_ok_iff _ _ _ _).mp h8; subst s08
   pbind' h newIm0 s3 hIm
-  have hs3 := computeMarginWithFloor_stepB ((hs1.1.trans hs2.1).room_after (need := 16) hSp) hIm
+  have hs3 := computeMarginWithAdlFloor_stepB ((hs1.1.trans hs2.1).room_after (need := 16) hSp) hIm
   have hStepTot := (hs1.trans hs2).trans hs3
   pbind' h _ s09 h9; obtain ⟨_, hs09⟩ := (PortfolioHeader.get_totalMm_ok_iff _ _ _ _).mp h9; subst s09
   pbind' h _ s010 h10; obtain ⟨_, hs010⟩ := (PortfolioHeader.get_totalIm_ok_iff _ _ _ _).mp h10; subst s010

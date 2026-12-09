@@ -261,12 +261,15 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   -- Fix #107: Enforce post-fee solvency & exact `minMm` floor on ANY partial liquidation (`remRaw > 0`):
   -- a partial liquidation must NEVER leave `remRaw > 0` under-margined (`postEq < remMm`) or zero-backed (`postAvail == 0`)!
   if remRaw > 0 then
-    let minMm  ← Market.get_minMm mData
-    let mmBps  ← Market.get_mmBps mData
-    let remEff ← Kernels.sideEffQty mData side remRaw
+    let minMm   ← Market.get_minMm mData
+    let mmBps   ← Market.get_mmBps mData
+    let isLong  := side == SIDE_LONG
+    let oiSide  ← loadU64 mData (if isLong then Market.oiLongOff else Market.oiShortOff)
+    let rawSide ← loadU64 mData (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
+    let remEff  ← effQtyCeil remRaw oiSide rawSide
     -- Floor closeability (`> 0`) keeps no unclosable 1-raw zombie remainder; margin uses the exact ceil `remEff`.
-    let remCap ← Kernels.sideCloseCap mData side remRaw
-    let remMm  ← computeMarginWithFloor remEff markP mmBps minMm
+    let remCap  ← legCloseCap remRaw oiSide rawSide
+    let remMm   ← computeMarginWithAdlFloor remEff oiSide rawSide markP mmBps minMm
     let postAvail := availCap - liqFee
     let postEq ← checkedAdd64 postAvail posPnl
     SolanaM.require (remCap > 0 && remEff > 0 && postAvail > 0 && postEq >= remMm && remMm >= minMm) PErr.invalidParams
@@ -337,24 +340,34 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
       let oiSide  := if side == SIDE_LONG then oiL else oiS
       let rawSide := if side == SIDE_LONG then rL  else rS
       let effProp ← proportionalOiForRawU64 rawClose oiSide rawSide
-      let mut eff := if effProp < minOi then effProp else minOi
+      let eff := if effProp < minOi then effProp else minOi
       let rL' ← checkedSub64 rL (if side == SIDE_LONG  then rawClose else 0)
       let rS' ← checkedSub64 rS (if side == SIDE_SHORT then rawClose else 0)
-      -- Gap #4A + D3 Fix: if a >1000:1 wipeout would leave dust OI (`0 < adl' < ADL_MIN` with `oi' > 0`),
-      -- snap remaining dust OI to 0 so dead legs clear cleanly via `ClearDeadLeg` (no unclosable zombie!).
-      if eff < minOi then
-        let remOi := minOi - eff
-        if (rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) || (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN) then
-          eff := minOi
-      let oiL' := oiL - eff
-      let oiS' := oiS - eff
-      SolanaM.require (oiL' <= rL' && oiS' <= rS') PErr.invalidParams
-      Market.set_oiLong mData oiL'
-      Market.set_oiShort mData oiS'
-      Market.set_rawBasisLong mData rL'
-      Market.set_rawBasisShort mData rS'
-      Market.set_adlLong mData (← deriveAdlU64 oiL' rL')
-      Market.set_adlShort mData (← deriveAdlU64 oiS' rS')
+      -- F-04 Fix: if a >1000:1 wipeout would push remaining OI below ADL_MIN (`0 < adl' < ADL_MIN`),
+      -- NEVER wipe healthy same-side positions on an ACTIVE market! Transition cleanly to STATUS_WINDDOWN
+      -- and close ONLY the bankrupt leg via `closeSingleLegSide` (preserving healthy same-side legs AND
+      -- keeping `adl >= ADL_MIN` strictly invariant on every STATUS_ACTIVE market!).
+      let remOi := minOi - eff
+      let belowFloor :=
+        eff < minOi &&
+        ((rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) ||
+         (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN))
+      if belowFloor then
+        Market.set_status mData STATUS_WINDDOWN
+        if side == SIDE_LONG then
+          closeSingleLegSide mData Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawClose true
+        else
+          closeSingleLegSide mData Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawClose true
+      else
+        let oiL' := oiL - eff
+        let oiS' := oiS - eff
+        SolanaM.require (oiL' <= rL' && oiS' <= rS') PErr.invalidParams
+        Market.set_oiLong mData oiL'
+        Market.set_oiShort mData oiS'
+        Market.set_rawBasisLong mData rL'
+        Market.set_rawBasisShort mData rS'
+        Market.set_adlLong mData (← deriveAdlU64 oiL' rL')
+        Market.set_adlShort mData (← deriveAdlU64 oiS' rS')
 
   -- Update or flatten victim's leg & sync cached margins
   debitLegRaw mData fData slotIdx rawClose curSlot

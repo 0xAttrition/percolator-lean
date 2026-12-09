@@ -262,6 +262,14 @@ def mulDiv64CeilSat (a b denom : UInt64) : SolanaM UInt64 := do
   let raw ← loadU64 mData (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
   effQtyCeil rawB oi raw
 
+/-- Post-ADL 5-move keeper rounding cushion: `0` on unreduced sides (`oi >= raw`),
+    `⌈eff / 2_000_000⌉` on ADL-reduced sides (`oi < raw`), covering the worst-case
+    `5 * rawB / (POS_SCALE * K_SCALE)` loser ceiling dust (`rawB ≤ 1000 * eff`)
+    unconditionally for ALL `p0 ≥ 1` and ALL `liqFeeBps ≥ 0`. -/
+@[inline] def adlDustMargin (eff oi raw : UInt64) : UInt64 :=
+  if raw == 0 || oi >= raw || eff == 0 then 0
+  else (eff - 1) / 2_000_000 + 1
+
 def computeMarginReq (effQty markPrice bps : UInt64) : SolanaM UInt64 := do
   if effQty == 0 then return 0
   mulDiv64Ceil (← mulDiv64Ceil effQty markPrice POS_SCALE) bps BPS_DEN
@@ -269,6 +277,12 @@ def computeMarginReq (effQty markPrice bps : UInt64) : SolanaM UInt64 := do
 def computeMarginWithFloor (effQty markPrice bps floor : UInt64) : SolanaM UInt64 := do
   if effQty == 0 then return 0
   let r ← computeMarginReq effQty markPrice bps
+  return if r < floor then floor else r
+
+def computeMarginWithAdlFloor (effQty oi raw markPrice bps floor : UInt64) : SolanaM UInt64 := do
+  if effQty == 0 then return 0
+  let r0 ← computeMarginReq effQty markPrice bps
+  let r  ← checkedAdd64 r0 (adlDustMargin effQty oi raw)
   return if r < floor then floor else r
 
 /-- Live same-slot 5-dimension coherent verification of open leg `lp` against its real `Market` account `mkt`:
@@ -294,11 +308,14 @@ def verifyLegFreshAgainstMkt (pflData lp mkt progId curSlot : UInt64) (requireLo
     let lastOrac ← Market.get_lastOracleSlot mData
     SolanaM.require (lastOrac != curSlot || (← Leg.get_postOracle lp) == 1) PErr.stalePortfolioLeg
     let rawB    ← Leg.get_rawBasis lp
+    let isLong  := side == SIDE_LONG
+    let oiSide  ← loadU64 mData (if isLong then Market.oiLongOff else Market.oiShortOff)
+    let rawSide ← loadU64 mData (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
     let markP   ← Market.get_markPrice mData
     let mmBps   ← Market.get_mmBps mData
     let minMm   ← Market.get_minMm mData
-    let effRaw  ← sideEffQty mData side rawB
-    let expMm0  ← computeMarginWithFloor effRaw markP mmBps minMm
+    let effRaw  ← effQtyCeil rawB oiSide rawSide
+    let expMm0  ← computeMarginWithAdlFloor effRaw oiSide rawSide markP mmBps minMm
     let expMm   := if rawB > 0 && expMm0 < minMm then minMm else expMm0
     SolanaM.require ((← Leg.get_cachedMm lp) == expMm) PErr.stalePortfolioLeg
   else
@@ -517,6 +534,9 @@ def proportionalOiForRawU64 (rawClose oiSide rawSide : UInt64) : SolanaM UInt64 
   let c1 := if c == 0 then 1 else c
   return if c1 < oiSide then c1 else oiSide
 
+@[inline] def activeEffQty (isActivePos : Bool) (rawB oi raw : UInt64) : SolanaM UInt64 :=
+  if isActivePos then effQtyCeil rawB oi raw else pure 0
+
 def legEffectiveQty (mktData lp : Ptr) : SolanaM UInt64 := do
   let side ← Leg.get_side lp
   let rawB ← Leg.get_rawBasis lp
@@ -534,12 +554,15 @@ def syncLegMargins (mktData pflData : Ptr) (slotIdx curSlot : UInt64) : SolanaM 
   let oldIm ← Leg.get_cachedIm lp
   let side  ← Leg.get_side lp
   let rawB  ← Leg.get_rawBasis lp
-  let eff ← legEffectiveQty mktData lp
+  let isActivePos := side != SIDE_FLAT && rawB > 0
+  let isLong := side == SIDE_LONG
+  let oiSide  ← loadU64 mktData (if isLong then Market.oiLongOff else Market.oiShortOff)
+  let rawSide ← loadU64 mktData (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
+  let eff ← activeEffQty isActivePos rawB oiSide rawSide
   let markP ← Market.get_markPrice mktData
   let minMm ← Market.get_minMm mktData
-  let newMm0 ← computeMarginWithFloor eff markP (← Market.get_mmBps mktData) minMm
-  let newIm0 ← computeMarginWithFloor eff markP (← Market.get_imBps mktData) minMm
-  let isActivePos := side != SIDE_FLAT && rawB > 0
+  let newMm0 ← computeMarginWithAdlFloor eff oiSide rawSide markP (← Market.get_mmBps mktData) minMm
+  let newIm0 ← computeMarginWithAdlFloor eff oiSide rawSide markP (← Market.get_imBps mktData) minMm
   let newMm := if isActivePos && newMm0 < minMm then minMm else newMm0
   let newIm := if isActivePos && newIm0 < minMm then minMm else newIm0
   let totMm ← PortfolioHeader.get_totalMm pflData

@@ -1366,6 +1366,28 @@ private theorem margin_frame {eff price bps floor result : UInt64} {s t : SvmSta
     obtain ⟨_, _, hs2, hm2⟩ := Math.mulDiv64Ceil_ok_spec _ _ _ margin s1 mid (by have := f1.stack.1; omega) h2
     exact f1.trans (mathFrame (by have := f1.stack.1; omega) hs2 ⟨SvmCpiPres.mdc _ _ _ _ _ _ h2, SvmMetaPres.callerProgramId (SvmMetaPres.mdc _ _ _) h2⟩ hm2)
 
+private theorem marginAdl_frame {eff oi raw price bps floor result : UInt64} {s t : SvmState}
+    (lo : 16 ≤ s.stackSp.toNat)
+    (h : computeMarginWithAdlFloor eff oi raw price bps floor s = .ok result t) : FreshFrame 16 s t := by
+  unfold computeMarginWithAdlFloor computeMarginReq at h
+  by_cases hz : (eff == 0) = true
+  · simp only [hz, ↓reduceIte, pure_ok_iff] at h
+    rcases h with ⟨_, hs⟩
+    subst t
+    exact FreshFrame.refl s _
+  · simp only [Bool.eq_false_iff.mpr hz, Bool.false_eq_true, ↓reduceIte] at h
+    peel h as margin mid hm
+    peel h as added mid2 hadd
+    obtain ⟨_, hmid⟩ := (pure_ok_iff ..).mp h
+    subst t
+    obtain ⟨_, _, _, hEq⟩ := MathSpecs.checkedAdd64_exact_spec _ _ _ _ _ hadd
+    subst mid2
+    rcases (bind_ok_iff ..).mp hm with ⟨notional, s1, h1, h2⟩
+    obtain ⟨_, _, hs1, hm1⟩ := Math.mulDiv64Ceil_ok_spec _ _ _ notional s s1 (by omega) h1
+    have f1 := mathFrame (by omega) hs1 ⟨SvmCpiPres.mdc _ _ _ _ _ _ h1, SvmMetaPres.callerProgramId (SvmMetaPres.mdc _ _ _) h1⟩ hm1
+    obtain ⟨_, _, hs2, hm2⟩ := Math.mulDiv64Ceil_ok_spec _ _ _ margin s1 mid (by have := f1.stack.1; omega) h2
+    exact f1.trans (mathFrame (by have := f1.stack.1; omega) hs2 ⟨SvmCpiPres.mdc _ _ _ _ _ _ h2, SvmMetaPres.callerProgramId (SvmMetaPres.mdc _ _ _) h2⟩ hm2)
+
 private theorem effQtyCeil_frame {rawB oi raw eff : UInt64} {s t : SvmState}
     (lo : 8 ≤ s.stackSp.toNat) (h : effQtyCeil rawB oi raw s = .ok eff t) : FreshFrame 8 s t := by
   unfold effQtyCeil at h
@@ -1424,8 +1446,8 @@ private theorem live_leg {f lp m pidPtr cur : Ptr} {s t : SvmState}
   peel h as margin s2 hmargin
   replace h := bind_loadU64_ok h
   obtain ⟨_, rfl⟩ := (require_ok_iff ..).mp h
-  have f1 := sideEffQty_frame (by omega) hm
-  have f2 := margin_frame (by have := f1.stack.1; omega) hmargin
+  have f1 := effQtyCeil_frame (by omega) hm
+  have f2 := marginAdl_frame (by have := f1.stack.1; omega) hmargin
   refine ⟨f1.trans f2, howner, beq_iff_eq.mp hsize, ?_⟩
   refine ⟨beq_iff_eq.mp hmagic, beq_iff_eq.mp hbank, ?_, ?_⟩
   · have hside : s.readU8 (lp + LegOff.side) = (Leg.read s lp).side := rfl

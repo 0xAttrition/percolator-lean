@@ -555,7 +555,7 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
   SolanaM.require (feedType <= FEED_SWITCHBOARD) OErr.badFeedFormat
   SolanaM.require (maxFeedAge >= 1 && maxConfBps <= BPS_DEN && fundBpsStep <= BPS_DEN) PErr.invalidParams
 
-  if ix.len >= 117 && feedType == FEED_PYTH_V2 then
+  if ix.len >= 60 && feedType == FEED_PYTH_V2 then
     let fid0 ← loadU64 ix.ptr 28
     let fid1 ← loadU64 ix.ptr 36
     let fid2 ← loadU64 ix.ptr 44

@@ -558,18 +558,20 @@ theorem syncLegMargins_stack {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64
   pgetW
   pgetB
   pgetW
+  pgetW
+  pgetW
   obtain ⟨eff, s5, hk5, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  obtain ⟨-, hs, -⟩ := legEffectiveQty_spec f Ctx.init (hSp.mono (by omega)) hk5
+  have hs : StepOK _ s5 8 := (activeEffQty_spec (hSp.mono (by omega)) hk5).2
   pgetW
   pgetW
   pgetW
   obtain ⟨_, _, hk6, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
   have hR : StackRoom _ 32 := StackStep.room_after (need := 32) (k := 8) (hSp.mono (by omega)) hs.1
-  obtain ⟨-, hs1⟩ := computeMarginWithFloor_spec (hR.mono (by omega)) hk6
+  obtain ⟨-, hs1⟩ := computeMarginWithAdlFloor_spec (hR.mono (by omega)) hk6
   pgetW
   obtain ⟨_, _, hk7, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
   have hR2 : StackRoom _ 16 := StackStep.room_after (need := 16) (k := 16) hR hs1.1
-  obtain ⟨-, hs2⟩ := computeMarginWithFloor_spec hR2 hk7
+  obtain ⟨-, hs2⟩ := computeMarginWithAdlFloor_spec hR2 hk7
   have hSt := (hs.1.trans hs1.1).trans hs2.1
   pgetW
   pgetW

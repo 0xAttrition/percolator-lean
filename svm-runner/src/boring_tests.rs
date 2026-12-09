@@ -11001,12 +11001,17 @@ pub fn test_62_post_adl_margin_accuracy_and_bleed_bound(elf: &[u8]) {
         let adl_s = read_u64(&e.svm, &m, MKT_ADL_SHORT);
         assert!(adl_l == 0 || adl_l >= ADL_MIN_V, "D3: adlLong must never linger in (0, ADL_MIN): {}", adl_l);
         assert!(adl_s == 0 || adl_s >= ADL_MIN_V, "D3: adlShort must never linger in (0, ADL_MIN): {}", adl_s);
-        assert_eq!(e.oi_long(m), 0, "D3: dust OI (1e-4 of side) snapped to 0 instead of lingering at adl=1e-4");
-        assert_eq!(read_u64(&e.svm, &m, MKT_OI_SHORT), 0, "D3: both sides snapped together");
-        // Dead legs clear cleanly via ClearDeadLeg (no unclosable zombie).
-        for t in [&big_l, &tiny_l] {
-                send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, t.pfl), &e.payer, &[&e.payer]);
-            }
+        // F-04 Fix: instead of wiping healthy same-side `tiny_s` on an ACTIVE market,
+        // >1000:1 ADL_MIN breach cleanly flips the market to STATUS_WINDDOWN and closes ONLY `bk_s`!
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 1, "F-04: extreme >1000:1 ADL_MIN breach transitions to STATUS_WINDDOWN");
+        assert_eq!(read_u64(&e.svm, &m, MKT_OI_SHORT), q_tiny, "F-04: healthy same-side tiny_s is PRESERVED, not wiped!");
+        assert_eq!(e.oi_long(m), q_big + q_tiny, "F-04: long side OI intact until wind-down clear");
+        // Every remaining leg (longs AND healthy same-side short) clears cleanly via ClearDeadLeg!
+        for t in [&big_l, &tiny_l, &tiny_s] {
+            send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, t.pfl), &e.payer, &[&e.payer]);
+        }
+        send_ok(&mut e.svm, ix_resolve_market(e.prog_id, e.dex, m), &e.payer, &[&e.payer]);
+        assert_eq!(read_u8(&e.svm, &m, MKT_STATUS), 2, "F-04: wind-down market resolves cleanly after all legs clear");
         e.check("t62-A");
     }
 
@@ -11065,15 +11070,16 @@ pub fn test_62_post_adl_margin_accuracy_and_bleed_bound(elf: &[u8]) {
         panic!("N leg missing");
     };
     let ceil_div = |a: u128, b: u128| (a + b - 1) / b;
-    let margin = |eff: u128, px: u128, bps: u128| ceil_div(ceil_div(eff * px, POS_SCALE as u128) * bps, 10_000).max(POS_SCALE as u128);
     let (_, raw_b, c_mm, c_im) = leg(&e);
     let oi_s = read_u64(&e.svm, &m, MKT_OI_SHORT) as u128;
     let r_s = read_u64(&e.svm, &m, MKT_RAW_BASIS_SHORT) as u128;
     let eff = ceil_div(raw_b as u128 * oi_s, r_s);
+    let adl_dust = if r_s == 0 || oi_s >= r_s || eff == 0 { 0 } else { (eff - 1) / 2_000_000 + 1 };
+    let margin = |eff: u128, px: u128, bps: u128| (ceil_div(ceil_div(eff * px, POS_SCALE as u128) * bps, 10_000) + adl_dust).max(POS_SCALE as u128);
     assert!(eff * r_s >= raw_b as u128 * oi_s, "D1: eff never under-states true notional");
     assert!(eff * r_s < raw_b as u128 * oi_s + r_s, "D1: eff is the tightest ceiling");
-    assert_eq!(c_mm as u128, margin(eff, 86 * POS_SCALE as u128, 500), "cachedMm == exact ceil-eff MM");
-    assert_eq!(c_im as u128, margin(eff, 86 * POS_SCALE as u128, 1000), "cachedIm == exact ceil-eff IM");
+    assert_eq!(c_mm as u128, margin(eff, 86 * POS_SCALE as u128, 500), "cachedMm == exact ceil-eff + adlDust MM");
+    assert_eq!(c_im as u128, margin(eff, 86 * POS_SCALE as u128, 1000), "cachedIm == exact ceil-eff + adlDust IM");
     // No >1e-6 relative understatement of the nominal 1 BTC IM ($8.60).
     assert!(c_im as u128 * 1_000_000 >= 8_600_000u128 * 999_999, "IM not understated vs nominal: {}", c_im);
 
@@ -11112,7 +11118,226 @@ pub fn test_62_post_adl_margin_accuracy_and_bleed_bound(elf: &[u8]) {
     assert_eq!(read_u64(&e.svm, &m, MKT_INSURANCE), ins0, "liquidation: ZERO insurance drain");
     assert_eq!(read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID), bd0, "liquidation: ZERO bad debt");
     e.check("t62-B");
-    println!("       [t62] D1/D2/D3 verified: ADL_MIN dust snap, exact ceil post-ADL margin, 5 legal moves + liquidation with 0 buffer/insurance/bad-debt drain!");
+    println!("       [t62] D1/D2/D3 + F-04/F-05 verified: WINDDOWN preserves healthy same-side legs, exact ceil+adlDust margin, 5 legal moves + liquidation with 0 drain!");
+}
+
+/// Overnight audit PDD regressions:
+///   - F-24 (InsuranceModule exact slot cooldown: slot=31 with cd=15 MUST reject at slot=31..45 and succeed at slot=46!)
+///   - F-21 (PercolatorVault post-ADL deposit/withdraw works cleanly after Core ADL!)
+pub fn test_63_overnight_audit_pdd_regressions(
+    elf: &[u8],
+    adp_elf: &[u8],
+    pv_elf: &[u8],
+    oamm_elf: &[u8],
+    ins_elf: &[u8],
+) {
+    // (1) F-24: InsuranceModule exact UInt64 slot cooldown (no 15-slot shift-4 bypass!)
+    {
+        let mut e = BoringEnv::new(elf);
+        let ins_prog = Address::new_unique();
+        e.svm.add_program(ins_prog, ins_elf).expect("load insurance_module.so");
+        let cd: u64 = 15;
+        let (m, pool_pda) = e.create_market_with_ins_module(ins_prog, cd, 100 * POS_SCALE, 10, 1000, 500, 50, 0, 75, Some(5_000));
+        // Set clock to slot = 31 (31 >>> 4 == 1; old buggy bucket gave 1 <<< 4 = 16, 16+15 = 31 <= 31!)
+        let mut clk = e.svm.get_sysvar::<Clock>();
+        clk.slot = 31;
+        e.svm.set_sysvar(&clk);
+
+        let lp = Keypair::new();
+        e.svm.airdrop(&lp.pubkey(), 10_000_000_000).unwrap();
+        let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp.pubkey(), 50 * POS_SCALE);
+        let rec_kp = create_prog_acc_kp(&mut e.svm, &ins_prog, INS_REC_SIZE);
+        let rec = rec_kp.pubkey();
+        send_ok(
+            &mut e.svm,
+            ix_ins_deposit_signed(ins_prog, pool_pda, rec, lp.pubkey(), e.dex, m, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10 * POS_SCALE),
+            &e.payer, &[&e.payer, &rec_kp, &lp],
+        );
+        let sh = read_u64(&e.svm, &rec, INS_REC_SHARES);
+        assert!(sh > 0);
+        // Same slot (31) MUST reject Custom(505) IErr.cooldownActive!
+        send_err_custom(
+            &mut e.svm,
+            ix_ins_withdraw(ins_prog, pool_pda, rec, lp.pubkey(), e.dex, m, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, sh),
+            &e.payer, &[&e.payer, &lp], 505,
+            "F-24: Withdraw at same slot 31 with cd=15 MUST fail Custom(505)!",
+        );
+        // Slot 45 (31 + 14) MUST STILL reject Custom(505)!
+        clk.slot = 45;
+        e.svm.set_sysvar(&clk);
+        send_err_custom(
+            &mut e.svm,
+            ix_ins_withdraw(ins_prog, pool_pda, rec, lp.pubkey(), e.dex, m, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, sh),
+            &e.payer, &[&e.payer, &lp], 505,
+            "F-24: Withdraw at slot 45 (14 slots elapsed < 15) MUST fail Custom(505)!",
+        );
+        // Slot 46 (31 + 15) SUCCEEDS!
+        clk.slot = 46;
+        e.svm.set_sysvar(&clk);
+        send_ok(
+            &mut e.svm,
+            ix_ins_withdraw(ins_prog, pool_pda, rec, lp.pubkey(), e.dex, m, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, sh),
+            &e.payer, &[&e.payer, &lp],
+        );
+        e.check("t63-F24-ins-exact-cooldown");
+    }
+
+    // (2) F-16 (OracleAdapter PythV2 zero feedId rejected at ix.len=60) + F-21 (PercolatorVault post-ADL deposit & withdraw coherence!)
+    {
+        let mut e = BoringEnv::new(elf);
+        let adp_prog = Address::new_unique();
+        let pv_prog = Address::new_unique();
+        let amm_prog = Address::new_unique();
+        e.svm.add_program(adp_prog, adp_elf).expect("load oracle_adapter.so");
+        e.svm.add_program(pv_prog, pv_elf).expect("load percolator_vault.so");
+        e.svm.add_program(amm_prog, oamm_elf).expect("load oracle_amm_matcher.so");
+
+        let mut clk = e.svm.get_sysvar::<Clock>();
+        clk.slot = 100; clk.unix_timestamp = 1_700_000_000;
+        e.svm.set_sysvar(&clk); e.slot = clk.slot;
+
+        let pyth_prog_id = Address::from_str_const("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
+        let adp_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_SIZE);
+        let adp = adp_kp.pubkey();
+        let (adp_pda, adp_bump) = Address::find_program_address(&[b"orac", adp.as_ref()], &adp_prog);
+        let fid: [u8; 32] = [0x63u8; 32];
+        let make_pyth = |price_e6: u64, ts: i64, sl: u64| -> Vec<u8> {
+            let mut d = vec![0u8; 133];
+            d[0..8].copy_from_slice(&[34, 241, 35, 99, 157, 126, 244, 205]);
+            d[40] = 1; d[41..73].copy_from_slice(&fid);
+            d[73..81].copy_from_slice(&(price_e6 as i64).to_le_bytes());
+            d[81..89].copy_from_slice(&50_000u64.to_le_bytes());
+            d[89..93].copy_from_slice(&(-6i32).to_le_bytes());
+            d[93..101].copy_from_slice(&ts.to_le_bytes());
+            d[125..133].copy_from_slice(&sl.to_le_bytes());
+            d
+        };
+        let feed = create_prog_acc(&mut e.svm, &pyth_prog_id, 133);
+        e.svm.set_account(feed, Account { lamports: 10_000_000, data: make_pyth(100 * POS_SCALE, clk.unix_timestamp, clk.slot), owner: pyth_prog_id, executable: false, rent_epoch: 0 }).unwrap();
+
+        let m = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(&mut e.svm, ix_create_market(e.prog_id, e.dex, m, e.mint, adp_pda, e.admin.pubkey(), 100 * POS_SCALE, 10, 500, 1000, 500, 50, 0, 75, 1_000_000 * POS_SCALE), &e.payer, &[&e.payer, &e.admin]);
+        e.markets.push(m);
+        let mid = read_u64(&e.svm, &m, 8);
+        e.deposit_buffer(m, 100 * POS_SCALE);
+
+        // F-16 regression: 60B InitAdapter with PythV2 and all-zero feedId MUST reject Custom(305)!
+        let mut ia_zero = vec![0u8; 60];
+        ia_zero[0] = 0; ia_zero[1] = adp_bump; ia_zero[2] = 1;
+        ia_zero[4..12].copy_from_slice(&60u64.to_le_bytes());
+        ia_zero[12..20].copy_from_slice(&100u64.to_le_bytes());
+        send_err_custom(&mut e.svm, Instruction { program_id: adp_prog, accounts: vec![
+            AccountMeta::new(adp, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+            AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(m, false),
+            AccountMeta::new_readonly(feed, false),
+        ], data: ia_zero }, &e.payer, &[&e.payer, &adp_kp], 305, "F-16: 60B PythV2 InitAdapter with zero feedId MUST fail Custom(305)!");
+
+        // Valid InitAdapter with non-zero feedId succeeds!
+        let mut ia = vec![0u8; 60];
+        ia[0] = 0; ia[1] = adp_bump; ia[2] = 1;
+        ia[4..12].copy_from_slice(&60u64.to_le_bytes());
+        ia[12..20].copy_from_slice(&100u64.to_le_bytes());
+        ia[28..60].copy_from_slice(&fid);
+        send_ok(&mut e.svm, Instruction { program_id: adp_prog, accounts: vec![
+            AccountMeta::new(adp, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+            AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(m, false),
+            AccountMeta::new_readonly(feed, false),
+        ], data: ia }, &e.payer, &[&e.payer, &adp_kp]);
+
+        // Set up PercolatorVault + OracleAmmMatcher
+        let vault_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_SIZE);
+        let vault = vault_kp.pubkey();
+        let (v_auth, v_bump) = Address::find_program_address(&[b"pvlt", vault.as_ref()], &pv_prog);
+        let v_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
+        e.portfolios.push(v_pfl);
+        let fee_tok = create_tok_acc(&mut e.svm, &e.mint, &v_auth, 0);
+        send_ok(
+            &mut e.svm,
+            ix_init_pv_vault(pv_prog, vault, e.payer.pubkey(), e.dex, v_pfl, v_auth, fee_tok, e.prog_id, amm_prog, v_bump, 0, 0, POS_SCALE, &[mid]),
+            &e.payer, &[&e.payer, &vault_kp],
+        );
+        let pv_amm_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+        let pv_amm = pv_amm_kp.pubkey();
+        send_ok(
+            &mut e.svm,
+            ix_init_oracle_amm(amm_prog, pv_amm, v_pfl, e.prog_id, feed, m, adp, 0, 1, mid, 10, 5, 15, 5, 10_000, 20 * POS_SCALE, 20 * POS_SCALE, 20_000, 60, 100, Some(fid)),
+            &e.payer, &[&e.payer, &pv_amm_kp],
+        );
+        send_ok(
+            &mut e.svm,
+            ix_set_pv_matcher(pv_prog, vault, e.payer.pubkey(), v_pfl, v_auth, e.prog_id, Some(pv_amm), None),
+            &e.payer, &[&e.payer, &vault_kp],
+        );
+        // LP1 deposits $5,000 into PercolatorVault
+        let lp1 = Keypair::new();
+        e.svm.airdrop(&lp1.pubkey(), 10_000_000_000).unwrap();
+        let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &lp1.pubkey(), 10_000 * POS_SCALE);
+        let rec1_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+        let rec1 = rec1_kp.pubkey();
+        send_ok(
+            &mut e.svm,
+            with_fresh_pv_receipt(ix_deposit_pv(pv_prog, vault, rec1, lp1.pubkey(), lp1_tok, e.dex, v_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 5_000 * POS_SCALE)),
+            &e.payer, &[&e.payer, &rec1_kp, &lp1],
+        );
+        // s1 trades SHORT 3 contracts against vault (LONG 3 contracts) via OracleAmmMatcher!
+        let s1 = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+        let bk_s = e.create_trader(500 * POS_SCALE, 11 * POS_SCALE);
+        let l2 = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+        send_ok(
+            &mut e.svm,
+            ix_trade_with_matcher(e.prog_id, e.dex, m, s1.pfl, s1.kp.pubkey(), v_pfl, amm_prog, pv_amm, Some(feed), 0, false, 3 * POS_SCALE, 99 * POS_SCALE),
+            &e.payer, &[&e.payer, &s1.kp],
+        );
+        e.trade(m, &l2, &bk_s, 0, POS_SCALE);
+        // Crank price up via PythV2 -> bankrupt bk_s -> trigger ADL on the LONG side (vault's side!)
+        for _ in 0..20 {
+            clk.slot += 2; clk.unix_timestamp += 1; e.svm.set_sysvar(&clk); e.slot = clk.slot;
+            e.svm.set_account(feed, Account { lamports: 10_000_000, data: make_pyth(114 * POS_SCALE, clk.unix_timestamp, clk.slot), owner: pyth_prog_id, executable: false, rent_epoch: 0 }).unwrap();
+            send_ok(&mut e.svm, Instruction {
+                program_id: adp_prog,
+                accounts: vec![
+                    AccountMeta::new_readonly(adp, false),
+                    AccountMeta::new(m, false),
+                    AccountMeta::new_readonly(feed, false),
+                    AccountMeta::new_readonly(adp_pda, false),
+                    AccountMeta::new_readonly(e.prog_id, false),
+                ],
+                data: vec![1u8],
+            }, &e.payer, &[&e.payer]);
+            if read_u64(&e.svm, &m, MKT_MARK_PRICE) >= 113 * POS_SCALE { break; }
+        }
+        let keeper_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+        send_ok(
+            &mut e.svm,
+            ix_liquidate(e.prog_id, e.dex, m, bk_s.pfl, keeper_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID),
+            &e.payer, &[&e.payer],
+        );
+        let adl_l = read_u64(&e.svm, &m, MKT_ADL_LONG);
+        assert!(adl_l < ADL_ONE && adl_l >= 1_000_000, "Long side ADL reduced ({})", adl_l);
+        // Refresh loser `s1` then vault `v_pfl` so vault's positive PnL realizes into totCap (Issue #121 symmetric NAV)
+        e.refresh(m, &s1);
+        send_ok(&mut e.svm, ix_refresh_leg(e.prog_id, e.dex, m, v_pfl, false), &e.payer, &[&e.payer]);
+        // F-21 regression: LP2 Deposit AND LP2 Withdraw on PercolatorVault MUST SUCCEED (previously failed Custom(122)!)
+        let lp2 = Keypair::new();
+        e.svm.airdrop(&lp2.pubkey(), 10_000_000_000).unwrap();
+        let lp2_tok = create_tok_acc(&mut e.svm, &e.mint, &lp2.pubkey(), 10_000 * POS_SCALE);
+        let rec2_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+        let rec2 = rec2_kp.pubkey();
+        send_ok(
+            &mut e.svm,
+            with_fresh_pv_receipt(ix_deposit_pv_mkts(pv_prog, vault, rec2, lp2.pubkey(), lp2_tok, e.dex, v_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000 * POS_SCALE, &[m])),
+            &e.payer, &[&e.payer, &rec2_kp, &lp2],
+        );
+        let sh2 = read_u64(&e.svm, &rec2, 72);
+        assert!(sh2 > 0, "F-21: LP2 received vault shares post-ADL");
+        send_ok(
+            &mut e.svm,
+            ix_withdraw_pv_mkts(pv_prog, vault, rec2, lp2.pubkey(), lp2_tok, e.dex, v_pfl, v_auth, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, sh2 / 2, &[m]),
+            &e.payer, &[&e.payer, &lp2],
+        );
+        e.check("t63-F21-vault-post-adl-live");
+    }
+    println!("       [t63] Overnight Audit PDD regressions PASSED (F-24 exact cooldown + F-16 zero feedId + F-21 PercolatorVault post-ADL live)!");
 }
 
 #[cfg(test)]
@@ -11415,4 +11640,5 @@ mod tests {
     }
 
     #[test] fn boring_62_post_adl_margin_accuracy_and_bleed_bound() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_62_post_adl_margin_accuracy_and_bleed_bound(&e); }
+    #[test] fn boring_63_overnight_audit_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, _, ins) = load_elfs(); test_63_overnight_audit_pdd_regressions(&e, &adp, &pv, &oamm, &ins); }
 }

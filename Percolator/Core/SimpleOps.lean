@@ -148,7 +148,7 @@ def handleCreateMarket (input : Ptr) : SolanaM Unit := do
 @[inline] def winnerGainK (oiW rW deltaK : UInt64) : SolanaM UInt64 := do
   if rW == 0 || oiW >= rW then return deltaK else mulDiv64 oiW deltaK rW
 
-private def applySidePay (mData : Ptr) (winLong : Bool) (delta : UInt64) : SolanaM Unit := do
+def applySidePay (mData : Ptr) (winLong : Bool) (delta : UInt64) : SolanaM Unit := do
   if delta == 0 then return ()
   let oiW ← if winLong then Market.get_oiLong mData else Market.get_oiShort mData
   let rW ← if winLong then Market.get_rawBasisLong mData else Market.get_rawBasisShort mData
@@ -223,12 +223,24 @@ def handleUpdateOracle (input : Ptr) : SolanaM Unit := do
   if maxOiCur > 0 then
     let curNot ← mulDiv64Ceil maxOiCur newPrice POS_SCALE
     SolanaM.require (curNot <= MAX_MKT_NOTIONAL) PErr.oiLimitExceeded
-  if newPrice > oldPrice then
-    applySidePay mData true diff
-  else if oldPrice > newPrice then
-    applySidePay mData false diff
-  if fundE6 > 0 then
-    applySidePay mData (fundSign != 0) fundE6
+  -- Combine price move & funding into ONE single net `applySidePay` call:
+  -- cuts post-ADL loser ceil dust in half (≤ 1 k-unit/step instead of 2) AND eliminates
+  -- opposing-direction round-trip bleed while saving CU!
+  let (netLong, netDelta) : Bool × UInt64 :=
+    if newPrice > oldPrice then
+      if fundE6 == 0 then (true, diff)
+      else if fundSign != 0 then (true, diff + fundE6)
+      else if diff >= fundE6 then (true, diff - fundE6)
+      else (false, fundE6 - diff)
+    else if oldPrice > newPrice then
+      if fundE6 == 0 then (false, diff)
+      else if fundSign == 0 then (false, diff + fundE6)
+      else if diff >= fundE6 then (false, diff - fundE6)
+      else (true, fundE6 - diff)
+    else
+      (fundSign != 0, fundE6)
+  if netDelta > 0 then
+    applySidePay mData netLong netDelta
 
   Market.set_markPrice mData newPrice
   Market.set_lastOracleSlot mData curSlot

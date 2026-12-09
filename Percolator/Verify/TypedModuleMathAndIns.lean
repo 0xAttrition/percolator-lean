@@ -617,7 +617,7 @@ def InsWithdrawSpec (input : Ptr) (s s' : SvmState) : Prop :=
     let cd := (s.readU64 (p + InsPoolOff.cooldownSlots)).toNat
     let payout := redemptionOf burn total cash
     0 < burn ∧ burn ≤ shares ∧ shares ≤ total ∧
-    (0 < cd → ((s.readU32 (r + InsRecOff.lastDepositBucket)).toUInt64 <<< 4).toNat + cd ≤ s.slot.toNat) ∧
+    (0 < cd → (s.readU64 (r + InsRecOff.lastDepositSlot)).toNat + cd ≤ s.slot.toNat) ∧
     payout ≤ cash ∧
     (s'.readU64 (r + InsRecOff.shares)).toNat = shares - burn ∧
     (s'.readU64 (p + InsPoolOff.totalShares)).toNat = total - burn ∧
