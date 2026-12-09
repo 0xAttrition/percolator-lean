@@ -2474,8 +2474,8 @@ theorem op13_clearDeadLeg_constructive
     (capFits : (PortfolioHeader.readBytes f.data).capital.toNat +
       (PortfolioHeader.readBytes f.data).totalLockedMm.toNat < 2 ^ 64) :
     ∃ t,
-      Core.entrypoint ACC_MEM_LO (serializeTx c (op17Metas dexKey mktKey pflKey) [] clearDeadIx pid) =
-        (0, t) ∧
+      Core.dispatch ACC_MEM_LO (serializeTx c (op17Metas dexKey mktKey pflKey) [] clearDeadIx pid) =
+        .ok () t ∧
       let post := commitTx c (op17Metas dexKey mktKey pflKey) [] t
       let l := portfolioLayout.readSlotBytes f.data idx.toNat
       let h := PortfolioHeader.readBytes f.data
@@ -2725,7 +2725,7 @@ theorem op13_clearDeadLeg_constructive
     (by rw [size.2.1]; exact Nat.le_refl _) wM
   obtain ⟨f', hf', fOwn, fSz, _, fHdr, fSlots, _⟩ := portfolioLayout.readBytes_commitTx b rfl dirty
     ndF getF (by rw [size.2.2]; exact Nat.le_refl _) wF
-  refine ⟨tF, TypedChainComposition.entrypoint_of_dispatch_ok dispatch, ?_⟩
+  refine ⟨tF, dispatch, ?_⟩
   intro post l h
   refine ⟨⟨d', m', f', hd', hm', hf', dOwn.trans owner.1, mOwn.trans owner.2.1,
     fOwn.trans owner.2.2, dSz, mSz, fSz, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
@@ -3270,8 +3270,8 @@ theorem op2_initMarket_constructive
     (params : MarketParamsOk initPrice imBps mmBps liqFeeBps maxMoveBps maxOi maxStaleness minMm)
     (bounds : AgaveTxBounds c (cmMetas dexKey mktKey mintKey oracleKey) [] ix) :
     ∃ t,
-      Core.entrypoint ACC_MEM_LO
-        (serializeTx c (cmMetas dexKey mktKey mintKey oracleKey) [] ix pid) = (0, t) ∧
+      Core.dispatch ACC_MEM_LO
+        (serializeTx c (cmMetas dexKey mktKey mintKey oracleKey) [] ix pid) = .ok () t ∧
       let post := commitTx c (cmMetas dexKey mktKey mintKey oracleKey) [] t
       (∃ d' m', post.accts dexKey = some d' ∧ post.accts mktKey = some m' ∧
         d'.owner = pid ∧ d'.data.size = Dex.size.toNat ∧
@@ -3455,7 +3455,7 @@ theorem op2_initMarket_constructive
   have hslotC : b.sPre.slot = c.slot := rfl
   have kd1' : readPubkey s1 (AccountView.keyPtr (b.slotPtr 0)) = dexKey := kd1
   have ko1' : readPubkey s1 (AccountView.keyPtr (b.slotPtr 3)) = oracleKey := ko1
-  refine ⟨t, TypedChainComposition.entrypoint_of_dispatch_ok dispatch, ?_⟩
+  refine ⟨t, dispatch, ?_⟩
   intro post
   refine ⟨⟨d', m', hd', hm', dOwn.trans downer, dSz.trans dsize, mOwn.trans mowner,
     mSz.trans msize, ?_, ?_⟩, ?_⟩
@@ -3541,11 +3541,12 @@ theorem dex_to_windDown_reachable
         a'.owner = pid ∧ a'.data.size = Market.size.toNat ∧
         (Market.readBytes a'.data).status = STATUS_WINDDOWN ∧
         (Market.readBytes a'.data).dex = dexKey := by
-  obtain ⟨t, hent, ⟨d', m', hd', hm', _, _, mown, msz, _, mRead⟩, _⟩ :=
+  obtain ⟨t, hdisp, ⟨d', m', hd', hm', _, _, mown, msz, _, mRead⟩, _⟩ :=
     op2_initMarket_constructive c pid dexKey mktKey mintKey oracleKey d m distinct hd hm downer
       mowner dsize msize dmagic fresh quote room ix isz isz' op initPrice imBps mmBps liqFeeBps
       maxMoveBps maxOi maxStaleness minMm r1 r9 r17 r25 r33 r41 r49 r65 r73 params bounds
   intro t1 c1 c2
+  have hent := TypedChainComposition.entrypoint_of_dispatch_ok hdisp
   have ht1 : t1 = t := by simp only [t1, hent]
   have hc2 : c2.accts mktKey = some m' := by
     change (commitTx c _ [] t1).accts mktKey = some m'
@@ -3562,9 +3563,9 @@ theorem dex_to_windDown_reachable
       (by change (match c2.accts mktKey with | some a => a | none => _).data.size = _
           rw [hc2]; exact msz.trans (by rfl) |>.trans (by rfl))
       (by decide)
-  obtain ⟨t2, hent2, ⟨a', ha', hao, has, hread⟩, _⟩ :=
+  obtain ⟨t2, hdisp2, ⟨a', ha', hao, has, hread⟩, _⟩ :=
     op14_startWindDown_constructive c2 pid mktKey m' hc2 mown msz hmag hact hlast hbd
-  refine ⟨by rw [hent], ⟨m', hc2, mown, msz, hmag, hact, hdex, hlast⟩, t2, hent2, a', ha', hao,
+  refine ⟨by rw [hent], ⟨m', hc2, mown, msz, hmag, hact, hdex, hlast⟩, t2, TypedChainComposition.entrypoint_of_dispatch_ok hdisp2, a', ha', hao,
     has, ?_, ?_⟩
   · rw [hread]
   · rw [hread]; exact hdex

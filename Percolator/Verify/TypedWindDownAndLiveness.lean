@@ -109,8 +109,8 @@ theorem op14_startWindDown_constructive
       (Market.readBytes a.data).maxStaleness.toNat < c.slot.toNat)
     (bounds : AgaveTxBounds c (windDownMetas mktKey) [] windDownIx) :
     ∃ t,
-      Core.entrypoint ACC_MEM_LO (serializeTx c (windDownMetas mktKey) [] windDownIx pid) =
-        (0, t) ∧
+      Core.dispatch ACC_MEM_LO (serializeTx c (windDownMetas mktKey) [] windDownIx pid) =
+        .ok () t ∧
       let post := commitTx c (windDownMetas mktKey) [] t
       (∃ a', post.accts mktKey = some a' ∧ a'.owner = pid ∧
         a'.data.size = Market.size.toNat ∧
@@ -188,7 +188,7 @@ theorem op14_startWindDown_constructive
     have some : c.accts checked.mktKey = Option.some checked.mktAcct := checked.mkt_some
     rw [key, ha] at some
     exact (Option.some.inj some).symm
-  refine ⟨t, TypedChainComposition.entrypoint_of_dispatch_ok dispatch,
+  refine ⟨t, dispatch,
     ⟨a', found, newOwner, newSize, by rw [← old]; exact read⟩, ?_⟩
   intro key hne
   apply commitTx_not_writable_eq
@@ -208,7 +208,8 @@ theorem resolve_writes {d m : Ptr} {s : SvmState} (span : SpanValid m Market.siz
       Market.set_resolvedDen m total
       Market.set_status m STATUS_RESOLVED
       Market.set_insFronted m 0
-      Core.Kernels.sweepResolvedDust d m) s = .ok () t := by
+      Core.Kernels.sweepResolvedDust d m) s = .ok () t ∧
+      MemStackOr s t (inSpan m Market.size) := by
   let pre := Market.read s m
   let num := if pre.realizedPool < pre.totalPosPnl then pre.realizedPool else pre.totalPosPnl
   let s1 := s.writeU64 (m + Market.resolvedNumOff) num
@@ -231,9 +232,14 @@ theorem resolve_writes {d m : Ptr} {s : SvmState} (span : SpanValid m Market.siz
     have hne : ¬ (pre.totalPosPnl == 0) = true := fun h => pnl (beq_iff_eq.mp h)
     rw [ite_eq_right hne]
     rfl
+  have w1 := MemStackOr.of_acc_writesWithin (Market.set_resolvedNum_writesWithin m num span) step1
+  have w2 := MemStackOr.of_acc_writesWithin (Market.set_resolvedDen_writesWithin m pre.totalPosPnl span) step2
+  have w3 := MemStackOr.of_acc_writesWithin (Market.set_status_writesWithin m STATUS_RESOLVED span) step3
+  have w4 := MemStackOr.of_acc_writesWithin (Market.set_insFronted_writesWithin m 0 span) step4
   exact ⟨s4, bind_step ((Market.get_realizedPool_ok_iff ..).mpr ⟨rfl, rfl⟩)
     (bind_step ((Market.get_totalPosPnl_ok_iff ..).mpr ⟨rfl, rfl⟩)
-      (bind_step step1 (bind_step step2 (bind_step step3 (bind_step step4 sweep)))))⟩
+      (bind_step step1 (bind_step step2 (bind_step step3 (bind_step step4 sweep))))),
+    ((w1.trans_same w2).trans_same w3).trans_same w4⟩
 
 /-- An empty wind-down market with outstanding positive PnL can resolve in one
 transaction. Positive PnL leaves the dust sweep inactive during resolution. -/
@@ -255,10 +261,12 @@ theorem op16_resolveMarket_constructive
     (pnl : (Market.readBytes m.data).totalPosPnl ≠ 0)
     (bounds : AgaveTxBounds c (resolveMetas dexKey mktKey) [] resolveIx) :
     ∃ t,
-      Core.entrypoint ACC_MEM_LO (serializeTx c (resolveMetas dexKey mktKey) [] resolveIx pid) =
-        (0, t) ∧
+      Core.dispatch ACC_MEM_LO (serializeTx c (resolveMetas dexKey mktKey) [] resolveIx pid) =
+        .ok () t ∧
       let post := commitTx c (resolveMetas dexKey mktKey) [] t
       ∃ d' m', post.accts dexKey = some d' ∧ post.accts mktKey = some m' ∧
+        d'.owner = pid ∧ m'.owner = pid ∧
+        d'.data.size = d.data.size ∧ m'.data.size = m.data.size ∧
         Dex.readBytes d'.data = Dex.readBytes d.data ∧
         Market.readBytes m'.data = { Market.readBytes m.data with
           status := STATUS_RESOLVED
@@ -316,7 +324,7 @@ theorem op16_resolveMarket_constructive
     change (Market.read b.sPre (b.dataPtr j.val)).dex = readPubkey b.sPre (AccountView.keyPtr (b.slotPtr i.val))
     rw [← pre, linked, b.lift_read_keyPtr (i := i) ni]
     rfl
-  obtain ⟨t, finish⟩ := resolve_writes (d := b.dataPtr 0) span (pre ▸ pnl)
+  obtain ⟨t, finish, tW⟩ := resolve_writes (d := b.dataPtr 0) span (pre ▸ pnl)
   have hRun : Core.SimpleOps.handleResolveMarket ACC_MEM_LO b.sPre = .ok () t := by
     unfold Core.SimpleOps.handleResolveMarket
     refine bind_step unpack ?_
@@ -342,7 +350,24 @@ theorem op16_resolveMarket_constructive
   rw [hm] at hmx
   cases hdx
   cases hmx
-  exact ⟨t, TypedChainComposition.entrypoint_of_dispatch_ok dispatch, readback.2 pnl⟩
+  have dirty : MemStackOr b.sPre t (b.inDirtyDataSlots [1]) :=
+    tW.weaken fun x hx => by
+      have h2 : inSpan (b.dataPtr j.val) Market.size x := hx
+      exact ⟨j, by decide, nj, by unfold inSpan at h2; unfold inSpanNat; omega⟩
+  obtain ⟨d', hd', dOwn, dSz, _⟩ := Dex.readBytes_commitTx b rfl dirty ni hi
+    (by rw [ds]; exact Nat.le_refl _) wi
+  obtain ⟨m', hm', mOwn, mSz, _⟩ := Market.readBytes_commitTx b rfl dirty nj hj
+    (by rw [ms]; exact Nat.le_refl _) wj
+  obtain ⟨dx', mx', hdx', hmx', rd, rm⟩ := readback.2 pnl
+  change (commitTx c metas [] t).accts dexKey = some d' at hd'
+  change (commitTx c metas [] t).accts mktKey = some m' at hm'
+  change (commitTx c metas [] t).accts dexKey = some dx' at hdx'
+  change (commitTx c metas [] t).accts mktKey = some mx' at hmx'
+  rw [hd'] at hdx'
+  rw [hm'] at hmx'
+  cases hdx'
+  cases hmx'
+  exact ⟨t, dispatch, d', m', hd', hm', dOwn.trans do', mOwn.trans mo, dSz, mSz, rd, rm⟩
 
 theorem ceil_sat_run {a b d : UInt64} {s : SvmState}
     (den : d ≠ 0) (room : MathSpecs.StackRoom s 8) :
@@ -542,8 +567,8 @@ theorem op10_probeBankrupt_constructive
           min (2 ^ 64 - 1) ((l.rawBasis.toNat * (l.entryK - k).toNat +
             (POS_SCALE * K_SCALE).toNat - 1) / (POS_SCALE * K_SCALE).toNat)) :
     ∃ t f',
-      Core.entrypoint ACC_MEM_LO (serializeTx c (probeMetas dexKey mktKey pflKey) [] probeIx pid) =
-        (0, t) ∧
+      Core.dispatch ACC_MEM_LO (serializeTx c (probeMetas dexKey mktKey pflKey) [] probeIx pid) =
+        .ok () t ∧
       (commitTx c (probeMetas dexKey mktKey pflKey) [] t).accts pflKey = some f' ∧
       portfolioLayout.readSlotBytes f'.data idx.toNat =
         { portfolioLayout.readSlotBytes f.data idx.toNat with
@@ -723,7 +748,7 @@ theorem op10_probeBankrupt_constructive
   obtain ⟨f', found, _, _, _, _, read, _⟩ :=
     portfolioLayout.readBytes_commitTx b rfl writeFrame (i := fi) ndF getF
       (by rw [size.2.2]; exact Nat.le_refl _) wF
-  refine ⟨t, f', TypedChainComposition.entrypoint_of_dispatch_ok dispatch, found, ?_⟩
+  refine ⟨t, f', dispatch, found, ?_⟩
   rw [read idx.toNat idxLt, UInt64.ofNat_toNat]
   change Leg.read t (portfolioLayout.slotPtr (b.dataPtr fi.val) idx) = _
   rw [readStamp, readMark]
@@ -1127,8 +1152,8 @@ theorem op17_claimResolved_constructive
     (pnlRemains : (portfolioLayout.readSlotBytes f.data idx.toNat).posPnl.toNat <
       (Market.readBytes m.data).totalPosPnl.toNat) :
     ∃ t,
-      Core.entrypoint ACC_MEM_LO (serializeTx c (op17Metas dexKey mktKey pflKey) [] op17Ix pid) =
-        (0, t) ∧
+      Core.dispatch ACC_MEM_LO (serializeTx c (op17Metas dexKey mktKey pflKey) [] op17Ix pid) =
+        .ok () t ∧
       let post := commitTx c (op17Metas dexKey mktKey pflKey) [] t
       let pay : UInt64 := UInt64.ofNat ((portfolioLayout.readSlotBytes f.data idx.toNat).posPnl.toNat *
         (Market.readBytes m.data).resolvedNum.toNat / (Market.readBytes m.data).resolvedDen.toNat)
@@ -1347,7 +1372,7 @@ theorem op17_claimResolved_constructive
     (by rw [size.2.1]; exact Nat.le_refl _) wM
   obtain ⟨f', hf', fOwn, fSz, _, fHdr, fSlots, _⟩ := portfolioLayout.readBytes_commitTx b rfl dirty
     ndF getF (by rw [size.2.2]; exact Nat.le_refl _) wF
-  refine ⟨t, TypedChainComposition.entrypoint_of_dispatch_ok dispatch, ?_⟩
+  refine ⟨t, dispatch, ?_⟩
   intro post pay
   refine ⟨⟨d', m', f', hd', hm', hf', dOwn.trans owner.1, mOwn.trans owner.2.1,
     fOwn.trans owner.2.2, dSz, mSz, fSz, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
