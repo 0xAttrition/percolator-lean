@@ -175,11 +175,11 @@ private theorem goPureRet {α : Type} {v : α} {k : α → SolanaM Unit} {s s' :
 private theorem strip_guard {c p : Bool} {err : UInt64} {X : SolanaM Unit} {s s' : SvmState}
     (h : (if c = true then (SolanaM.require p err >>= fun _ => X) else X) s = .ok () s') :
     X s = .ok () s' := by
-  by_cases hc : c = true
-  · rw [if_pos hc, bind_ok_iff] at h; rcases h with ⟨_, s2, hR, hk⟩
+  split at h
+  · rw [bind_ok_iff] at h; rcases h with ⟨_, s2, hR, hk⟩
     have hr := (require_ok_iff p err () s s2).mp hR
     have hs2 : s = s2 := Eq.symm hr.2; subst hs2; exact hk
-  · rw [if_neg hc] at h; exact h
+  · exact h
 private theorem writable_byte_ne {acc : AccountView} {s : SvmState} {b : Bool}
     (h : AccountView.isWritable acc s = .ok b s) (hb : b = true) :
     s.readU8 (acc + ABI.accIsWritableOffset) ≠ 0 := by
