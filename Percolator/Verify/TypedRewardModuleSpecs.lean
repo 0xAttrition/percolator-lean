@@ -81,39 +81,13 @@ instance (a b c d : AccountView) : PureOp (checkInitializedTokAcc a b c d) := by
   unfold checkInitializedTokAcc; dsimp only
   repeat' (first | intro _ | infer_instance | refine @PureOp.instBind _ _ _ _ ?_ ?_)
 
-private theorem tlv_state (tmData mintLen off0 : UInt64) (s0 s'0 : SvmState)
-    (h0 : checkToken2022MintTlvLoop tmData off0 mintLen s0 = .ok () s'0) : s'0 = s0 := by
-  have recfun : ∀ n off s s', mintLen.toNat - off.toNat = n →
-      checkToken2022MintTlvLoop tmData off mintLen s = .ok () s' → s' = s := by
-    intro n
-    refine Nat.strongRecOn n ?_
-    intro n ih off s s' hn hrun
-    rw [checkToken2022MintTlvLoop.eq_def] at hrun
-    by_cases hle : off + 4 ≤ mintLen
-    · simp only [hle, ↓reduceDIte] at hrun
-      replace hrun := bind_loadU16_ok hrun
-      replace hrun := bind_loadU16_ok hrun
-      rcases (do_ite_ok_iff _ _ _ _ _ _).mp hrun with ⟨_, hrun⟩ | ⟨_, hrun⟩
-      · cases hrun; rfl
-      · pks hrun
-        split at hrun
-        · next hnext =>
-            apply ih (mintLen.toNat - (off + 4 + (s.readU16 (tmData + (off + 2))).toUInt64).toNat)
-              (by
-                have hlt : off.toNat < (off + 4 + (s.readU16 (tmData + (off + 2))).toUInt64).toNat :=
-                  UInt64.lt_iff_toNat_lt.mp hnext.1
-                have hle' : (off + 4 + (s.readU16 (tmData + (off + 2))).toUInt64).toNat ≤ mintLen.toNat :=
-                  UInt64.le_iff_toNat_le.mp hnext.2
-                omega)
-              (off + 4 + (s.readU16 (tmData + (off + 2))).toUInt64) s s' rfl hrun
-        · exact (do_fail_ok_iff RErr.mintMismatch () s s').mp hrun |>.elim
-    · simp only [hle, ↓reduceDIte] at hrun
-      cases hrun
-      rfl
-  exact recfun (mintLen.toNat - off0.toNat) off0 s0 s'0 rfl h0
+instance (tm len : UInt64) (ty : UInt16) : PureOp (rejectMintExt tm len ty) := by
+  unfold rejectMintExt
+  repeat' (first | intro _ | infer_instance | refine @PureOp.instBind _ _ _ _ ?_ ?_)
 
-instance (tm off len : UInt64) : PureOp (checkToken2022MintTlvLoop tm off len) :=
-  ⟨fun s a s' h => by cases a; exact tlv_state tm len off s s' h⟩
+instance (tm len : UInt64) : PureOp (checkToken2022MintTlv tm len) := by
+  unfold checkToken2022MintTlv
+  repeat' (first | intro _ | infer_instance | refine @PureOp.instBind _ _ _ _ ?_ ?_)
 
 private theorem accMem_writeU64 (s : SvmState) (a v x : UInt64)
     (ha : a.toNat + 8 ≤ STACK_MEM_HI.toNat) (hx : ACC_MEM_LO.toNat ≤ x.toNat) :
@@ -1194,7 +1168,7 @@ private theorem from_mint
           SolanaM.require (targetMintLen >= 166) Err.invalidAccountData
           let tmData := AccountView.dataPtr effTargetMint
           SolanaM.require ((← loadU8 tmData 165) == 1) RErr.mintMismatch
-          checkToken2022MintTlvLoop tmData 166 targetMintLen
+          checkToken2022MintTlv tmData targetMintLen
         let targetDec ← loadU8 (AccountView.dataPtr effTargetMint) 44
         SolanaM.require (← pubkeyEq (AccountView.ownerPtr dex) (AccountView.keyPtr percProg)) Err.illegalOwner
         SolanaM.require ((← AccountView.dataLen dex) == DexOff.size) Err.invalidAccountData

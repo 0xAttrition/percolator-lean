@@ -33,6 +33,7 @@
      `payout_i = floor(Q_e * b_i / (B_e + B_virt))` from `quoteVault` (overlapping epochs supported!).
 -/
 import LeanSVM
+import LeanSVM.Token2022
 import Percolator.Layout
 
 namespace Percolator.RewardModule
@@ -393,31 +394,33 @@ def checkEpochAcc (ep : AccountView) (cfg : AccountView) (progId : Ptr) : Solana
   SolanaM.require ((← loadU32 (AccountView.dataPtr ep) EpochOff.magic) == MAGIC_EPOCH) PErr.invalidMagic
   SolanaM.require (← pubkeyEq (AccountView.dataPtr ep + EpochOff.cfg) (AccountView.keyPtr cfg)) RErr.epochMismatch
 
-/-- Validate Token-2022 mint TLV extensions starting at byte `off` (`166` after 165B padding + `AccountType::Mint=1`).
-    Rejects hostile extensions that could freeze, confiscate, or hook `targetEscrow` / `burnSinkTok`:
-      - `DefaultAccountState = 6`
-      - `PermanentDelegate = 12`
-      - `TransferHook = 14`
-    while permitting benign extensions (`TransferFeeConfig = 1`, `MetadataPointer = 18`, `TokenMetadata = 19`). -/
-def checkToken2022MintTlvLoop (tmData : Ptr) (off mintLen : UInt64) : SolanaM Unit := do
-  if h : off + 4 <= mintLen then
-    let extType ← loadU16 tmData off
-    let extLen  ← loadU16 tmData (off + 2)
-    if extType == 0 then
-      return ()
-    SolanaM.require (extType != 6 && extType != 12 && extType != 14 && extType != 26 && extType != 28) RErr.mintMismatch
-    let nextOff := off + 4 + extLen.toUInt64
-    if _hnext : off < nextOff ∧ nextOff <= mintLen then
-      checkToken2022MintTlvLoop tmData nextOff mintLen
-    else
-      SolanaM.fail RErr.mintMismatch
-  else
-    return ()
-termination_by (mintLen.toNat - off.toNat)
-decreasing_by
-  have hgt : off.toNat < (off + 4 + extLen.toUInt64).toNat := UInt64.lt_iff_toNat_lt.mp _hnext.1
-  have hle : (off + 4 + extLen.toUInt64).toNat ≤ mintLen.toNat := UInt64.le_iff_toNat_le.mp _hnext.2
-  omega
+/-- Reject one hostile Token-2022 mint extension type via the verified `LeanSVM.Token2022` TLV walk.
+    The walk itself also rejects unknown types `> 28` and truncated / non-zero tail bytes. -/
+def rejectMintExt (tmData mintLen : UInt64) (ty : UInt16) : SolanaM Unit := do
+  let off ← LeanSVM.Token2022.findExtensionOffset tmData mintLen ty
+  SolanaM.require (off == 0) RErr.mintMismatch
+
+open LeanSVM.Token2022.ExtensionType in
+/-- Validate extended Token-2022 mint TLV (`mintLen >= 166`, account-type byte already checked).
+    Rejects: multisig-size `355`, `MintCloseAuthority 3`, `ConfidentialTransferMint 4`,
+    `DefaultAccountState 6`, `NonTransferable 9`, `InterestBearingConfig 10`, `PermanentDelegate 12`,
+    `TransferHook 14`, `ConfidentialTransferFeeConfig 16`, `ConfidentialMintBurn 24`,
+    `ScaledUiAmount 25`, `Pausable 26`, `PermissionedBurn 28`, unknown types and bad tails.
+    Intentionally PERMITS `TransferFeeConfig 1` (`handleSubmitBid` credits the measured escrow delta). -/
+def checkToken2022MintTlv (tmData mintLen : UInt64) : SolanaM Unit := do
+  SolanaM.require (mintLen != 355) Err.invalidAccountData
+  rejectMintExt tmData mintLen MintCloseAuthority
+  rejectMintExt tmData mintLen ConfidentialTransferMint
+  rejectMintExt tmData mintLen DefaultAccountState
+  rejectMintExt tmData mintLen NonTransferable
+  rejectMintExt tmData mintLen InterestBearingConfig
+  rejectMintExt tmData mintLen PermanentDelegate
+  rejectMintExt tmData mintLen TransferHook
+  rejectMintExt tmData mintLen ConfidentialTransferFeeConfig
+  rejectMintExt tmData mintLen ConfidentialMintBurn
+  rejectMintExt tmData mintLen ScaledUiAmount
+  rejectMintExt tmData mintLen Pausable
+  rejectMintExt tmData mintLen PermissionedBurn
 
 def NATIVE_MINT_W0 : UInt64 := 0x8481ABFE57889B06
 def NATIVE_MINT_W1 : UInt64 := 0x35C01846637F68FB
@@ -619,7 +622,7 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
     SolanaM.require (targetMintLen >= 166) Err.invalidAccountData
     let tmData := AccountView.dataPtr effTargetMint
     SolanaM.require ((← loadU8 tmData 165) == 1) RErr.mintMismatch
-    checkToken2022MintTlvLoop tmData 166 targetMintLen
+    checkToken2022MintTlv tmData targetMintLen
   let targetDec ← loadU8 (AccountView.dataPtr effTargetMint) 44
 
   -- Validate genuine `percolator` Dex & Market owned by `percProg`,

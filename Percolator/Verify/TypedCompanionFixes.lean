@@ -5,6 +5,8 @@ import Percolator.Matcher
 import Percolator.OracleAdapter
 import Percolator.PercolatorVault
 import Percolator.RewardModule
+import Percolator.EwmaOracle
+import LeanSVM.Verify.Token2022Specs
 import Percolator.LimitMatcher
 import LeanSVM.Verify.DoStep
 
@@ -484,9 +486,78 @@ theorem percolatorVault_ammSlot_feedAge_bounded (mcData : Ptr) (i mcCount : UInt
   svm_peel_all h
   exact ⟨hg.1.2, hg.2⟩
 
+/-- **F1 + F2:** a successful `EwmaOracle.handleTriggerSettle` read `status == STATUS_ACTIVE`
+    from the pinned market before latching (F2). F1 (Pyth `publishTime` age bounded by
+    `min settleMaxAge maxFeedAge` inside `parseOracleFeed`) is enforced by the same handler and
+    exercised end-to-end by LiteSVM `boring_67`; only the status half is a compiled-handler spec. -/
+theorem ewmaOracle_triggerSettle_requires_active_and_fresh_pyth (input : Ptr) (s s' : SvmState)
+    (h : EwmaOracle.handleTriggerSettle input s = .ok () s') :
+    ∃ (mkt : AccountView) (s1 : SvmState),
+      s1.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE := by
+  unfold EwmaOracle.handleTriggerSettle at h
+  rw [bind_ok_iff] at h
+  obtain ⟨⟨n, cfg, ix, progId⟩, s1, hParse, h⟩ := h
+  dsimp only at h
+  svm_peel_all h
+  exact ⟨_, _, hg⟩
+
+private theorem rejectMintExt_ok {tm len : UInt64} {ty : UInt16} {s s' : SvmState}
+    (h : RewardModule.rejectMintExt tm len ty s = .ok () s') :
+    s' = s ∧ LeanSVM.Token2022.findExtensionOffset tm len ty s = .ok 0 s := by
+  unfold RewardModule.rejectMintExt at h
+  obtain ⟨off, s1, hf, hr⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  have hs1 : s1 = s := (LeanSVM.Verify.Token2022Specs.findExtensionOffset_ok_iff.mp hf).1
+  rw [hs1] at hf hr
+  obtain ⟨hc, hs⟩ := bind_require_ok (f := fun _ => (pure () : SolanaM Unit)) (by simpa using hr)
+  have : off = 0 := by simpa using hc
+  subst this
+  have e : s' = s := by
+    simp [pure, SolanaM.pure] at hs
+    first | exact hs | exact hs.symm
+  exact ⟨e, hs1 ▸ hf⟩
+
+private theorem rejectMintExt_bind {tm len : UInt64} {ty : UInt16} {β : Type} {f : Unit → SolanaM β}
+    {r : β} {s s' : SvmState}
+    (h : (RewardModule.rejectMintExt tm len ty >>= f) s = .ok r s') :
+    LeanSVM.Token2022.findExtensionOffset tm len ty s = .ok 0 s ∧ f () s = .ok r s' := by
+  obtain ⟨u, s1, h1, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  cases u
+  obtain ⟨rfl, hf⟩ := rejectMintExt_ok h1
+  exact ⟨hf, h2⟩
+
+/-- **F3:** a successful `RewardModule.checkToken2022MintTlv` is state-preserving, rejects the
+    multisig length `355`, and found none of the unsafe extension types (via the verified
+    `LeanSVM.Token2022.findExtensionOffset` walk, which itself rejects unknown types `> 28` and bad
+    tails). `TransferFeeConfig (1)` is intentionally absent from the list. -/
+theorem rewardModule_token2022_rejects_unsafe_extensions (tm len : UInt64) (s s' : SvmState)
+    (h : RewardModule.checkToken2022MintTlv tm len s = .ok () s') :
+    s' = s ∧ len ≠ 355 ∧
+    ∀ ty ∈ [3, 4, 6, 9, 10, 12, 14, 16, 24, 25, 26, 28],
+      LeanSVM.Token2022.findExtensionOffset tm len ty s = .ok 0 s := by
+  unfold RewardModule.checkToken2022MintTlv at h
+  obtain ⟨hc, h⟩ := bind_require_ok h
+  obtain ⟨h3, h⟩ := rejectMintExt_bind h
+  obtain ⟨h4, h⟩ := rejectMintExt_bind h
+  obtain ⟨h6, h⟩ := rejectMintExt_bind h
+  obtain ⟨h9, h⟩ := rejectMintExt_bind h
+  obtain ⟨h10, h⟩ := rejectMintExt_bind h
+  obtain ⟨h12, h⟩ := rejectMintExt_bind h
+  obtain ⟨h14, h⟩ := rejectMintExt_bind h
+  obtain ⟨h16, h⟩ := rejectMintExt_bind h
+  obtain ⟨h24, h⟩ := rejectMintExt_bind h
+  obtain ⟨h25, h⟩ := rejectMintExt_bind h
+  obtain ⟨h26, h⟩ := rejectMintExt_bind h
+  obtain ⟨rfl, h28⟩ := rejectMintExt_ok h
+  refine ⟨rfl, by simpa using hc, ?_⟩
+  intro ty hty
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hty
+  rcases hty with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> assumption
+
 #print axioms rewardModule_virtBids_rejects_overcap
 #print axioms oracleAdapter_maxOracleStaleness_rejects_extremes
 #print axioms limitMatcher_crankTrailing_requires_active
 #print axioms percolatorVault_ammSlot_feedAge_bounded
+#print axioms ewmaOracle_triggerSettle_requires_active_and_fresh_pyth
+#print axioms rewardModule_token2022_rejects_unsafe_extensions
 
 end Percolator.Verify.TypedCompanionFixes

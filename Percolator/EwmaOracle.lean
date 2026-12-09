@@ -486,6 +486,8 @@ def handleTriggerSettle (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
   let mData := AccountView.dataPtr mkt
   SolanaM.require ((← loadU32 mData MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
+  -- F2: only an ACTIVE market may latch settlement (blocks `WINDDOWN` / `RESOLVED`).
+  SolanaM.require ((← loadU8 mData MktOff.status) == STATUS_ACTIVE) PErr.invalidStatus
 
   let (curSlot, curTs) ← getClockSlotAndTs
   let expirySlot ← loadU64 d EwoOff.expirySlot
@@ -493,7 +495,11 @@ def handleTriggerSettle (input : Ptr) : SolanaM Unit := do
 
   let sFeedKind  ← loadU8  d EwoOff.settleFeedKind
   let flags      ← loadU8  d EwoOff.flags
-  let sMaxAge    ← loadU64 d EwoOff.settleMaxAge
+  let sMaxAgeCfg ← loadU64 d EwoOff.settleMaxAge
+  let maxFeedAge ← loadU64 d EwoOff.maxFeedAge
+  -- F1: `publishTime` freshness is bounded by BOTH `settleMaxAge` and the crank's `maxFeedAge`
+  -- (a bumped `postedSlot` cannot launder an old quote).
+  let sMaxAge    := if sMaxAgeCfg < maxFeedAge then sMaxAgeCfg else maxFeedAge
   let sMaxConf   ← loadU64 d EwoOff.settleMaxConfBps
   let (sPrice, sConf) ← parseOracleFeed settleFeed
     (d + EwoOff.settleFeed) (d + EwoOff.settleFeedOwner) (d + EwoOff.settleFeedId)

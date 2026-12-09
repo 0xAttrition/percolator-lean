@@ -11744,6 +11744,183 @@ pub fn test_63_overnight_audit_pdd_regressions(
     println!("       [t63] Overnight Audit PDD regressions PASSED (F-24 exact cooldown + F-16 zero feedId + F-21 PercolatorVault post-ADL live)!");
 }
 
+/// Grok Round 6 F1/F2 (`EwmaOracle.TriggerSettle` publishTime freshness + ACTIVE status) and
+/// F3 (`RewardModule` Token-2022 mint TLV policy via `LeanSVM.Token2022`).
+pub fn test_67_grok_round6_ewma_token2022_regressions(
+    elf: &[u8],
+    reward_elf: &[u8],
+    ewma_oracle_elf: &[u8],
+) {
+    let patch = |svm: &mut LiteSVM, a: Address, off: usize, v: &[u8]| {
+        let mut acc = svm.get_account(&a).unwrap();
+        acc.data[off..off + v.len()].copy_from_slice(v);
+        svm.set_account(a, acc).unwrap();
+    };
+
+    // ---------- F1 + F2: TriggerSettle ----------
+    {
+        const EWO_SIZE: usize = 368;
+        let mut e = BoringEnv::new(elf);
+        let ewo_prog = Address::new_unique();
+        e.svm.add_program(ewo_prog, ewma_oracle_elf).unwrap();
+        let pyth_prog_id = Address::from_str_const("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
+        let make_pyth = |fid: [u8; 32], price_e6: u64, conf_e6: u64, ts: i64, slot: u64| -> Vec<u8> {
+            let mut d = vec![0u8; 133];
+            d[0..8].copy_from_slice(&[34, 241, 35, 99, 157, 126, 244, 205]);
+            d[40] = 1;
+            d[41..73].copy_from_slice(&fid);
+            d[73..81].copy_from_slice(&(price_e6 as i64).to_le_bytes());
+            d[81..89].copy_from_slice(&conf_e6.to_le_bytes());
+            d[89..93].copy_from_slice(&(-6i32).to_le_bytes());
+            d[93..101].copy_from_slice(&ts.to_le_bytes());
+            d[125..133].copy_from_slice(&slot.to_le_bytes());
+            d
+        };
+        e.advance_slot(100);
+        let mut clk: Clock = e.svm.get_sysvar();
+        clk.unix_timestamp = 1_750_000_000;
+        e.svm.set_sysvar(&clk);
+
+        let cfg_kp = create_prog_acc_kp(&mut e.svm, &ewo_prog, EWO_SIZE);
+        let cfg = cfg_kp.pubkey();
+        let (pda, bump) = Address::find_program_address(&[b"ewo", cfg.as_ref()], &ewo_prog);
+        let m = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        let expiry = e.slot + 40;
+        send_ok(
+            &mut e.svm,
+            ix_create_market_with_reward(
+                e.prog_id, e.dex, m, e.mint, pda, e.payer.pubkey(),
+                1_500_000, 10, 50, pack_funding_cfg(0, 500, 50, 1000), 5000, 4500, 50, 25, 500,
+                10_000 * POS_SCALE, 1, e.admin.pubkey(),
+            ),
+            &e.payer, &[&e.payer],
+        );
+        e.markets.push(m);
+        let fid = [0xBBu8; 32];
+        let pyth = create_prog_acc(&mut e.svm, &pyth_prog_id, 133);
+        let live = create_prog_acc(&mut e.svm, &pyth_prog_id, 133);
+        for a in [pyth, live] {
+            e.svm.set_account(a, Account {
+                lamports: 10_000_000,
+                data: make_pyth(fid, 1_500_000, 1_000, clk.unix_timestamp, clk.slot),
+                owner: pyth_prog_id, executable: false, rent_epoch: 0,
+            }).unwrap();
+        }
+        // maxFeedAge = 60, settleMaxAge = 4000 (wider than the crank age on purpose).
+        let mut data = vec![0u8; 136];
+        data[1] = bump; data[2] = 1; data[3] = 1; data[4] = 1;
+        data[8..16].copy_from_slice(&60u64.to_le_bytes());
+        data[16..24].copy_from_slice(&500u64.to_le_bytes());
+        data[24..32].copy_from_slice(&500_000u64.to_le_bytes());
+        data[32..40].copy_from_slice(&expiry.to_le_bytes());
+        data[40..48].copy_from_slice(&1_000_000u64.to_le_bytes());
+        data[48..56].copy_from_slice(&2_000_000u64.to_le_bytes());
+        data[56..64].copy_from_slice(&4000u64.to_le_bytes());
+        data[64..72].copy_from_slice(&500u64.to_le_bytes());
+        data[72..104].copy_from_slice(&fid);
+        data[104..136].copy_from_slice(&fid);
+        send_ok(
+            &mut e.svm,
+            Instruction { program_id: ewo_prog, accounts: vec![
+                AccountMeta::new(cfg, true),
+                AccountMeta::new_readonly(pda, false),
+                AccountMeta::new_readonly(e.prog_id, false),
+                AccountMeta::new_readonly(m, false),
+                AccountMeta::new_readonly(live, false),
+                AccountMeta::new_readonly(pyth, false),
+            ], data },
+            &e.payer, &[&e.payer, &cfg_kp],
+        );
+        let trig = Instruction { program_id: ewo_prog, accounts: vec![
+            AccountMeta::new(cfg, false),
+            AccountMeta::new_readonly(m, false),
+            AccountMeta::new_readonly(pyth, false),
+            AccountMeta::new_readonly(e.prog_id, false),
+        ], data: vec![2] };
+
+        e.advance_slot(42);
+        clk = e.svm.get_sysvar();
+        clk.unix_timestamp += 10;
+        e.svm.set_sysvar(&clk);
+        let pyth_with = |ts: i64, slot: u64| Account {
+            lamports: 10_000_000, data: make_pyth(fid, 2_000_000, 1_000, ts, slot),
+            owner: pyth_prog_id, executable: false, rent_epoch: 0,
+        };
+        // F1: publishTime 3600s old (inside settleMaxAge 4000) with a bumped postedSlot -> REJECTED (300 feedStale).
+        e.svm.set_account(pyth, pyth_with(clk.unix_timestamp - 3600, clk.slot)).unwrap();
+        send_err_custom(&mut e.svm, trig.clone(), &e.payer, &[&e.payer], 300,
+            "F1: TriggerSettle MUST reject stale publishTime even when postedSlot is current (300)");
+        assert_eq!(read_u8(&e.svm, &cfg, 4), 0, "F1: state stays LIVE");
+        assert_eq!(read_u64(&e.svm, &cfg, 344), 0, "F1: settledPrice not latched");
+        // F2: fresh quote but WINDDOWN market -> REJECTED (101 invalidStatus).
+        e.svm.set_account(pyth, pyth_with(clk.unix_timestamp, clk.slot)).unwrap();
+        patch(&mut e.svm, m, MKT_STATUS, &[1u8]);
+        send_err_custom(&mut e.svm, trig.clone(), &e.payer, &[&e.payer], 101,
+            "F2: TriggerSettle MUST reject STATUS_WINDDOWN (101)");
+        assert_eq!(read_u8(&e.svm, &cfg, 4), 0, "F2: state stays LIVE");
+        // Control: ACTIVE + fresh quote still settles.
+        patch(&mut e.svm, m, MKT_STATUS, &[0u8]);
+        send_ok(&mut e.svm, trig, &e.payer, &[&e.payer]);
+        assert_eq!(read_u64(&e.svm, &cfg, 344), 2_000_000, "control: latched settledPrice");
+    }
+
+    // ---------- F3: RewardModule Token-2022 mint policy ----------
+    {
+        let mut e = BoringEnv::new(elf);
+        let rew_prog = Address::new_unique();
+        e.svm.add_program(rew_prog, reward_elf).unwrap();
+        let rew_cfg_kp = create_prog_acc_kp(&mut e.svm, &rew_prog, REW_SIZE);
+        let rew_cfg = rew_cfg_kp.pubkey();
+        let (rew_pda, rew_bump) = Address::find_program_address(&[b"rewm", rew_cfg.as_ref()], &rew_prog);
+        let rew_mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(&mut e.svm, ix_create_market_with_reward(e.prog_id, e.dex, rew_mkt, e.mint, e.oracle.pubkey(), e.admin.pubkey(), 100 * POS_SCALE, 10, 500, 0, 1000, 500, 50, 10, 75, 1_000_000 * POS_SCALE, 1, rew_pda), &e.payer, &[&e.payer, &e.admin]);
+        e.markets.push(rew_mkt);
+        let rew_qv = create_tok_acc(&mut e.svm, &e.mint, &rew_pda, 0);
+        let mk_mint = |len: usize, tlv: &[u8]| -> Vec<u8> {
+            let mut d = vec![0u8; len];
+            d[44] = 6; d[45] = 1; d[165] = 1;
+            d[166..166 + tlv.len()].copy_from_slice(tlv);
+            d
+        };
+        let ext = |ty: u16| -> Vec<u8> { let mut v = ty.to_le_bytes().to_vec(); v.extend_from_slice(&0u16.to_le_bytes()); v };
+        let try_init = |e: &mut BoringEnv, md: Vec<u8>, expect: Option<u32>, msg: &str| {
+            let mint = Address::new_unique();
+            e.svm.set_account(mint, Account { lamports: 10_000_000, data: md, owner: TOKEN_2022_PROGRAM_ID, executable: false, rent_epoch: 0 }).unwrap();
+            let esc = Address::new_unique();
+            let mut ed = vec![0u8; 165];
+            ed[0..32].copy_from_slice(mint.as_ref());
+            ed[32..64].copy_from_slice(rew_pda.as_ref());
+            ed[108] = 1;
+            e.svm.set_account(esc, Account { lamports: 10_000_000, data: ed, owner: TOKEN_2022_PROGRAM_ID, executable: false, rent_epoch: 0 }).unwrap();
+            let ix = ix_init_reward(rew_prog, rew_cfg, e.payer.pubkey(), e.prog_id, e.dex, rew_mkt, rew_pda, e.mint, rew_qv, TOKEN_PROGRAM_ID, mint, esc, TOKEN_2022_PROGRAM_ID, None, rew_bump, 0, 32, 10_000, POS_SCALE);
+            match expect {
+                Some(code) => send_err_custom(&mut e.svm, ix, &e.payer, &[&e.payer, &rew_cfg_kp], code, msg),
+                None => send_err(&mut e.svm, ix, &e.payer, &[&e.payer, &rew_cfg_kp], msg),
+            }
+        };
+        // Known-unsafe extensions -> 403 (mintMismatch).
+        for ty in [3u16, 4, 6, 9, 10, 12, 14, 16, 24, 25, 26, 28] {
+            try_init(&mut e, mk_mint(178, &ext(ty)), Some(403), &format!("F3: unsafe Token-2022 extension {} rejected (403)", ty));
+        }
+        // Unknown type, short non-zero tail, and the 355B multisig length -> rejected.
+        try_init(&mut e, mk_mint(178, &ext(29)), None, "F3: unknown extension type 29 rejected");
+        let mut tail = ext(18); tail.extend_from_slice(&[0xFF, 0xFF, 0xFF]);
+        try_init(&mut e, mk_mint(173, &tail), None, "F3: 3-byte non-zero tail rejected");
+        try_init(&mut e, mk_mint(355, &ext(18)), None, "F3: 355B multisig-length mint rejected");
+        // Benign TransferFeeConfig (1) is intentionally still accepted (escrow delta is measured).
+        let mint = Address::new_unique();
+        e.svm.set_account(mint, Account { lamports: 10_000_000, data: mk_mint(178, &ext(1)), owner: TOKEN_2022_PROGRAM_ID, executable: false, rent_epoch: 0 }).unwrap();
+        let esc = Address::new_unique();
+        let mut ed = vec![0u8; 165];
+        ed[0..32].copy_from_slice(mint.as_ref());
+        ed[32..64].copy_from_slice(rew_pda.as_ref());
+        ed[108] = 1;
+        e.svm.set_account(esc, Account { lamports: 10_000_000, data: ed, owner: TOKEN_2022_PROGRAM_ID, executable: false, rent_epoch: 0 }).unwrap();
+        send_ok(&mut e.svm, ix_init_reward(rew_prog, rew_cfg, e.payer.pubkey(), e.prog_id, e.dex, rew_mkt, rew_pda, e.mint, rew_qv, TOKEN_PROGRAM_ID, mint, esc, TOKEN_2022_PROGRAM_ID, None, rew_bump, 0, 32, 10_000, POS_SCALE), &e.payer, &[&e.payer, &rew_cfg_kp]);
+    }
+    println!("       [t67] Grok Round 6 F1/F2 (TriggerSettle) + F3 (Token-2022 TLV) regressions PASSED!");
+}
+
 #[cfg(test)]
 fn test_matcher_notional_weighted_discount(elf: &[u8], matcher_elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
@@ -12047,4 +12224,5 @@ mod tests {
     #[test] fn boring_63_overnight_audit_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, _, ins) = load_elfs(); test_63_overnight_audit_pdd_regressions(&e, &adp, &pv, &oamm, &ins); }
     #[test] fn boring_64_companion_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, ewo, _) = load_elfs(); test_64_companion_pdd_regressions(&e, &adp, &pv, &oamm, &ewo); }
     #[test] fn boring_66_companion_grok_f3_f6_f7_f8_regressions() { let (e, _, lm, adp, pv, rew, oamm, _, _) = load_elfs(); test_66_companion_grok_f3_f6_f7_f8_regressions(&e, &lm, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_67_grok_round6_ewma_token2022_regressions() { let (e, _, _, _, _, rew, _, ewo, _) = load_elfs(); test_67_grok_round6_ewma_token2022_regressions(&e, &rew, &ewo); }
 }
