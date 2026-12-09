@@ -398,13 +398,14 @@ def IsPflAcct (progId : Pubkey) (a : ChainAcct) : Prop :=
 def IsRetiredAcct (progId : Pubkey) (a : ChainAcct) : Prop :=
   a.owner = progId ∧ 4 ≤ a.data.size ∧ byteArrayReadU32 a.data 0 = MAGIC_CLOSED
 
-/-- Sum of a per-leg `UInt64` field over all `MAX_LEGS` slots of a portfolio
-    (matching `TypedKernelSpecs.legSum` and `Promises.PflTotalLockedMmExact`). -/
+/-- Sum of a per-leg `UInt64` field over the *active* leg slots of a portfolio
+    (matching `Spec.PflTotalLockedMmExact` so `findOrAllocLegSlot` and `freeLegIfEmpty` preserve it). -/
 def legSum (f : Leg → UInt64) (a : ChainAcct) : Nat :=
-  ((List.range MAX_LEGS.toNat).map fun j => (f (legOf a j)).toNat).sum
+  ((List.range MAX_LEGS.toNat).map fun j =>
+    if (legOf a j).active = 0 then 0 else (f (legOf a j)).toNat).sum
 
 /-- Portfolio locked-MM exactness: `totalLockedMm` equals the exact sum of `lockedMm`
-    across all 8 leg slots (matching `Promises.PflTotalLockedMmExact` and `TypedKernelSpecs.legSum`). -/
+    across all active leg slots (matching `Promises.PflTotalLockedMmExact` 1:1). -/
 def PflMmExact (a : ChainAcct) : Prop :=
   (pflOf a).totalLockedMm.toNat = legSum Leg.lockedMm a
 
