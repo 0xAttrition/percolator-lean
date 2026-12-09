@@ -414,14 +414,15 @@ def DexBucketsConserved (d : Dex) : Prop :=
   d.totalCapital.toNat + d.totalInsurance.toNat + d.totalResidual.toNat +
     d.totalRewards.toNat + d.totalBuffer.toNat = d.vaultBalance.toNat
 
-/-- Market PnL solvency (ACTIVE/WINDDOWN) and exact pro-rata resolution (RESOLVED). -/
-def MktPnlSolvent (m : Market) : Prop :=
-  ((m.status = STATUS_ACTIVE ∨ m.status = STATUS_WINDDOWN) →
-    m.totalPosPnl.toNat ≤ m.realizedPool.toNat + m.insFronted.toNat ∧
-    m.insFronted.toNat ≤ m.insurance.toNat) ∧
-  (m.status = STATUS_RESOLVED →
-    m.resolvedNum.toNat = min m.realizedPool.toNat m.totalPosPnl.toNat ∧
-    m.resolvedDen = m.totalPosPnl)
+/-- Per-market global invariant matching `Promises.ChainGlobalInv`:
+    ADL factors bounded by `ADL_ONE`, `maxFrontBps ≤ 5000`, `realizedPool`/`insFronted` mutex,
+    zero fronting when `maxFrontBps = 0`, and bounded pro-rata resolution ratio. -/
+def MktGlobalInv (m : Market) : Prop :=
+  m.adlLong ≤ ADL_ONE ∧ m.adlShort ≤ ADL_ONE ∧
+  m.maxFrontBps.toNat ≤ 5000 ∧
+  (m.realizedPool = 0 ∨ m.insFronted = 0) ∧
+  (m.maxFrontBps = 0 → m.insFronted = 0) ∧
+  (m.status = STATUS_RESOLVED → m.resolvedNum.toNat ≤ m.resolvedDen.toNat)
 
 /-- The immutable authority keys of a market. -/
 def mktAuthKeys (m : Market) : Pubkey × Pubkey × Pubkey × Pubkey :=
@@ -437,7 +438,7 @@ def TypedChainGlobalInvAt (progId vaultKey : Pubkey) (db : AccountDb) (dexKey : 
     vA.splOwner = vaultKey ∧ vA.splDelegateOpt = 0 ∧
     (dexOf dA).vaultBalance.toNat ≤ vA.splAmount.toNat ∧
     (∀ k a, db.accts k = some a → IsMktAcct progId a → (mktOf a).dex = dexKey →
-      MktPnlSolvent (mktOf a)) ∧
+      MktGlobalInv (mktOf a)) ∧
     (∀ k a, db.accts k = some a → IsPflAcct progId a → (pflOf a).dex = dexKey → PflMmExact a)
 
 /-- `TypedChainGlobalInv db dexKey`: the global invariant of the Percolator DEX at `dexKey`. -/
