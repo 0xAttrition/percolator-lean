@@ -361,6 +361,13 @@ def computeVirtBidsU64 (totalPot resRate : UInt64) : SolanaM UInt64 := do
   SolanaM.require (v <= MAX_VIRT_BIDS) PErr.invalidParams
   return v
 
+/-- Largest epoch pot whose exact virtual reserve `ceil(Q * r / 10^6)` fits under `MAX_VIRT_BIDS`
+    (`u64::MAX` when every pot fits, i.e. `r < 250_000`). `StartEpoch` auctions at most this much and
+    leaves the rest in `rolloverQuote`, so the exact (F7, never saturated) reserve cannot block an epoch. -/
+def maxEpochPotU64 (resRate : UInt64) : SolanaM UInt64 := do
+  if resRate < 250_000 then return 0xFFFFFFFFFFFFFFFF
+  mulDiv64 MAX_VIRT_BIDS POS_SCALE resRate
+
 def requireNonDup (acc : AccountView) : SolanaM Unit :=
   AccountView.requireNonDup acc PErr.aliasedAccounts
 
@@ -765,7 +772,10 @@ def handleStartEpoch (input : Ptr) : SolanaM Unit := do
   SolanaM.require (totalPot >= minBatch) RErr.belowMinBatch
 
   let resRate ← loadU64 cData RewOff.reserveRateE6
-  let virtBids ← computeVirtBidsU64 totalPot resRate
+  -- Liveness: auction at most the pot whose exact reserve fits; the remainder rolls to the next epoch.
+  let maxPot ← maxEpochPotU64 resRate
+  let epochPot := if totalPot > maxPot then maxPot else totalPot
+  let virtBids ← computeVirtBidsU64 epochPot resRate
   let epSlots ← loadU64 cData RewOff.epochSlots
   let curSlot ← getSlot
   let endSlot ← checkedAdd64 curSlot epSlots
@@ -778,7 +788,7 @@ def handleStartEpoch (input : Ptr) : SolanaM Unit := do
   storeU8  eData EpochOff.settled 0
   pubkeyCopy (eData + EpochOff.cfg) (AccountView.keyPtr cfg)
   storeU64 eData EpochOff.epochId newId
-  storeU64 eData EpochOff.quotePot totalPot
+  storeU64 eData EpochOff.quotePot epochPot
   storeU64 eData EpochOff.virtBids virtBids
   storeU64 eData EpochOff.startSlot curSlot
   storeU64 eData EpochOff.endSlot endSlot
@@ -786,9 +796,9 @@ def handleStartEpoch (input : Ptr) : SolanaM Unit := do
   -- Update `RewardCfg` active epoch pointer & conservation buckets
   pubkeyCopy (cData + RewOff.activeEpochAcc) (AccountView.keyPtr epochAcc)
   storeU64 cData RewOff.activeEpochId newId
-  storeU64 cData RewOff.activeQuote totalPot
-  storeU64 cData RewOff.rolloverQuote 0
-  log64 EVT_EPOCH_START newId totalPot virtBids endSlot
+  storeU64 cData RewOff.activeQuote epochPot
+  storeU64 cData RewOff.rolloverQuote (totalPot - epochPot)
+  log64 EVT_EPOCH_START newId epochPot virtBids endSlot
 
 /-- Op 2 (`SubmitBid`): Permissionless, IRREVOCABLE, UNLIMITED AMM-style bid into the active epoch!
     O(1) per bid. Measures exact `targetEscrow` balance delta (immune to Token-2022 TransferFee!).

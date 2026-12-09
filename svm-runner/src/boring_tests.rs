@@ -11348,7 +11348,7 @@ pub fn test_64_companion_pdd_regressions(
 /// Test 66: Grok companion F3/F6/F7/F8 regressions (zero core ABI change).
 ///   F3: `OracleAdapter.InitAdapter` rejects `maxFeedAge > 9000` (`2^64-1`, `9001`) with `Custom(103)`; `9000` accepted.
 ///   F6: `LimitMatcher.CrankTrailing` rejects a non-`STATUS_ACTIVE` market (`Custom(101)`).
-///   F7: `RewardModule.StartEpoch` rejects `ceil(Q*r/1e6) > 2^62-1` (`Custom(103)`) instead of saturating.
+///   F7: `RewardModule` never saturates `ceil(Q*r/1e6)`; `StartEpoch` auctions the largest pot that fits and rolls the rest over.
 ///   F8: `PercolatorVault.SetVaultMatcher` rejects an AMM slot with `maxFeedAge` outside `1..=300` (`Custom(507)`).
 pub fn test_66_companion_grok_f3_f6_f7_f8_regressions(
     elf: &[u8],
@@ -11517,15 +11517,19 @@ pub fn test_66_companion_grok_f3_f6_f7_f8_regressions(
         );
         let ep = create_prog_acc(&mut e.svm, &rew_prog, EPOCH_SIZE);
         let start = ix_start_epoch(rew_prog, rew_cfg, ep, e.dex, m_rew, rew_pda, e.mint, e.dex_vault, rew_qv, TOKEN_PROGRAM_ID, e.prog_id);
-        // r = MAX_RATE_E6 (1e12), Q = 1e13  =>  ceil(Q*r/1e6) = 1e19 > 2^62-1: MUST reject (103), not saturate.
+        // r = MAX_RATE_E6 (1e12), Q = 1e13  =>  ceil(Q*r/1e6) = 1e19 > 2^62-1. The reserve is never saturated:
+        // StartEpoch auctions the largest pot whose exact reserve fits and rolls the rest over (no brick).
         patch(&mut e.svm, rew_cfg, 344, &1_000_000_000_000u64.to_le_bytes());
         patch(&mut e.svm, rew_cfg, 368, &10_000_000_000_000u64.to_le_bytes());
-        send_err_custom(&mut e.svm, start.clone(), &e.payer, &[&e.payer], 103, "F7: StartEpoch MUST reject over-cap virtBids (103)");
-        // Same rate, Q = 1e6  =>  ceil = 1e12 <= cap: accepted.
-        patch(&mut e.svm, rew_cfg, 368, &1_000_000u64.to_le_bytes());
         send_ok(&mut e.svm, start, &e.payer, &[&e.payer]);
+        let max_pot = (0x3FFF_FFFF_FFFF_FFFFu128 * 1_000_000 / 1_000_000_000_000u128) as u64;
+        assert_eq!(read_u64(&e.svm, &ep, 48), max_pot, "F7: epoch auctions maxEpochPot(r)");
+        let vb = read_u64(&e.svm, &ep, 56);
+        assert_eq!(vb as u128, (max_pot as u128 * 1_000_000_000_000 + 999_999) / 1_000_000, "F7: exact ceil(Q*r/1e6), never saturated");
+        assert!(vb <= 0x3FFF_FFFF_FFFF_FFFF);
+        assert_eq!(read_u64(&e.svm, &rew_cfg, 368), 10_000_000_000_000 - max_pot, "F7: excess pot rolls over");
     }
-    println!("       [t66] Grok companion F3/F6/F7/F8 regressions PASSED: maxFeedAge cap (103), trailing non-ACTIVE (101), virtBids over-cap reject (103), vault AMM maxFeedAge 1..=300 (507)!");
+    println!("       [t66] Grok companion F3/F6/F7/F8 regressions PASSED: maxFeedAge cap (103), trailing non-ACTIVE (101), exact virtBids + excess pot rollover, vault AMM maxFeedAge 1..=300 (507)!");
 }
 
 pub fn test_63_overnight_audit_pdd_regressions(
@@ -11742,6 +11746,67 @@ pub fn test_63_overnight_audit_pdd_regressions(
         e.check("t63-F21-vault-post-adl-live");
     }
     println!("       [t63] Overnight Audit PDD regressions PASSED (F-24 exact cooldown + F-16 zero feedId + F-21 PercolatorVault post-ADL live)!");
+}
+
+/// 68. `RewardModule` F7 liveness. `computeVirtBidsU64` rejects (since `2e5f160`) once
+///     `ceil(pot * reserveRateE6 / 10^6) > MAX_VIRT_BIDS`; `reserveRateE6` only moves in `SettleEpoch`, which needs an
+///     active epoch, so before this fix one large pot locked `StartEpoch` (and the market's rewards) for good.
+///     Setup: `initReserveRateE6 = MAX_RATE_E6` (accepted by `InitReward`) and ~4.8e12 atoms of trade fees.
+pub fn test_68_reward_start_epoch_never_bricks(elf: &[u8], reward_elf: &[u8]) {
+    const MAX_RATE_E6: u64 = 1_000_000_000_000;
+    let mut e = BoringEnv::new(elf);
+    let rew_prog = Keypair::new().pubkey();
+    e.svm.add_program(rew_prog, reward_elf).expect("load reward_module.so");
+
+    let rew_cfg_kp = create_prog_acc_kp(&mut e.svm, &rew_prog, REW_SIZE);
+    let rew_cfg = rew_cfg_kp.pubkey();
+    let (rew_pda, rew_bump) = Address::find_program_address(&[b"rewm", rew_cfg.as_ref()], &rew_prog);
+    let m_rew = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    // $100 market, im 20%, mm 5%, liq 0.5%, trade fee 10% (max), maxMove 0.8%.
+    send_ok(&mut e.svm, ix_create_market_with_reward(e.prog_id, e.dex, m_rew, e.mint, e.oracle.pubkey(), e.payer.pubkey(), 100 * POS_SCALE, 10, 100, 0, 2000, 500, 50, 1000, 80, 1_000_000 * POS_SCALE, 1, rew_pda), &e.payer, &[&e.payer]);
+    e.markets.push(m_rew);
+    let t_mint = Address::new_unique();
+    {
+        let mut md = vec![0u8; 82];
+        md[36..44].copy_from_slice(&(100 * POS_SCALE).to_le_bytes());
+        md[44] = 6;
+        md[45] = 1;
+        e.svm.set_account(t_mint, Account { lamports: 10_000_000, data: md, owner: TOKEN_PROGRAM_ID, executable: false, rent_epoch: 0 }).unwrap();
+    }
+    let rew_qv = create_tok_acc(&mut e.svm, &e.mint, &rew_pda, 0);
+    let rew_esc = create_tok_acc(&mut e.svm, &t_mint, &rew_pda, 0);
+    send_ok(&mut e.svm, ix_init_reward(rew_prog, rew_cfg, e.payer.pubkey(), e.prog_id, e.dex, m_rew, rew_pda, e.mint, rew_qv, TOKEN_PROGRAM_ID, t_mint, rew_esc, TOKEN_PROGRAM_ID, None, rew_bump, 0, 32, 1_000, MAX_RATE_E6), &e.payer, &[&e.payer, &rew_cfg_kp]);
+
+    // One legal open: 240,000 units at $100 pays 10% per side = 4.8e12 atoms into `rewardAccrued`.
+    let tr1 = e.create_trader(30_000_000 * POS_SCALE, 30_000_000 * POS_SCALE);
+    let tr2 = e.create_trader(30_000_000 * POS_SCALE, 30_000_000 * POS_SCALE);
+    e.trade_ext(m_rew, &tr1, &tr2, 0, 240_000 * POS_SCALE, 100 * POS_SCALE);
+    let accrued = read_u64(&e.svm, &m_rew, MKT_REWARD_ACCRUED);
+    assert!((accrued as u128) * (MAX_RATE_E6 as u128) / 1_000_000 > 0x3FFF_FFFF_FFFF_FFFF, "pot must exceed the F7 cap, accrued={}", accrued);
+
+    // Fixed `StartEpoch`: auction the largest pot whose exact reserve fits, roll the rest over.
+    const REW_ACTIVE_QUOTE: usize = 360;
+    const REW_ROLLOVER_QUOTE: usize = 368;
+    const REW_RATE: usize = 344;
+    let max_pot = |r: u64| -> u64 { if r < 250_000 { u64::MAX } else { ((0x3FFF_FFFF_FFFF_FFFFu128 * 1_000_000) / r as u128) as u64 } };
+    let mut expected_left = accrued;
+    for epoch in 0..3u64 {
+        let r = read_u64(&e.svm, &rew_cfg, REW_RATE);
+        let ep = create_prog_acc(&mut e.svm, &rew_prog, EPOCH_SIZE);
+        send_ok(&mut e.svm, ix_start_epoch(rew_prog, rew_cfg, ep, e.dex, m_rew, rew_pda, e.mint, e.dex_vault, rew_qv, TOKEN_PROGRAM_ID, e.prog_id), &e.payer, &[&e.payer]);
+        let active = read_u64(&e.svm, &rew_cfg, REW_ACTIVE_QUOTE);
+        let roll = read_u64(&e.svm, &rew_cfg, REW_ROLLOVER_QUOTE);
+        assert_eq!(active, expected_left.min(max_pot(r)), "epoch {} auctions min(pot, maxPot(r))", epoch);
+        assert_eq!(active + roll, expected_left, "epoch {}: active + rollover == whole pot", epoch);
+        assert_eq!(token_amount(&e.svm, &rew_qv), accrued, "every pulled atom sits in the quote vault");
+        // No bids: settle rolls the whole epoch pot back and halves the rate.
+        e.advance_slot(40);
+        send_ok(&mut e.svm, ix_settle_epoch(rew_prog, rew_cfg, ep, rew_pda, rew_esc, t_mint, TOKEN_PROGRAM_ID, None), &e.payer, &[&e.payer]);
+        assert_eq!(read_u64(&e.svm, &rew_cfg, REW_ROLLOVER_QUOTE), expected_left, "settle with no bids rolls everything over");
+        expected_left = read_u64(&e.svm, &rew_cfg, REW_ROLLOVER_QUOTE);
+    }
+    assert_eq!(read_u64(&e.svm, &m_rew, MKT_REWARD_ACCRUED), 0, "the market's accrued rewards were pulled");
+    println!("       [t68] F7 liveness PASSED: {} atoms of rewards (above the exact-reserve cap at MAX_RATE_E6), StartEpoch auctions min(pot, maxPot) and rolls the rest over", accrued);
 }
 
 #[cfg(test)]
@@ -12047,4 +12112,5 @@ mod tests {
     #[test] fn boring_63_overnight_audit_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, _, ins) = load_elfs(); test_63_overnight_audit_pdd_regressions(&e, &adp, &pv, &oamm, &ins); }
     #[test] fn boring_64_companion_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, ewo, _) = load_elfs(); test_64_companion_pdd_regressions(&e, &adp, &pv, &oamm, &ewo); }
     #[test] fn boring_66_companion_grok_f3_f6_f7_f8_regressions() { let (e, _, lm, adp, pv, rew, oamm, _, _) = load_elfs(); test_66_companion_grok_f3_f6_f7_f8_regressions(&e, &lm, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_68_reward_start_epoch_never_bricks() { let (e, _, _, _, _, rew, _, _, _) = load_elfs(); test_68_reward_start_epoch_never_bricks(&e, &rew); }
 }

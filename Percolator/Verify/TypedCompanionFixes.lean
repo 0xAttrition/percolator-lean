@@ -453,6 +453,32 @@ theorem rewardModule_virtBids_rejects_overcap (p r v : UInt64) (s s' : SvmState)
     svm_peel_all h
     cases h; exact hg
 
+/-- `maxEpochPotU64` as a `Nat`: the largest pot whose exact reserve fits (`2^64 - 1` when `r < 250_000`). -/
+def maxEpochPotNat (r : Nat) : Nat :=
+  if r < 250_000 then 2 ^ 64 - 1 else RewardModule.MAX_VIRT_BIDS.toNat * 1_000_000 / r
+
+/-- **F7 liveness:** `StartEpoch` auctions `min Q (maxEpochPot r)`, whose exact reserve
+    `ceil(P·r/10^6)` is always `≤ MAX_VIRT_BIDS`, so the F7 reject never fires there; the rest of
+    `Q` stays in `rolloverQuote`. -/
+theorem rewardModule_epochPot_reserve_fits (Q r : Nat) :
+    (min Q (maxEpochPotNat r) * r + 999_999) / 1_000_000 ≤ RewardModule.MAX_VIRT_BIDS.toNat := by
+  have hM : RewardModule.MAX_VIRT_BIDS.toNat = 4_611_686_018_427_387_903 := rfl
+  unfold maxEpochPotNat
+  rw [hM]
+  by_cases hr : r < 250_000
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hr)]
+    have hP : min Q (2 ^ 64 - 1) ≤ 2 ^ 64 - 1 := Nat.min_le_right _ _
+    have hPr : min Q (2 ^ 64 - 1) * r ≤ (2 ^ 64 - 1) * 249_999 :=
+      Nat.mul_le_mul hP (by omega)
+    omega
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false hr)]
+    have hPr : min Q (4_611_686_018_427_387_903 * 1_000_000 / r) * r ≤ 4_611_686_018_427_387_903 * 1_000_000 :=
+      Nat.le_trans (Nat.mul_le_mul_right r (Nat.min_le_right _ _)) (Nat.div_mul_le_self _ _)
+    omega
+
+/-- **F7 liveness (pot split):** the auctioned pot plus the rollover is exactly the pulled pot. -/
+theorem rewardModule_epochPot_split (Q m : Nat) : min Q m + (Q - min Q m) = Q := by omega
+
 theorem oracleAdapter_maxOracleStaleness_rejects_extremes :
     OracleAdapter.MAX_ORACLE_STALENESS = MAX_STALENESS ∧
     ¬ (200_000 ≤ OracleAdapter.MAX_ORACLE_STALENESS) ∧
@@ -485,6 +511,8 @@ theorem percolatorVault_ammSlot_feedAge_bounded (mcData : Ptr) (i mcCount : UInt
   exact ⟨hg.1.2, hg.2⟩
 
 #print axioms rewardModule_virtBids_rejects_overcap
+#print axioms rewardModule_epochPot_reserve_fits
+#print axioms rewardModule_epochPot_split
 #print axioms oracleAdapter_maxOracleStaleness_rejects_extremes
 #print axioms limitMatcher_crankTrailing_requires_active
 #print axioms percolatorVault_ammSlot_feedAge_bounded
