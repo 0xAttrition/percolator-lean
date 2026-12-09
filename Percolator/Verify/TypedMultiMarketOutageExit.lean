@@ -26,6 +26,20 @@ open Percolator.Verify.TypedOutageExit
 open Percolator.TypedAccounts
 open Percolator.Core.Kernels.Specs
 
+/-- Portfolio header right after the Op 10 refresh of open leg `l` of a zero-effective-position market
+record with floor `minMm`. -/
+@[reducible] def refreshedH (H : PortfolioHeader) (l : Leg) (minMm : UInt64) : PortfolioHeader :=
+  { H with totalMm := (if H.totalMm ≥ l.cachedMm then H.totalMm - l.cachedMm else 0) + minMm
+           totalIm := (if H.totalIm ≥ l.cachedIm then H.totalIm - l.cachedIm else 0) + minMm
+           capital := (lockRebal l.lockedMm minMm H.capital H.totalLockedMm).2.1
+           totalLockedMm := (lockRebal l.lockedMm minMm H.capital H.totalLockedMm).2.2 }
+
+/-- Leg record right after the Op 10 refresh. -/
+@[reducible] def refreshedL (l : Leg) (M : Market) (H : PortfolioHeader) (slot : UInt64) : Leg :=
+  { l with cachedMm := M.minMm, cachedIm := M.minMm, lastRefreshSlot := slot, bankruptMark := 0
+           postOracle := (if (M.lastOracleSlot == slot) = true then 1 else 0)
+           lockedMm := (lockRebal l.lockedMm M.minMm H.capital H.totalLockedMm).1 }
+
 /-- `syncLegMargins` on an open leg of a zero-effective-position market refreshes the cached margins to
 exactly `minMm` (so a later same-slot verification recomputes the same value). -/
 theorem sync_run_exact {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : i.toNat < 8) (curSlot : UInt64)
@@ -41,13 +55,7 @@ theorem sync_run_exact {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : i.to
     ∃ (s' : SvmState),
       Core.Kernels.syncLegMargins m p i curSlot s = .ok () s' ∧ s'.stackSp = s.stackSp ∧
       Ctx s0 s' d m p (Core.Kernels.legPtrAt p i) D M
-        { H with totalMm := (if H.totalMm ≥ L.cachedMm then H.totalMm - L.cachedMm else 0) + M.minMm
-                 totalIm := (if H.totalIm ≥ L.cachedIm then H.totalIm - L.cachedIm else 0) + M.minMm
-                 capital := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).2.1
-                 totalLockedMm := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).2.2 }
-        { L with cachedMm := M.minMm, cachedIm := M.minMm, lastRefreshSlot := curSlot, bankruptMark := 0
-                 postOracle := (if (M.lastOracleSlot == curSlot) = true then 1 else 0)
-                 lockedMm := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).1 } ∧
+        (refreshedH H L M.minMm) (refreshedL L M H curSlot) ∧
       LockFacts L.lockedMm M.minMm H.capital H.totalLockedMm := by
   have h0' : L.side = SIDE_FLAT ∨ L.rawBasis = 0 ∨
       (if L.side = SIDE_LONG then M.oiLong else M.oiShort) = 0 := Or.inr (Or.inr h0)
@@ -86,25 +94,13 @@ theorem settle_run_f {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : i.toNa
     ∃ (s' : SvmState),
       Core.Kernels.settleAndRefreshLeg d m p i curSlot false s = .ok 0 s' ∧ s'.stackSp = s.stackSp ∧
       Ctx s0 s' d m p (Core.Kernels.legPtrAt p i) D M
-        { H with totalMm := (if H.totalMm ≥ L.cachedMm then H.totalMm - L.cachedMm else 0) + M.minMm
-                 totalIm := (if H.totalIm ≥ L.cachedIm then H.totalIm - L.cachedIm else 0) + M.minMm
-                 capital := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).2.1
-                 totalLockedMm := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).2.2 }
-        { L with cachedMm := M.minMm, cachedIm := M.minMm, lastRefreshSlot := curSlot, bankruptMark := 0
-                 postOracle := (if (M.lastOracleSlot == curSlot) = true then 1 else 0)
-                 lockedMm := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).1 } ∧
+        (refreshedH H L M.minMm) (refreshedL L M H curSlot) ∧
       LockFacts L.lockedMm M.minMm H.capital H.totalLockedMm := by
   have f := pf.leg hi
   suffices hq : ∃ (b : UInt64) (u : SvmState), Core.Kernels.settleAndRefreshLeg d m p i curSlot false s = .ok b u ∧
       b = 0 ∧ u.stackSp = s.stackSp ∧
       Ctx s0 u d m p (Core.Kernels.legPtrAt p i) D M
-        { H with totalMm := (if H.totalMm ≥ L.cachedMm then H.totalMm - L.cachedMm else 0) + M.minMm
-                 totalIm := (if H.totalIm ≥ L.cachedIm then H.totalIm - L.cachedIm else 0) + M.minMm
-                 capital := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).2.1
-                 totalLockedMm := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).2.2 }
-        { L with cachedMm := M.minMm, cachedIm := M.minMm, lastRefreshSlot := curSlot, bankruptMark := 0
-                 postOracle := (if (M.lastOracleSlot == curSlot) = true then 1 else 0)
-                 lockedMm := (lockRebal L.lockedMm M.minMm H.capital H.totalLockedMm).1 } ∧
+        (refreshedH H L M.minMm) (refreshedL L M H curSlot) ∧
       LockFacts L.lockedMm M.minMm H.capital H.totalLockedMm by
     obtain ⟨b, u, h, rfl, spu, cu, lf⟩ := hq
     exact ⟨u, h, spu, cu, lf⟩
@@ -152,7 +148,7 @@ theorem settle_run_f {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : i.toNa
     rw [sp2, sp1]; exact hSp
   obtain ⟨s', hrun, spr, cs, hLF⟩ := sync_run_exact pf hi curSlot c2' hSp2 hs hr h0 hMm hIm hlock hcap
   refine bind_totQ () hrun ?_
-  exact ⟨0, s', rfl, rfl, by rw [spr, sp2, sp1], cs.cc rfl rfl rfl (by rw [hp]), hLF⟩
+  exact ⟨0, s', rfl, rfl, by rw [spr, sp2, sp1], cs.cc rfl rfl rfl rfl, hLF⟩
 
 
 theorem freeLegIfEmpty_open (p i : UInt64) (s : SvmState) (L : Leg)
@@ -173,6 +169,39 @@ theorem freeLegIfEmpty_open (p i : UInt64) (s : SvmState) (L : Leg)
     rw [ite_eq_right hn]; rfl
   · rw [ite_eq_right hA]; rfl
 
+/-- Byte-level hypotheses of an Op 10 refresh of slot `idx` of market `m` in portfolio `f`. -/
+def RefreshHyps (dexKey mktKey : Pubkey) (m f d : ChainAcct) (idx : UInt64) : Prop :=
+  ((Dex.readBytes d.data).magic = MAGIC_DEX ∧
+        (Market.readBytes m.data).magic = MAGIC_MARKET ∧
+        (PortfolioHeader.readBytes f.data).magic = MAGIC_PORTFOLIO) ∧
+  ((Market.readBytes m.data).dex = dexKey ∧ (PortfolioHeader.readBytes f.data).dex = dexKey) ∧
+  ((Market.readBytes m.data).status = STATUS_ACTIVE ∨
+        (Market.readBytes m.data).status = STATUS_WINDDOWN) ∧
+  (idx.toNat < 8) ∧
+  (∀ j < idx.toNat, let l := portfolioLayout.readSlotBytes f.data j;
+        l.active = 0 ∨ l.marketId ≠ (Market.readBytes m.data).marketId) ∧
+  (let l := portfolioLayout.readSlotBytes f.data idx.toNat;
+        l.active ≠ 0 ∧ l.marketId = (Market.readBytes m.data).marketId ∧ l.market = mktKey ∧
+          l.side ≠ SIDE_FLAT ∧ 0 < l.rawBasis.toNat) ∧
+  (let l := portfolioLayout.readSlotBytes f.data idx.toNat;
+        l.entryK = (if l.side = SIDE_LONG then (Market.readBytes m.data).kLong
+          else (Market.readBytes m.data).kShort) ∧ l.posPnl = 0) ∧
+  (let l := portfolioLayout.readSlotBytes f.data idx.toNat;
+        (if l.side = SIDE_LONG then (Market.readBytes m.data).oiLong
+          else (Market.readBytes m.data).oiShort) = 0) ∧
+  (let l := portfolioLayout.readSlotBytes f.data idx.toNat;
+        let h := PortfolioHeader.readBytes f.data;
+        (if h.totalMm ≥ l.cachedMm then h.totalMm - l.cachedMm else 0).toNat +
+          (Market.readBytes m.data).minMm.toNat < 2 ^ 64) ∧
+  (let l := portfolioLayout.readSlotBytes f.data idx.toNat;
+        let h := PortfolioHeader.readBytes f.data;
+        (if h.totalIm ≥ l.cachedIm then h.totalIm - l.cachedIm else 0).toNat +
+          (Market.readBytes m.data).minMm.toNat < 2 ^ 64) ∧
+  ((portfolioLayout.readSlotBytes f.data idx.toNat).lockedMm.toNat ≤
+        (PortfolioHeader.readBytes f.data).totalLockedMm.toNat) ∧
+  ((PortfolioHeader.readBytes f.data).capital.toNat +
+        (PortfolioHeader.readBytes f.data).totalLockedMm.toNat < 2 ^ 64)
+
 def refreshIx : ByteArray := ⟨#[IxOp.refreshLeg]⟩
 
 theorem op10_refreshLeg_constructive
@@ -184,36 +213,7 @@ theorem op10_refreshLeg_constructive
     (owner : d.owner = pid ∧ m.owner = pid ∧ f.owner = pid)
     (size : d.data.size = Dex.size.toNat ∧ m.data.size = Market.size.toNat ∧
       f.data.size = portfolioLayout.totalSize.toNat)
-    (magic : (Dex.readBytes d.data).magic = MAGIC_DEX ∧
-      (Market.readBytes m.data).magic = MAGIC_MARKET ∧
-      (PortfolioHeader.readBytes f.data).magic = MAGIC_PORTFOLIO)
-    (linked : (Market.readBytes m.data).dex = dexKey ∧ (PortfolioHeader.readBytes f.data).dex = dexKey)
-    (live : (Market.readBytes m.data).status = STATUS_ACTIVE ∨
-      (Market.readBytes m.data).status = STATUS_WINDDOWN)
-    (idx : UInt64) (idxLt : idx.toNat < 8)
-    (first : ∀ j < idx.toNat, let l := portfolioLayout.readSlotBytes f.data j
-      l.active = 0 ∨ l.marketId ≠ (Market.readBytes m.data).marketId)
-    (target : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      l.active ≠ 0 ∧ l.marketId = (Market.readBytes m.data).marketId ∧ l.market = mktKey ∧
-        l.side ≠ SIDE_FLAT ∧ 0 < l.rawBasis.toNat)
-    (settled : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      l.entryK = (if l.side = SIDE_LONG then (Market.readBytes m.data).kLong
-        else (Market.readBytes m.data).kShort) ∧ l.posPnl = 0)
-    (zeroOi : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      (if l.side = SIDE_LONG then (Market.readBytes m.data).oiLong
-        else (Market.readBytes m.data).oiShort) = 0)
-    (mmFits : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      let h := PortfolioHeader.readBytes f.data
-      (if h.totalMm ≥ l.cachedMm then h.totalMm - l.cachedMm else 0).toNat +
-        (Market.readBytes m.data).minMm.toNat < 2 ^ 64)
-    (imFits : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      let h := PortfolioHeader.readBytes f.data
-      (if h.totalIm ≥ l.cachedIm then h.totalIm - l.cachedIm else 0).toNat +
-        (Market.readBytes m.data).minMm.toNat < 2 ^ 64)
-    (lockFits : (portfolioLayout.readSlotBytes f.data idx.toNat).lockedMm.toNat ≤
-      (PortfolioHeader.readBytes f.data).totalLockedMm.toNat)
-    (capFits : (PortfolioHeader.readBytes f.data).capital.toNat +
-      (PortfolioHeader.readBytes f.data).totalLockedMm.toNat < 2 ^ 64) :
+    (idx : UInt64) (H : RefreshHyps dexKey mktKey m f d idx) :
     ∃ t,
       Core.dispatch ACC_MEM_LO (serializeTx c (op17Metas dexKey mktKey pflKey) [] refreshIx pid) =
         .ok () t ∧
@@ -240,6 +240,7 @@ theorem op10_refreshLeg_constructive
           portfolioLayout.readSlotBytes f'.data j = portfolioLayout.readSlotBytes f.data j) ∧
         LockFacts l.lockedMm M0.minMm h.capital h.totalLockedMm) ∧
       ∀ key, key ≠ dexKey → key ≠ mktKey → key ≠ pflKey → post.accts key = c.accts key := by
+  obtain ⟨magic, linked, live, idxLt, first, target, settled, zeroOi, mmFits, imFits, lockFits, capFits⟩ := H
   let metas := op17Metas dexKey mktKey pflKey
   let b : TxSlotBundle c metas [] refreshIx pid 3 :=
     mkStrictBundle bounds (by simp [metas, op17Metas]) (fun j =>
@@ -505,8 +506,14 @@ theorem op7_core_withdraw_open
                      (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sF0.mem x = s.mem x) →
                      sF0.readU64 (fc + 0) = progId → sF0.readU64 (fc + 8) = 0 →
                      sF0.readU64 (fc + 16) = 0 → sF0.readU64 (fc + 24) = trailStart →
-                     sF0.readU64 (fc + 32) = 1 →
-                     Core.Kernels.checkAllLegsFreshLoop (AccountView.dataPtr pfl) fc s.slot 0 true sF0 = .ok () sF0)
+                     sF0.readU64 (fc + 32) = 1 → sF0.stackSp = fc → sF0.cpiHandler = s.cpiHandler →
+                     sF0.callerProgramId = s.callerProgramId → sF0.txDataAllocated = s.txDataAllocated →
+                     ∃ sF : SvmState,
+                       Core.Kernels.checkAllLegsFreshLoop (AccountView.dataPtr pfl) fc s.slot 0 true sF0 = .ok () sF ∧
+                       512 ≤ sF.stackSp.toNat ∧ sF.stackSp.toNat ≤ fc.toNat ∧
+                       (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sF.mem x = sF0.mem x) ∧
+                       sF.cpiHandler = sF0.cpiHandler ∧ sF.callerProgramId = sF0.callerProgramId ∧
+                       sF.txDataAllocated = sF0.txDataAllocated)
     (hCapGe      : amount.toNat ≤ (s.readU64 (AccountView.dataPtr pfl + PflOff.capital)).toNat)
     (hNoOvTot    : ((s.readU64 (AccountView.dataPtr pfl + PflOff.capital)).toNat - amount.toNat) +
                      (s.readU64 (AccountView.dataPtr pfl + PflOff.totalLockedMm)).toNat < 2 ^ 64)
@@ -596,8 +603,7 @@ theorem op7_core_withdraw_open
         (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sF.mem x = sFc5.mem x) ∧
         sF.cpiHandler = sFc5.cpiHandler ∧ sF.callerProgramId = sFc5.callerProgramId ∧
         sF.txDataAllocated = sFc5.txDataAllocated :=
-    ⟨sFc5, hLoop freshCtx sFc5 hFcNat hFcHiEq r0 r8 r16 r24 r32, by change 512 ≤ freshCtx.toNat; omega,
-      Nat.le_refl _, fun _ _ => rfl, rfl, rfl, rfl⟩
+    hLoop freshCtx sFc5 hFcNat hFcHiEq r0 r8 r16 r24 r32 rfl hClkCpi hClkCid hClkAl
   have hFreshEqS : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → sFresh.mem x = s.mem x := fun x hx => (hFreshHiEq x hx).trans (hFcHiEq x hx)
   -- Step B: Portfolio & DEX accounting writes:
   let freeCap := s.readU64 (AccountView.dataPtr pfl + PflOff.capital); let remFree := freeCap - amount
@@ -1057,10 +1063,16 @@ theorem op7_hLoop (s : SvmState) (pflAcc mktAcc : AccountView) (progId : Ptr) (m
       (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sF0.mem x = s.mem x) →
       sF0.readU64 (fc + 0) = progId →
       sF0.readU64 (fc + 8) = 0 → sF0.readU64 (fc + 16) = 0 → sF0.readU64 (fc + 24) = mktAcc →
-      sF0.readU64 (fc + 32) = 1 →
-      Core.Kernels.checkAllLegsFreshLoop (AccountView.dataPtr pflAcc) fc s.slot 0 true sF0 =
-        .ok () sF0 := by
-  intro fc sF0 hfc hAg r0 r8 r16 r24 r32
+      sF0.readU64 (fc + 32) = 1 → sF0.stackSp = fc → sF0.cpiHandler = s.cpiHandler →
+      sF0.callerProgramId = s.callerProgramId → sF0.txDataAllocated = s.txDataAllocated →
+      ∃ sF : SvmState,
+        Core.Kernels.checkAllLegsFreshLoop (AccountView.dataPtr pflAcc) fc s.slot 0 true sF0 = .ok () sF ∧
+        512 ≤ sF.stackSp.toNat ∧ sF.stackSp.toNat ≤ fc.toNat ∧
+        (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sF.mem x = sF0.mem x) ∧
+        sF.cpiHandler = sF0.cpiHandler ∧ sF.callerProgramId = sF0.callerProgramId ∧
+        sF.txDataAllocated = sF0.txDataAllocated := by
+  intro fc sF0 hfc hAg r0 r8 r16 r24 r32 hsp _ _ _
+  refine ⟨sF0, ?_, by rw [hsp]; omega, by rw [hsp]; exact Nat.le_refl _, fun _ _ => rfl, rfl, rfl, rfl⟩
   have hfarr := portfolioLayout.frame_of_spanValid fspan
   have hLegEq : ∀ j : UInt64, j.toNat < 8 →
       Leg.read sF0 (Core.Kernels.legPtrAt (AccountView.dataPtr pflAcc) j) = legs j := fun j hj => by
@@ -1250,8 +1262,6 @@ theorem op7_withdraw_open_constructive
     have := preLeg j.toNat (by have : portfolioLayout.count.toNat = 8 := by decide
                                omega)
     rwa [UInt64.ofNat_toNat] at this
-  have hStackHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have h88 : (88 : UInt64).toNat = 88 := rfl
   have hPflSz : PflOff.size.toNat = 976 := rfl
   have hDexSz : DexOff.size.toNat = 136 := rfl
   have fsz : f.data.size = 976 := by rw [size.2, hTot]
@@ -1338,54 +1348,32 @@ theorem op7_withdraw_open_constructive
     slot_splAmt b (nd 5) g5 (by rw [vsz]; decide)
   have sB3 : splBalance b.sPre (b.slotPtr 3) = dst.splAmount :=
     slot_splAmt b (nd 3) g3 (by rw [tsz]; decide)
-  have e44 : (44 : UInt64).toNat = 44 := rfl
-  have e45 : (45 : UInt64).toNat = 45 := rfl
-  have e108 : (108 : UInt64).toNat = 108 := rfl
-  have e109 : (109 : UInt64).toNat = 109 := rfl
-  have e32 : (32 : UInt64).toNat = 32 := rfl
-  have e0 : (0 : UInt64).toNat = 0 := rfl
   have hMintDec : b.sPre.mem (AccountView.dataPtr (b.slotPtr 4) + 44) =
       b.sPre.mem (AccountView.dataPtr (b.slotPtr 0) + DexOff.decimals) := by
-    have r := slot_rd8 b (nd 4) g4 44 (by rw [msz]; decide)
     have h1 := mintDec; rw [preD] at h1
-    have h2 : byteArrayRead mnt.data (44 : UInt64).toNat =
-        (Dex.read b.sPre (AccountView.dataPtr (b.slotPtr 0))).decimals := by rw [e44]; exact h1
-    have h3 := dex_decimals_eq b.sPre (AccountView.dataPtr (b.slotPtr 0))
-    exact (r.trans h2).trans h3
-  have hMintInit : b.sPre.mem (AccountView.dataPtr (b.slotPtr 4) + 45) = 1 := by
-    have r := slot_rd8 b (nd 4) g4 45 (by rw [msz]; decide)
-    exact r.trans (by rw [e45]; exact mintInit)
-  have hVaultSt : b.sPre.mem (AccountView.dataPtr (b.slotPtr 5) + 108) = 1 := by
-    have r := slot_rd8 b (nd 5) g5 108 (by rw [vsz]; decide)
-    exact r.trans (by rw [e108]; exact vaultSt)
-  have hDestSt : b.sPre.mem (AccountView.dataPtr (b.slotPtr 3) + 108) = 1 := by
-    have r := slot_rd8 b (nd 3) g3 108 (by rw [tsz]; decide)
-    exact r.trans (by rw [e108]; exact destSt)
-  have hVaultNN : b.sPre.readU32 (AccountView.dataPtr (b.slotPtr 5) + 109) = 0 := by
-    have r := slot_rd32 b (nd 5) g5 109 (by rw [vsz]; decide)
-    exact r.trans (by rw [e109]; exact vaultNN)
-  have hDestNN : b.sPre.readU32 (AccountView.dataPtr (b.slotPtr 3) + 109) = 0 := by
-    have r := slot_rd32 b (nd 3) g3 109 (by rw [tsz]; decide)
-    exact r.trans (by rw [e109]; exact destNN)
+    exact ((slot_rd8 b (nd 4) g4 44 (by rw [msz]; decide)).trans h1).trans
+      (dex_decimals_eq b.sPre (AccountView.dataPtr (b.slotPtr 0)))
+  have hMintInit : b.sPre.mem (AccountView.dataPtr (b.slotPtr 4) + 45) = 1 :=
+    (slot_rd8 b (nd 4) g4 45 (by rw [msz]; decide)).trans mintInit
+  have hVaultSt : b.sPre.mem (AccountView.dataPtr (b.slotPtr 5) + 108) = 1 :=
+    (slot_rd8 b (nd 5) g5 108 (by rw [vsz]; decide)).trans vaultSt
+  have hDestSt : b.sPre.mem (AccountView.dataPtr (b.slotPtr 3) + 108) = 1 :=
+    (slot_rd8 b (nd 3) g3 108 (by rw [tsz]; decide)).trans destSt
+  have hVaultNN : b.sPre.readU32 (AccountView.dataPtr (b.slotPtr 5) + 109) = 0 :=
+    (slot_rd32 b (nd 5) g5 109 (by rw [vsz]; decide)).trans vaultNN
+  have hDestNN : b.sPre.readU32 (AccountView.dataPtr (b.slotPtr 3) + 109) = 0 :=
+    (slot_rd32 b (nd 3) g3 109 (by rw [tsz]; decide)).trans destNN
   have hVaultMint : readPubkey b.sPre (AccountView.dataPtr (b.slotPtr 5)) =
       accKey b.sPre (b.slotPtr 4) := by
-    have r := slot_rdPk b (nd 5) g5 0 (by rw [vsz]; decide)
-    rw [kM]
-    have r' : readPubkey b.sPre (b.dataPtr 5 + 0) = mintKey := r.trans (by rw [e0]; exact vaultMint)
-    rw [u64_add_0] at r'
-    exact r'
+    rw [kM]; have r := (slot_rdPk b (nd 5) g5 0 (by rw [vsz]; decide)).trans vaultMint
+    rw [u64_add_0] at r; exact r
   have hDestMint : readPubkey b.sPre (AccountView.dataPtr (b.slotPtr 3)) =
       accKey b.sPre (b.slotPtr 4) := by
-    have r := slot_rdPk b (nd 3) g3 0 (by rw [tsz]; decide)
-    rw [kM]
-    have r' : readPubkey b.sPre (b.dataPtr 3 + 0) = mintKey := r.trans (by rw [e0]; exact destMint)
-    rw [u64_add_0] at r'
-    exact r'
+    rw [kM]; have r := (slot_rdPk b (nd 3) g3 0 (by rw [tsz]; decide)).trans destMint
+    rw [u64_add_0] at r; exact r
   have hVaultAuth : readPubkey b.sPre (AccountView.dataPtr (b.slotPtr 5) + 32) =
       accKey b.sPre (b.slotPtr 5) := by
-    have r := slot_rdPk b (nd 5) g5 32 (by rw [vsz]; decide)
-    rw [kV]
-    exact r.trans (by rw [e32]; exact vaultAuth)
+    rw [kV]; exact (slot_rdPk b (nd 5) g5 32 (by rw [vsz]; decide)).trans vaultAuth
   have hSplBal : amount.toNat ≤ (splBalance b.sPre (b.slotPtr 5)).toNat := by
     rw [sB5]; exact splBal
   have hSplNoOv : (splBalance b.sPre (b.slotPtr 3)).toNat + amount.toNat < 2 ^ 64 := by
@@ -1580,20 +1568,6 @@ theorem op7_withdraw_open_constructive
 
 end Op7Open2
 
-/-- Portfolio header right after the Op 10 refresh of open leg `l` of a zero-effective-position market
-record with floor `minMm`. -/
-def refreshedH (H : PortfolioHeader) (l : Leg) (minMm : UInt64) : PortfolioHeader :=
-  { H with totalMm := (if H.totalMm ≥ l.cachedMm then H.totalMm - l.cachedMm else 0) + minMm
-           totalIm := (if H.totalIm ≥ l.cachedIm then H.totalIm - l.cachedIm else 0) + minMm
-           capital := (lockRebal l.lockedMm minMm H.capital H.totalLockedMm).2.1
-           totalLockedMm := (lockRebal l.lockedMm minMm H.capital H.totalLockedMm).2.2 }
-
-/-- Leg record right after the Op 10 refresh. -/
-def refreshedL (l : Leg) (M : Market) (H : PortfolioHeader) (slot : UInt64) : Leg :=
-  { l with cachedMm := M.minMm, cachedIm := M.minMm, lastRefreshSlot := slot, bankruptMark := 0
-           postOracle := (if (M.lastOracleSlot == slot) = true then 1 else 0)
-           lockedMm := (lockRebal l.lockedMm M.minMm H.capital H.totalLockedMm).1 }
-
 section Steps10
 variable {pid : Pubkey} {isOffCurve : IsOffCurvePda}
   {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop} {matcherIxGuard : ByteArray → Prop}
@@ -1607,36 +1581,7 @@ theorem step10
     (owner : d.owner = pid ∧ m.owner = pid ∧ f.owner = pid)
     (size : d.data.size = Dex.size.toNat ∧ m.data.size = Market.size.toNat ∧
       f.data.size = portfolioLayout.totalSize.toNat)
-    (magic : (Dex.readBytes d.data).magic = MAGIC_DEX ∧
-      (Market.readBytes m.data).magic = MAGIC_MARKET ∧
-      (PortfolioHeader.readBytes f.data).magic = MAGIC_PORTFOLIO)
-    (linked : (Market.readBytes m.data).dex = dexKey ∧ (PortfolioHeader.readBytes f.data).dex = dexKey)
-    (live : (Market.readBytes m.data).status = STATUS_ACTIVE ∨
-      (Market.readBytes m.data).status = STATUS_WINDDOWN)
-    (idx : UInt64) (idxLt : idx.toNat < 8)
-    (first : ∀ j < idx.toNat, let l := portfolioLayout.readSlotBytes f.data j
-      l.active = 0 ∨ l.marketId ≠ (Market.readBytes m.data).marketId)
-    (target : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      l.active ≠ 0 ∧ l.marketId = (Market.readBytes m.data).marketId ∧ l.market = mktKey ∧
-        l.side ≠ SIDE_FLAT ∧ 0 < l.rawBasis.toNat)
-    (settled : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      l.entryK = (if l.side = SIDE_LONG then (Market.readBytes m.data).kLong
-        else (Market.readBytes m.data).kShort) ∧ l.posPnl = 0)
-    (zeroOi : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      (if l.side = SIDE_LONG then (Market.readBytes m.data).oiLong
-        else (Market.readBytes m.data).oiShort) = 0)
-    (mmFits : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      let h := PortfolioHeader.readBytes f.data
-      (if h.totalMm ≥ l.cachedMm then h.totalMm - l.cachedMm else 0).toNat +
-        (Market.readBytes m.data).minMm.toNat < 2 ^ 64)
-    (imFits : let l := portfolioLayout.readSlotBytes f.data idx.toNat
-      let h := PortfolioHeader.readBytes f.data
-      (if h.totalIm ≥ l.cachedIm then h.totalIm - l.cachedIm else 0).toNat +
-        (Market.readBytes m.data).minMm.toNat < 2 ^ 64)
-    (lockFits : (portfolioLayout.readSlotBytes f.data idx.toNat).lockedMm.toNat ≤
-      (PortfolioHeader.readBytes f.data).totalLockedMm.toNat)
-    (capFits : (PortfolioHeader.readBytes f.data).capital.toNat +
-      (PortfolioHeader.readBytes f.data).totalLockedMm.toNat < 2 ^ 64) :
+    (idx : UInt64) (H : RefreshHyps dexKey mktKey m f d idx) :
     ∃ c2, AT pid isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c c2 ∧
       ChainDataBounded c2 ∧ c2.slot = c.slot ∧
       (∃ d' m' f', c2.accts dexKey = some d' ∧ c2.accts mktKey = some m' ∧
@@ -1657,8 +1602,7 @@ theorem step10
   have hB : AgaveTxBounds c (op17Metas dexKey mktKey pflKey) [] refreshIx :=
     bounds_of_cdb c _ _ hc (by simp [op17Metas]) (by decide)
   obtain ⟨t, hOk, hpost, hrest⟩ := op10_refreshLeg_constructive c pid dexKey mktKey pflKey d m f hB
-    distinct hd hm hf owner size magic linked live idx idxLt first target settled zeroOi mmFits imFits
-    lockFits capFits
+    distinct hd hm hf owner size idx H
   refine ⟨commitTx c (op17Metas dexKey mktKey pflKey) [] t,
     ProgramAgaveTrace.single (agaveStep_of_dispatch_ok hB hOk (fun _ h => by cases h)), ?_, rfl,
     ?_, hrest⟩
@@ -1815,15 +1759,15 @@ theorem multiMarket_refresh_stage
       (allowedSigners := allowedSigners) (allowedInboundPdas := allowedInboundPdas)
       (matcherIxGuard := matcherIxGuard) c3 pid dexKey sibKey pflKey d3 sb f3 cdb3 dist3' hd3 hsb3 hf3
       ⟨od3, sbown, of3⟩ ⟨sd3.trans size.1, sbsz, sf3.trans size.2.2⟩
-      ⟨by rw [rd3]; exact magic.1, sbmagic, by rw [hH3]; exact magic.2.2⟩
-      ⟨sblinked, by rw [hH3]; exact linked.2⟩ sbLive idx1 idx1Lt
+      idx1 ⟨⟨by rw [rd3]; exact magic.1, sbmagic, by rw [hH3]; exact magic.2.2⟩,
+      ⟨sblinked, by rw [hH3]; exact linked.2⟩, sbLive, idx1Lt,
       (fun j hj => by
         by_cases hji : j = idx0.toNat
         · subst hji; exact Or.inl (by rw [rz3]; rfl)
-        · rw [sl3' j (by omega) hji]; exact first1 j hj hji)
-      (by rw [hL1]; exact target1) (by rw [hL1]; exact settled1) (by rw [hL1]; exact zeroOi1)
-      (by rw [hL1, hH3]; exact mmFits1) (by rw [hL1, hH3]; exact imFits1)
-      (by rw [hL1, hH3]; exact lockFits1) (by rw [hH3]; exact capFits1)
+        · rw [sl3' j (by omega) hji]; exact first1 j hj hji),
+      (by rw [hL1]; exact target1), (by rw [hL1]; exact settled1), (by rw [hL1]; exact zeroOi1),
+      (by rw [hL1, hH3]; exact mmFits1), (by rw [hL1, hH3]; exact imFits1),
+      (by rw [hL1, hH3]; exact lockFits1), (by rw [hH3]; exact capFits1)⟩
   have rdd4 : Dex.readBytes d4.data = Dex.readBytes d.data := rd4.trans rd3
   have rh4' : PortfolioHeader.readBytes f4.data =
       refreshedH (clearedH (PortfolioHeader.readBytes f.data)
@@ -2112,7 +2056,7 @@ theorem multiMarket_withdraw_stale_sibling_ok
   refine ⟨c3, c4, t, tr3, tr4, slc, ⟨f4, hf4, rl4', ?_, ?_, ?_⟩, hOk,
     ProgramAgaveTrace.trans tr3 (ProgramAgaveTrace.trans tr4 (ProgramAgaveTrace.single step)),
     m4, d', f', vlt', dst', ?_, hd', hf', hv', hs', rm4, ?_, ?_, va, da⟩
-  · rw [rl4']; exact hop.2.2.2.1.trans slc
+  · rw [rl4']
   · rw [rl4']; exact hop.1
   · rw [rl4']; exact hop.2.1
   · rw [fr7 mktKey kne1 kne2 kne3 kne4]; exact hm4
@@ -2125,43 +2069,19 @@ end Main
 
 section Witness
 
+/-- `n` zero bytes with the listed `(offset, byte)` cells set. -/
+def sparseBytes (n : Nat) (cells : List (Nat × UInt8)) : ByteArray :=
+  ⟨((List.range n).map fun k => (cells.lookup k).getD 0).toArray⟩
+
 /-- Market `m0` (`marketId = 1`), 464 bytes: ACTIVE, `lastOracleSlot = 10`, `maxStaleness = 100`,
 `dex = witKeyDex`, `oiLong = oiShort = 0`, `rawBasisLong = 5`, `kLong = 50`, `activeLegs = 1`, `totalPosPnl = 7`, `minMm = 3`. -/
-def witM0 : ByteArray := ByteArray.mk #[
-    77, 75, 84, 80, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+def witM0 : ByteArray := sparseBytes 464 [(0, 77), (1, 75), (2, 84), (3, 80), (8, 1), (16, 9), (88, 10),
+  (112, 100), (192, 7), (224, 5), (256, 50), (288, 1), (296, 3)]
 
 /-- Sibling market `m1` (`marketId = 2`), 464 bytes: ACTIVE with a STALE oracle (`lastOracleSlot = 20`,
 `maxStaleness = 100`), `dex = witKeyDex`, zero open interest, `rawBasisLong = 9`, `kLong = 60`, `activeLegs = 1`, `minMm = 4`. -/
-def witM1 : ByteArray := ByteArray.mk #[
-    77, 75, 84, 80, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+def witM1 : ByteArray := sparseBytes 464 [(0, 77), (1, 75), (2, 84), (3, 80), (8, 2), (16, 9), (88, 20),
+  (112, 100), (224, 9), (256, 60), (288, 1), (296, 4)]
 
 /-- The user's 976-byte portfolio (`magic = MAGIC_PORTFOLIO`, `dex = witKeyDex`, `owner = witKeyOwner`,
 `capital = 1000`, `totalLockedMm = 6`, `totalMm = totalIm = 3`).
@@ -2169,211 +2089,15 @@ Slot 0 (offset 144) = open long in `m0` (`marketId = 1`, `rawBasis = 5`, `entryK
 `lastRefreshSlot = 900`); slot 1 (offset 248) = open long in the stale sibling `m1` (`marketId = 2`,
 `rawBasis = 9`, `entryK = 60`, `cachedMm = cachedIm = 1`, `lockedMm = 4`, `lastRefreshSlot = 500`, i.e. NOT
 fresh at slot 1000); slots 2..7 empty. -/
-def witP : ByteArray := ByteArray.mk #[
-    80, 70, 76, 79, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 232, 3, 0, 0, 0, 0, 0, 0,
-    3, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
-    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    5, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0,
-    2, 0, 0, 0, 0, 0, 0, 0, 132, 3, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0,
-    2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 244, 1, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+def witP : ByteArray := sparseBytes 976 [(0, 80), (1, 70), (2, 76), (3, 79), (16, 6), (24, 9), (56, 8),
+  (88, 232), (89, 3), (96, 3), (104, 3), (144, 1), (145, 1), (152, 1), (160, 1), (192, 5), (200, 50),
+  (216, 2), (224, 2), (232, 132), (233, 3), (240, 2), (248, 1), (249, 1), (256, 2), (264, 2), (296, 9),
+  (304, 60), (320, 1), (328, 1), (336, 244), (337, 1), (344, 4)]
 
 def witKeyDex : Pubkey := ⟨9, 0, 0, 0⟩
 def witKeyOwner : Pubkey := ⟨8, 0, 0, 0⟩
 def witKeyM0 : Pubkey := ⟨1, 0, 0, 0⟩
 def witKeyM1 : Pubkey := ⟨2, 0, 0, 0⟩
-
-theorem wit_active :
-    (Market.readBytes witM0).status = STATUS_ACTIVE := by decide +kernel
-
-theorem wit_stale :
-    (Market.readBytes witM0).lastOracleSlot.toNat +
-            (Market.readBytes witM0).maxStaleness.toNat < (1000 : UInt64).toNat := by decide +kernel
-
-theorem wit_idx0Lt :
-    (0 : UInt64).toNat < 8 := by decide +kernel
-
-theorem wit_first0 :
-    ∀ j < (0 : UInt64).toNat, let l := portfolioLayout.readSlotBytes witP j;
-            l.active = 0 ∨ l.marketId ≠ (Market.readBytes witM0).marketId := by decide +kernel
-
-theorem wit_target0 :
-    let l := portfolioLayout.readSlotBytes witP (0 : UInt64).toNat;
-            l.active ≠ 0 ∧ l.marketId = (Market.readBytes witM0).marketId ∧ l.market = witKeyM0 ∧
-              l.side ≠ SIDE_FLAT ∧ 0 < l.rawBasis.toNat := by decide +kernel
-
-theorem wit_settled0 :
-    let l := portfolioLayout.readSlotBytes witP (0 : UInt64).toNat;
-            l.entryK = (if l.side = SIDE_LONG then (Market.readBytes witM0).kLong
-              else (Market.readBytes witM0).kShort) ∧ l.posPnl = 0 := by decide +kernel
-
-theorem wit_ol :
-    (Market.readBytes witM0).oiLong = 0 := by decide +kernel
-
-theorem wit_os :
-    (Market.readBytes witM0).oiShort = 0 := by decide +kernel
-
-theorem wit_rbEq :
-    (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat).rawBasis =
-            (if (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat).side = SIDE_LONG
-              then (Market.readBytes witM0).rawBasisLong else (Market.readBytes witM0).rawBasisShort) := by decide +kernel
-
-theorem wit_rbOther :
-    (if (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat).side = SIDE_LONG
-              then (Market.readBytes witM0).rawBasisShort else (Market.readBytes witM0).rawBasisLong) = 0 := by decide +kernel
-
-theorem wit_legsOne :
-    (Market.readBytes witM0).activeLegs = 1 := by decide +kernel
-
-theorem wit_pnl :
-    (Market.readBytes witM0).totalPosPnl ≠ 0 := by decide +kernel
-
-theorem wit_mmFits0 :
-    let l := portfolioLayout.readSlotBytes witP (0 : UInt64).toNat;
-            let h := PortfolioHeader.readBytes witP;
-            (if h.totalMm ≥ l.cachedMm then h.totalMm - l.cachedMm else 0).toNat +
-              (Market.readBytes witM0).minMm.toNat < 2 ^ 64 := by decide +kernel
-
-theorem wit_imFits0 :
-    let l := portfolioLayout.readSlotBytes witP (0 : UInt64).toNat;
-            let h := PortfolioHeader.readBytes witP;
-            (if h.totalIm ≥ l.cachedIm then h.totalIm - l.cachedIm else 0).toNat +
-              (Market.readBytes witM0).minMm.toNat < 2 ^ 64 := by decide +kernel
-
-theorem wit_lockFits0 :
-    (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat).lockedMm.toNat ≤
-            (PortfolioHeader.readBytes witP).totalLockedMm.toNat := by decide +kernel
-
-theorem wit_capFits0 :
-    (PortfolioHeader.readBytes witP).capital.toNat +
-            (PortfolioHeader.readBytes witP).totalLockedMm.toNat < 2 ^ 64 := by decide +kernel
-
-theorem wit_sbLive :
-    (Market.readBytes witM1).status = STATUS_ACTIVE ∨
-            (Market.readBytes witM1).status = STATUS_WINDDOWN := by decide +kernel
-
-theorem wit_idx1Lt :
-    (1 : UInt64).toNat < 8 := by decide +kernel
-
-theorem wit_ne01 :
-    (1 : UInt64) ≠ (0 : UInt64) := by decide +kernel
-
-theorem wit_first1 :
-    ∀ j < (1 : UInt64).toNat, j ≠ (0 : UInt64).toNat → let l := portfolioLayout.readSlotBytes witP j;
-            l.active = 0 ∨ l.marketId ≠ (Market.readBytes witM1).marketId := by decide +kernel
-
-theorem wit_target1 :
-    let l := portfolioLayout.readSlotBytes witP (1 : UInt64).toNat;
-            l.active ≠ 0 ∧ l.marketId = (Market.readBytes witM1).marketId ∧ l.market = witKeyM1 ∧
-              l.side ≠ SIDE_FLAT ∧ 0 < l.rawBasis.toNat := by decide +kernel
-
-theorem wit_settled1 :
-    let l := portfolioLayout.readSlotBytes witP (1 : UInt64).toNat;
-            l.entryK = (if l.side = SIDE_LONG then (Market.readBytes witM1).kLong
-              else (Market.readBytes witM1).kShort) ∧ l.posPnl = 0 := by decide +kernel
-
-theorem wit_zeroOi1 :
-    let l := portfolioLayout.readSlotBytes witP (1 : UInt64).toNat;
-            (if l.side = SIDE_LONG then (Market.readBytes witM1).oiLong
-              else (Market.readBytes witM1).oiShort) = 0 := by decide +kernel
-
-theorem wit_mmFits1 :
-    let l := portfolioLayout.readSlotBytes witP (1 : UInt64).toNat;
-            let h := clearedH (PortfolioHeader.readBytes witP) (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat);
-            (if h.totalMm ≥ l.cachedMm then h.totalMm - l.cachedMm else 0).toNat +
-              (Market.readBytes witM1).minMm.toNat < 2 ^ 64 := by decide +kernel
-
-theorem wit_imFits1 :
-    let l := portfolioLayout.readSlotBytes witP (1 : UInt64).toNat;
-            let h := clearedH (PortfolioHeader.readBytes witP) (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat);
-            (if h.totalIm ≥ l.cachedIm then h.totalIm - l.cachedIm else 0).toNat +
-              (Market.readBytes witM1).minMm.toNat < 2 ^ 64 := by decide +kernel
-
-theorem wit_lockFits1 :
-    (portfolioLayout.readSlotBytes witP (1 : UInt64).toNat).lockedMm.toNat ≤
-            (clearedH (PortfolioHeader.readBytes witP)
-              (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)).totalLockedMm.toNat := by decide +kernel
-
-theorem wit_capFits1 :
-    (clearedH (PortfolioHeader.readBytes witP)
-              (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)).capital.toNat +
-            (clearedH (PortfolioHeader.readBytes witP)
-              (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)).totalLockedMm.toNat < 2 ^ 64 := by decide +kernel
-
-theorem wit_lockOk :
-    (Market.readBytes witM1).minMm.toNat ≤
-            (lockRebal (portfolioLayout.readSlotBytes witP (1 : UInt64).toNat).lockedMm
-              (Market.readBytes witM1).minMm
-              (clearedH (PortfolioHeader.readBytes witP)
-                (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)).capital
-              (clearedH (PortfolioHeader.readBytes witP)
-                (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)).totalLockedMm).1.toNat := by decide +kernel
-
-theorem wit_otherFlat :
-    ∀ j < 8, j ≠ (0 : UInt64).toNat → j ≠ (1 : UInt64).toNat →
-            (portfolioLayout.readSlotBytes witP j).active = 0 ∨
-            (portfolioLayout.readSlotBytes witP j).side = SIDE_FLAT := by decide +kernel
-
-theorem wit_capGe :
-    (100 : UInt64).toNat ≤ (refreshedH (clearedH (PortfolioHeader.readBytes witP)
-            (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)) (portfolioLayout.readSlotBytes witP (1 : UInt64).toNat)
-            (Market.readBytes witM1).minMm).capital.toNat := by decide +kernel
-
-theorem wit_noOv :
-    ((refreshedH (clearedH (PortfolioHeader.readBytes witP)
-              (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)) (portfolioLayout.readSlotBytes witP (1 : UInt64).toNat)
-              (Market.readBytes witM1).minMm).capital.toNat - (100 : UInt64).toNat) +
-            (refreshedH (clearedH (PortfolioHeader.readBytes witP)
-              (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)) (portfolioLayout.readSlotBytes witP (1 : UInt64).toNat)
-              (Market.readBytes witM1).minMm).totalLockedMm.toNat < 2 ^ 64 := by decide +kernel
-
-theorem wit_imOk :
-    (refreshedH (clearedH (PortfolioHeader.readBytes witP)
-              (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)) (portfolioLayout.readSlotBytes witP (1 : UInt64).toNat)
-              (Market.readBytes witM1).minMm).totalIm.toNat ≤
-            ((refreshedH (clearedH (PortfolioHeader.readBytes witP)
-              (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)) (portfolioLayout.readSlotBytes witP (1 : UInt64).toNat)
-              (Market.readBytes witM1).minMm).capital.toNat - (100 : UInt64).toNat) +
-            (refreshedH (clearedH (PortfolioHeader.readBytes witP)
-              (portfolioLayout.readSlotBytes witP (0 : UInt64).toNat)) (portfolioLayout.readSlotBytes witP (1 : UInt64).toNat)
-              (Market.readBytes witM1).minMm).totalLockedMm.toNat := by decide +kernel
-
-theorem wit_sizes : witM0.size = Market.size.toNat ∧ witM1.size = Market.size.toNat ∧
-    witP.size = portfolioLayout.totalSize.toNat := by decide +kernel
-
-theorem wit_magics : (Market.readBytes witM0).magic = MAGIC_MARKET ∧
-    (Market.readBytes witM1).magic = MAGIC_MARKET ∧
-    (PortfolioHeader.readBytes witP).magic = MAGIC_PORTFOLIO := by decide +kernel
-
-theorem wit_links : (Market.readBytes witM0).dex = witKeyDex ∧ (Market.readBytes witM1).dex = witKeyDex ∧
-    (PortfolioHeader.readBytes witP).dex = witKeyDex ∧
-    (PortfolioHeader.readBytes witP).owner = witKeyOwner := by decide +kernel
-
-theorem wit_distinct : [witKeyDex, witKeyM0, witKeyM1, witKeyOwner].Nodup := by decide +kernel
 
 /-- **Non-vacuity.**  The byte-level hypotheses `TwoMktHyps` of
 `multiMarket_withdraw_stale_sibling_ok` are satisfied by a concrete portfolio holding TWO open legs in two
@@ -2396,12 +2120,10 @@ theorem twoMarket_witness :
       (PortfolioHeader.readBytes witP).dex = witKeyDex ∧
       (PortfolioHeader.readBytes witP).owner = witKeyOwner) ∧
     [witKeyDex, witKeyM0, witKeyM1, witKeyOwner].Nodup := by
-  refine ⟨?_, by decide +kernel, by decide +kernel, by decide +kernel, wit_sizes, wit_magics, wit_links,
-    wit_distinct⟩
-  exact ⟨wit_active, wit_stale, wit_idx0Lt, wit_first0, wit_target0, wit_settled0, wit_ol, wit_os,
-    wit_rbEq, wit_rbOther, wit_legsOne, wit_pnl, wit_mmFits0, wit_imFits0, wit_lockFits0, wit_capFits0,
-    wit_sbLive, wit_idx1Lt, wit_ne01, wit_first1, wit_target1, wit_settled1, wit_zeroOi1, wit_mmFits1,
-    wit_imFits1, wit_lockFits1, wit_capFits1, wit_lockOk, wit_otherFlat, wit_capGe, wit_noOv, wit_imOk⟩
+  unfold TwoMktHyps
+  dsimp only
+  repeat' refine And.intro ?_ ?_
+  all_goals decide +kernel
 
 end Witness
 
