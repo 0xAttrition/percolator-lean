@@ -247,4 +247,46 @@ svm_accounts WithdrawBufferAccs (dupErr := PErr.aliasedAccounts) where
   | vaultPda : writable
   | tokProg  : readOnly
 
+/-! These lifecycle prefixes keep the original error precedence. The handlers
+    perform checks that must follow an instruction-length check or occur in an
+    order other than wire order. -/
+namespace Lifecycle
+
+svm_accounts InitDexAccs (dupErr := PErr.aliasedAccounts) where
+  | dex      : readOnly
+  | admin    : readOnly
+  | mint     : readOnly
+  | vaultPda : readOnly
+  | tokProg  : readOnly
+  | sysProg  : readOnly
+
+svm_accounts CreateMarketAccs (dupErr := PErr.aliasedAccounts) where
+  | dex        : readOnly
+  | mkt        : readOnly
+  | mint       : readOnly
+  | oracleAuth : readOnly
+
+svm_accounts UpdateOracleAccs (dupErr := PErr.aliasedAccounts) where
+  | mkt        : readOnly
+  | oracleAuth : readOnly
+
+svm_accounts InitPortfolioAccs (dupErr := PErr.aliasedAccounts) where
+  | dex   : readOnly
+  | pfl   : readOnly
+  | owner : signer
+
+svm_accounts ResolveMarketAccs (dupErr := PErr.aliasedAccounts) where
+  | dex : writable
+  | mkt : writable
+
+svm_accounts CloseAccountAccs (dupErr := PErr.aliasedAccounts) where
+  | acc       : readOnly
+  | authority : signer
+  | dest      : readOnly, dup_of 1
+
+svm_accounts SetPortfolioMatcherBaseAccs (dupErr := PErr.aliasedAccounts) where
+  | pfl   : readOnly
+  | owner : signer
+
+end Lifecycle
 end Percolator.TypedAccounts
