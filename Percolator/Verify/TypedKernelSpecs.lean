@@ -814,24 +814,57 @@ theorem postAdlRawAddU64_err_overfull {qty oiSide rawSide : UInt64} (s : SvmStat
 
 /-! ### `legEffectiveQty` (typed `Leg` + `Market` reads) -/
 
-theorem adl_load {m : Ptr} {s s1 : SvmState} {M : Market} {adl : UInt64} {side : UInt8}
+theorem oi_raw_load {m : Ptr} {s s1 s2 : SvmState} {M : Market} {oi raw : UInt64} {side : UInt8}
     (hM : Market.read s m = M)
-    (hk : loadU64 m (if side = SIDE_LONG then Market.adlLongOff else Market.adlShortOff) s = .ok adl s1) :
-    adl = (if side = SIDE_LONG then M.adlLong else M.adlShort) ∧ s1 = s := by
+    (h1 : loadU64 m (if (side == SIDE_LONG) = true then Market.oiLongOff else Market.oiShortOff) s = .ok oi s1)
+    (h2 : loadU64 m (if (side == SIDE_LONG) = true then Market.rawBasisLongOff else Market.rawBasisShortOff) s1 = .ok raw s2) :
+    oi = (if side = SIDE_LONG then M.oiLong else M.oiShort) ∧
+    raw = (if side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort) ∧
+    s1 = s ∧ s2 = s := by
   by_cases hl : side = SIDE_LONG
-  · simp only [hl, ↓reduceIte] at hk ⊢
-    obtain ⟨e1, e2⟩ := (Market.get_adlLong_ok_iff m adl s s1).mp hk
-    rw [hM] at e1; exact ⟨e1, e2⟩
-  · simp only [hl, ↓reduceIte] at hk ⊢
-    obtain ⟨e1, e2⟩ := (Market.get_adlShort_ok_iff m adl s s1).mp hk
-    rw [hM] at e1; exact ⟨e1, e2⟩
+  · simp only [hl, beq_self_eq_true, ↓reduceIte] at h1 h2 ⊢
+    obtain ⟨e1, hs1⟩ := (Market.get_oiLong_ok_iff m oi s s1).mp h1
+    subst s1
+    obtain ⟨e2, hs2⟩ := (Market.get_rawBasisLong_ok_iff m raw s s2).mp h2
+    subst s2
+    rw [hM] at e1 e2; exact ⟨e1, e2, rfl, rfl⟩
+  · have hb : (side == SIDE_LONG) = false := beq_false_of_ne hl
+    simp only [hl, hb, Bool.false_eq_true, ↓reduceIte] at h1 h2 ⊢
+    obtain ⟨e1, hs1⟩ := (Market.get_oiShort_ok_iff m oi s s1).mp h1
+    subst s1
+    obtain ⟨e2, hs2⟩ := (Market.get_rawBasisShort_ok_iff m raw s s2).mp h2
+    subst s2
+    rw [hM] at e1 e2; exact ⟨e1, e2, rfl, rfl⟩
+
+theorem effQtyCeil_step {rawB oi raw r : UInt64} {s s' : SvmState} (hSp : StackRoom s 8)
+    (h : effQtyCeil rawB oi raw s = .ok r s') :
+    r.toNat = (if raw = 0 then 0 else if oi ≥ raw then rawB.toNat else (rawB.toNat * oi.toNat + raw.toNat - 1) / raw.toNat) ∧
+    StepOK s s' 8 := by
+  unfold effQtyCeil at h
+  by_cases hr : raw = 0
+  · simp only [hr, beq_self_eq_true, ↓reduceIte] at h ⊢
+    obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
+    exact ⟨rfl, StepOK.refl _ _⟩
+  · have hrb : (raw == 0) = false := beq_false_of_ne hr
+    simp only [hr, hrb, Bool.false_eq_true, ↓reduceIte] at h ⊢
+    by_cases hge : oi ≥ raw
+    · simp only [hge, ↓reduceIte] at h ⊢
+      obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
+      exact ⟨rfl, StepOK.refl _ _⟩
+    · simp only [hge, ↓reduceIte] at h ⊢
+      obtain ⟨-, hq, hs⟩ := mulDiv64Ceil_step hSp h
+      exact ⟨hq, hs⟩
 
 theorem legEffectiveQty_spec {d m p lp : Ptr} (f : Frame d m p lp) {s0 s s' : SvmState}
     {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg} {r : UInt64}
     (c : Ctx s0 s d m p lp D M H L) (hSp : StackRoom s 8)
     (h : legEffectiveQty m lp s = .ok r s') :
     r.toNat = (if L.side = SIDE_FLAT ∨ L.rawBasis = 0 then 0
-      else L.rawBasis.toNat * (if L.side = SIDE_LONG then M.adlLong else M.adlShort).toNat / 1000000000) ∧
+      else
+        let oi := if L.side = SIDE_LONG then M.oiLong else M.oiShort
+        let raw := if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort
+        if raw = 0 then 0 else if oi ≥ raw then L.rawBasis.toNat
+        else (L.rawBasis.toNat * oi.toNat + raw.toNat - 1) / raw.toNat) ∧
     StepOK s s' 8 ∧ Ctx s0 s' d m p lp D M H L := by
   unfold legEffectiveQty at h
   getL Leg.get_side_ok_iff
@@ -841,12 +874,13 @@ theorem legEffectiveQty_spec {d m p lp : Ptr} (f : Frame d m p lp) {s0 s s' : Sv
     obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
     exact ⟨by simp only [hc, ↓reduceIte]; rfl, StepOK.refl _ _, c⟩
   · simp only [hc, Bool.or_eq_true, beq_iff_eq, ↓reduceIte] at h
-    obtain ⟨adl, s1, hk, hB⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    have hadl := adl_load (side := L.side) (M := M) (adl := adl) c.rm hk
-    obtain ⟨hadl, rfl⟩ := hadl
-    obtain ⟨-, hq, hs⟩ := mulDiv64_step hSp hB
+    unfold sideEffQty at h
+    obtain ⟨oi, s1, h1, hB⟩ := (bind_ok_iff _ _ _ _ _).mp h
+    obtain ⟨raw, s2, h2, hC⟩ := (bind_ok_iff _ _ _ _ _).mp hB
+    obtain ⟨hoi, hraw, rfl, rfl⟩ := oi_raw_load c.rm h1 h2
+    obtain ⟨hq, hs⟩ := effQtyCeil_step hSp hC
     refine ⟨?_, hs, c.stackOnly f hs.2.1⟩
-    simp only [hc, ↓reduceIte]; rw [hq, c_adl_one, hadl]
+    simp only [hc, ↓reduceIte]; rw [hq, hoi, hraw]
 
 
 end
@@ -1323,9 +1357,7 @@ theorem verifyLegFreshAgainstMkt_spec (pfl lp mkt progId cur : UInt64) (rl : Boo
     let M := Market.read s (AccountView.dataPtr mkt)
     let L := Leg.read s lp
     (L.bankruptMark = 0 ∧ L.entryK = kSideOf M L.side ∧ (M.lastOracleSlot ≠ cur ∨ L.postOracle = 1) ∧
-      ∃ s1 effRaw s2 expMm0, Math.mulDiv64 L.rawBasis
-          (s.readU64 (AccountView.dataPtr mkt + (if L.side == SIDE_LONG then Market.adlLongOff else Market.adlShortOff)))
-          ADL_ONE s = .ok effRaw s1 ∧
+      ∃ s1 effRaw s2 expMm0, sideEffQty (AccountView.dataPtr mkt) L.side L.rawBasis s = .ok effRaw s1 ∧
         computeMarginWithFloor effRaw M.markPrice M.mmBps M.minMm s1 = .ok expMm0 s2 ∧
         (Leg.read s2 lp).cachedMm = (if L.rawBasis > 0 && expMm0 < M.minMm then M.minMm else expMm0)) ∨
     (L.bankruptMark ≠ 0 ∧ rl = false ∧ kSideOf M L.side < L.entryK ∧
@@ -1383,9 +1415,6 @@ theorem verifyLegFreshAgainstMkt_spec (pfl lp mkt progId cur : UInt64) (rl : Boo
     obtain ⟨rB, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
     clear h; have h := hb; clear hb
     obtain ⟨hrB, rfl⟩ := (Leg.get_rawBasis_ok_iff _ _ _ _).mp h8
-    obtain ⟨adl, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
-    obtain ⟨hadl, rfl⟩ := (loadU64_ok_iff _ _ _ _ _).mp h8
     obtain ⟨mp, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
     clear h; have h := hb; clear hb
     obtain ⟨hmp, rfl⟩ := (Market.get_markPrice_ok_iff _ _ _ _).mp h8
@@ -1403,7 +1432,7 @@ theorem verifyLegFreshAgainstMkt_spec (pfl lp mkt progId cur : UInt64) (rl : Boo
     clear h; have h := hb; clear hb
     obtain ⟨hcmv, rfl⟩ := (Leg.get_cachedMm_ok_iff _ _ _ _).mp hC
     obtain ⟨hq, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h
-    subst hrB hadl hmp hmb hmm hsd
+    subst hrB hmp hmb hmm hsd
     refine Or.inl ⟨?_, ?_, ?_, sA, eff, _, e0, hA, hB, ?_⟩
     · rw [← hbk]; simpa using hb0
     · rw [← heK, ← hk]; simpa using hek
@@ -1828,10 +1857,14 @@ set_option hygiene false in
 /-- Checked-add step (`checkedAdd64` is pure): binds the result `v`, its value equation and no-overflow fact. -/
 macro "ck" : tactic => `(tactic| (bd; obtain ⟨hn, hv, hvn, rfl⟩ := (checkedAdd64_ok_iff _ _ _ _ _).mp hk; subst hv))
 
-/-- Leg's effective quantity at the Nat level. -/
+/-- Leg's effective quantity at the Nat level (exact ceiling `⌈rawB · oi / raw⌉`). -/
 def effNat (L : Leg) (M : Market) : Nat :=
   if L.side = SIDE_FLAT ∨ L.rawBasis = 0 then 0
-  else L.rawBasis.toNat * (if L.side = SIDE_LONG then M.adlLong else M.adlShort).toNat / 1000000000
+  else
+    let oi := if L.side = SIDE_LONG then M.oiLong else M.oiShort
+    let raw := if L.side = SIDE_LONG then M.rawBasisLong else M.rawBasisShort
+    if raw = 0 then 0 else if oi ≥ raw then L.rawBasis.toNat
+    else (L.rawBasis.toNat * oi.toNat + raw.toNat - 1) / raw.toNat
 
 /-- `isActivePos`-floored margin requirement (`bps` = `mmBps` or `imBps`). -/
 def newMarginNat (L : Leg) (M : Market) (bps : UInt64) : Nat :=

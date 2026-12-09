@@ -1557,16 +1557,8 @@ structure InsWithdrawLayoutOk (s : SvmState)
 private theorem getClockSlot_meta {r : UInt64} {s s' : SvmState}
     (h : InsuranceModule.getClockSlot s = .ok r s') :
     s'.cpiHandler = s.cpiHandler ∧ s'.callerProgramId = s.callerProgramId := by
-  unfold InsuranceModule.getClockSlot at h
-  rcases (do_bind_ok_iff ..).mp h with ⟨buf, s0, hAl, h⟩
-  rcases (stackAlloc_ok_iff 40 buf s s0).mp hAl with ⟨_, rfl⟩
-  rcases (do_bind_ok_iff ..).mp h with ⟨rc, s1, hClk, h⟩
-  have hClkMeta : s1.cpiHandler = s.cpiHandler ∧ s1.callerProgramId = s.callerProgramId := by
-    unfold sysGetClock at hClk
-    split at hClk <;> (cases hClk; exact ⟨rfl, rfl⟩)
-  have ⟨_, h⟩ := peel_req h
-  rcases do_readU64_ok h with ⟨_, rfl⟩
-  exact hClkMeta
+  have hClock := ins_getClockSlot_eq r s s' h
+  exact ⟨SvmMetaPres.getClockSlot.cpiHandler hClock, SvmMetaPres.getClockSlot.callerProgramId hClock⟩
 
 private theorem zeroWords_meta (base off nWords : UInt64) (s s' : SvmState)
     (h : LeanSVM.CPI.zeroWords base off nWords s = .ok () s') :
@@ -3172,6 +3164,7 @@ theorem compiled_insWithdraw_refines_insPoolStep {input : Ptr} {s s' : SvmState}
       have h3' : s1.readU32 (AccountView.dataPtr mkt + MktOff.magic) = MAGIC_MARKET := by
         rw [readU32_eq_of_mem_eq_outside (Nat.le_of_lt hMM.2) hS1Out (fun x hx => by unfold inSpan at hx; have := hMM.1; omega)]
         exact hMag
+      rw [show MktOff.magic = 0 from rfl, u64_add_0] at h3'
       simp [h1', h2', h3']
   obtain ⟨ins, hInsLive, h⟩ := hPostIns
   rcases (do_bind_ok_iff ..).mp h with ⟨payout, s2, hMD, h⟩
