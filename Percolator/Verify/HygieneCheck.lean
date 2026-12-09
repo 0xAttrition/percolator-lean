@@ -26,6 +26,7 @@ import Percolator.Verify.KeeperCadenceBridge
 import Percolator.Verify.ResolveToWithdrawBridge
 import Percolator.Verify.T11InsLateFloor
 import Percolator.Verify.T12TriggerPrice
+import Percolator.Verify.Op12AntiSelective
 import Percolator.Verify.CoreAuditIndex
 import LeanSVM.Verify.Hygiene
 
@@ -42,5 +43,9 @@ open Lean Elab Command in
     ``Percolator.Verify.Spec.MktValueEvent.valid [`mktKey, `effRemoved]
   LeanSVM.Verify.Hygiene.auditRecordLinkage ``Percolator.Verify.Spec.MatcherTradeLeg
     ``Percolator.Verify.Spec.MatcherTradeLeg.valid
+
+#print axioms Percolator.Verify.Op12AntiSelective.checkAllLegsFreshLoop_ok_all_active_legs_fresh
+#print axioms Percolator.Verify.Op12AntiSelective.op12_anti_selective_liquidation_all_legs_fresh
+#print axioms Percolator.Verify.Op12AntiSelective.op12_rejects_stale_active_sibling_leg
 
 end Percolator.Verify.HygieneCheck
