@@ -19,8 +19,7 @@
   - Supports optional on-chain EWMA smoothing & Hybrid After-Hours mode (`FLAG_HYBRID_AH`):
     * Live hours: updates `ewmaPrice` via exact integer EWMA `(prev*(10000-α) + spot*α) / 10000`.
     * After-hours (base feed stale/wide-conf, e.g. closed equity markets): carries `ewmaPrice`
-      automatically while STILL repricing 24/7 against a live `quoteFeed` (e.g. `STOXX/SOL`)!
-    * Optional admin-signed `PushEwmaMark` (`op = 3`) bounded per-slot by `±ewmaMaxDevBps`.
+      for at most the market’s maxStaleness slots while repricing against a live `quoteFeed` (e.g. `STOXX/SOL`).
   - Auto-clamps the price step to `±mkt.maxMoveBps`, computes on-chain premium funding strictly
     within the remaining clamp budget, and CPIs `percolator::UpdateOracle` via PDA `["orac", adp, bump]`.
 -/
@@ -66,7 +65,8 @@ namespace OErr
 end OErr
 
 namespace AdpOff
-  def size              : UInt64 := 312
+  def size              : UInt64 := 312 -- original layout, still supported for non-hybrid adapters
+  def hybridSize        : UInt64 := 328
   def magic             : UInt64 := 0   -- u32 ("OADP")
   def pdaBump           : UInt64 := 4   -- u8
   def feedType          : UInt64 := 5   -- u8 (0=Custom, 1=PythV2, 2=Chainlink, 3=Switchboard)
@@ -86,6 +86,8 @@ namespace AdpOff
   def ewmaAlphaBps      : UInt64 := 288 -- u64 (0=pass-through; 1..=10000 = EWMA weight on latest spot)
   def ewmaPrice         : UInt64 := 296 -- u64 (E6 current EWMA base price; 0 until seeded)
   def ewmaMaxDevBps     : UInt64 := 304 -- u64 (max per-slot outlier-spike deviation clamp in bps)
+  def lastValidBaseSlot : UInt64 := 312 -- Clock slot of the last accepted new base publication
+  def lastBaseId       : UInt64 := 320 -- publication identifier plus one, zero until first acceptance
 end AdpOff
 
 namespace FeedOff
@@ -134,10 +136,16 @@ namespace SwitchboardOff
   def scaleToE6   : UInt64 := 1_000_000_000_000 -- 10^(18 - 6) = 10^12
 end SwitchboardOff
 
+def validAdapterSize (len : UInt64) : Bool :=
+  len == AdpOff.size || len == AdpOff.hybridSize
+
 /-- Compile-time layout bounds proof: every field across `AdpOff`, `FeedOff`, `PythOff`,
     `ChainlinkOff`, and `SwitchboardOff` fits strictly inside its checked account size! -/
 theorem oracle_layout_sizes_valid :
     AdpOff.ewmaMaxDevBps + 8 ≤ AdpOff.size ∧ AdpOff.size % 8 == 0 ∧
+    AdpOff.size ≤ AdpOff.lastValidBaseSlot ∧
+    AdpOff.lastValidBaseSlot + 8 ≤ AdpOff.lastBaseId ∧
+    AdpOff.lastBaseId + 8 ≤ AdpOff.hybridSize ∧ AdpOff.hybridSize % 8 == 0 ∧
     FeedOff.publishSlot + 8 ≤ FeedOff.size ∧ FeedOff.size % 8 == 0 ∧
     PythOff.postedSlot + 8 ≤ PythOff.minSize ∧
     ChainlinkOff.liveCursor + 4 ≤ ChainlinkOff.headerTotal ∧
@@ -522,7 +530,8 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← AccountView.isSigner adp) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable adp) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr adp) progId) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
+  let adpLen ← AccountView.dataLen adp
+  SolanaM.require (validAdapterSize adpLen) Err.invalidAccountData
   SolanaM.require ((← loadU32 (AccountView.dataPtr adp) 0) == 0) Err.accountAlreadyInitialized
   -- Verify `mkt` is a genuine active/winddown Percolator market owned by `percProg` with nonzero `oracleAuth`
   -- (`adp` MUST sign to block 2-tx mempool front-running hijack; zero persistent adapter admin!).
@@ -546,8 +555,15 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
   SolanaM.require (feedType <= FEED_SWITCHBOARD) OErr.badFeedFormat
   SolanaM.require (maxFeedAge >= 1 && maxConfBps <= BPS_DEN && fundBpsStep <= BPS_DEN) PErr.invalidParams
 
+  if ix.len >= 117 && feedType == FEED_PYTH_V2 then
+    let fid0 ← loadU64 ix.ptr 28
+    let fid1 ← loadU64 ix.ptr 36
+    let fid2 ← loadU64 ix.ptr 44
+    let fid3 ← loadU64 ix.ptr 52
+    SolanaM.require ((fid0 ||| fid1 ||| fid2 ||| fid3) != 0) OErr.badFeedId
+
   let aData := AccountView.dataPtr adp
-  zeroWords aData 0 (AdpOff.size >>> 3)
+  zeroWords aData 0 (adpLen >>> 3)
   let mut flags : UInt8 := 0
   if ix.len >= 60 then
     pubkeyCopy (aData + AdpOff.feedId) (ix.ptr + 28)
@@ -579,6 +595,7 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
     SolanaM.require (alphaBps <= BPS_DEN && maxDevBps <= BPS_DEN && initEwma <= MAX_PRICE) PErr.invalidParams
     SolanaM.require (alphaBps > 0 || hybridAh != 0) PErr.invalidParams
     if hybridAh != 0 then
+      SolanaM.require (adpLen == AdpOff.hybridSize) Err.invalidAccountData
       flags := flags ||| FLAG_HYBRID_AH
     storeU64 aData AdpOff.ewmaAlphaBps  alphaBps
     storeU64 aData AdpOff.ewmaMaxDevBps maxDevBps
@@ -637,6 +654,69 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
     else pure (0, 0)
   return (np, fSign, fE6)
 
+/-- The current base publication identifier, read after successful format and freshness validation.
+    Pyth's publish time survives reposts. Chainlink's round ID identifies the report independently
+    of its storage slot. Both slot-based formats identify updates by their publication slot. -/
+def basePublicationId (feed : AccountView) (feedType : UInt8) : SolanaM UInt64 := do
+  let fData := AccountView.dataPtr feed
+  if feedType == FEED_CUSTOM then loadU64 fData FeedOff.publishSlot
+  else if feedType == FEED_PYTH_V2 then loadU64 fData PythOff.publishTime
+  else if feedType == FEED_CHAINLINK then
+    return (← loadU32 fData ChainlinkOff.latestRoundId).toUInt64
+  else loadU64 fData SwitchboardOff.resSlot
+
+/-- Gate use of the carried mark before the quote leg or core CPI can run. -/
+def requireHybridFallback (curSlot lastValidBaseSlot horizon : UInt64) : SolanaM Unit :=
+  SolanaM.require (curSlot >= lastValidBaseSlot && curSlot - lastValidBaseSlot <= horizon) OErr.feedStale
+
+/-- Return the encoded publication ID for a new base or zero for an authorized carry.
+    Former 312-byte hybrid adapters fail closed because they have no publication history. -/
+def prepareHybridBase (adp mkt feed percProg : AccountView) (adpLen curSlot : UInt64)
+    (feedType : UInt8) (baseValid : Bool) : SolanaM UInt64 := do
+  SolanaM.require (adpLen == AdpOff.hybridSize) Err.invalidAccountData
+  let aData := AccountView.dataPtr adp
+  let lastId ← loadU64 aData AdpOff.lastBaseId
+  if baseValid then
+    let id ← basePublicationId feed feedType
+    SolanaM.require (id != 0xffffffffffffffff) PErr.invalidParams
+    let nextId := id + 1
+    if nextId > lastId then return nextId
+
+  SolanaM.require (lastId != 0) OErr.feedStale
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
+  let horizon ← loadU64 (AccountView.dataPtr mkt) MktOff.maxStaleness
+  let lastValidBaseSlot ← loadU64 aData AdpOff.lastValidBaseSlot
+  requireHybridFallback curSlot lastValidBaseSlot horizon
+  return 0
+
+def commitBasePublication (aData : Ptr) (newId curSlot : UInt64) : SolanaM Unit := do
+  if newId != 0 then
+    storeU64 aData AdpOff.lastValidBaseSlot curSlot
+    storeU64 aData AdpOff.lastBaseId newId
+
+/-- CPI `percolator::UpdateOracle(mkt[W], oracAuthPda[S])`. -/
+def invokeOracleUpdate (adp mkt oracAuthPda percProg : AccountView)
+    (newP : UInt64) (fundSign : UInt8) (fundE6 : UInt64) : SolanaM Unit := do
+  let buf ← stackAlloc 280
+  let metas := buf + 40
+  let infos := buf + 72
+  let data  := buf + 184
+  let sbuf  := buf + 208
+  storeU8  data 0  IxOp.updateOracle
+  storeU64 data 1  newP
+  storeU8  data 9  fundSign
+  storeU64 data 10 fundE6
+  writeMeta metas        mkt         1 0
+  writeMeta (metas + 16) oracAuthPda 0 1
+  writeAccountInfo infos        mkt
+  writeAccountInfo (infos + 56) oracAuthPda
+  writeInstruction buf (AccountView.keyPtr percProg) metas 2 data 18
+  let bump ← loadU8 (AccountView.dataPtr adp) AdpOff.pdaBump
+  let signersArr ← writeOracPdaSeeds sbuf (AccountView.keyPtr adp) bump
+  let rc ← sysInvokeSignedC buf infos 2 signersArr 1
+  SolanaM.require (rc == 0) rc
+
 /-- Op 1: 100% Permissionless `Crank` — parses Custom / Pyth V2 / Chainlink OCR2 / Switchboard
     (single-leg or 2-leg composite ratio `base / quote`), validates staleness & confidence,
     auto-clamps the price step, computes bounded funding, and CPIs `percolator::UpdateOracle`! -/
@@ -654,7 +734,8 @@ def handleCrank (input : Ptr) : SolanaM Unit := do
                    (← rawLoadU8 oracAuthPda) == ABI.nonDupMarker &&
                    (← rawLoadU8 percProg) == ABI.nonDupMarker) PErr.aliasedAccounts
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr adp) progId) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen adp) == AdpOff.size) Err.invalidAccountData
+  let adpLen ← AccountView.dataLen adp
+  SolanaM.require (validAdapterSize adpLen) Err.invalidAccountData
   let aData := AccountView.dataPtr adp
   SolanaM.require ((← loadU32 aData AdpOff.magic) == MAGIC_ADAPTER) PErr.invalidMagic
   SolanaM.require (← pubkeyEq (AccountView.keyPtr percProg) (aData + AdpOff.percProg)) OErr.progMismatch
@@ -678,7 +759,10 @@ def handleCrank (input : Ptr) : SolanaM Unit := do
       let maxBaseC ← mulDiv64 rawBaseP maxConfBps BPS_DEN
       if baseC <= maxBaseC then pure true else pure false
     else pure false
-  let baseP ← if rawBaseP > 0 && baseConfOk then do
+  let newBaseId ← (if isHybrid then
+      prepareHybridBase adp mkt feed percProg adpLen curSlot feedType (rawBaseP > 0 && baseConfOk)
+    else pure 0)
+  let baseP ← if rawBaseP > 0 && baseConfOk && (!isHybrid || newBaseId != 0) then do
       if useEwma then
         SolanaM.require (← AccountView.isWritable adp) Err.invalidAccountData
         -- Actively enforce `ewmaMaxDevBps` outlier-spike clamp when configured (`> 0`):
@@ -742,25 +826,8 @@ def handleCrank (input : Ptr) : SolanaM Unit := do
   let rawFundBps ← loadU64 aData AdpOff.fundingBpsPerStep
   let (newP, fundSign, fundE6) ← computeCrankStep oldP feedPrice rawMaxMove rawFundBps mktFundCfg curSlot lastSlot isEmpty
 
-  -- CPI `percolator::UpdateOracle(mkt[W], oracAuthPda[S])`
-  let buf ← stackAlloc 280
-  let metas := buf + 40
-  let infos := buf + 72
-  let data  := buf + 184
-  let sbuf  := buf + 208
-  storeU8  data 0  IxOp.updateOracle
-  storeU64 data 1  newP
-  storeU8  data 9  fundSign
-  storeU64 data 10 fundE6
-  writeMeta metas        mkt         1 0
-  writeMeta (metas + 16) oracAuthPda 0 1
-  writeAccountInfo infos        mkt
-  writeAccountInfo (infos + 56) oracAuthPda
-  writeInstruction buf (AccountView.keyPtr percProg) metas 2 data 18
-  let bump ← loadU8 aData AdpOff.pdaBump
-  let signersArr ← writeOracPdaSeeds sbuf (AccountView.keyPtr adp) bump
-  let rc ← sysInvokeSignedC buf infos 2 signersArr 1
-  SolanaM.require (rc == 0) rc
+  invokeOracleUpdate adp mkt oracAuthPda percProg newP fundSign fundE6
+  commitBasePublication aData newBaseId curSlot
 
 def dispatch (input : Ptr) : SolanaM Unit := do
   let (_, _, ix, _) ← parseIxOnly input

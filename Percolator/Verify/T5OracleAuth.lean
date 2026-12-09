@@ -27,10 +27,10 @@
        - **P3**: loaded markets enforce `dt = 1` half-step pacing (`maxMoveBps >>> 1`),
          `natAbsDiff newPrice oldPrice ≤ (oldPrice * effMaxMove) / BPS_DEN`, and 1-slot &
          `k`-slot survival above MM from IM.
-    2. `Percolator.OracleAdapter` (`AdpOff`, compact `312 B`):
+    2. `Percolator.OracleAdapter` (`AdpOff`, 312 B standard or 328 B hybrid):
        - `OracleAdapter.dispatch` unconditionally returns `PErr.invalidInstruction` on Ops `2, 3, 4`
          and every `op ≥ 2` (ZERO admin/operator surface!).
-       - `handleCrank` (`Op 1`) pins `adp.owner = progId`, `adp.dataLen = AdpOff.size (312)`,
+       - `handleCrank` (`Op 1`) pins `adp.owner = progId`, a supported adapter length,
          `adp.magic = MAGIC_ADAPTER`, `percProg.key = adp.percProg`, and `mkt.key = adp.market`.
     3. `Percolator.OracleAmmMatcher` (`AmmOff`, compact `1712 B`):
        - `OracleAmmMatcher.dispatch` unconditionally returns `PErr.invalidInstruction` on Ops `1, 3`
@@ -41,6 +41,7 @@
 -/
 import Percolator.Verify.Assumptions
 import Percolator.OracleAdapter
+import Percolator.Verify.TypedCompanionFixes
 import Percolator.OracleAmmMatcher
 
 namespace Percolator.Verify.T5
@@ -52,6 +53,7 @@ open LeanSVM.Verify.MathSpecs
 open LeanSVM.Input
 open Percolator
 open Percolator.Verify
+open Percolator.Verify.TypedCompanionFixes
 
 /-! ===========================================================================
     SECTION 0: PURE ARITHMETIC ALIASES & HELPERS (VIA `LeanSVM.Verify.MathSpecs`)
@@ -693,8 +695,8 @@ theorem oracleAmm_op3_always_fails (input : Ptr) (s s1 : SvmState)
     (by rw [hOp]; decide) (by rw [hOp]; decide)
 
 /-- **T5D (`oracleAdapter_crank_pins_market_and_prog`)**:
-    Directly on compiled v2 `OracleAdapter.handleCrank` (compact `AdpOff.size = 312 B`):
-    EVERY succeeding crank proves `adp` is owned by `progId` with `dataLen = 312` and
+    Directly on `OracleAdapter.handleCrank` for both supported adapter layouts:
+    EVERY succeeding crank proves `adp` is owned by `progId` with a supported length and
     `magic = MAGIC_ADAPTER`, and `(percProg, mkt)` match the birth-immutable pubkeys pinned inside `adp`! -/
 theorem oracleAdapter_crank_pins_market_and_prog {input : Ptr} {s s' : SvmState}
     (h : OracleAdapter.handleCrank input s = .ok () s') :
@@ -705,7 +707,7 @@ theorem oracleAdapter_crank_pins_market_and_prog {input : Ptr} {s s' : SvmState}
       AccountView.nextCursor feed s = .ok oracAuthPda s ∧
       AccountView.nextCursor oracAuthPda s = .ok percProg s ∧
       accOwner s adp = readPubkey s progId ∧
-      s.readU64 (adp + ABI.accDataLenOffset) = OracleAdapter.AdpOff.size ∧
+      OracleAdapter.validAdapterSize (s.readU64 (adp + ABI.accDataLenOffset)) = true ∧
       s.readU32 (AccountView.dataPtr adp + OracleAdapter.AdpOff.magic) = OracleAdapter.MAGIC_ADAPTER ∧
       accKey s percProg = readPubkey s (AccountView.dataPtr adp + OracleAdapter.AdpOff.percProg) ∧
       accKey s mkt = readPubkey s (AccountView.dataPtr adp + OracleAdapter.AdpOff.market) := by
@@ -729,7 +731,7 @@ theorem oracleAdapter_crank_pins_market_and_prog {input : Ptr} {s s' : SvmState}
   rw [do_bind_ok_iff] at k; rcases k with ⟨_, _, h20, k⟩; rcases (pubkeyEq_ok_iff ..).mp h20 with ⟨rfl, rfl⟩
   rw [do_require_bind_ok] at k; rcases k with ⟨hMktB, _⟩
   exact ⟨n, adp, mkt, feed, oracAuthPda, percProg, ix, progId, h0, h2, h3, h4, h5,
-    of_decide_eq_true hOwnB, beq_iff_eq.mp hLenB, beq_iff_eq.mp hMagB,
+    of_decide_eq_true hOwnB, hLenB, beq_iff_eq.mp hMagB,
     of_decide_eq_true hProgB, of_decide_eq_true hMktB⟩
 
 private theorem pureM_divU128By64 (hi lo denom : UInt64) :
@@ -938,28 +940,30 @@ private theorem getClockSlotAndTs_ok_spec {s s' : SvmState} {r : UInt64 × UInt6
     rw [h40, u64_sub_toNat_noWrap (by change 40 ≤ s.stackSp.toNat; omega)]; rfl
   split at hC
   · cases hC; simp at hRc0
-  · cases hC
-    have hb8  : (b + 8).toNat  = b.toNat + 8  := u64_add_toNat_noWrap (by change b.toNat + 8  < 2 ^ 64; omega)
-    have hb16 : (b + 16).toNat = b.toNat + 16 := u64_add_toNat_noWrap (by change b.toNat + 16 < 2 ^ 64; omega)
-    have hb24 : (b + 24).toNat = b.toNat + 24 := u64_add_toNat_noWrap (by change b.toNat + 24 < 2 ^ 64; omega)
-    have hb32 : (b + 32).toNat = b.toNat + 32 := u64_add_toNat_noWrap (by change b.toNat + 32 < 2 ^ 64; omega)
-    have h8n : (8 : UInt64).toNat = 8 := rfl
-    have hSlEq : sl = s.slot := by
-      rw [hSl, u64_add_0]
-      change (((((({ s with stackSp := b }.writeU64 b s.slot).writeU64 (b + 8) s.epochStartTimestamp).writeU64 (b + 16) s.epoch).writeU64 (b + 24) s.leaderScheduleEpoch).writeU64 (b + 32) s.unixTimestamp).readU64 b) = s.slot
-      rw [readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (Or.inr (by omega)),
-          readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (Or.inr (by omega)),
-          readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (Or.inr (by omega)),
-          readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (Or.inr (by omega)), SvmState.readU64_writeU64_same]
-    have hTsEq : ts = s.unixTimestamp := by rw [hTs]; exact SvmState.readU64_writeU64_same _ _ _
-    refine ⟨by rw [hR, hSlEq, hTsEq], ⟨by change s.stackSp.toNat - 40 ≤ b.toNat; omega,
-            by change b.toNat ≤ s.stackSp.toNat; omega⟩, fun a ha => ?_, rfl, rfl, rfl, rfl⟩
-    change (((((({ s with stackSp := b }.writeU64 b s.slot).writeU64 (b + 8) s.epochStartTimestamp).writeU64 (b + 16) s.epoch).writeU64 (b + 24) s.leaderScheduleEpoch).writeU64 (b + 32) s.unixTimestamp).mem a) = s.mem a
-    rw [mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega),
-        mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega),
-        mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega),
-        mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega),
-        mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega)]
+  · split at hC
+    · cases hC
+    · cases hC
+      have hb8  : (b + 8).toNat  = b.toNat + 8  := u64_add_toNat_noWrap (by change b.toNat + 8  < 2 ^ 64; omega)
+      have hb16 : (b + 16).toNat = b.toNat + 16 := u64_add_toNat_noWrap (by change b.toNat + 16 < 2 ^ 64; omega)
+      have hb24 : (b + 24).toNat = b.toNat + 24 := u64_add_toNat_noWrap (by change b.toNat + 24 < 2 ^ 64; omega)
+      have hb32 : (b + 32).toNat = b.toNat + 32 := u64_add_toNat_noWrap (by change b.toNat + 32 < 2 ^ 64; omega)
+      have h8n : (8 : UInt64).toNat = 8 := rfl
+      have hSlEq : sl = s.slot := by
+        rw [hSl, u64_add_0]
+        change (((((({ s with stackSp := b }.writeU64 b s.slot).writeU64 (b + 8) s.epochStartTimestamp).writeU64 (b + 16) s.epoch).writeU64 (b + 24) s.leaderScheduleEpoch).writeU64 (b + 32) s.unixTimestamp).readU64 b) = s.slot
+        rw [readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (Or.inr (by omega)),
+            readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (Or.inr (by omega)),
+            readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (Or.inr (by omega)),
+            readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (Or.inr (by omega)), SvmState.readU64_writeU64_same]
+      have hTsEq : ts = s.unixTimestamp := by rw [hTs]; exact SvmState.readU64_writeU64_same _ _ _
+      refine ⟨by rw [hR, hSlEq, hTsEq], ⟨by change s.stackSp.toNat - 40 ≤ b.toNat; omega,
+              by change b.toNat ≤ s.stackSp.toNat; omega⟩, fun a ha => ?_, rfl, rfl, rfl, rfl⟩
+      change (((((({ s with stackSp := b }.writeU64 b s.slot).writeU64 (b + 8) s.epochStartTimestamp).writeU64 (b + 16) s.epoch).writeU64 (b + 24) s.leaderScheduleEpoch).writeU64 (b + 32) s.unixTimestamp).mem a) = s.mem a
+      rw [mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega),
+          mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega),
+          mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega),
+          mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega),
+          mem_writeU64_outside_span _ _ a _ (by omega) (by unfold inSpan; omega)]
 
 /-- **T5E (`parseOracleFeed_pythV2_ok_spec`)**:
     Directly on compiled `OracleAdapter.parseOracleFeed` with `FEED_PYTH_V2`:
@@ -1645,7 +1649,10 @@ theorem oracleAdapter_crank_pythV2_validated {input : Ptr} {s s' : SvmState}
         rcases k with ⟨bRes, hbRes, k⟩
         have hbF : bRes = false := ((do_pure_ok_iff ..).mp hbRes).1
         rw [hbF] at k
-        simp only [Bool.and_false, Bool.false_eq_true, ↓reduceIte, hHybF] at k
+        simp only [hHybF, Bool.false_eq_true, ↓reduceIte] at k
+        rw [do_bind_pure_ok_iff (PureM.pure _)] at k
+        rcases k with ⟨_, _, k⟩
+        simp only [Bool.and_false] at k
         cases k
     have hPfSame : OracleAdapter.parseOracleFeed feed
         (aData + OracleAdapter.AdpOff.feedAccount)
@@ -2039,11 +2046,11 @@ private theorem crankBaseConf_frame {rawBaseP baseC maxConfBps : UInt64}
     exact ⟨false, s, ⟨Nat.sub_le _ _, Nat.le_refl _⟩, fun _ _ => rfl, h⟩
 
 private theorem crankBaseP_frame {adp : AccountView}
-    {rawBaseP alphaBps prevEwma : UInt64} {baseConfOk isHybrid : Bool}
+    {rawBaseP alphaBps prevEwma newBaseId : UInt64} {baseConfOk isHybrid : Bool}
     {jp : UInt64 → SolanaM Unit} {s s' : SvmState}
     (hSp : 8 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAdpNW : adp.toNat + 88 + OracleAdapter.AdpOff.size.toNat < 2 ^ 64)
-    (h : (if (decide (rawBaseP > 0) && baseConfOk) = true then
+    (h : (if (decide (rawBaseP > 0) && baseConfOk && (!isHybrid || newBaseId != 0)) = true then
             if (decide (alphaBps > 0) || isHybrid) = true then do
               let __do_lift ← adp.isWritable
               SolanaM.require __do_lift Err.invalidAccountData
@@ -2087,7 +2094,7 @@ private theorem crankBaseP_frame {adp : AccountView}
         ¬ inSpan (AccountView.dataPtr adp + OracleAdapter.AdpOff.ewmaPrice) 8 x →
         s1.mem x = s.mem x) ∧
       jp baseP s1 = .ok () s' := by
-  by_cases hOkC : (decide (rawBaseP > 0) && baseConfOk) = true
+  by_cases hOkC : (decide (rawBaseP > 0) && baseConfOk && (!isHybrid || newBaseId != 0)) = true
   · simp only [hOkC, ↓reduceIte] at h
     by_cases hEw : (decide (alphaBps > 0) || isHybrid) = true
     · simp only [hEw, ↓reduceIte] at h
@@ -2471,27 +2478,10 @@ private theorem crankCpiTail_preserves_before_mkt
     (hOracLo : STACK_MEM_HI.toNat ≤ oracAuthPda.toNat)
     (hMktNW : mkt.toNat + 88 + (s.readU64 (mkt + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
     (hOracNW : oracAuthPda.toNat + 88 + (s.readU64 (oracAuthPda + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
-    (h : (do
-        let buf ← stackAlloc 280
-        let metas := buf + 40
-        let infos := buf + 72
-        let data := buf + 184
-        let sbuf := buf + 208
-        storeU8 data 0 IxOp.updateOracle
-        storeU64 data 1 newP
-        storeU8 data 9 fundSign
-        storeU64 data 10 fundE6
-        CPI.writeMeta metas mkt 1 0
-        CPI.writeMeta (metas + 16) oracAuthPda 0 1
-        CPI.writeAccountInfo infos mkt
-        CPI.writeAccountInfo (infos + 56) oracAuthPda
-        CPI.writeInstruction buf percProg.keyPtr metas 2 data 18
-        let bump ← loadU8 (AccountView.dataPtr adp) OracleAdapter.AdpOff.pdaBump
-        let signersArr ← OracleAdapter.writeOracPdaSeeds sbuf adp.keyPtr bump
-        let rc ← sysInvokeSignedC buf infos 2 signersArr 1
-        SolanaM.require (rc == 0) rc) s = .ok () s') :
+    (h : OracleAdapter.invokeOracleUpdate adp mkt oracAuthPda percProg newP fundSign fundE6 s = .ok () s') :
     ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → a.toNat < mkt.toNat → a.toNat < oracAuthPda.toNat →
       s'.mem a = s.mem a := by
+  unfold OracleAdapter.invokeOracleUpdate at h
   rw [do_bind_ok_iff] at h; rcases h with ⟨buf, sB, hB, h⟩
   unfold stackAlloc rawStackAlloc at hB
   injection hB with hBufEq0 hSBEq
@@ -2549,7 +2539,7 @@ private theorem crankCpiTail_preserves_before_mkt
 /-- **T5I (`oracleAdapter_crank_preserves_immutable_config`)**:
     Directly on compiled `OracleAdapter.handleCrank` across ALL feed formats (`Custom`,
     `PythV2`, `Chainlink`, `Switchboard`), single-leg or 2-leg ratio, EWMA or pass-through:
-    ONLY `AdpOff.ewmaPrice` (`[296, 304)`) may ever be mutated. Every other byte of `adp`
+    The crank may write `AdpOff.ewmaPrice` and the hybrid publication history. All configuration bytes
     — including `magic`, `pdaBump`, `feedType`, `quoteFeedType`, `flags`, `percProg` (`dex`),
     `market`, `feedAccount`, `maxFeedAge`, `maxConfBps`, `fundingBpsPerStep`, `feedOwner`
     (Pyth Receiver), `feedId`, `quoteFeed`, `quoteFeedOwner`, `quoteFeedId`, `ewmaAlphaBps`,
@@ -2564,7 +2554,7 @@ theorem oracleAdapter_crank_preserves_immutable_config {input : Ptr} {s s' : Svm
       AccountView.nextCursor feed s = .ok oracAuthPda s ∧
       AccountView.nextCursor oracAuthPda s = .ok percProg s ∧
       (ACC_MEM_LO.toNat ≤ adp.toNat →
-       adp.toNat + OracleAdapter.AdpOff.size.toNat + ABI.accStrideRoundAdd.toNat < 2 ^ 64 →
+       adp.toNat + OracleAdapter.AdpOff.hybridSize.toNat + ABI.accStrideRoundAdd.toNat < 2 ^ 64 →
        mkt.toNat + MktOff.size.toNat + ABI.accStrideRoundAdd.toNat < 2 ^ 64 →
        feed.toNat + (s.readU64 (feed + ABI.accDataLenOffset)).toNat + ABI.accStrideRoundAdd.toNat < 2 ^ 64 →
        oracAuthPda.toNat + 88 + (s.readU64 (oracAuthPda + ABI.accDataLenOffset)).toNat +
@@ -2631,6 +2621,7 @@ theorem oracleAdapter_crank_preserves_immutable_config {input : Ptr} {s s' : Svm
     fun hAdpLo hAdpNW hMktNW hFeedNW hOracNW => ?_⟩
   have hSep : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
   have h312 : OracleAdapter.AdpOff.size.toNat = 312 := rfl
+  have h328 : OracleAdapter.AdpOff.hybridSize.toNat = 328 := rfl
   have h464 : MktOff.size.toNat = 464 := by decide
   have hRAdd : ABI.accStrideRoundAdd.toNat = 10343 := rfl
   have hMaxInc : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
@@ -2638,6 +2629,10 @@ theorem oracleAdapter_crank_preserves_immutable_config {input : Ptr} {s s' : Svm
   have h80 : ABI.accDataLenOffset.toNat = 80 := rfl
   have h296 : OracleAdapter.AdpOff.ewmaPrice.toNat = 296 := rfl
   have h8n : (8 : UInt64).toNat = 8 := rfl
+  rw [do_bind_pure_ok_iff (PureM.cond _
+    (fun _ => prepareHybridBase_pure _ _ _ _ _ _ _ _)
+    (fun _ => PureM.pure _))] at k
+  rcases k with ⟨newBaseId, _, k⟩
   obtain ⟨baseP, sBase, hStBase, hMemBase, k⟩ :=
     crankBaseP_frame (s := sConf) (by have := hStClk.1; have := hStConf.1; omega)
       (by have := hStClk.2; have := hStConf.2; omega) (by omega) k
@@ -2672,15 +2667,22 @@ theorem oracleAdapter_crank_preserves_immutable_config {input : Ptr} {s s' : Svm
   have hMktNonDup : s.readU8 mkt = ABI.nonDupMarker := by rw [← hDupMktEq]; exact hDupAll.1.1.1.2
   have hFeedNonDup : s.readU8 feed = ABI.nonDupMarker := by rw [← hDupFeedEq]; exact hDupAll.1.1.2
   have hOracNonDup : s.readU8 oracAuthPda = ABI.nonDupMarker := by rw [← hDupOracEq]; exact hDupAll.1.2
-  have hAdpSize : s.readU64 (adp + ABI.accDataLenOffset) = OracleAdapter.AdpOff.size := by
-    rw [← (do_rawReadU64_ok hAdpLen).1]; exact beq_iff_eq.mp hAdpLenB
-  have hMktOff : mkt.toNat = adp.toNat + 10648 := by
+  have hAdpSize : OracleAdapter.validAdapterSize (s.readU64 (adp + ABI.accDataLenOffset)) = true := by
+    rw [← (do_rawReadU64_ok hAdpLen).1]
+    exact hAdpLenB
+  have hMktOff : adp.toNat + 10648 ≤ mkt.toNat := by
     unfold AccountView.nextCursor rawLoadU8 at h2
     simp only [Bind.bind, SolanaM.bind, hAdpNonDup, beq_self_eq_true, ↓reduceIte,
-      rawLoadU64, Pure.pure, SolanaM.pure, hAdpSize] at h2
+      rawLoadU64, Pure.pure, SolanaM.pure] at h2
     injection h2 with hMktEq _
-    have hStr : ((OracleAdapter.AdpOff.size + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat = 10648 := by decide
-    rw [← hMktEq, u64_add_toNat_noWrap (by omega), hStr]
+    simp only [OracleAdapter.validAdapterSize, Bool.or_eq_true, beq_iff_eq] at hAdpSize
+    rcases hAdpSize with hLen | hLen <;> rw [hLen] at hMktEq
+    · have hStr : ((OracleAdapter.AdpOff.size + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat = 10648 := by decide
+      rw [← hMktEq, u64_add_toNat_noWrap (by omega), hStr]
+      exact Nat.le_refl _
+    · have hStr : ((OracleAdapter.AdpOff.hybridSize + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat = 10664 := by decide
+      rw [← hMktEq, u64_add_toNat_noWrap (by omega), hStr]
+      omega
   have hMktLenStep : sQuote.readU64 (mkt + ABI.accDataLenOffset) = MktOff.size := by
     rw [← (do_rawReadU64_ok hMktLen).1]; exact beq_iff_eq.mp hMktLenB
   have hMktLenS : s.readU64 (mkt + ABI.accDataLenOffset) = MktOff.size := by
@@ -2750,13 +2752,14 @@ theorem oracleAdapter_crank_preserves_immutable_config {input : Ptr} {s s' : Svm
     refine readU64_eq_of_memEqRange (by omega) fun x hx => hStepMemAcc x (by
       unfold inSpan at hx; omega) (fun hx2 => by
       unfold inSpan at hx hx2; omega)
+  obtain ⟨_, sCpi, hCpi, hCommit⟩ := (do_bind_ok_iff ..).mp k
   have hTailPres := crankCpiTail_preserves_before_mkt
     (by have := hStClk.1; have := hStConf.1; have := hStBase.1; have := hStQuote.1; have := hStStep.1; omega)
     (by have := hStClk.2; have := hStConf.2; have := hStBase.2; have := hStQuote.2; have := hStStep.2; omega)
     (by omega) (by omega)
     (by rw [hMktLenStep2]; omega)
     (by rw [hOracLenStep]; exact hOracNW)
-    k
+    hCpi
   have hMemAll : ∀ off : UInt64, off.toNat < OracleAdapter.AdpOff.size.toNat →
       (off.toNat < OracleAdapter.AdpOff.ewmaPrice.toNat ∨
        OracleAdapter.AdpOff.ewmaPrice.toNat + 8 ≤ off.toNat) →
@@ -2766,8 +2769,9 @@ theorem oracleAdapter_crank_preserves_immutable_config {input : Ptr} {s s' : Svm
       have := u64_add_toNat_noWrap (a := AccountView.dataPtr adp) (b := off) (by omega); omega
     have hNotIn : ¬ inSpan (AccountView.dataPtr adp + OracleAdapter.AdpOff.ewmaPrice) 8 (AccountView.dataPtr adp + off) := by
       intro hin; unfold inSpan at hin; omega
-    exact (hTailPres (AccountView.dataPtr adp + off) (by omega) (by omega) (by omega)).trans
-      (hStepMemAcc (AccountView.dataPtr adp + off) (by omega) hNotIn)
+    have hCommitFrame := commitBasePublication_preserves_config hCommit (by omega) hoff
+    exact hCommitFrame.trans ((hTailPres (AccountView.dataPtr adp + off) (by omega) (by omega) (by omega)).trans
+      (hStepMemAcc (AccountView.dataPtr adp + off) (by omega) hNotIn))
   have hSpanEq : ∀ (off : UInt64) (len : Nat), off.toNat + len ≤ OracleAdapter.AdpOff.size.toNat →
       (off.toNat + len ≤ 296 ∨ 304 ≤ off.toNat) →
       ∀ x : UInt64, inSpan (AccountView.dataPtr adp + off) (UInt64.ofNat len) x → s'.mem x = s.mem x := by

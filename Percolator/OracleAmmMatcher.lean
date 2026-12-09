@@ -508,7 +508,7 @@ theorem amm_reducing_no_stale_clamp_loss
     matches `mkt.oracleAuth` (via `LeanSVM.sysSha256`)!
     Closes fake-owner `DISC_PYTH_V2` spoofing & wrong-asset Pyth feed binding on `InitOracleAmm`! -/
 @[noinline] def verifyOracleAdapterPda (adpAcc : AccountView) (mData : Ptr) : SolanaM Unit := do
-  SolanaM.require ((← AccountView.dataLen adpAcc) == AdpOff.size) Err.invalidAccountData
+  SolanaM.require (validAdapterSize (← AccountView.dataLen adpAcc)) Err.invalidAccountData
   let aData := AccountView.dataPtr adpAcc
   SolanaM.require ((← loadU32 aData AdpOff.magic) == MAGIC_ADAPTER) PErr.invalidMagic
   SolanaM.require (((← loadU8 aData AdpOff.flags) &&& FLAG_HAS_QUOTE) == 0) OErr.feedMismatch

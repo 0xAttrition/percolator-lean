@@ -874,7 +874,7 @@ def handleSetVaultMatcher (input : Ptr) : SolanaM Unit := do
 /-- Op 2 (`DepositVault`): Permissionless passive LP deposit minting pro-rata shares against
     fresh optimistic equity `navDeposit = capital + Σ posPnl` (locks any pre-existing direct
     donation behind dead shares on first deposit!).
-    Accounts (10+): `0. vault (W)`, `1. receipt (W)`, `2. depositor (S)`, `3. depositorTok (W)`,
+    Accounts (10+): `0. vault (W)`, `1. receipt (W, S on first deposit)`, `2. depositor (S)`, `3. depositorTok (W)`,
     `4. dex (W)`, `5. vaultPfl (W)`, `6. mint`, `7. dexVault (W)`, `8. tokProg`, `9. percProg`,
     followed by trailing readonly `Market` accounts for open legs.
     Ix data (9B): `[2, amount:u64]`. -/
@@ -905,6 +905,21 @@ def handleDepositVault (input : Ptr) : SolanaM Unit := do
 
   let amount ← loadU64 ix.ptr 1
   SolanaM.require (amount > 0) PErr.invalidParams
+
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr receipt) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen receipt) == PvRecOff.size) Err.invalidAccountData
+  let rData := AccountView.dataPtr receipt
+  let rMagic ← loadU32 rData PvRecOff.magic
+  if rMagic == 0 then
+    SolanaM.require (← AccountView.isSigner receipt) Err.missingRequiredSignature
+    zeroWords rData 0 (PvRecOff.size >>> 3)
+    storeU32 rData PvRecOff.magic MAGIC_PVREC
+    pubkeyCopy (rData + PvRecOff.vault) (AccountView.keyPtr vault)
+    pubkeyCopy (rData + PvRecOff.owner) (AccountView.keyPtr depositor)
+  else
+    SolanaM.require (rMagic == MAGIC_PVREC) PErr.invalidMagic
+    SolanaM.require (← pubkeyEq (rData + PvRecOff.vault) (AccountView.keyPtr vault)) VErr.vaultMismatch
+    SolanaM.require (← pubkeyEq (rData + PvRecOff.owner) (AccountView.keyPtr depositor)) PErr.ownerMismatch
 
   let curSlot ← getClockSlot
   let nMkts := n - 10
@@ -937,20 +952,6 @@ def handleDepositVault (input : Ptr) : SolanaM Unit := do
       SolanaM.require (m > 0) PErr.invalidParams
       let tot ← checkedAdd64 totSh m
       pure (m, tot)
-
-  SolanaM.require (← pubkeyEq (AccountView.ownerPtr receipt) progId) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen receipt) == PvRecOff.size) Err.invalidAccountData
-  let rData := AccountView.dataPtr receipt
-  let rMagic ← loadU32 rData PvRecOff.magic
-  if rMagic == 0 then
-    zeroWords rData 0 (PvRecOff.size >>> 3)
-    storeU32 rData PvRecOff.magic MAGIC_PVREC
-    pubkeyCopy (rData + PvRecOff.vault) (AccountView.keyPtr vault)
-    pubkeyCopy (rData + PvRecOff.owner) (AccountView.keyPtr depositor)
-  else
-    SolanaM.require (rMagic == MAGIC_PVREC) PErr.invalidMagic
-    SolanaM.require (← pubkeyEq (rData + PvRecOff.vault) (AccountView.keyPtr vault)) VErr.vaultMismatch
-    SolanaM.require (← pubkeyEq (rData + PvRecOff.owner) (AccountView.keyPtr depositor)) PErr.ownerMismatch
 
   let newRecSh ← checkedAdd64 (← loadU64 rData PvRecOff.shares) mintSh
   storeU64 vData PvOff.totalShares newTotSh

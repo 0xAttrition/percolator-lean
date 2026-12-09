@@ -4220,11 +4220,12 @@ pub fn test_26_percolator_product_ux_outage_matrix(
     e.portfolios.push(pv_pfl);
     let pv_fee_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_pda, 0);
     let pv_lp_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_lp.pubkey(), 2_000 * POS_SCALE);
-    let pv_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let pv_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let pv_rec = pv_rec_kp.pubkey();
     send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, pv_vault, e.payer.pubkey(), e.dex, pv_pfl, pv_pda, pv_fee_tok, e.prog_id, amm_prog, pv_bump, 0, 0, POS_SCALE, &[btc_mid]),
         &e.payer, &[&e.payer, &pv_vault_kp]);
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, pv_vault, pv_rec, pv_lp.pubkey(), pv_lp_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000 * POS_SCALE),
-        &e.payer, &[&e.payer, &pv_lp]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, pv_vault, pv_rec, pv_lp.pubkey(), pv_lp_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000 * POS_SCALE)),
+        &e.payer, &[&e.payer, &pv_lp, &pv_rec_kp]);
 
     let deg10x = e.create_trader(200 * POS_SCALE, 100 * POS_SCALE);
     let whale3x = e.create_trader(500 * POS_SCALE, 350 * POS_SCALE);
@@ -4772,11 +4773,13 @@ pub fn test_28_critical_exploit_kill_suite_and_positive_pnl_principal_exit(
     let pv_fee_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_pda, 0);
     let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_lp1.pubkey(), 500 * POS_SCALE);
     let lp2_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_lp2.pubkey(), 500 * POS_SCALE);
-    let lp1_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
-    let lp2_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp1_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp1_rec = lp1_rec_kp.pubkey();
+    let lp2_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp2_rec = lp2_rec_kp.pubkey();
     send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, pv_vault, e.payer.pubkey(), e.dex, pv_pfl, pv_pda, pv_fee_tok, e.prog_id, amm_prog, pv_bump, 0, 10_000 * POS_SCALE, POS_SCALE, &[m2_pv_id]), &e.payer, &[&e.payer, &pv_vault_kp]);
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, pv_vault, lp1_rec, pv_lp1.pubkey(), lp1_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 200 * POS_SCALE), &e.payer, &[&e.payer, &pv_lp1]);
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 200 * POS_SCALE), &e.payer, &[&e.payer, &pv_lp2]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, pv_vault, lp1_rec, pv_lp1.pubkey(), lp1_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 200 * POS_SCALE)), &e.payer, &[&e.payer, &pv_lp1, &lp1_rec_kp]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 200 * POS_SCALE)), &e.payer, &[&e.payer, &pv_lp2, &lp2_rec_kp]);
 
     // Landmine #5c: SetVaultMatcher MUST reject 896B LimitBookCtx AND 272B PropAMM (`VErr.badMatcher = 507`)!
     let fake_large = create_prog_acc(&mut e.svm, &amm_prog, 896);
@@ -5124,9 +5127,10 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
     let fee_tok_a = create_tok_acc(&mut e.svm, &e.mint, &auth_a, 0);
     send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, vault_a, e.payer.pubkey(), e.dex, pfl_a, auth_a, fee_tok_a, e.prog_id, amm_prog, bump_a, 0, 0, POS_SCALE, &[m_amm_id]), &e.payer, &[&e.payer, &vault_a_kp]);
     e.portfolios.push(pfl_a);
-    let rec_a = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let rec_a_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let rec_a = rec_a_kp.pubkey();
     let tok_a = create_tok_acc(&mut e.svm, &e.mint, &lp_a.pubkey(), 10_000 * POS_SCALE);
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, vault_a, rec_a, lp_a.pubkey(), tok_a, e.dex, pfl_a, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE), &e.payer, &[&e.payer, &lp_a]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, vault_a, rec_a, lp_a.pubkey(), tok_a, e.dex, pfl_a, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE)), &e.payer, &[&e.payer, &lp_a, &rec_a_kp]);
 
     // Deploy VAULT B (Always-On Zero-Key Oracle AMM Vault — totally separate PercolatorVault + Portfolio B, funded with $10,000)
     let lp_b = Keypair::new();
@@ -5138,9 +5142,10 @@ fn test_29_same_slot_staleness_kill_and_always_on_oracle_amm_vault(
     let fee_tok_b = create_tok_acc(&mut e.svm, &e.mint, &auth_b, 0);
     send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, vault_b, e.payer.pubkey(), e.dex, pfl_b, auth_b, fee_tok_b, e.prog_id, amm_prog, bump_b, 0, 0, POS_SCALE, &[m_amm_id]), &e.payer, &[&e.payer, &vault_b_kp]);
     e.portfolios.push(pfl_b);
-    let rec_b = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let rec_b_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let rec_b = rec_b_kp.pubkey();
     let tok_b = create_tok_acc(&mut e.svm, &e.mint, &lp_b.pubkey(), 10_000 * POS_SCALE);
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, vault_b, rec_b, lp_b.pubkey(), tok_b, e.dex, pfl_b, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE), &e.payer, &[&e.payer, &lp_b]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, vault_b, rec_b, lp_b.pubkey(), tok_b, e.dex, pfl_b, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE)), &e.payer, &[&e.payer, &lp_b, &rec_b_kp]);
 
     // Zero-Strategist-Rug Regression #1: `SetVaultMatcher` MUST reject a `FEED_CUSTOM (0)` OracleAmmCtx (507)!
     {
@@ -5807,8 +5812,10 @@ pub fn test_33_issue121_pv_symmetric_nav_no_newcomer_loss(
     let pv_fee_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_pda, 0);
     let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_lp1.pubkey(), 1_000 * POS_SCALE);
     let lp2_tok = create_tok_acc(&mut e.svm, &e.mint, &pv_lp2.pubkey(), 1_000 * POS_SCALE);
-    let lp1_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
-    let lp2_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp1_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp1_rec = lp1_rec_kp.pubkey();
+    let lp2_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp2_rec = lp2_rec_kp.pubkey();
     send_ok(
         &mut e.svm,
         ix_init_pv_vault(pv_prog, pv_vault, e.payer.pubkey(), e.dex, pv_pfl, pv_pda, pv_fee_tok, e.prog_id, amm_prog, pv_bump, 0, 10_000 * POS_SCALE, POS_SCALE, &[m_id]),
@@ -5816,8 +5823,8 @@ pub fn test_33_issue121_pv_symmetric_nav_no_newcomer_loss(
     );
     send_ok(
         &mut e.svm,
-        ix_deposit_pv(pv_prog, pv_vault, lp1_rec, pv_lp1.pubkey(), lp1_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 500 * POS_SCALE),
-        &e.payer, &[&e.payer, &pv_lp1],
+        with_fresh_pv_receipt(ix_deposit_pv(pv_prog, pv_vault, lp1_rec, pv_lp1.pubkey(), lp1_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 500 * POS_SCALE)),
+        &e.payer, &[&e.payer, &pv_lp1, &lp1_rec_kp],
     );
     let pv_amm_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
     let pv_amm = pv_amm_kp.pubkey();
@@ -5850,8 +5857,8 @@ pub fn test_33_issue121_pv_symmetric_nav_no_newcomer_loss(
     // 5. Issue #121 Fix: LP2 DepositVault($300) MUST REJECT with PErr.nonzeroState (119) while posPnl > 0!
     send_err_custom(
         &mut e.svm,
-        ix_deposit_pv_mkts(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 300 * POS_SCALE, &[m]),
-        &e.payer, &[&e.payer, &pv_lp2], 119,
+        with_fresh_pv_receipt(ix_deposit_pv_mkts(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 300 * POS_SCALE, &[m])),
+        &e.payer, &[&e.payer, &pv_lp2, &lp2_rec_kp], 119,
         "Issue #121: DepositVault MUST reject asymmetric navDep > totCap (pending posPnl > 0 -> Custom 119)",
     );
 
@@ -5874,8 +5881,8 @@ pub fn test_33_issue121_pv_symmetric_nav_no_newcomer_loss(
     let lp2_start = token_amount(&e.svm, &lp2_tok);
     send_ok(
         &mut e.svm,
-        ix_deposit_pv_mkts(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 300 * POS_SCALE, &[m]),
-        &e.payer, &[&e.payer, &pv_lp2],
+        with_fresh_pv_receipt(ix_deposit_pv_mkts(pv_prog, pv_vault, lp2_rec, pv_lp2.pubkey(), lp2_tok, e.dex, pv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 300 * POS_SCALE, &[m])),
+        &e.payer, &[&e.payer, &pv_lp2, &lp2_rec_kp],
     );
     let lp2_shares = read_u64(&e.svm, &lp2_rec, 72);
     assert!(lp2_shares > 0);
@@ -6001,7 +6008,8 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     e.portfolios.push(v_pfl);
     let v_fee_tok = create_tok_acc(&mut e.svm, &e.mint, &v_pda, 0);
     let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &v_lp1.pubkey(), 20_000 * POS_SCALE);
-    let lp1_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp1_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp1_rec = lp1_rec_kp.pubkey();
     send_ok(
         &mut e.svm,
         ix_init_pv_vault(pv_prog, vault, e.payer.pubkey(), e.dex, v_pfl, v_pda, v_fee_tok, e.prog_id, amm_prog, v_bump, 0, 100_000 * POS_SCALE, POS_SCALE, &[btc_id, eth_id]),
@@ -6009,8 +6017,8 @@ pub fn test_34_btc_eth_multi_market_oracle_amm_vault_and_bounty_invariants(
     );
     send_ok(
         &mut e.svm,
-        ix_deposit_pv(pv_prog, vault, lp1_rec, v_lp1.pubkey(), lp1_tok, e.dex, v_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE),
-        &e.payer, &[&e.payer, &v_lp1],
+        with_fresh_pv_receipt(ix_deposit_pv(pv_prog, vault, lp1_rec, v_lp1.pubkey(), lp1_tok, e.dex, v_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE)),
+        &e.payer, &[&e.payer, &v_lp1, &lp1_rec_kp],
     );
 
     let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
@@ -6283,9 +6291,10 @@ pub fn test_35_ev_plus_glft_cross_beta_vpin_and_quad_impact(
     e.portfolios.push(v_pfl);
     let v_fee_tok = create_tok_acc(&mut e.svm, &e.mint, &v_pda, 0);
     let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &lp1.pubkey(), 20_000 * POS_SCALE);
-    let lp1_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp1_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let lp1_rec = lp1_rec_kp.pubkey();
     send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, vault, e.payer.pubkey(), e.dex, v_pfl, v_pda, v_fee_tok, e.prog_id, amm_prog, v_bump, 0, 100_000 * POS_SCALE, POS_SCALE, &[btc_id, eth_id]), &e.payer, &[&e.payer, &vault_kp]);
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, vault, lp1_rec, lp1.pubkey(), lp1_tok, e.dex, v_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE), &e.payer, &[&e.payer, &lp1]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, vault, lp1_rec, lp1.pubkey(), lp1_tok, e.dex, v_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 10_000 * POS_SCALE)), &e.payer, &[&e.payer, &lp1, &lp1_rec_kp]);
 
     let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
     let amm_ctx = amm_ctx_kp.pubkey();
@@ -6941,10 +6950,12 @@ pub fn test_39_bounty5_dumb_operator_isolation(
     let lp_v = Keypair::new();
     e.svm.airdrop(&lp_v.pubkey(), 2_000_000_000).unwrap();
     let lp_v_tok = create_tok_acc(&mut e.svm, &e.mint, &lp_v.pubkey(), 5_000 * POS_SCALE);
-    let ammv_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
-    let liqv_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, ammv, ammv_rec, lp_v.pubkey(), lp_v_tok, e.dex, ammv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000 * POS_SCALE), &e.payer, &[&e.payer, &lp_v]);
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, liqv, liqv_rec, lp_v.pubkey(), lp_v_tok, e.dex, liqv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 500 * POS_SCALE), &e.payer, &[&e.payer, &lp_v]);
+    let ammv_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let ammv_rec = ammv_rec_kp.pubkey();
+    let liqv_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let liqv_rec = liqv_rec_kp.pubkey();
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, ammv, ammv_rec, lp_v.pubkey(), lp_v_tok, e.dex, ammv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000 * POS_SCALE)), &e.payer, &[&e.payer, &lp_v, &ammv_rec_kp]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, liqv, liqv_rec, lp_v.pubkey(), lp_v_tok, e.dex, liqv_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 500 * POS_SCALE)), &e.payer, &[&e.payer, &lp_v, &liqv_rec_kp]);
 
     // ATTACK 5, 6, 7 (AMM vault takeover separation `507`, lagging-mark crash dump `509`, >20% IM cap `510`!):
     //   Victim opens Long 15 BTC ($1,500 notional, IM=$150 > 20% of $500 = $100!) on $160 capital vs `mm`!
@@ -7118,10 +7129,12 @@ pub fn test_40_issue13_and_full_audit_regressions(
     let vic_start = 20_000_000_000u64;
     let atk_tok = create_tok_acc(&mut e.svm, &e.mint, &atk.pubkey(), atk_start);
     let vic_tok = create_tok_acc(&mut e.svm, &e.mint, &vic.pubkey(), vic_start);
-    let atk_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
-    let vic_rec = create_prog_acc(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let atk_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let atk_rec = atk_rec_kp.pubkey();
+    let vic_rec_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_REC_SIZE);
+    let vic_rec = vic_rec_kp.pubkey();
     // Step 1: Attacker makes first deposit of 1_000_000 -> gets 999_000 shares (1_000 permanently dead!)
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, v13, atk_rec, atk.pubkey(), atk_tok, e.dex, v13_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000_000), &e.payer, &[&e.payer, &atk]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, v13, atk_rec, atk.pubkey(), atk_tok, e.dex, v13_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 1_000_000)), &e.payer, &[&e.payer, &atk, &atk_rec_kp]);
     assert_eq!(read_u64(&e.svm, &v13, PV_TOTAL_SHARES), 1_000_000, "totalShares = 1_000_000");
     assert_eq!(read_u64(&e.svm, &atk_rec, 72), 999_000, "first depositor gets amount - 1_000 dead shares");
     // Step 2: Attacker withdraws 998_999 shares leaving 1 share (totalShares = 1_001, NOT 1!)
@@ -7130,7 +7143,7 @@ pub fn test_40_issue13_and_full_audit_regressions(
     // Step 3: Attacker donates 10_000_000_000 ($10,000) directly via DepositCollateral!
     send_ok(&mut e.svm, ix_deposit_collateral(e.prog_id, e.dex, v13_pfl, atk.pubkey(), atk_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10_000_000_000), &e.payer, &[&e.payer, &atk]);
     // Step 4: Victim deposits 19_999_999_999 ($19,999.999999)
-    send_ok(&mut e.svm, ix_deposit_pv(pv_prog, v13, vic_rec, vic.pubkey(), vic_tok, e.dex, v13_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 19_999_999_999), &e.payer, &[&e.payer, &vic]);
+    send_ok(&mut e.svm, with_fresh_pv_receipt(ix_deposit_pv(pv_prog, v13, vic_rec, vic.pubkey(), vic_tok, e.dex, v13_pfl, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 19_999_999_999)), &e.payer, &[&e.payer, &vic, &vic_rec_kp]);
     let vic_sh = read_u64(&e.svm, &vic_rec, 72);
     assert!(vic_sh >= 1_999, "Victim receives ~2000 shares (zero truncation to 0!)");
     // Step 5: Attacker withdraws their 1 remaining share -> loses ~99.9% of donation to dead shares!
@@ -10223,7 +10236,8 @@ pub fn test_54_amm_open_cap_decoupled_and_unbanded_reduce_only(
     // Mark = $100.00, live feed = $100.00 ± $0.05 (5 bps conf — matches devnet Pyth BTC!)
     write_feed(&mut e.svm, 100 * POS_SCALE, 50_000, e.slot);
 
-    let adp_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_SIZE);
+    // Exercise AMM initialization against the extended single-leg hybrid layout.
+    let adp_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_HYBRID_SIZE);
     let adp_acc = adp_kp.pubkey();
     let (orac_pda, orac_bump) = Address::find_program_address(&[b"orac", adp_acc.as_ref()], &adp_prog);
     let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
@@ -10235,10 +10249,11 @@ pub fn test_54_amm_open_cap_decoupled_and_unbanded_reduce_only(
     );
     e.markets.push(mkt);
     let mid = read_u64(&e.svm, &mkt, 8);
-    let mut adp_ix = vec![0u8; 28];
+    let mut adp_ix = vec![0u8; 117];
     adp_ix[0] = 0; adp_ix[1] = orac_bump; adp_ix[2] = 0;
     adp_ix[4..12].copy_from_slice(&20u64.to_le_bytes());
     adp_ix[12..20].copy_from_slice(&500u64.to_le_bytes());
+    adp_ix[92] = 1;
     send_ok(&mut e.svm, Instruction { program_id: adp_prog, accounts: vec![
         AccountMeta::new(adp_acc, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
         AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(mkt, false),
@@ -10256,7 +10271,7 @@ pub fn test_54_amm_open_cap_decoupled_and_unbanded_reduce_only(
         &mut e.svm,
         ix_init_oracle_amm(
             amm_prog, amm_ctx, lp.pfl, e.prog_id, feed_acc, mkt, adp_acc,
-            0, 0, mid, 10, 5, 10, 5, 10_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, None,
+            0, 0, mid, 10, 5, 10, 5, 10_000, 100 * POS_SCALE, 50 * POS_SCALE, 15_000, 20, 500, Some([0; 32]),
         ),
         &e.payer, &[&e.payer, &amm_ctx_kp],
     );
@@ -10949,6 +10964,199 @@ pub fn test_61_issue36_fresh_receipt_requires_signer(elf: &[u8], ins_mod_elf: &[
 }
 
 #[cfg(test)]
+fn test_matcher_notional_weighted_discount(elf: &[u8], matcher_elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    let matcher = Keypair::new().pubkey();
+    e.svm.add_program(matcher, matcher_elf).unwrap();
+    let ctx = create_prog_acc(&mut e.svm, &matcher, PROP_AMM_SIZE);
+    let cap = 1_000 * POS_SCALE;
+    let mark = 1_000_000 * POS_SCALE;
+    send_ok(
+        &mut e.svm,
+        ix_init_prop_amm(matcher, ctx, e.payer.pubkey(), 0, 101, 0, cap, &[1, 2]),
+        &e.payer, &[&e.payer],
+    );
+    let quote = |offers: &[(u8, u8, u64, u64, u64)]| {
+        let mut data = vec![0; 32 + 48 * offers.len()];
+        data[0] = 2;
+        data[1] = offers.len() as u8;
+        for ((mode, side, mid, qty, price), offer) in offers.iter().copied().zip(data[32..].chunks_exact_mut(48)) {
+            offer[0] = mode;
+            offer[1] = side;
+            for (off, value) in [(8, mid), (16, qty), (32, price), (40, 1_000u64)] {
+                offer[off..off + 8].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        Instruction { program_id: matcher, accounts: vec![AccountMeta::new(ctx, false)], data }
+    };
+    let large_buy = (0, 1, 1, cap * 2, mark);
+    send_ok(&mut e.svm, quote(&[large_buy, (0, 0, 2, 1, mark)]), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &ctx, 24), cap);
+    assert_eq!(read_u64(&e.svm, &ctx, 40), 1);
+    assert_eq!(read_u64(&e.svm, &ctx, 16), mark + mark * 101 / 10_000);
+    assert_eq!(read_u64(&e.svm, &ctx, 32), mark - mark * 51 / 10_000);
+
+    // Both fills cap at the same size. The reduce-long offer is economically a sell.
+    send_ok(&mut e.svm, quote(&[large_buy, (1, 1, 2, cap, mark)]), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &ctx, 16), mark + mark * 51 / 10_000);
+    assert_eq!(read_u64(&e.svm, &ctx, 32), mark - mark * 51 / 10_000);
+
+    // Equal fills at different marks give a 2:1 notional ratio. The large-side discount is 25 bps.
+    let low_mark = mark / 2;
+    send_ok(&mut e.svm, quote(&[large_buy, (0, 0, 2, cap, low_mark)]), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &ctx, 16), mark + mark * 76 / 10_000);
+    assert_eq!(read_u64(&e.svm, &ctx, 32), low_mark - low_mark * 51 / 10_000);
+}
+
+#[cfg(test)]
+fn test_oracle_adapter_hybrid_horizon(elf: &[u8], adapter_elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    let adapter = Keypair::new().pubkey();
+    e.svm.add_program(adapter, adapter_elf).unwrap();
+    let adp_kp = create_prog_acc_kp(&mut e.svm, &adapter, ADP_HYBRID_SIZE);
+    let adp = adp_kp.pubkey();
+    let (oracle, bump) = Address::find_program_address(&[b"orac", adp.as_ref()], &adapter);
+    let market = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+    let base = Keypair::new().pubkey();
+    let quote = Keypair::new().pubkey();
+    let feed_owner = Keypair::new().pubkey();
+    let horizon = 5;
+    let boot_slot = e.slot;
+    let boot_ts = 1_750_000_000;
+    let fid = [0x47; 32];
+    let publish = |svm: &mut LiteSVM, slot: u64, posted: u64, timestamp: i64, confidence: u64, quote_price: u64| {
+        let mut clock: Clock = svm.get_sysvar();
+        clock.slot = slot;
+        clock.unix_timestamp = boot_ts + (slot - boot_slot) as i64;
+        svm.set_sysvar(&clock);
+        let mut base_data = vec![0; 133];
+        base_data[0..8].copy_from_slice(&0xCDF47E9D6323F122u64.to_le_bytes());
+        base_data[40] = 1;
+        base_data[41..73].copy_from_slice(&fid);
+        base_data[73..81].copy_from_slice(&10_000_000_000i64.to_le_bytes());
+        base_data[81..89].copy_from_slice(&confidence.to_le_bytes());
+        base_data[89..93].copy_from_slice(&(-8i32).to_le_bytes());
+        base_data[93..101].copy_from_slice(&timestamp.to_le_bytes());
+        base_data[125..133].copy_from_slice(&posted.to_le_bytes());
+        let mut quote_data = vec![0; 32];
+        quote_data[0..4].copy_from_slice(b"FEED");
+        quote_data[8..16].copy_from_slice(&quote_price.to_le_bytes());
+        quote_data[24..32].copy_from_slice(&slot.to_le_bytes());
+        for (key, data) in [(base, base_data), (quote, quote_data)] {
+            svm.set_account(key, Account {
+                lamports: 10_000_000, data, owner: feed_owner, executable: false, rent_epoch: 0,
+            }).unwrap();
+        }
+    };
+    publish(&mut e.svm, boot_slot, boot_slot, boot_ts, 2_000_000_000, POS_SCALE);
+    send_ok(
+        &mut e.svm,
+        ix_create_market(e.prog_id, e.dex, market, e.mint, oracle, e.admin.pubkey(),
+            100 * POS_SCALE, 10, horizon, 1_000, 500, 100, 0, 50, 1_000 * POS_SCALE),
+        &e.payer, &[&e.payer, &e.admin],
+    );
+
+    let mut init = Instruction { program_id: adapter, accounts: vec![
+        AccountMeta::new(adp, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+        AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(market, false),
+        AccountMeta::new_readonly(base, false), AccountMeta::new_readonly(quote, false),
+    ], data: vec![0; 117] };
+    init.data[1] = bump;
+    init.data[2] = 1;
+    init.data[4..12].copy_from_slice(&60u64.to_le_bytes());
+    init.data[12..20].copy_from_slice(&100u64.to_le_bytes());
+    init.data[92] = 1;
+    init.data[109..117].copy_from_slice(&(100 * POS_SCALE).to_le_bytes());
+    send_err_custom(&mut e.svm, init.clone(), &e.payer, &[&e.payer, &adp_kp], 305, "extended Pyth requires a nonzero ID");
+    init.data[28..60].copy_from_slice(&fid);
+    send_ok(&mut e.svm, init, &e.payer, &[&e.payer, &adp_kp]);
+
+    let crank = Instruction { program_id: adapter, accounts: vec![
+        AccountMeta::new(adp, false), AccountMeta::new(market, false),
+        AccountMeta::new_readonly(base, false), AccountMeta::new_readonly(oracle, false),
+        AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(quote, false),
+    ], data: vec![1] };
+    send_err_custom(&mut e.svm, crank.clone(), &e.payer, &[&e.payer], 300, "a seed alone cannot authorize fallback");
+    assert_eq!(read_u64(&e.svm, &adp, ADP_LAST_VALID_BASE_SLOT), 0);
+
+    let live = boot_slot + 1;
+    publish(&mut e.svm, live, live, boot_ts + 1, 0, POS_SCALE);
+    send_ok(&mut e.svm, crank.clone(), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &adp, ADP_LAST_VALID_BASE_SLOT), live);
+
+    let replay = live + 1;
+    publish(&mut e.svm, replay, replay, boot_ts + 1, 0, 2 * POS_SCALE);
+    send_ok(&mut e.svm, crank.clone(), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &adp, ADP_LAST_VALID_BASE_SLOT), live);
+    assert_eq!(read_u64(&e.svm, &market, MKT_MARK_PRICE), 50 * POS_SCALE);
+
+    let last_update = live + horizon;
+    publish(&mut e.svm, last_update, last_update, boot_ts + 2, 2_000_000_000, POS_SCALE);
+    send_ok(&mut e.svm, crank.clone(), &e.payer, &[&e.payer]);
+    assert_eq!(read_u64(&e.svm, &adp, ADP_LAST_VALID_BASE_SLOT), live);
+    assert_eq!(read_u64(&e.svm, &market, MKT_LAST_ORACLE_SLOT), last_update);
+
+    let expired = last_update + 1;
+    publish(&mut e.svm, expired, expired, boot_ts + 2, 2_000_000_000, 2 * POS_SCALE);
+    send_err_custom(&mut e.svm, crank.clone(), &e.payer, &[&e.payer], 300, "wide-confidence fallback expires");
+    publish(&mut e.svm, expired, expired, boot_ts + 1, 0, 2 * POS_SCALE);
+    send_err_custom(&mut e.svm, crank.clone(), &e.payer, &[&e.payer], 300, "freshly reposted old publication cannot renew fallback");
+    publish(&mut e.svm, expired, expired, boot_ts - 100, 0, 2 * POS_SCALE);
+    let failure = send_ixs_try(&mut e.svm, &[crank], &e.payer, &[&e.payer])
+        .expect_err("stale base cannot carry after the horizon");
+    assert!(failure.contains("Custom(300)"), "{failure}");
+    assert!(!failure.contains(&format!("Program {} invoke [2]", e.prog_id)), "{failure}");
+    assert_eq!(read_u64(&e.svm, &market, MKT_LAST_ORACLE_SLOT), last_update);
+
+    let wind_down = ix_start_wind_down(e.prog_id, market, e.payer.pubkey());
+    set_slot(&mut e.svm, last_update + horizon);
+    send_err_custom(&mut e.svm, wind_down.clone(), &e.payer, &[&e.payer], 105, "wind-down requires strict market staleness");
+    set_slot(&mut e.svm, last_update + horizon + 1);
+    send_ok(&mut e.svm, wind_down, &e.payer, &[&e.payer]);
+    assert_eq!(read_u8(&e.svm, &market, MKT_STATUS), 1);
+}
+
+#[cfg(test)]
+fn test_vault_fresh_receipt_signer(elf: &[u8], vault_elf: &[u8], amm_elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    let vault_program = Keypair::new().pubkey();
+    let amm_program = Keypair::new().pubkey();
+    e.svm.add_program(vault_program, vault_elf).unwrap();
+    e.svm.add_program(amm_program, amm_elf).unwrap();
+    let market = e.create_market(100 * POS_SCALE, 10, 1_000, 500, 100, 0, 400);
+    let market_id = read_u64(&e.svm, &market, MKT_MARKET_ID);
+    let vault_kp = create_prog_acc_kp(&mut e.svm, &vault_program, PV_SIZE);
+    let vault = vault_kp.pubkey();
+    let (authority, bump) = Address::find_program_address(&[b"pvlt", vault.as_ref()], &vault_program);
+    let portfolio = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
+    let fee_token = create_tok_acc(&mut e.svm, &e.mint, &authority, 0);
+    send_ok(
+        &mut e.svm,
+        ix_init_pv_vault(vault_program, vault, e.payer.pubkey(), e.dex, portfolio, authority,
+            fee_token, e.prog_id, amm_program, bump, 0, 0, POS_SCALE, &[market_id]),
+        &e.payer, &[&e.payer, &vault_kp],
+    );
+    let depositor = e.create_trader(20 * POS_SCALE, 0);
+    let receipt_kp = create_prog_acc_kp(&mut e.svm, &vault_program, PV_REC_SIZE);
+    let receipt = receipt_kp.pubkey();
+    let deposit = |amount| ix_deposit_pv(vault_program, vault, receipt, depositor.kp.pubkey(),
+        depositor.tok, e.dex, portfolio, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, amount);
+    let unsigned = deposit(5 * POS_SCALE);
+    let error = send_ixs_try(&mut e.svm, &[unsigned.clone()], &e.payer, &[&e.payer, &depositor.kp])
+        .expect_err("unsigned fresh receipt must fail");
+    assert!(error.contains("MissingRequiredSignature"), "{error}");
+    assert_eq!(read_u64(&e.svm, &receipt, 0), 0);
+    assert_eq!(token_amount(&e.svm, &depositor.tok), 20 * POS_SCALE);
+
+    send_ok(&mut e.svm, with_fresh_pv_receipt(unsigned), &e.payer, &[&e.payer, &depositor.kp, &receipt_kp]);
+    let shares = read_u64(&e.svm, &receipt, 72);
+    assert!(shares > 0);
+    send_ok(&mut e.svm, deposit(2 * POS_SCALE), &e.payer, &[&e.payer, &depositor.kp]);
+    assert_eq!(read_u64(&e.svm, &receipt, 72), shares + 2 * POS_SCALE);
+    assert_eq!(token_amount(&e.svm, &depositor.tok), 13 * POS_SCALE);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -11036,4 +11244,22 @@ mod tests {
     #[test] fn boring_59_issue35_late_depositor_guard() { let (e, _, _, _, _, _, _, _, ins) = load_elfs(); test_59_issue35_late_depositor_guard(&e, &ins); }
     #[test] fn boring_60_issue36_init_pool_cooldown_bound() { let (e, _, _, _, _, _, _, _, ins) = load_elfs(); test_60_issue36_init_pool_cooldown_bound(&e, &ins); }
     #[test] fn boring_61_issue36_fresh_receipt_requires_signer() { let (e, _, _, _, _, _, _, _, ins) = load_elfs(); test_61_issue36_fresh_receipt_requires_signer(&e, &ins); }
+    #[test]
+    fn companion_matcher_notional_weighted_discount() {
+        let (core, matcher, _, _, _, _, _, _, _) = load_elfs();
+        test_matcher_notional_weighted_discount(&core, &matcher);
+    }
+
+    #[test]
+    fn companion_oracle_adapter_hybrid_horizon() {
+        let (core, _, _, adapter, _, _, _, _, _) = load_elfs();
+        test_oracle_adapter_hybrid_horizon(&core, &adapter);
+    }
+
+    #[test]
+    fn companion_vault_fresh_receipt_signer() {
+        let (core, _, _, _, vault, _, amm, _, _) = load_elfs();
+        test_vault_fresh_receipt_signer(&core, &vault, &amm);
+    }
+
 }
