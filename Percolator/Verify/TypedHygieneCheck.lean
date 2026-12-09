@@ -15,6 +15,7 @@ import Percolator.Verify.TypedKernelInvPfl
 import Percolator.Verify.TypedCommitAndSplBridge
 import Percolator.Verify.TypedPnlSolvent
 import Percolator.Verify.TypedWindDownAndLiveness
+import Percolator.Verify.TypedWindDownTrace
 import Percolator.Verify.TypedLiqPhases
 import Percolator.Verify.TypedSimpleWire
 import LeanSVM.Verify.Hygiene
@@ -83,6 +84,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedCommitAndSplBridge.",
     "Percolator.Verify.TypedPnlSolvent.",
     "Percolator.Verify.TypedWindDownAndLiveness.",
+    "Percolator.Verify.TypedWindDownTrace.",
     "Percolator.Verify.TypedLiqPhases.",
     "Percolator.Verify.TypedSimpleWire.",
     "Percolator.Verify.PureKernels.",
