@@ -861,6 +861,9 @@ def handleSetVaultMatcher (input : Ptr) : SolanaM Unit := do
   -- can NEVER bypass `allowedMarkets` or `OracleAdapter` PDA pinning!
   SolanaM.require (← pubkeyEq (mcData + OracleAmmMatcher.AmmOff.percolatorProg) (vData + PvOff.percProg)) VErr.progMismatch
   SolanaM.require (← pubkeyEq (mcData + OracleAmmMatcher.AmmOff.dex) (vData + PvOff.dex)) PErr.dexMismatch
+  -- The ctx must be pinned to THIS vault's portfolio: OracleAmm quotes require `lpPfl == ctx.lpPfl` (605),
+  -- and the bind is one-shot, so a ctx pinned elsewhere would silence the vault for good.
+  SolanaM.require (← pubkeyEq (mcData + OracleAmmMatcher.AmmOff.lpPfl) (AccountView.keyPtr vaultPfl)) VErr.pflMismatch
   let mcCount := (← loadU8 mcData OracleAmmMatcher.AmmOff.allowedCount).toUInt64
   let vCount  := (← loadU8 vData PvOff.allowedCount).toUInt64
   SolanaM.require (mcCount >= 1 && mcCount <= MAX_LEGS && vCount >= 1 && vCount <= MAX_LEGS) VErr.marketNotAllowed

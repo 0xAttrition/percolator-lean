@@ -170,9 +170,10 @@ Each companion is a standalone zero-key sBPF program; the specs are compiled-han
 - Oracle honesty, transaction ordering/MEV, market-maker price quality, fee-recipient fairness, and counterparty availability on a live market are out of scope (see [`README.md`](README.md)).
 - Whole-trace market PnL solvency, "full payout at any refreshed snapshot", honest-keeper zero-loss-per-share, a general bounded-transaction exit theorem, and program immutability are **not** proven in the Typed stack ([`PROOFS.md` §8](PROOFS.md)).
 - `HandlerInsDeposit` and `HandlerKRate` are not discharged; chain theorems that name them are conditional.
-- Five companion handlers still lack compiled specs. They are `LimitMatcher.InitBook`,
+- Five companion handlers still lack full compiled specs. They are `LimitMatcher.InitBook`,
   `PercolatorVault.SetVaultMatcher`, `PercolatorVault.VaultTakeoverLiquidate`, `RewardModule.StartEpoch`,
-  and `RewardModule.SettleEpoch`.
+  and `RewardModule.SettleEpoch`. `SetVaultMatcher` has one compiled fact: a successful bind pins
+  `ctx.lpPfl` to the vault's recorded portfolio (`TypedCompanionFixes.percolatorVault_setVaultMatcher_pins_lpPfl`).
 - **Partial-ADL dust legs:** a mode-0 liquidation that stays `STATUS_ACTIVE` can leave sub-1-lot opposite legs with `legCloseCap = 0` that neither `mode = 1` nor `Op 13` can close until wind-down or until added size restores a non-zero cap (see [`PROOFS.md` §8](PROOFS.md); deleting `cap = 0` legs on `STATUS_ACTIVE` without reducing `oi` would inflate `adl` and healthy bystanders' `effQty`/`MM`).
 - Commit `cac0572` records 69/69 release tests passing (66 `boring_*` through `boring_67` and 3 `companion_*`).
   The other gates are `lake build --wfail`, `TypedHygieneCheck` (47/47 namespaces,

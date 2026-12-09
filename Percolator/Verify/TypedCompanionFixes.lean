@@ -644,10 +644,44 @@ theorem rewardModule_token2022_rejects_unsafe_extensions (tm len : UInt64) (s s'
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hty
   rcases hty with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> assumption
 
+/-- **V1:** a successful `SetVaultMatcher` only binds an OracleAmm ctx pinned to the vault's own
+    portfolio: the 6th account's `ctx.lpPfl` equals the 3rd account's key, which is
+    `vault.vaultPortfolio`. -/
+theorem percolatorVault_setVaultMatcher_pins_lpPfl (input : Ptr) (s s' : SvmState)
+    (h : PercolatorVault.handleSetVaultMatcher input s = .ok () s') :
+    ∃ (n : UInt64) (vault payer vaultPfl vaultAuthPda percProg mc : AccountView)
+      (ix : LeanSVM.ByteSlice) (progId : Ptr) (s1 : SvmState),
+      parseIxOnly input s = .ok (n, vault, ix, progId) s1 ∧
+      AccountView.nextCursor vault s1 = .ok payer s1 ∧
+      AccountView.nextCursor payer s1 = .ok vaultPfl s1 ∧
+      AccountView.nextCursor vaultPfl s1 = .ok vaultAuthPda s1 ∧
+      AccountView.nextCursor vaultAuthPda s1 = .ok percProg s1 ∧
+      AccountView.nextCursor percProg s1 = .ok mc s1 ∧
+      readPubkey s1 (AccountView.keyPtr vaultPfl) =
+        readPubkey s1 (AccountView.dataPtr vault + PercolatorVault.PvOff.vaultPortfolio) ∧
+      readPubkey s1 (AccountView.dataPtr mc + OracleAmmMatcher.AmmOff.lpPfl) =
+        readPubkey s1 (AccountView.keyPtr vaultPfl) := by
+  unfold PercolatorVault.handleSetVaultMatcher at h
+  rw [bind_ok_iff] at h
+  obtain ⟨⟨n, vault, ix, progId⟩, s1, hParse, h⟩ := h
+  dsimp only at h
+  svm_peel_all h
+  unfold PercolatorVault.checkPvVault at h
+  svm_peel_all h
+  refine ⟨n, vault, ?payer, ?pfl, ?auth, ?pp, ?mc, ix, progId, s1, hParse, ?c1, ?c2, ?c3, ?c4, ?c5, ?e1, ?e2⟩
+  case c1 => assumption
+  case c2 => assumption
+  case c3 => assumption
+  case c4 => assumption
+  case c5 => assumption
+  case e1 => assumption
+  case e2 => assumption
+
 #print axioms rewardModule_virtBids_rejects_overcap
 #print axioms oracleAdapter_maxOracleStaleness_rejects_extremes
 #print axioms limitMatcher_crankTrailing_requires_active
 #print axioms percolatorVault_ammSlot_feedAge_bounded
+#print axioms percolatorVault_setVaultMatcher_pins_lpPfl
 #print axioms ewmaOracle_triggerSettle_requires_active_and_fresh_pyth
 #print axioms rewardModule_token2022_rejects_unsafe_extensions
 

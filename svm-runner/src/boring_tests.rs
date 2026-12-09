@@ -11751,6 +11751,21 @@ pub fn test_66_companion_grok_f3_f6_f7_f8_regressions(
             send_err_custom(&mut e.svm, set_m.clone(), &e.payer, &[&e.payer, &vault_kp], 507, "F8: SetVaultMatcher MUST reject maxFeedAge outside 1..=300 (507)");
         }
         patch(&mut e.svm, amm_ctx, age_off, &300u64.to_le_bytes());
+        // V1: a ctx pinned to another portfolio would bind one-shot and never quote for the vault (605).
+        let other_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
+        let amm_ctx2_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+        let amm_ctx2 = amm_ctx2_kp.pubkey();
+        send_ok(
+            &mut e.svm,
+            ix_init_oracle_amm_ev(
+                amm_prog, amm_ctx2, other_pfl, e.prog_id, 0, 20, 5, 15, 5, 20_000, 20_000,
+                OracleAmmEvCfg { cross_beta_bps: 10, toxic_flow_max_bps: 40, basis_surcharge_bps: 10_000, quad_impact_bps: 20, vol_mult_bps: 5_000, ewma_decay_slots: 32 },
+                &mkts,
+            ),
+            &e.payer, &[&e.payer, &amm_ctx2_kp],
+        );
+        let set_m2 = ix_set_pv_matcher(pv_prog, vault, e.payer.pubkey(), v_pfl, v_pda, e.prog_id, Some(amm_ctx2), None);
+        send_err_custom(&mut e.svm, set_m2, &e.payer, &[&e.payer, &vault_kp], 504, "V1: SetVaultMatcher MUST reject a ctx whose lpPfl is not the vault portfolio (504)");
         send_ok(&mut e.svm, set_m, &e.payer, &[&e.payer, &vault_kp]);
     }
 
