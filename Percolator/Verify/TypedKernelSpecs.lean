@@ -119,6 +119,9 @@ set_option hygiene false
 
 /-- Peel one `>>=`. -/
 macro "bd" : tactic => `(tactic| obtain ⟨v, _, hk, h⟩ := (bind_ok_iff _ _ _ _ _).mp h)
+/-- Peel one `>>=` and re-bind the continuation as `h`. -/
+macro "bdn " x:rcasesPat s:rcasesPat k:rcasesPat : tactic =>
+  `(tactic| (obtain ⟨$x, $s, $k, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h; clear h; have h := hb; clear hb))
 /-- Finish a `pure` tail. -/
 macro "fin" : tactic => `(tactic| obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp h)
 
@@ -524,7 +527,7 @@ theorem mulDiv64CeilSat_spec {a b d q : UInt64} {s s' : SvmState} (hd : 0 < d.to
     exact ⟨by omega, StepOK.refl _ _⟩
   · simp only [hc, ↓reduceIte] at h
     have hlt := mulHi_lt (by simpa using hc)
-    obtain ⟨qq, s1, h1, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+    bdn qq s1 h1
     obtain ⟨-, hq, hs⟩ := mulDiv64_step hSp h1
     by_cases hm : (qq == 0xFFFFFFFFFFFFFFFF) = true
     · simp only [hm, ↓reduceIte] at h
@@ -757,7 +760,7 @@ theorem proportionalRawRedU64_spec {qty rawLeg rawSide oiSide r : UInt64} {s s' 
       · have : ¬ qty.toNat < rawLeg.toNat := fun x => hl (UInt64.lt_iff_toNat_lt.mpr x)
         simp only [hl, ↓reduceIte]; omega
     · simp only [h2, ↓reduceIte] at h
-      obtain ⟨c, s1, hc, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+      bdn c s1 hc
       obtain ⟨-, hq, hs⟩ := mulDiv64Ceil_step hSp hc
       obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
       refine ⟨?_, hs⟩
@@ -800,7 +803,7 @@ theorem proportionalOiForRawU64_spec {rawClose oiSide rawSide r : UInt64} {s s' 
       · have : ¬ rawClose.toNat < rawSide.toNat := fun x => hl (UInt64.lt_iff_toNat_lt.mpr x)
         simp only [hl, ↓reduceIte]; omega
     · simp only [h2, ↓reduceIte] at h
-      obtain ⟨c, s1, hc, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+      bdn c s1 hc
       obtain ⟨-, hq, hs⟩ := mulDiv64Ceil_step hSp hc
       obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp h
       refine ⟨?_, hs⟩
@@ -1270,17 +1273,13 @@ theorem freeLegIfEmpty_spec {d m p : Ptr} (pf : PFrame d m p) (i : UInt64) (hi :
   obtain ⟨ha, rfl⟩ := (Leg.get_active_ok_iff _ _ _ _).mp h1
   split at h
   · rename_i hact
-    obtain ⟨sd, s2, h2, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn sd s2 h2
     obtain ⟨hsd, rfl⟩ := (Leg.get_side_ok_iff _ _ _ _).mp h2
-    obtain ⟨rb, s3, h3, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn rb s3 h3
     obtain ⟨hrb, rfl⟩ := (Leg.get_rawBasis_ok_iff _ _ _ _).mp h3
-    obtain ⟨pn, s4, h4, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn pn s4 h4
     obtain ⟨hpn, rfl⟩ := (Leg.get_posPnl_ok_iff _ _ _ _).mp h4
-    obtain ⟨lk, s5, h5, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn lk s5 h5
     obtain ⟨hlk, rfl⟩ := (Leg.get_lockedMm_ok_iff _ _ _ _).mp h5
     split at h
     · rename_i hc
@@ -1372,21 +1371,17 @@ theorem checkAllLegsFreshLoop_spec {d m p : Ptr} (pf : PFrame d m p) (hV : Verif
           unfold FreshFact at this ⊢
           rw [e] at this
           exact this
-      obtain ⟨a, s1, h1, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-      clear h; have h := hb; clear hb
+      bdn a s1 h1
       obtain ⟨ha, rfl⟩ := (Leg.get_active_ok_iff _ _ _ _).mp h1
       split at h
       · rename_i hact
-        obtain ⟨sd, s2, h2, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-        clear h; have h := hb; clear hb
+        bdn sd s2 h2
         obtain ⟨hsd, rfl⟩ := (Leg.get_side_ok_iff _ _ _ _).mp h2
         split at h
         · rename_i hside
-          obtain ⟨rs, s3, h3, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-          clear h; have h := hb; clear hb
+          bdn rs s3 h3
           obtain ⟨hrs, rfl⟩ := (Leg.get_lastRefreshSlot_ok_iff _ _ _ _).mp h3
-          obtain ⟨u, s4, h4, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-          clear h; have h := hb; clear hb
+          bdn u s4 h4
           obtain ⟨hcur, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h4
           simp only [beq_iff_eq] at hcur
           have hlr : (Leg.read s4 (legPtrAt p idx)).lastRefreshSlot = cur := by rw [← hrs]; exact hcur
@@ -1423,17 +1418,13 @@ theorem checkAllLegsFreshLoop_spec {d m p : Ptr} (pf : PFrame d m p) (hV : Verif
           dsimp only at h
           split at h
           · rename_i hrl
-            obtain ⟨bk, s5, h5, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-            clear h; have h := hb; clear hb
+            bdn bk s5 h5
             obtain ⟨hbk, rfl⟩ := (Leg.get_bankruptMark_ok_iff _ _ _ _).mp h5
-            obtain ⟨lk, s6, h6, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-            clear h; have h := hb; clear hb
+            bdn lk s6 h6
             obtain ⟨hlk, rfl⟩ := (Leg.get_lockedMm_ok_iff _ _ _ _).mp h6
-            obtain ⟨cm, s7, h7, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-            clear h; have h := hb; clear hb
+            bdn cm s7 h7
             obtain ⟨hcm, rfl⟩ := (Leg.get_cachedMm_ok_iff _ _ _ _).mp h7
-            obtain ⟨u3, s8, h8', hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-            clear h; have h := hb; clear hb
+            bdn u3 s8 h8'
             obtain ⟨hreq, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h8'
             simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, ge_iff_le] at hreq
             exact htail _ (MemStackOr.refl _ _) (fun _ => ⟨by rw [← hbk]; exact hreq.1,
@@ -1474,76 +1465,53 @@ theorem verifyLegFreshAgainstMkt_spec (pfl lp mkt progId cur : UInt64) (rl : Boo
           (Leg.read s1 lp).lockedMm.toNat < loss.toNat) := by
   intro M L
   unfold verifyLegFreshAgainstMkt at h
-  obtain ⟨_, _, hk0, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn _ _ hk0
   obtain rfl := PureM.eq_state (PureM.requireKeyEq _ _ _) hk0
-  obtain ⟨_, _, hk0, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn _ _ hk0
   obtain rfl := PureM.eq_state (PureM.dataLen _) hk0
-  obtain ⟨u1, s1, h1, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn u1 s1 h1
   obtain ⟨-, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h1
-  obtain ⟨mg, s2, h2, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn mg s2 h2
   obtain ⟨-, rfl⟩ := (Market.get_magic_ok_iff _ _ _ _).mp h2
-  obtain ⟨u2, s3, h3, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn u2 s3 h3
   obtain ⟨-, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h3
-  obtain ⟨sd, s4, h4, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn sd s4 h4
   obtain ⟨hsd, rfl⟩ := (Leg.get_side_ok_iff _ _ _ _).mp h4
-  obtain ⟨kS, s5, h5, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn kS s5 h5
   obtain ⟨hkS, rfl⟩ := (loadU64_ok_iff _ _ _ _ _).mp h5
-  obtain ⟨eK, s6, h6, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn eK s6 h6
   obtain ⟨heK, rfl⟩ := (Leg.get_entryK_ok_iff _ _ _ _).mp h6
-  obtain ⟨bk, s7, h7, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  clear h; have h := hb; clear hb
+  bdn bk s7 h7
   obtain ⟨hbk, rfl⟩ := (Leg.get_bankruptMark_ok_iff _ _ _ _).mp h7
   have hk : kS = kSideOf M L.side := by
     rw [hkS, hsd]; unfold kSideOf; split <;> rfl
   split at h
   · rename_i hcase
-    obtain ⟨u, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn u s8 h8
     obtain ⟨hb0, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h8
-    obtain ⟨u, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn u s8 h8
     obtain ⟨hek, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h8
-    obtain ⟨lo, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn lo s8 h8
     obtain ⟨hlo, rfl⟩ := (Market.get_lastOracleSlot_ok_iff _ _ _ _).mp h8
-    obtain ⟨po, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn po s8 h8
     obtain ⟨hpo, rfl⟩ := (Leg.get_postOracle_ok_iff _ _ _ _).mp h8
-    obtain ⟨u, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn u s8 h8
     obtain ⟨hor, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h8
-    obtain ⟨rB, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn rB s8 h8
     obtain ⟨hrB, rfl⟩ := (Leg.get_rawBasis_ok_iff _ _ _ _).mp h8
-    obtain ⟨oiS, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn oiS s8 h8
     obtain ⟨hoiS, rfl⟩ := (loadU64_ok_iff _ _ _ _ _).mp h8
-    obtain ⟨rawS, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn rawS s8 h8
     obtain ⟨hrawS, rfl⟩ := (loadU64_ok_iff _ _ _ _ _).mp h8
-    obtain ⟨mp, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn mp s8 h8
     obtain ⟨hmp, rfl⟩ := (Market.get_markPrice_ok_iff _ _ _ _).mp h8
-    obtain ⟨mb, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn mb s8 h8
     obtain ⟨hmb, rfl⟩ := (Market.get_mmBps_ok_iff _ _ _ _).mp h8
-    obtain ⟨mm, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn mm s8 h8
     obtain ⟨hmm, rfl⟩ := (Market.get_minMm_ok_iff _ _ _ _).mp h8
-    obtain ⟨eff, sA, hA, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
-    obtain ⟨e0, sB, hB, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
-    obtain ⟨cm, sC, hC, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn eff sA hA
+    bdn e0 sB hB
+    bdn cm sC hC
     obtain ⟨hcmv, rfl⟩ := (Leg.get_cachedMm_ok_iff _ _ _ _).mp hC
     obtain ⟨hq, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h
     have hoiEq : oiS = (if L.side == SIDE_LONG then M.oiLong else M.oiShort) := by
@@ -1557,28 +1525,20 @@ theorem verifyLegFreshAgainstMkt_spec (pfl lp mkt progId cur : UInt64) (rl : Boo
     · rw [← hlo, ← hpo]; simpa [bne_iff_ne] using hor
     · rw [← hcmv]; simpa using hq
   · rename_i hcase
-    obtain ⟨u, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn u s8 h8
     obtain ⟨hgt, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h8
-    obtain ⟨rB, s8, h8, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn rB s8 h8
     obtain ⟨hrB, rfl⟩ := (Leg.get_rawBasis_ok_iff _ _ _ _).mp h8
-    obtain ⟨loss, sL, hL, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
-    obtain ⟨pn, s9, h9, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn loss sL hL
+    bdn pn s9 h9
     obtain ⟨hpn, rfl⟩ := (Leg.get_posPnl_ok_iff _ _ _ _).mp h9
-    obtain ⟨cp, s10, h10, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn cp s10 h10
     obtain ⟨hcp, rfl⟩ := (PortfolioHeader.get_capital_ok_iff _ _ _ _).mp h10
-    obtain ⟨a1, s11, h11, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn a1 s11 h11
     obtain ⟨hn1, hv1, hn1', rfl⟩ := (checkedAdd64_ok_iff _ _ _ _ _).mp h11
-    obtain ⟨lk, s12, h12, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn lk s12 h12
     obtain ⟨hlk, rfl⟩ := (Leg.get_lockedMm_ok_iff _ _ _ _).mp h12
-    obtain ⟨a2, s13, h13, hb⟩ := (bind_ok_iff _ _ _ _ _).mp h
-    clear h; have h := hb; clear hb
+    bdn a2 s13 h13
     obtain ⟨hn2, hv2, hn2', rfl⟩ := (checkedAdd64_ok_iff _ _ _ _ _).mp h13
     obtain ⟨hlt, rfl⟩ := (require_ok_iff _ _ _ _ _).mp h
     subst hrB
@@ -2119,25 +2079,13 @@ theorem syncLegMargins_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64}
   obtain ⟨eff, s_eff, hkEff, h3⟩ := (bind_ok_iff _ _ _ _ _).mp h2
   obtain ⟨hqEff, hs⟩ := activeEffQty_spec (hSp.mono (by omega)) hkEff
   have hq0 : eff.toNat = effNat L M := by
+    have hact : (L.side != SIDE_FLAT && decide (L.rawBasis > 0)) = true ↔ ¬ (L.side = SIDE_FLAT ∨ L.rawBasis = 0) := by
+      simp only [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq, UInt64.lt_iff_toNat_lt, not_or]
+      exact and_congr_right fun _ => ⟨fun h hz => by simp [hz] at h, fun h => Nat.pos_of_ne_zero fun hz => h (UInt64.toNat_inj.mp hz)⟩
     rw [hqEff]; unfold effNat
-    by_cases hact : (L.side != SIDE_FLAT && decide (L.rawBasis > 0)) = true
-    · have hact' : L.side ≠ SIDE_FLAT ∧ 0 < L.rawBasis.toNat := by
-        simpa [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq, UInt64.lt_iff_toNat_lt] using hact
-      have hne : ¬ (L.side = SIDE_FLAT ∨ L.rawBasis = 0) := fun hh => by
-        rcases hh with h0 | h0
-        · exact hact'.1 h0
-        · rw [h0] at hact'; exact Nat.lt_irrefl 0 hact'.2
-      simp only [hact, hne, ↓reduceIte]
-    · have hflat : L.side = SIDE_FLAT ∨ L.rawBasis = 0 := by
-        by_cases hs0 : L.side = SIDE_FLAT
-        · exact Or.inl hs0
-        · right
-          by_cases hr0 : L.rawBasis = 0
-          · exact hr0
-          · exfalso; apply hact
-            simp only [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
-            exact ⟨hs0, Nat.pos_of_ne_zero (fun hz => hr0 (UInt64.toNat_inj.mp (by rw [hz]; rfl)))⟩
-      simp only [hact, hflat, Bool.false_eq_true, ↓reduceIte]
+    by_cases hf : L.side = SIDE_FLAT ∨ L.rawBasis = 0
+    · simp only [hf, ↓reduceIte, hact, not_true_eq_false]
+    · simp only [hf, ↓reduceIte, hact.mpr hf]
   have c := c.stackOnly f hs.2.1
   clear h h1 h2; have h := h3; clear h3
   getM Market.get_markPrice_ok_iff
@@ -2699,17 +2647,17 @@ theorem tailK_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : sl
     FinOut d m p (legPtrAt p slotIdx) s1 s' D M H r0 r := by
   have f := pf.leg hi
   unfold tailK at h
-  obtain ⟨v, s2, hk, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  bdn v s2 hk
   obtain ⟨D2, M2, H2, c, hlk, hb, hV, hsol⟩ := winner_norm
     (realizeWinnerPnl_spec f pp v s1 s2 hD hM hH hL (hSp.mono (by omega)) hk)
   have hst := hRW _ _ _ _ (hSp.mono (by omega)) hk
-  obtain ⟨v3, s3, hk3, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  bdn v3 s3 hk3
   obtain ⟨r1, w1⟩ := Leg.read_after_set_posPnl _ _ _ _ f.vl hk3
   rw [c.rl] at r1
   have c := c.wL f (by decide) (by decide) r1 w1
   have hst3 : StackStep s1 s3 8 := StackStep.of_sp hst (storeU64_sp hk3)
   have hroom := StackStep.room_after hSp hst3
-  obtain ⟨v4, s4, hk4, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  bdn v4 s4 hk4
   obtain ⟨newMm, newIm, -, -, c', -, -, -, -⟩ :=
     syncLegMargins_spec pf hi curSlot s3 s4 c.rd c.rm c.rh c.rl hroom hk4
   obtain ⟨-, -, hLk, -, -⟩ := syncLegMargins_sums pf hi curSlot s3 s4 hroom hk4
@@ -2743,7 +2691,7 @@ theorem finK_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : slo
   have f := pf.leg hi
   have c : Ctx s1 s1 d m p (legPtrAt p slotIdx) D M H L := ⟨hD, hM, hH, hL, MemStackOr.refl _ _⟩
   unfold finK at h
-  obtain ⟨v, s2, hk, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  bdn v s2 hk
   obtain ⟨r1, w1⟩ := Leg.read_after_set_entryK _ _ _ _ f.vl hk
   rw [c.rl] at r1
   have c := c.wL f (by decide) (by decide) r1 w1
@@ -2824,17 +2772,17 @@ theorem settleAndRefreshLeg_core {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UI
   gtL Leg.get_posPnl_ok_iff
   by_cases hc : (L.side != SIDE_FLAT && decide (L.rawBasis > 0)) = true
   · simp only [hc, ↓reduceIte] at h
-    obtain ⟨kS, _, hkK, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+    bdn kS _ hkK
     obtain ⟨-, hsK⟩ := (loadU64_ok_iff _ _ _ _ _).mp hkK
     have hsK' := hsK.symm; subst hsK'
     gtL Leg.get_entryK_ok_iff
     have hdPos : 0 < (POS_SCALE * K_SCALE).toNat := by unfold POS_SCALE K_SCALE; decide
     by_cases hg : kS > L.entryK
     · simp only [hg, ↓reduceIte] at h
-      obtain ⟨rg, sA, hk1, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+      bdn rg sA hk1
       obtain ⟨-, hstep⟩ := mulDiv64Sat_spec hdPos (hSp.mono (by omega)) hk1
       have c := c.stackOnly f hstep.2.1
-      obtain ⟨pn, sB, hk2, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+      bdn pn sB hk2
       obtain ⟨-, hspB, hgn, cB⟩ := creditSatGain_spec f _ _ _ _ _ c.rd c.rm c.rh c.rl hk2
       have c := c.trans cB
       have h' : finK d m p slotIdx curSlot kS pn 0 _ = .ok rr s' := h
@@ -2850,10 +2798,10 @@ theorem settleAndRefreshLeg_core {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UI
     · simp only [hg, ↓reduceIte] at h
       by_cases hl : L.entryK > kS
       · simp only [hl, ↓reduceIte] at h
-        obtain ⟨loss, sA, hk1, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+        bdn loss sA hk1
         obtain ⟨-, hstep⟩ := mulDiv64CeilSat_spec hdPos (hSp.mono (by omega)) hk1
         have c := c.stackOnly f hstep.2.1
-        obtain ⟨x, sB, hk2, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+        bdn x sB hk2
         have hspB := hSF _ _ _ _ _ hk2
         obtain ⟨hx1, hx2, hab, hpb, D1, M1, H1, L1, cB, hH1, hL1, -, hV, -, hMp, hb5, -, hsol, -⟩ :=
           settleFirewallLoss_spec f L.posPnl loss ab _ sB x c.rd c.rm c.rh c.rl hk2

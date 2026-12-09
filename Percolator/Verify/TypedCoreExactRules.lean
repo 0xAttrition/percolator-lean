@@ -4,6 +4,8 @@ import LeanSVM.Verify.Specs
 import LeanSVM.Verify.Pure
 import LeanSVM.Verify.LoopFrame
 import LeanSVM.Verify.Layout
+import LeanSVM.Verify.MathAuto
+import LeanSVM.Verify.FrameAuto
 import LeanSVM.Verify.Hygiene
 import Percolator.Verify.TypedLiqMode1
 import Percolator.Verify.TypedTradeWire1
@@ -73,6 +75,25 @@ open Percolator Percolator.Core.SimpleOps Percolator.TypedAccounts
 
 namespace Percolator.Verify.TypedCoreExactRules
 
+set_option hygiene false in
+local macro "peel " h:ident " with " v:rcasesPat st:rcasesPat run:rcasesPat : tactic =>
+  `(tactic| obtain ⟨$v, $st, $run, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
+
+set_option hygiene false in
+local macro "psk " h:ident : tactic =>
+  `(tactic| obtain ⟨_, _, _, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
+
+set_option hygiene false in
+local macro "passCheck " h:ident " with " hc:ident : tactic =>
+  `(tactic| obtain ⟨$hc, $h⟩ := LeanSVM.Verify.bind_require_ok $h)
+
+set_option hygiene false in
+local macro "pb " h:ident : tactic => `(tactic| replace $h := LeanSVM.Verify.bind_loadU8_ok $h)
+
+set_option hygiene false in
+local macro "pw " h:ident : tactic => `(tactic| replace $h := LeanSVM.Verify.bind_loadU64_ok $h)
+
+
 /-! ## Section F-11: exact `applySidePay` -/
 
 /-- Exact winner credit in k-units for `deltaK`: `⌊oiW·deltaK / rW⌋` unless `rW = 0 ∨ rW ≤ oiW`. -/
@@ -80,6 +101,14 @@ def gainK (oiW rW dK : Nat) : Nat := if rW = 0 ∨ rW ≤ oiW then dK else oiW *
 
 /-- Exact loser debit in k-units for `deltaK`: `⌈oiL·deltaK / rL⌉` unless `rL = 0`. -/
 def lossK (oiL rL dK : Nat) : Nat := if rL = 0 then dK else (oiL * dK + rL - 1) / rL
+
+private theorem ifJp {α β : Type} {c : Prop} [Decidable c] {m1 m2 : SolanaM α} {jp : α → SolanaM β}
+    {r : β} {s s' : SvmState}
+    (h : (if c then (m1 >>= jp) else (m2 >>= jp)) s = .ok r s') :
+    ∃ a s1, (if c then m1 else m2) s = .ok a s1 ∧ jp a s1 = .ok r s' := by
+  by_cases hc : c
+  · simp only [hc, ↓reduceIte, bind_ok_iff] at h ⊢; exact h
+  · simp only [hc, ↓reduceIte, bind_ok_iff] at h ⊢; exact h
 
 private theorem scratch_keep (mData : Ptr) (s s' : SvmState)
     (hv : SpanValid mData Market.size)
@@ -103,20 +132,10 @@ private theorem scratch_keep (mData : Ptr) (s s' : SvmState)
   refine ⟨hRead, ?_, ?_⟩
   · rcases hSp with hEq | hEq
     · rw [hEq]; exact hHi
-    · rw [hEq]
-      have h8 : (8 : UInt64).toNat = 8 := rfl
-      have hU : (8 : UInt64) ≤ s.stackSp := UInt64.le_iff_toNat_le.mpr hLo
-      have hsub : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 := by
-        rw [UInt64.toNat_sub_of_le _ _ hU, h8]
-      omega
+    · rw [hEq]; u64_arith
   · rcases hSp with hEq | hEq
     · rw [hEq]; omega
-    · rw [hEq]
-      have h8 : (8 : UInt64).toNat = 8 := rfl
-      have hU : (8 : UInt64) ≤ s.stackSp := UInt64.le_iff_toNat_le.mpr hLo
-      have hsub : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 := by
-        rw [UInt64.toNat_sub_of_le _ _ hU, h8]
-      omega
+    · rw [hEq]; u64_arith
 
 private theorem mul_keep (mData a b d q : UInt64) (s s' : SvmState)
     (hv : SpanValid mData Market.size)
@@ -196,114 +215,61 @@ theorem applySidePay_long_exact (mData delta : UInt64) (s s' : SvmState)
   rcases bind_pureM_ok (PureM.loadU64 mData Market.oiShortOff) h with ⟨oi, hOi, h⟩
   rcases bind_pureM_ok (PureM.loadU64 mData Market.rawBasisShortOff) h with ⟨rL, hRL, h⟩
   rcases bind_pureM_ok (PureM.checkedMul64 delta K_SCALE) h with ⟨dk, hDk, h⟩
-  have hDkv := (checkedMul64_ok_iff delta K_SCALE dk s s).mp hDk
-  have hoiW : oiW = (Market.read s mData).oiLong := by
+  obtain ⟨hdkLt, -, hdkN, -⟩ := (checkedMul64_ok_iff delta K_SCALE dk s s).mp hDk
+  obtain rfl : oiW = (Market.read s mData).oiLong := by
     simpa [Market.read] using ((loadU64_ok_iff mData Market.oiLongOff oiW s s).mp hOiW).1
-  have hrW : rW = (Market.read s mData).rawBasisLong := by
+  obtain rfl : rW = (Market.read s mData).rawBasisLong := by
     simpa [Market.read] using ((loadU64_ok_iff mData Market.rawBasisLongOff rW s s).mp hRW).1
-  have hoi : oi = (Market.read s mData).oiShort := by
+  obtain rfl : oi = (Market.read s mData).oiShort := by
     simpa [Market.read] using ((loadU64_ok_iff mData Market.oiShortOff oi s s).mp hOi).1
-  have hrL : rL = (Market.read s mData).rawBasisShort := by
+  obtain rfl : rL = (Market.read s mData).rawBasisShort := by
     simpa [Market.read] using ((loadU64_ok_iff mData Market.rawBasisShortOff rL s s).mp hRL).1
   rw [bind_ok_iff] at h
   rcases h with ⟨gain, s1, hGain, h⟩
-  have ⟨hR1, hHi1, hBack1, hGv⟩ := gain_keep mData oiW rW dk gain s s1 hv (by omega) hHi hGain
+  have ⟨hR1, hHi1, hBack1, hGv⟩ := gain_keep mData _ _ dk gain s s1 hv (by omega) hHi hGain
   rw [bind_ok_iff] at h
   rcases h with ⟨_, s2, hAdd, h⟩
-  have hAddR := Market.read_after_add_kLong mData gain _ s1 s2 hv hAdd
+  obtain ⟨hA2, -, -, hAddLt, -⟩ := Market.read_after_add_kLong mData gain _ s1 s2 hv hAdd
   have hSp2 : s2.stackSp = s1.stackSp := by
     rcases (addU64AtErr_ok_iff mData Market.kLongOff gain _ _ s1 s2).mp hAdd with ⟨_, _, _, hs⟩
     rw [hs]; rfl
-  have hHi2 : s2.stackSp.toNat ≤ STACK_MEM_HI.toNat := by rw [hSp2]; exact hHi1
-  have hLo2 : 16 ≤ s2.stackSp.toNat := by rw [hSp2]; omega
-  have hdkN : dk.toNat = delta.toNat * K_SCALE.toNat := hDkv.2.2.1
-  have hdkLt : delta.toNat * K_SCALE.toNat < 2 ^ 64 := hDkv.1
-  by_cases hr0 : rL = 0
-  · have hrb : (rL == 0) = true := beq_iff_eq.mpr hr0
-    simp only [hrb, ↓reduceIte] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨loss, s3, hPu, h⟩
-    rcases (pure_ok_iff dk loss s2 s3).mp hPu with ⟨hloss, hs3⟩
-    rw [hloss, hs3] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨_, s4, hSub, hRet⟩
-    rcases (pure_ok_iff () () s4 s').mp hRet with ⟨_, hs4⟩
-    cases hs4
-    have hSubR := Market.read_after_sub_kShort mData dk _ _ s2 s' hv
-      (by simpa [Market.sub_kShort] using hSub)
-    have hLoss : lossK (Market.read s mData).oiShort.toNat (Market.read s mData).rawBasisShort.toNat
-        (delta.toNat * K_SCALE.toNat) = dk.toNat := by
-      unfold lossK
-      have : (Market.read s mData).rawBasisShort.toNat = 0 := by rw [← hrL, hr0]; rfl
-      rw [ite_eq_left this, hdkN]
-    have hA2 : Market.read s2 mData = { Market.read s mData with kLong := (Market.read s mData).kLong + gain } := by
-      rw [hAddR.1, hR1]
-    obtain ⟨hSubEq, hSubRr, hSubN0, hSubLe, _⟩ := hSubR
-    obtain ⟨_, hAddRr, hAddN0, hAddLt, _⟩ := hAddR
-    rw [hR1] at hAddN0 hAddLt hAddRr
-    have hAddN := (congrArg UInt64.toNat hAddRr).symm.trans hAddN0
-    have hSp' : s'.stackSp = s2.stackSp := by
-      rcases (subU64At_ok_iff mData Market.kShortOff dk _ _ s2 s').mp
-        (by simpa [Market.sub_kShort] using hSub) with ⟨_, _, _, hsW⟩
-      rw [hsW]; rfl
-    have hSpN : s'.stackSp.toNat = s2.stackSp.toNat := congrArg UInt64.toNat hSp'
-    have h12 : s2.stackSp.toNat = s1.stackSp.toNat := congrArg UInt64.toNat hSp2
-    have hkS : (Market.read s2 mData).kShort = (Market.read s mData).kShort := by rw [hA2]
-    have hG' : gain.toNat = gainK (Market.read s mData).oiLong.toNat (Market.read s mData).rawBasisLong.toNat
-        (delta.toNat * K_SCALE.toNat) := by rw [hGv, hoiW, hrW, hdkN]
-    have hSubN := (congrArg UInt64.toNat hSubRr).symm.trans hSubN0
-    rw [hkS] at hSubN hSubLe
-    have hAN' : (Market.read s mData).kLong.toNat + gain.toNat < 2 ^ 64 := hAddLt
-    refine ⟨hdkLt, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hSubEq, hA2]; simp only; rw [hAddN, hG']
-    · rw [← hG']; exact hAN'
-    · rw [hSubEq, hA2]; simp only; rw [hSubN, hLoss]
-    · rw [hLoss]; exact hSubLe
-    · rw [hSubEq, hA2]
-    · rw [hSpN]; exact ⟨hHi2, by omega⟩
-
-  · have hrb : (rL == 0) = false := beq_eq_false_iff_ne.mpr hr0
-    simp only [hrb, Bool.false_eq_true, ↓reduceIte] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨loss, s3, hCeil, h⟩
-    have ⟨hR3, hHi3, hBack3, hLv⟩ := ceil_keep mData oi dk rL loss s2 s3 hv (by omega) hHi2 hCeil
-    rw [bind_ok_iff] at h
-    rcases h with ⟨_, s4, hSub, hRet⟩
-    rcases (pure_ok_iff () () s4 s').mp hRet with ⟨_, hs4⟩
-    cases hs4
-    have hSubR := Market.read_after_sub_kShort mData loss _ _ s3 s' hv
-      (by simpa [Market.sub_kShort] using hSub)
-    have hLoss : lossK (Market.read s mData).oiShort.toNat (Market.read s mData).rawBasisShort.toNat
-        (delta.toNat * K_SCALE.toNat) = loss.toNat := by
-      unfold lossK
-      have : ¬ (Market.read s mData).rawBasisShort.toNat = 0 := by
-        rw [← hrL]; intro hz; exact hr0 (UInt64.toNat_inj.mp (by rw [hz]; rfl))
-      rw [ite_eq_right this, hLv, hoi, hrL, hdkN]
-    have hA2 : Market.read s3 mData = { Market.read s mData with kLong := (Market.read s mData).kLong + gain } := by
-      rw [hR3, hAddR.1, hR1]
-    obtain ⟨hSubEq, hSubRr, hSubN0, hSubLe, _⟩ := hSubR
-    obtain ⟨_, hAddRr, hAddN0, hAddLt, _⟩ := hAddR
-    rw [hR1] at hAddN0 hAddLt hAddRr
-    have hAddN := (congrArg UInt64.toNat hAddRr).symm.trans hAddN0
-    have hSp' : s'.stackSp = s3.stackSp := by
-      rcases (subU64At_ok_iff mData Market.kShortOff loss _ _ s3 s').mp
-        (by simpa [Market.sub_kShort] using hSub) with ⟨_, _, _, hsW⟩
-      rw [hsW]; rfl
-    have hSpN : s'.stackSp.toNat = s3.stackSp.toNat := congrArg UInt64.toNat hSp'
-    have h12 : s2.stackSp.toNat = s1.stackSp.toNat := congrArg UInt64.toNat hSp2
-    have hkS : (Market.read s3 mData).kShort = (Market.read s mData).kShort := by rw [hA2]
-    have hG' : gain.toNat = gainK (Market.read s mData).oiLong.toNat (Market.read s mData).rawBasisLong.toNat
-        (delta.toNat * K_SCALE.toNat) := by rw [hGv, hoiW, hrW, hdkN]
-    have hSubN := (congrArg UInt64.toNat hSubRr).symm.trans hSubN0
-    rw [hkS] at hSubN hSubLe
-    have hAN' : (Market.read s mData).kLong.toNat + gain.toNat < 2 ^ 64 := hAddLt
-    refine ⟨hdkLt, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hSubEq, hA2]; simp only; rw [hAddN, hG']
-    · rw [← hG']; exact hAN'
-    · rw [hSubEq, hA2]; simp only; rw [hSubN, hLoss]
-    · rw [hLoss]; exact hSubLe
-    · rw [hSubEq, hA2]
-    · rw [hSpN]; exact ⟨hHi3, by omega⟩
+  rw [hR1] at hA2 hAddLt
+  obtain ⟨loss, s3, hLossRun, h⟩ := ifJp h
+  obtain ⟨hR3, hHi3, hBk3, hLv⟩ : Market.read s3 mData = Market.read s2 mData ∧
+      s3.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧ s1.stackSp.toNat ≤ s3.stackSp.toNat + 8 ∧
+      loss.toNat = lossK (Market.read s mData).oiShort.toNat (Market.read s mData).rawBasisShort.toNat
+        (delta.toNat * K_SCALE.toNat) := by
+    have h1 : s1.stackSp.toNat ≤ STACK_MEM_HI.toNat := by omega
+    by_cases hr0 : (Market.read s mData).rawBasisShort = 0
+    · simp only [hr0, beq_self_eq_true, ↓reduceIte] at hLossRun
+      obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp hLossRun
+      refine ⟨rfl, by rw [hSp2]; exact h1, by rw [hSp2]; omega, ?_⟩
+      simp [lossK, hdkN, show (Market.read s mData).rawBasisShort.toNat = 0 by rw [hr0]; rfl]
+    · simp only [hr0, beq_iff_eq, ↓reduceIte] at hLossRun
+      have ⟨hR3, hHi3, hBk3, hLv⟩ := ceil_keep mData _ dk _ loss s2 s3 hv (by rw [hSp2]; omega)
+        (by rw [hSp2]; exact h1) hLossRun
+      refine ⟨hR3, hHi3, by rw [hSp2] at hBk3; exact hBk3, ?_⟩
+      have : ¬ (Market.read s mData).rawBasisShort.toNat = 0 := fun hz =>
+        hr0 (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+      rw [hLv, hdkN]; simp [lossK, this]
+  rw [bind_ok_iff] at h
+  rcases h with ⟨_, s4, hSub, hRet⟩
+  obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp hRet
+  obtain ⟨hSubEq, -, -, hSubLe, -⟩ := Market.read_after_sub_kShort mData loss _ _ s3 s' hv hSub
+  have hSp' : s'.stackSp = s3.stackSp := by
+    rcases (subU64At_ok_iff mData Market.kShortOff loss _ _ s3 s').mp hSub with ⟨_, _, _, hsW⟩
+    rw [hsW]; rfl
+  rw [hR3, hA2] at hSubEq hSubLe
+  simp only at hSubEq hSubLe
+  rw [hSp']
+  refine ⟨hdkLt, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hSubEq]; simp only; rw [MathAuto.toNat_add_eq hAddLt, hGv, hdkN]
+  · rw [← hdkN, ← hGv]; exact hAddLt
+  · rw [hSubEq]; simp only; rw [MathAuto.toNat_sub_eq hSubLe, hLv]
+  · rw [← hLv]; exact hSubLe
+  · rw [hSubEq]
+  · exact hHi3
+  · omega
 
 
 /-- Exact effect of `applySidePay mData false delta` (winner = long). -/
@@ -330,115 +296,61 @@ theorem applySidePay_short_exact (mData delta : UInt64) (s s' : SvmState)
   rcases bind_pureM_ok (PureM.loadU64 mData Market.oiLongOff) h with ⟨oi, hOi, h⟩
   rcases bind_pureM_ok (PureM.loadU64 mData Market.rawBasisLongOff) h with ⟨rL, hRL, h⟩
   rcases bind_pureM_ok (PureM.checkedMul64 delta K_SCALE) h with ⟨dk, hDk, h⟩
-  have hDkv := (checkedMul64_ok_iff delta K_SCALE dk s s).mp hDk
-  have hoiW : oiW = (Market.read s mData).oiShort := by
+  obtain ⟨hdkLt, -, hdkN, -⟩ := (checkedMul64_ok_iff delta K_SCALE dk s s).mp hDk
+  obtain rfl : oiW = (Market.read s mData).oiShort := by
     simpa [Market.read] using ((loadU64_ok_iff mData Market.oiShortOff oiW s s).mp hOiW).1
-  have hrW : rW = (Market.read s mData).rawBasisShort := by
+  obtain rfl : rW = (Market.read s mData).rawBasisShort := by
     simpa [Market.read] using ((loadU64_ok_iff mData Market.rawBasisShortOff rW s s).mp hRW).1
-  have hoi : oi = (Market.read s mData).oiLong := by
+  obtain rfl : oi = (Market.read s mData).oiLong := by
     simpa [Market.read] using ((loadU64_ok_iff mData Market.oiLongOff oi s s).mp hOi).1
-  have hrL : rL = (Market.read s mData).rawBasisLong := by
+  obtain rfl : rL = (Market.read s mData).rawBasisLong := by
     simpa [Market.read] using ((loadU64_ok_iff mData Market.rawBasisLongOff rL s s).mp hRL).1
   rw [bind_ok_iff] at h
   rcases h with ⟨gain, s1, hGain, h⟩
-  have ⟨hR1, hHi1, hBack1, hGv⟩ := gain_keep mData oiW rW dk gain s s1 hv (by omega) hHi hGain
+  have ⟨hR1, hHi1, hBack1, hGv⟩ := gain_keep mData _ _ dk gain s s1 hv (by omega) hHi hGain
   rw [bind_ok_iff] at h
   rcases h with ⟨_, s2, hAdd, h⟩
-  have hAddR := Market.read_after_add_kShort mData gain _ s1 s2 hv hAdd
+  obtain ⟨hA2, -, -, hAddLt, -⟩ := Market.read_after_add_kShort mData gain _ s1 s2 hv hAdd
   have hSp2 : s2.stackSp = s1.stackSp := by
     rcases (addU64AtErr_ok_iff mData Market.kShortOff gain _ _ s1 s2).mp hAdd with ⟨_, _, _, hs⟩
     rw [hs]; rfl
-  have hHi2 : s2.stackSp.toNat ≤ STACK_MEM_HI.toNat := by rw [hSp2]; exact hHi1
-  have hLo2 : 16 ≤ s2.stackSp.toNat := by rw [hSp2]; omega
-  have hdkN : dk.toNat = delta.toNat * K_SCALE.toNat := hDkv.2.2.1
-  have hdkLt : delta.toNat * K_SCALE.toNat < 2 ^ 64 := hDkv.1
-  by_cases hr0 : rL = 0
-  · have hrb : (rL == 0) = true := beq_iff_eq.mpr hr0
-    simp only [hrb, ↓reduceIte] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨loss, s3, hPu, h⟩
-    rcases (pure_ok_iff dk loss s2 s3).mp hPu with ⟨hloss, hs3⟩
-    rw [hloss, hs3] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨_, s4, hSub, hRet⟩
-    rcases (pure_ok_iff () () s4 s').mp hRet with ⟨_, hs4⟩
-    cases hs4
-    have hSubR := Market.read_after_sub_kLong mData dk _ _ s2 s' hv
-      (by simpa [Market.sub_kLong] using hSub)
-    have hLoss : lossK (Market.read s mData).oiLong.toNat (Market.read s mData).rawBasisLong.toNat
-        (delta.toNat * K_SCALE.toNat) = dk.toNat := by
-      unfold lossK
-      have : (Market.read s mData).rawBasisLong.toNat = 0 := by rw [← hrL, hr0]; rfl
-      rw [ite_eq_left this, hdkN]
-    have hA2 : Market.read s2 mData = { Market.read s mData with kShort := (Market.read s mData).kShort + gain } := by
-      rw [hAddR.1, hR1]
-    obtain ⟨hSubEq, hSubRr, hSubN0, hSubLe, _⟩ := hSubR
-    obtain ⟨_, hAddRr, hAddN0, hAddLt, _⟩ := hAddR
-    rw [hR1] at hAddN0 hAddLt hAddRr
-    have hAddN := (congrArg UInt64.toNat hAddRr).symm.trans hAddN0
-    have hSp' : s'.stackSp = s2.stackSp := by
-      rcases (subU64At_ok_iff mData Market.kLongOff dk _ _ s2 s').mp
-        (by simpa [Market.sub_kLong] using hSub) with ⟨_, _, _, hsW⟩
-      rw [hsW]; rfl
-    have hSpN : s'.stackSp.toNat = s2.stackSp.toNat := congrArg UInt64.toNat hSp'
-    have h12 : s2.stackSp.toNat = s1.stackSp.toNat := congrArg UInt64.toNat hSp2
-    have hkS : (Market.read s2 mData).kLong = (Market.read s mData).kLong := by rw [hA2]
-    have hG' : gain.toNat = gainK (Market.read s mData).oiShort.toNat (Market.read s mData).rawBasisShort.toNat
-        (delta.toNat * K_SCALE.toNat) := by rw [hGv, hoiW, hrW, hdkN]
-    have hSubN := (congrArg UInt64.toNat hSubRr).symm.trans hSubN0
-    rw [hkS] at hSubN hSubLe
-    have hAN' : (Market.read s mData).kShort.toNat + gain.toNat < 2 ^ 64 := hAddLt
-    refine ⟨hdkLt, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hSubEq, hA2]; simp only; rw [hAddN, hG']
-    · rw [← hG']; exact hAN'
-    · rw [hSubEq, hA2]; simp only; rw [hSubN, hLoss]
-    · rw [hLoss]; exact hSubLe
-    · rw [hSubEq, hA2]
-    · rw [hSpN]; exact ⟨hHi2, by omega⟩
-
-  · have hrb : (rL == 0) = false := beq_eq_false_iff_ne.mpr hr0
-    simp only [hrb, Bool.false_eq_true, ↓reduceIte] at h
-    rw [bind_ok_iff] at h
-    rcases h with ⟨loss, s3, hCeil, h⟩
-    have ⟨hR3, hHi3, hBack3, hLv⟩ := ceil_keep mData oi dk rL loss s2 s3 hv (by omega) hHi2 hCeil
-    rw [bind_ok_iff] at h
-    rcases h with ⟨_, s4, hSub, hRet⟩
-    rcases (pure_ok_iff () () s4 s').mp hRet with ⟨_, hs4⟩
-    cases hs4
-    have hSubR := Market.read_after_sub_kLong mData loss _ _ s3 s' hv
-      (by simpa [Market.sub_kLong] using hSub)
-    have hLoss : lossK (Market.read s mData).oiLong.toNat (Market.read s mData).rawBasisLong.toNat
-        (delta.toNat * K_SCALE.toNat) = loss.toNat := by
-      unfold lossK
-      have : ¬ (Market.read s mData).rawBasisLong.toNat = 0 := by
-        rw [← hrL]; intro hz; exact hr0 (UInt64.toNat_inj.mp (by rw [hz]; rfl))
-      rw [ite_eq_right this, hLv, hoi, hrL, hdkN]
-    have hA2 : Market.read s3 mData = { Market.read s mData with kShort := (Market.read s mData).kShort + gain } := by
-      rw [hR3, hAddR.1, hR1]
-    obtain ⟨hSubEq, hSubRr, hSubN0, hSubLe, _⟩ := hSubR
-    obtain ⟨_, hAddRr, hAddN0, hAddLt, _⟩ := hAddR
-    rw [hR1] at hAddN0 hAddLt hAddRr
-    have hAddN := (congrArg UInt64.toNat hAddRr).symm.trans hAddN0
-    have hSp' : s'.stackSp = s3.stackSp := by
-      rcases (subU64At_ok_iff mData Market.kLongOff loss _ _ s3 s').mp
-        (by simpa [Market.sub_kLong] using hSub) with ⟨_, _, _, hsW⟩
-      rw [hsW]; rfl
-    have hSpN : s'.stackSp.toNat = s3.stackSp.toNat := congrArg UInt64.toNat hSp'
-    have h12 : s2.stackSp.toNat = s1.stackSp.toNat := congrArg UInt64.toNat hSp2
-    have hkS : (Market.read s3 mData).kLong = (Market.read s mData).kLong := by rw [hA2]
-    have hG' : gain.toNat = gainK (Market.read s mData).oiShort.toNat (Market.read s mData).rawBasisShort.toNat
-        (delta.toNat * K_SCALE.toNat) := by rw [hGv, hoiW, hrW, hdkN]
-    have hSubN := (congrArg UInt64.toNat hSubRr).symm.trans hSubN0
-    rw [hkS] at hSubN hSubLe
-    have hAN' : (Market.read s mData).kShort.toNat + gain.toNat < 2 ^ 64 := hAddLt
-    refine ⟨hdkLt, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hSubEq, hA2]; simp only; rw [hAddN, hG']
-    · rw [← hG']; exact hAN'
-    · rw [hSubEq, hA2]; simp only; rw [hSubN, hLoss]
-    · rw [hLoss]; exact hSubLe
-    · rw [hSubEq, hA2]
-    · rw [hSpN]; exact ⟨hHi3, by omega⟩
-
+  rw [hR1] at hA2 hAddLt
+  obtain ⟨loss, s3, hLossRun, h⟩ := ifJp h
+  obtain ⟨hR3, hHi3, hBk3, hLv⟩ : Market.read s3 mData = Market.read s2 mData ∧
+      s3.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧ s1.stackSp.toNat ≤ s3.stackSp.toNat + 8 ∧
+      loss.toNat = lossK (Market.read s mData).oiLong.toNat (Market.read s mData).rawBasisLong.toNat
+        (delta.toNat * K_SCALE.toNat) := by
+    have h1 : s1.stackSp.toNat ≤ STACK_MEM_HI.toNat := by omega
+    by_cases hr0 : (Market.read s mData).rawBasisLong = 0
+    · simp only [hr0, beq_self_eq_true, ↓reduceIte] at hLossRun
+      obtain ⟨rfl, rfl⟩ := (pure_ok_iff _ _ _ _).mp hLossRun
+      refine ⟨rfl, by rw [hSp2]; exact h1, by rw [hSp2]; omega, ?_⟩
+      simp [lossK, hdkN, show (Market.read s mData).rawBasisLong.toNat = 0 by rw [hr0]; rfl]
+    · simp only [hr0, beq_iff_eq, ↓reduceIte] at hLossRun
+      have ⟨hR3, hHi3, hBk3, hLv⟩ := ceil_keep mData _ dk _ loss s2 s3 hv (by rw [hSp2]; omega)
+        (by rw [hSp2]; exact h1) hLossRun
+      refine ⟨hR3, hHi3, by rw [hSp2] at hBk3; exact hBk3, ?_⟩
+      have : ¬ (Market.read s mData).rawBasisLong.toNat = 0 := fun hz =>
+        hr0 (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+      rw [hLv, hdkN]; simp [lossK, this]
+  rw [bind_ok_iff] at h
+  rcases h with ⟨_, s4, hSub, hRet⟩
+  obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp hRet
+  obtain ⟨hSubEq, -, -, hSubLe, -⟩ := Market.read_after_sub_kLong mData loss _ _ s3 s' hv hSub
+  have hSp' : s'.stackSp = s3.stackSp := by
+    rcases (subU64At_ok_iff mData Market.kLongOff loss _ _ s3 s').mp hSub with ⟨_, _, _, hsW⟩
+    rw [hsW]; rfl
+  rw [hR3, hA2] at hSubEq hSubLe
+  simp only at hSubEq hSubLe
+  rw [hSp']
+  refine ⟨hdkLt, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hSubEq]; simp only; rw [MathAuto.toNat_add_eq hAddLt, hGv, hdkN]
+  · rw [← hdkN, ← hGv]; exact hAddLt
+  · rw [hSubEq]; simp only; rw [MathAuto.toNat_sub_eq hSubLe, hLv]
+  · rw [← hLv]; exact hSubLe
+  · rw [hSubEq]
+  · exact hHi3
+  · omega
 
 
 private theorem ceil_div_bounds (a r : Nat) (hr : 0 < r) :
@@ -447,6 +359,33 @@ private theorem ceil_div_bounds (a r : Nat) (hr : 0 < r) :
   have h2 := Nat.mod_lt (a + r - 1) hr
   rw [Nat.mul_comm r] at h1
   omega
+
+private theorem sidePay_self (oi r d : Nat) (h : oi = r) (hr : 0 < r) :
+    gainK oi r d = d ∧ lossK oi r d = d := by
+  subst h
+  refine ⟨by unfold gainK; simp, ?_⟩
+  unfold lossK
+  rw [ite_eq_right (Nat.pos_iff_ne_zero.mp hr)]
+  have : oi * d + oi - 1 = (oi - 1) + d * oi := by rw [Nat.mul_comm oi d]; omega
+  rw [this, Nat.add_mul_div_right _ _ hr, Nat.div_eq_of_lt (by omega)]
+  omega
+
+private theorem sidePay_reduced (oi r d k kC kD : Nat) (hpos : 0 < oi) (hred : oi ≤ r)
+    (hKC : kC = k + gainK oi r d) (hKD : kD = k - lossK oi r d) (hLe : lossK oi r d ≤ k) :
+    oi * d ≤ (k - kD) * r ∧ (k - kD) * r < oi * d + r ∧ kD ≤ k ∧ (kC - k) * r ≤ oi * d ∧ k ≤ kC := by
+  have hr : 0 < r := by omega
+  have hL : lossK oi r d = (oi * d + r - 1) / r := by unfold lossK; rw [ite_eq_right (by omega)]
+  have hb := ceil_div_bounds (oi * d) r hr
+  have hG : gainK oi r d * r ≤ oi * d := by
+    unfold gainK
+    by_cases hc : r = 0 ∨ r ≤ oi
+    · rw [ite_eq_left hc]; have : oi = r := by omega
+      subst this; rw [Nat.mul_comm]; exact Nat.le_refl _
+    · rw [ite_eq_right hc]; exact Nat.div_mul_le_self _ _
+  have e1 : k - kD = lossK oi r d := by omega
+  have e2 : kC - k = gainK oi r d := by omega
+  rw [e1, e2, hL] at *
+  exact ⟨hb.1, hb.2, by omega, hG, by omega⟩
 
 /-- **F-11 (unreduced round trip, long side).** On a long side with `oiLong = rawBasisLong > 0`, a long
 credit of `Δ` followed by a long debit of `Δ` (two compiled `applySidePay` executions) restores
@@ -459,31 +398,15 @@ theorem compiled_applySidePay_unreduced_roundtrip (mData delta : UInt64) (s s1 s
     (hCredit : applySidePay mData true delta s = .ok () s1)
     (hDebit : applySidePay mData false delta s1 = .ok () s2) :
     (Market.read s2 mData).kLong = (Market.read s mData).kLong := by
-  obtain ⟨hdk1, hK1, _, _, _, hF1, hHi1, hBk1⟩ :=
-    applySidePay_long_exact mData delta s s1 hv (by omega) hHi hZ hCredit
-  obtain ⟨_, _, _, hK2, hLe2, _, _, _⟩ :=
-    applySidePay_short_exact mData delta s1 s2 hv (by omega) hHi1 hZ hDebit
-  have hOiLong : (Market.read s1 mData).oiLong = (Market.read s mData).oiLong := by
+  obtain ⟨-, hK1, -, -, -, hF1, hHi1, hBk1⟩ := applySidePay_long_exact mData delta s s1 hv (by omega) hHi hZ hCredit
+  obtain ⟨-, -, -, hK2, -, -, -, -⟩ := applySidePay_short_exact mData delta s1 s2 hv (by omega) hHi1 hZ hDebit
+  have hO : (Market.read s1 mData).oiLong = (Market.read s mData).oiLong := by
     have := congrArg Market.oiLong hF1; simpa using this
-  have hRawLong : (Market.read s1 mData).rawBasisLong = (Market.read s mData).rawBasisLong := by
+  have hR : (Market.read s1 mData).rawBasisLong = (Market.read s mData).rawBasisLong := by
     have := congrArg Market.rawBasisLong hF1; simpa using this
-  have hGain : gainK (Market.read s mData).oiLong.toNat (Market.read s mData).rawBasisLong.toNat
-      (delta.toNat * K_SCALE.toNat) = delta.toNat * K_SCALE.toNat := by
-    unfold gainK
-    rw [ite_eq_left (Or.inr (by rw [hOi]; exact Nat.le_refl _))]
-  have hLoss : lossK (Market.read s1 mData).oiLong.toNat (Market.read s1 mData).rawBasisLong.toNat
-      (delta.toNat * K_SCALE.toNat) = delta.toNat * K_SCALE.toNat := by
-    unfold lossK
-    rw [hOiLong, hRawLong, hOi]
-    rw [ite_eq_right (Nat.pos_iff_ne_zero.mp hPos)]
-    generalize (Market.read s mData).rawBasisLong.toNat = r at hPos ⊢
-    generalize delta.toNat * K_SCALE.toNat = d
-    have h1 : (r * d + r - 1) / r = d := by
-      have : r * d + r - 1 = (r - 1) + d * r := by
-        rw [Nat.mul_comm r d]; omega
-      rw [this, Nat.add_mul_div_right _ _ hPos, Nat.div_eq_of_lt (by omega)]
-      omega
-    exact h1
+  obtain ⟨hGain, -⟩ := sidePay_self _ _ (delta.toNat * K_SCALE.toNat) (congrArg UInt64.toNat hOi) hPos
+  obtain ⟨-, hLoss⟩ := sidePay_self _ _ (delta.toNat * K_SCALE.toNat) (congrArg UInt64.toNat hOi) hPos
+  rw [← hO, ← hR] at hLoss
   apply UInt64.toNat_inj.mp
   rw [hK2, hK1, hGain, hLoss]
   omega
@@ -506,31 +429,9 @@ theorem compiled_applySidePay_reduced_bound (mData delta : UInt64) (s sC sD : Sv
     ((Market.read sC mData).kLong.toNat - (Market.read s mData).kLong.toNat) * (Market.read s mData).rawBasisLong.toNat ≤
       (Market.read s mData).oiLong.toNat * (delta.toNat * K_SCALE.toNat) ∧
     (Market.read s mData).kLong.toNat ≤ (Market.read sC mData).kLong.toNat := by
-  obtain ⟨_, hKC, _, _, _, _, _, _⟩ := applySidePay_long_exact mData delta s sC hv hLo hHi hZ hCredit
-  obtain ⟨_, _, _, hKD, hLeD, _, _, _⟩ := applySidePay_short_exact mData delta s sD hv hLo hHi hZ hDebit
-  have hRawPos : 0 < (Market.read s mData).rawBasisLong.toNat := by omega
-  generalize hpre : Market.read s mData = pre at *
-  generalize hdK : delta.toNat * K_SCALE.toNat = dK at *
-  have hLossEq : lossK pre.oiLong.toNat pre.rawBasisLong.toNat dK =
-      (pre.oiLong.toNat * dK + pre.rawBasisLong.toNat - 1) / pre.rawBasisLong.toNat := by
-    unfold lossK; rw [ite_eq_right (Nat.pos_iff_ne_zero.mp hRawPos)]
-  have hb := ceil_div_bounds (pre.oiLong.toNat * dK) pre.rawBasisLong.toNat hRawPos
-  have hCh : pre.kLong.toNat - (Market.read sD mData).kLong.toNat =
-      lossK pre.oiLong.toNat pre.rawBasisLong.toNat dK := by
-    rw [hKD]; omega
-  rw [hCh, hLossEq]
-  refine ⟨hb.1, hb.2, by omega, ?_, by omega⟩
-  have hGain : gainK pre.oiLong.toNat pre.rawBasisLong.toNat dK * pre.rawBasisLong.toNat ≤
-      pre.oiLong.toNat * dK := by
-    unfold gainK
-    by_cases hc : pre.rawBasisLong.toNat = 0 ∨ pre.rawBasisLong.toNat ≤ pre.oiLong.toNat
-    · rw [ite_eq_left hc]
-      have : pre.oiLong.toNat = pre.rawBasisLong.toNat := by omega
-      rw [this, Nat.mul_comm]; exact Nat.le_refl _
-    · rw [ite_eq_right hc]; exact Nat.div_mul_le_self _ _
-  have hC : (Market.read sC mData).kLong.toNat - pre.kLong.toNat =
-      gainK pre.oiLong.toNat pre.rawBasisLong.toNat dK := by rw [hKC]; omega
-  rw [hC]; exact hGain
+  obtain ⟨-, hKC, -, -, -, -, -, -⟩ := applySidePay_long_exact mData delta s sC hv hLo hHi hZ hCredit
+  obtain ⟨-, -, -, hKD, hLeD, -, -, -⟩ := applySidePay_short_exact mData delta s sD hv hLo hHi hZ hDebit
+  exact sidePay_reduced _ _ _ _ _ _ hOiPos hRed hKC hKD hLeD
 
 /-- **F-11 (unreduced round trip, short side).** On a short side with `oiShort = rawBasisShort > 0`, a long
 credit of `Δ` followed by a short debit of `Δ` (two compiled `applySidePay` executions) restores
@@ -543,31 +444,15 @@ theorem compiled_applySidePay_unreduced_roundtrip_short (mData delta : UInt64) (
     (hCredit : applySidePay mData false delta s = .ok () s1)
     (hDebit : applySidePay mData true delta s1 = .ok () s2) :
     (Market.read s2 mData).kShort = (Market.read s mData).kShort := by
-  obtain ⟨hdk1, hK1, _, _, _, hF1, hHi1, hBk1⟩ :=
-    applySidePay_short_exact mData delta s s1 hv (by omega) hHi hZ hCredit
-  obtain ⟨_, _, _, hK2, hLe2, _, _, _⟩ :=
-    applySidePay_long_exact mData delta s1 s2 hv (by omega) hHi1 hZ hDebit
-  have hOiShort : (Market.read s1 mData).oiShort = (Market.read s mData).oiShort := by
+  obtain ⟨-, hK1, -, -, -, hF1, hHi1, hBk1⟩ := applySidePay_short_exact mData delta s s1 hv (by omega) hHi hZ hCredit
+  obtain ⟨-, -, -, hK2, -, -, -, -⟩ := applySidePay_long_exact mData delta s1 s2 hv (by omega) hHi1 hZ hDebit
+  have hO : (Market.read s1 mData).oiShort = (Market.read s mData).oiShort := by
     have := congrArg Market.oiShort hF1; simpa using this
-  have hRawShort : (Market.read s1 mData).rawBasisShort = (Market.read s mData).rawBasisShort := by
+  have hR : (Market.read s1 mData).rawBasisShort = (Market.read s mData).rawBasisShort := by
     have := congrArg Market.rawBasisShort hF1; simpa using this
-  have hGain : gainK (Market.read s mData).oiShort.toNat (Market.read s mData).rawBasisShort.toNat
-      (delta.toNat * K_SCALE.toNat) = delta.toNat * K_SCALE.toNat := by
-    unfold gainK
-    rw [ite_eq_left (Or.inr (by rw [hOi]; exact Nat.le_refl _))]
-  have hLoss : lossK (Market.read s1 mData).oiShort.toNat (Market.read s1 mData).rawBasisShort.toNat
-      (delta.toNat * K_SCALE.toNat) = delta.toNat * K_SCALE.toNat := by
-    unfold lossK
-    rw [hOiShort, hRawShort, hOi]
-    rw [ite_eq_right (Nat.pos_iff_ne_zero.mp hPos)]
-    generalize (Market.read s mData).rawBasisShort.toNat = r at hPos ⊢
-    generalize delta.toNat * K_SCALE.toNat = d
-    have h1 : (r * d + r - 1) / r = d := by
-      have : r * d + r - 1 = (r - 1) + d * r := by
-        rw [Nat.mul_comm r d]; omega
-      rw [this, Nat.add_mul_div_right _ _ hPos, Nat.div_eq_of_lt (by omega)]
-      omega
-    exact h1
+  obtain ⟨hGain, -⟩ := sidePay_self _ _ (delta.toNat * K_SCALE.toNat) (congrArg UInt64.toNat hOi) hPos
+  obtain ⟨-, hLoss⟩ := sidePay_self _ _ (delta.toNat * K_SCALE.toNat) (congrArg UInt64.toNat hOi) hPos
+  rw [← hO, ← hR] at hLoss
   apply UInt64.toNat_inj.mp
   rw [hK2, hK1, hGain, hLoss]
   omega
@@ -590,31 +475,9 @@ theorem compiled_applySidePay_reduced_bound_short (mData delta : UInt64) (s sC s
     ((Market.read sC mData).kShort.toNat - (Market.read s mData).kShort.toNat) * (Market.read s mData).rawBasisShort.toNat ≤
       (Market.read s mData).oiShort.toNat * (delta.toNat * K_SCALE.toNat) ∧
     (Market.read s mData).kShort.toNat ≤ (Market.read sC mData).kShort.toNat := by
-  obtain ⟨_, hKC, _, _, _, _, _, _⟩ := applySidePay_short_exact mData delta s sC hv hLo hHi hZ hCredit
-  obtain ⟨_, _, _, hKD, hLeD, _, _, _⟩ := applySidePay_long_exact mData delta s sD hv hLo hHi hZ hDebit
-  have hRawPos : 0 < (Market.read s mData).rawBasisShort.toNat := by omega
-  generalize hpre : Market.read s mData = pre at *
-  generalize hdK : delta.toNat * K_SCALE.toNat = dK at *
-  have hLossEq : lossK pre.oiShort.toNat pre.rawBasisShort.toNat dK =
-      (pre.oiShort.toNat * dK + pre.rawBasisShort.toNat - 1) / pre.rawBasisShort.toNat := by
-    unfold lossK; rw [ite_eq_right (Nat.pos_iff_ne_zero.mp hRawPos)]
-  have hb := ceil_div_bounds (pre.oiShort.toNat * dK) pre.rawBasisShort.toNat hRawPos
-  have hCh : pre.kShort.toNat - (Market.read sD mData).kShort.toNat =
-      lossK pre.oiShort.toNat pre.rawBasisShort.toNat dK := by
-    rw [hKD]; omega
-  rw [hCh, hLossEq]
-  refine ⟨hb.1, hb.2, by omega, ?_, by omega⟩
-  have hGain : gainK pre.oiShort.toNat pre.rawBasisShort.toNat dK * pre.rawBasisShort.toNat ≤
-      pre.oiShort.toNat * dK := by
-    unfold gainK
-    by_cases hc : pre.rawBasisShort.toNat = 0 ∨ pre.rawBasisShort.toNat ≤ pre.oiShort.toNat
-    · rw [ite_eq_left hc]
-      have : pre.oiShort.toNat = pre.rawBasisShort.toNat := by omega
-      rw [this, Nat.mul_comm]; exact Nat.le_refl _
-    · rw [ite_eq_right hc]; exact Nat.div_mul_le_self _ _
-  have hC : (Market.read sC mData).kShort.toNat - pre.kShort.toNat =
-      gainK pre.oiShort.toNat pre.rawBasisShort.toNat dK := by rw [hKC]; omega
-  rw [hC]; exact hGain
+  obtain ⟨-, hKC, -, -, -, -, -, -⟩ := applySidePay_short_exact mData delta s sC hv hLo hHi hZ hCredit
+  obtain ⟨-, -, -, hKD, hLeD, -, -, -⟩ := applySidePay_long_exact mData delta s sD hv hLo hHi hZ hDebit
+  exact sidePay_reduced _ _ _ _ _ _ hOiPos hRed hKC hKD hLeD
 
 
 /-! ## Section F-09a: `handleCreateMarket` birth rules -/
@@ -661,255 +524,42 @@ private theorem pureFresh (acc : AccountView) (progId : Ptr) (size : UInt64) :
   exact PureM.bind (PureM.requireWritable _ _) fun _ =>
     PureM.bind (pureOwned _ _ _) fun _ => pureUninit _ _
 
-private theorem ifJp {α β : Type} {c : Prop} [Decidable c] {m1 m2 : SolanaM α} {jp : α → SolanaM β}
-    {r : β} {s s' : SvmState}
-    (h : (if c then (m1 >>= jp) else (m2 >>= jp)) s = .ok r s') :
-    ∃ a s1, (if c then m1 else m2) s = .ok a s1 ∧ jp a s1 = .ok r s' := by
-  by_cases hc : c
-  · simp only [hc, ↓reduceIte, bind_ok_iff] at h ⊢; exact h
-  · simp only [hc, ↓reduceIte, bind_ok_iff] at h ⊢; exact h
-
 /-! Frame lemmas: a 32-byte pubkey-field write leaves every other `Market` field unchanged. -/
+
+/-- Frame a single 32-byte pubkey-field write against every other `Market` field. -/
+macro "mframe " W:ident V:ident O:term : tactic => `(tactic| (
+  unfold Market.read; dsimp only
+  simp (disch := first | decide | exact $V | exact $W) only
+    [readU64_after_write (sz := Market.size) (wOff := $O) (wSz := 32) $W $V,
+     readU32_after_write (sz := Market.size) (wOff := $O) (wSz := 32) $W $V,
+     readU8_after_write (sz := Market.size) (wOff := $O) (wSz := 32) $W $V,
+     readU16_after_write (sz := Market.size) (wOff := $O) (wSz := 32) $W $V,
+     readPubkey_after_write (sz := Market.size) (wOff := $O) (wSz := 32) $W $V]))
 
 private theorem market_frame_dex {base : Ptr} {s s' : SvmState} (hv : SpanValid base Market.size)
     (hW : StructMemWrites base [⟨Market.dexOff, 32⟩] s s') :
     Market.read s' base = { Market.read s base with dex := readPubkey s' (base + Market.dexOff) } := by
-  unfold Market.read; dsimp only
-  rw [readU32_after_write (off := Market.magicOff) hW hv (by decide) (by decide) (by decide),
-      readU8_after_write (off := Market.statusOff) hW hv (by decide) (by decide) (by decide),
-      readU16_after_write (off := Market.maxFrontBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.marketIdOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.oracleAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.markPriceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.lastOracleSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.windDownSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.exitWindowOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxStalenessOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.imBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.mmBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.liqFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.tradeFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxMoveBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxOiOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.realizedPoolOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insuranceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalPosPnlOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalInsSharesOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedNumOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedDenOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.activeLegsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.minMmOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rewardAccruedOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.rewardRecipientOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.fundingCfgOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.premiumEwmaOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.insuranceAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.bufferOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.bufferAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumRepaidOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumBadDebtPaidOff) hW hv (by decide) (by decide) (by decide)]
+  mframe hW hv Market.dexOff
 
 private theorem market_frame_oracleAuth {base : Ptr} {s s' : SvmState} (hv : SpanValid base Market.size)
     (hW : StructMemWrites base [⟨Market.oracleAuthOff, 32⟩] s s') :
     Market.read s' base = { Market.read s base with oracleAuth := readPubkey s' (base + Market.oracleAuthOff) } := by
-  unfold Market.read; dsimp only
-  rw [readU32_after_write (off := Market.magicOff) hW hv (by decide) (by decide) (by decide),
-      readU8_after_write (off := Market.statusOff) hW hv (by decide) (by decide) (by decide),
-      readU16_after_write (off := Market.maxFrontBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.marketIdOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.dexOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.markPriceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.lastOracleSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.windDownSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.exitWindowOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxStalenessOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.imBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.mmBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.liqFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.tradeFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxMoveBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxOiOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.realizedPoolOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insuranceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalPosPnlOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalInsSharesOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedNumOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedDenOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.activeLegsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.minMmOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rewardAccruedOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.rewardRecipientOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.fundingCfgOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.premiumEwmaOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.insuranceAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.bufferOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.bufferAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumRepaidOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumBadDebtPaidOff) hW hv (by decide) (by decide) (by decide)]
+  mframe hW hv Market.oracleAuthOff
 
 private theorem market_frame_rewardRecipient {base : Ptr} {s s' : SvmState} (hv : SpanValid base Market.size)
     (hW : StructMemWrites base [⟨Market.rewardRecipientOff, 32⟩] s s') :
     Market.read s' base = { Market.read s base with rewardRecipient := readPubkey s' (base + Market.rewardRecipientOff) } := by
-  unfold Market.read; dsimp only
-  rw [readU32_after_write (off := Market.magicOff) hW hv (by decide) (by decide) (by decide),
-      readU8_after_write (off := Market.statusOff) hW hv (by decide) (by decide) (by decide),
-      readU16_after_write (off := Market.maxFrontBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.marketIdOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.dexOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.oracleAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.markPriceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.lastOracleSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.windDownSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.exitWindowOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxStalenessOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.imBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.mmBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.liqFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.tradeFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxMoveBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxOiOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.realizedPoolOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insuranceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalPosPnlOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalInsSharesOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedNumOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedDenOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.activeLegsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.minMmOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rewardAccruedOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.fundingCfgOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.premiumEwmaOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.insuranceAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.bufferOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.bufferAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumRepaidOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumBadDebtPaidOff) hW hv (by decide) (by decide) (by decide)]
+  mframe hW hv Market.rewardRecipientOff
 
 private theorem market_frame_insuranceAuth {base : Ptr} {s s' : SvmState} (hv : SpanValid base Market.size)
     (hW : StructMemWrites base [⟨Market.insuranceAuthOff, 32⟩] s s') :
     Market.read s' base = { Market.read s base with insuranceAuth := readPubkey s' (base + Market.insuranceAuthOff) } := by
-  unfold Market.read; dsimp only
-  rw [readU32_after_write (off := Market.magicOff) hW hv (by decide) (by decide) (by decide),
-      readU8_after_write (off := Market.statusOff) hW hv (by decide) (by decide) (by decide),
-      readU16_after_write (off := Market.maxFrontBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.marketIdOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.dexOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.oracleAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.markPriceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.lastOracleSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.windDownSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.exitWindowOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxStalenessOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.imBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.mmBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.liqFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.tradeFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxMoveBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxOiOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.realizedPoolOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insuranceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalPosPnlOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalInsSharesOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedNumOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedDenOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.activeLegsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.minMmOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rewardAccruedOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.rewardRecipientOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.fundingCfgOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.premiumEwmaOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.bufferOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.bufferAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumRepaidOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumBadDebtPaidOff) hW hv (by decide) (by decide) (by decide)]
+  mframe hW hv Market.insuranceAuthOff
 
 private theorem market_frame_bufferAuth {base : Ptr} {s s' : SvmState} (hv : SpanValid base Market.size)
     (hW : StructMemWrites base [⟨Market.bufferAuthOff, 32⟩] s s') :
     Market.read s' base = { Market.read s base with bufferAuth := readPubkey s' (base + Market.bufferAuthOff) } := by
-  unfold Market.read; dsimp only
-  rw [readU32_after_write (off := Market.magicOff) hW hv (by decide) (by decide) (by decide),
-      readU8_after_write (off := Market.statusOff) hW hv (by decide) (by decide) (by decide),
-      readU16_after_write (off := Market.maxFrontBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.marketIdOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.dexOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.oracleAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.markPriceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.lastOracleSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.windDownSlotOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.exitWindowOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxStalenessOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.imBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.mmBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.liqFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.tradeFeeBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxMoveBpsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.maxOiOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.realizedPoolOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insuranceOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalPosPnlOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.totalInsSharesOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.oiShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rawBasisShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.adlShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kLongOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.kShortOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedNumOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.resolvedDenOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.activeLegsOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.minMmOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.rewardAccruedOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.rewardRecipientOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.fundingCfgOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.premiumEwmaOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.insFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readPubkey_after_write (off := Market.insuranceAuthOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.bufferOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumFrontedOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumRepaidOff) hW hv (by decide) (by decide) (by decide),
-      readU64_after_write (off := Market.cumBadDebtPaidOff) hW hv (by decide) (by decide) (by decide)]
+  mframe hW hv Market.bufferAuthOff
 
 
 private theorem kernClock_iff (r : UInt64) (s s' : SvmState) :
@@ -1265,9 +915,7 @@ theorem handleCreateMarket_birth_rules (input : Ptr) (s s' : SvmState)
   pPureU (PureM.requireWritable _ _)
   pPureU (pureMagic _ _ _ _ _)
   pPureU (pureFresh _ _ _)
-  have key1 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨_, s1, hQ, h⟩ := key1
+  peel h with _ s1 hQ
   have hs1 := ((Dex.require_quoteMint_ok_iff _ _ _ _ _).mp hQ).2
   rw [hs1] at h
   replace h := bind_loadU64_ok h
@@ -1307,33 +955,26 @@ theorem handleCreateMarket_birth_rules (input : Ptr) (s s' : SvmState)
   pReq hCmp
   pReq hLim
   pPureU (pureFundingCfg _)
-  have key7 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨initNot, sM, hMul, h⟩ := key7
+  peel h with initNot sM hMul
   have hMulS := mulDiv64Ceil_ok_spec _ _ _ _ s sM (by omega) hMul
   pReq hNot
-  have key8 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨mid, sG, hG, h⟩ := key8
+  peel h with mid sG hG
   have hsG := ((Dex.get_nextMarketId_ok_iff _ _ _ _).mp hG).2
   rw [hsG] at h
   have key9 := bind_checkedAdd64_ok h
   clear h
   obtain ⟨_, h⟩ := key9
-  have key10 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨_, sD, hSet, h⟩ := key10
+  peel h with _ sD hSet
   have spD : sD.stackSp = sM.stackSp := by cases hSet; rfl
   have hSpM : sM.stackSp = s.stackSp ∨ sM.stackSp = s.stackSp - 8 := hMulS.2.2.1
-  have h8 : (8 : UInt64).toNat = 8 := rfl
   have hLoD : 41 ≤ sD.stackSp.toNat := by
     rcases hSpM with hh | hh
     · rw [spD, hh]; omega
-    · rw [spD, hh, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h8]; omega)), h8]; omega
+    · rw [spD, hh]; u64_arith
   have hHiD : sD.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
     rcases hSpM with hh | hh
     · rw [spD, hh]; exact hHi
-    · rw [spD, hh, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h8]; omega)), h8]; omega
+    · rw [spD, hh]; u64_arith
   have hmid := createMarket_mid hv hLoD hHiD h
   obtain ⟨hmag, hst, hmf, _, hmp, hms, him, hmm, hlf, htf, hmv, hmo, hmn, hal, has, hkl, hks,
     hol, hos, hrl, hrs, hpp, hin, hif, hbf, hfc⟩ := hmid
@@ -1455,9 +1096,7 @@ private theorem orc_clock_keep (mData slot : UInt64) (s s' : SvmState)
     (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → s'.mem x = s.mem x) := by
   have hG : getClockSlot s = .ok slot s' := (kernClock_iff slot s s').mp h
   rcases getClockSlot_ok_spec slot s s' hLo hNe hG with ⟨hSlot, hSp, hMem⟩
-  have hsub : (s.stackSp - 40).toNat = s.stackSp.toNat - 40 := by
-    have h40 : (40 : UInt64).toNat = 40 := rfl
-    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h40]; exact hLo)), h40]
+  have hsub : (s.stackSp - 40).toNat = s.stackSp.toNat - 40 := by u64_arith
   have hRead : Market.read s' mData = Market.read s mData := by
     refine (Market.read_eq_of_mem_agree hv ?_).symm
     intro x hx
@@ -1745,8 +1384,7 @@ private theorem orc_loaded_ok
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hq
       have hle := orc_cap_le _ _ _ hq.2
       have hle' := UInt64.le_iff_toNat_le.mp hle
-      have hsub : (maxAllowed - diff).toNat = maxAllowed.toNat - diff.toNat :=
-        UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hNat)
+      have hsub := MathAuto.toNat_sub_eq hNat
       rw [hsub] at hle'
       refine ⟨hJoin s1 (by omega) hHi1 hRead1 h, ?_, fun h0 => absurd h0 hFcNe, fun _ => hq.1⟩
       rw [← hQ']; omega
@@ -1759,8 +1397,7 @@ private theorem orc_loaded_ok
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hq
       have hle := orc_cap_le _ _ _ hq.2
       have hle' := UInt64.le_iff_toNat_le.mp hle
-      have hsub : (maxAllowed - diff).toNat = maxAllowed.toNat - diff.toNat :=
-        UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hNat)
+      have hsub := MathAuto.toNat_sub_eq hNat
       rw [hsub] at hle'
       have hRead2 : Market.read s2 mData = pre := by rw [hR2, hRead1]
       have hLo2 : 48 ≤ s2.stackSp.toNat := by omega
@@ -2206,18 +1843,6 @@ def LiqExtras (dex mkt victim liqTok mint vault tokProg : AccountView) (pid : Pt
 
 
 set_option hygiene false in
-local macro "peel " h:ident " with " v:ident st:ident run:ident : tactic =>
-  `(tactic| obtain ⟨$v, $st, $run, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
-
-set_option hygiene false in
-local macro "passCheck " h:ident " with " hc:ident : tactic =>
-  `(tactic| obtain ⟨$hc, $h⟩ := LeanSVM.Verify.bind_require_ok $h)
-
-set_option hygiene false in
-local macro "readByte " h:ident : tactic =>
-  `(tactic| have $h := LeanSVM.Verify.bind_loadU8_ok $h)
-
-set_option hygiene false in
 local macro "pureAuto" : tactic =>
   `(tactic| repeat first
       | (with_reducible refine PureM.bind ?_ (fun _ => ?_))
@@ -2283,7 +1908,7 @@ theorem handleLiquidate_trigger_and_exact_fee {input : Ptr} {s sPost : SvmState}
   ppeel h with mode hmode by (loadOptU8_pure _ _ _)
   passCheck h with hMode
   ppeel h with reqQty hq by (loadOptU64_pure _ _ _)
-  obtain ⟨_, _, hDMP, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  peel h with _ _ hDMP
   have hDMP' : checkDMP dex mkt victim pid s = .ok () _ := hDMP
   have e1 := (PureM.eq_state (checkDMP_pure _ _ _ _) hDMP').symm
   subst e1
@@ -2292,7 +1917,7 @@ theorem handleLiquidate_trigger_and_exact_fee {input : Ptr} {s sPost : SvmState}
   ppeel h with u2 hPD by (requireDexP_pure _ _ _)
   ppeel h with u3 hVM by (vaultMint_pure _ _ _ _)
   ppeel h with u4 hKN by (PureM.requireKeyNe _ _ _)
-  readByte h
+  pb h
   passCheck h with hActive
   peel h with curSlot sIn hClock
   obtain ⟨cm, cs, cr⟩ := getClockSlot_stk (hSp.mono (by omega)) hClock
@@ -2438,6 +2063,65 @@ theorem KeepsShort.trans {M1 M2 M3 : Market} (a : KeepsShort M1 M2) (b : KeepsSh
 theorem KeepsLong.trans {M1 M2 M3 : Market} (a : KeepsLong M1 M2) (b : KeepsLong M2 M3) : KeepsLong M1 M3 :=
   ⟨b.1.trans a.1, b.2.1.trans a.2.1, b.2.2.1.trans a.2.2.1, b.2.2.2.trans a.2.2.2⟩
 
+set_option hygiene false in
+/-- Shared proof of `close_tail_{long,short}_kept` (the side's three field lemmas are parameters). -/
+local macro "closeTailTac " lo:ident lr:ident la:ident : tactic =>
+  `(tactic| (
+  obtain ⟨oi', s2, hks, hh1⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨-, -, -, hs2⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hks
+  have hs2' := hs2.symm; subst hs2'
+  obtain ⟨_, s3, hk3, hh2⟩ := (bind_ok_iff _ _ _ _ _).mp hh1
+  obtain ⟨r3, -⟩ := $lo _ _ _ _ hv hk3
+  obtain ⟨_, s4, hk4, hh3⟩ := (bind_ok_iff _ _ _ _ _).mp hh2
+  obtain ⟨r4, -⟩ := $lr _ _ _ _ hv hk4
+  obtain ⟨a, s5, hk5, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
+  obtain ⟨-, -, hst⟩ := deriveAdlU64_spec (Percolator.Core.Kernels.Specs.InvMkt.sr_of_sp
+    (Percolator.Core.Kernels.Specs.InvMkt.sr_of_sp hSp (storeU64_sp hk3)) (storeU64_sp hk4)) hk5
+  have r5 := Market.read_eq_of_memStackOr hv hst.2.1 (fun _ _ h => h)
+  obtain ⟨r6, -⟩ := $la _ _ _ _ hv hh4
+  rw [r5, r4, r3] at r6
+  rw [r6]
+  exact ⟨⟨rfl, rfl, rfl, rfl⟩, rfl⟩))
+
+set_option hygiene false in
+/-- Shared proof of `closeWD_{long,short}_kept`. -/
+local macro "closeWDTac " gOi:ident gRaw:ident oiF:ident rawF:ident tail:ident : tactic =>
+  `(tactic| (
+  unfold closeSingleLegSide at h
+  obtain ⟨oi, s1, hk1, hh1⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨hv1, hs1⟩ := ($gOi _ _ _ _).mp hk1
+  subst hv1
+  have hs1' := hs1.symm; subst hs1'
+  obtain ⟨r, s2, hk2, hh2⟩ := (bind_ok_iff _ _ _ _ _).mp hh1
+  obtain ⟨hv2, hs2⟩ := ($gRaw _ _ _ _).mp hk2
+  subst hv2
+  have hs2' := hs2.symm; subst hs2'
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hh2
+  obtain ⟨r', s3, hks, hh3⟩ := (bind_ok_iff _ _ _ _ _).mp hh2
+  obtain ⟨hle, hv3, hn, hs3⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hks
+  have hs3' := hs3.symm; subst hs3'
+  by_cases c1 : ((Market.read s m).$oiF == 0 || (Market.read s m).$rawF == 0) = true
+  · simp only [c1, ↓reduceIte] at hh3
+    obtain ⟨_, _, hkp, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
+    obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp hkp
+    obtain ⟨k, e⟩ := $tail hv _ _ r' (hSp.mono (by omega)) hh4
+    exact ⟨k, by rw [e]; exact hv3⟩
+  · simp only [c1, Bool.false_eq_true, ↓reduceIte] at hh3
+    by_cases c2 : (rawB == (Market.read s m).$rawF) = true
+    · simp only [c2, ↓reduceIte] at hh3
+      obtain ⟨_, _, hkp, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
+      obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp hkp
+      obtain ⟨k, e⟩ := $tail hv _ _ r' (hSp.mono (by omega)) hh4
+      exact ⟨k, by rw [e]; exact hv3⟩
+    · simp only [c2, Bool.false_eq_true, ↓reduceIte] at hh3
+      obtain ⟨oiRed, s4, hkR, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
+      obtain ⟨-, -, hst⟩ := mulDiv64_step (hSp.mono (by omega)) hkR
+      have r4 := Market.read_eq_of_memStackOr hv hst.2.1 (fun _ _ h => h)
+      obtain ⟨k, e⟩ := $tail hv _ _ r' (StackStep.room_after (need := 8) (k := 8)
+        (hSp.mono (by omega)) hst.1) hh4
+      rw [r4] at k
+      exact ⟨k, by rw [e]; exact hv3⟩))
+
 theorem close_tail_long_kept {m : Ptr} (hv : SpanValid m Market.size) {s1 s' : SvmState} (oi oiRed r' : UInt64)
     (hSp : StackRoom s1 8)
     (h : (do let oi' ← checkedSub64 oi oiRed
@@ -2446,21 +2130,7 @@ theorem close_tail_long_kept {m : Ptr} (hv : SpanValid m Market.size) {s1 s' : S
              let a ← deriveAdlU64 oi' r'
              storeU64 m Market.adlLongOff a : SolanaM Unit) s1 = .ok () s') :
     KeepsShort (Market.read s1 m) (Market.read s' m) ∧ (Market.read s' m).rawBasisLong = r' := by
-  obtain ⟨oi', s2, hks, hh1⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  obtain ⟨-, -, -, hs2⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hks
-  have hs2' := hs2.symm; subst hs2'
-  obtain ⟨_, s3, hk3, hh2⟩ := (bind_ok_iff _ _ _ _ _).mp hh1
-  obtain ⟨r3, -⟩ := Market.read_after_set_oiLong _ _ _ _ hv hk3
-  obtain ⟨_, s4, hk4, hh3⟩ := (bind_ok_iff _ _ _ _ _).mp hh2
-  obtain ⟨r4, -⟩ := Market.read_after_set_rawBasisLong _ _ _ _ hv hk4
-  obtain ⟨a, s5, hk5, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
-  obtain ⟨-, -, hst⟩ := deriveAdlU64_spec (Percolator.Core.Kernels.Specs.InvMkt.sr_of_sp (Percolator.Core.Kernels.Specs.InvMkt.sr_of_sp hSp (storeU64_sp hk3)) (storeU64_sp hk4)) hk5
-  have r5 := Market.read_eq_of_memStackOr hv hst.2.1 (fun _ _ h => h)
-  obtain ⟨r6, -⟩ := Market.read_after_set_adlLong _ _ _ _ hv hh4
-  rw [r5, r4, r3] at r6
-  rw [r6]
-  exact ⟨⟨rfl, rfl, rfl, rfl⟩, rfl⟩
-
+  closeTailTac Market.read_after_set_oiLong Market.read_after_set_rawBasisLong Market.read_after_set_adlLong
 
 theorem close_tail_short_kept {m : Ptr} (hv : SpanValid m Market.size) {s1 s' : SvmState} (oi oiRed r' : UInt64)
     (hSp : StackRoom s1 8)
@@ -2470,101 +2140,21 @@ theorem close_tail_short_kept {m : Ptr} (hv : SpanValid m Market.size) {s1 s' : 
              let a ← deriveAdlU64 oi' r'
              storeU64 m Market.adlShortOff a : SolanaM Unit) s1 = .ok () s') :
     KeepsLong (Market.read s1 m) (Market.read s' m) ∧ (Market.read s' m).rawBasisShort = r' := by
-  obtain ⟨oi', s2, hks, hh1⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  obtain ⟨-, -, -, hs2⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hks
-  have hs2' := hs2.symm; subst hs2'
-  obtain ⟨_, s3, hk3, hh2⟩ := (bind_ok_iff _ _ _ _ _).mp hh1
-  obtain ⟨r3, -⟩ := Market.read_after_set_oiShort _ _ _ _ hv hk3
-  obtain ⟨_, s4, hk4, hh3⟩ := (bind_ok_iff _ _ _ _ _).mp hh2
-  obtain ⟨r4, -⟩ := Market.read_after_set_rawBasisShort _ _ _ _ hv hk4
-  obtain ⟨a, s5, hk5, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
-  obtain ⟨-, -, hst⟩ := deriveAdlU64_spec (Percolator.Core.Kernels.Specs.InvMkt.sr_of_sp (Percolator.Core.Kernels.Specs.InvMkt.sr_of_sp hSp (storeU64_sp hk3)) (storeU64_sp hk4)) hk5
-  have r5 := Market.read_eq_of_memStackOr hv hst.2.1 (fun _ _ h => h)
-  obtain ⟨r6, -⟩ := Market.read_after_set_adlShort _ _ _ _ hv hh4
-  rw [r5, r4, r3] at r6
-  rw [r6]
-  exact ⟨⟨rfl, rfl, rfl, rfl⟩, rfl⟩
+  closeTailTac Market.read_after_set_oiShort Market.read_after_set_rawBasisShort Market.read_after_set_adlShort
 
 theorem closeWD_long_kept {m : Ptr} (hv : SpanValid m Market.size) (rawB : UInt64) {s s' : SvmState}
     (hSp : StackRoom s 16)
     (h : closeSingleLegSide m Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff rawB true s = .ok () s') :
     KeepsShort (Market.read s m) (Market.read s' m) ∧
       (Market.read s' m).rawBasisLong = (Market.read s m).rawBasisLong - rawB := by
-  unfold closeSingleLegSide at h
-  obtain ⟨oi, s1, hk1, hh1⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  obtain ⟨hv1, hs1⟩ := (Market.get_oiLong_ok_iff _ _ _ _).mp hk1
-  subst hv1
-  have hs1' := hs1.symm; subst hs1'
-  obtain ⟨r, s2, hk2, hh2⟩ := (bind_ok_iff _ _ _ _ _).mp hh1
-  obtain ⟨hv2, hs2⟩ := (Market.get_rawBasisLong_ok_iff _ _ _ _).mp hk2
-  subst hv2
-  have hs2' := hs2.symm; subst hs2'
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hh2
-  obtain ⟨r', s3, hks, hh3⟩ := (bind_ok_iff _ _ _ _ _).mp hh2
-  obtain ⟨hle, hv3, hn, hs3⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hks
-  have hs3' := hs3.symm; subst hs3'
-  by_cases c1 : ((Market.read s m).oiLong == 0 || (Market.read s m).rawBasisLong == 0) = true
-  · simp only [c1, ↓reduceIte] at hh3
-    obtain ⟨_, _, hkp, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
-    obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp hkp
-    obtain ⟨k, e⟩ := close_tail_long_kept hv _ _ r' (hSp.mono (by omega)) hh4
-    exact ⟨k, by rw [e]; exact hv3⟩
-  · simp only [c1, Bool.false_eq_true, ↓reduceIte] at hh3
-    by_cases c2 : (rawB == (Market.read s m).rawBasisLong) = true
-    · simp only [c2, ↓reduceIte] at hh3
-      obtain ⟨_, _, hkp, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
-      obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp hkp
-      obtain ⟨k, e⟩ := close_tail_long_kept hv _ _ r' (hSp.mono (by omega)) hh4
-      exact ⟨k, by rw [e]; exact hv3⟩
-    · simp only [c2, Bool.false_eq_true, ↓reduceIte] at hh3
-      obtain ⟨oiRed, s4, hkR, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
-      obtain ⟨-, -, hst⟩ := mulDiv64_step (hSp.mono (by omega)) hkR
-      have r4 := Market.read_eq_of_memStackOr hv hst.2.1 (fun _ _ h => h)
-      obtain ⟨k, e⟩ := close_tail_long_kept hv _ _ r' (StackStep.room_after (need := 8) (k := 8)
-        (hSp.mono (by omega)) hst.1) hh4
-      rw [r4] at k
-      exact ⟨k, by rw [e]; exact hv3⟩
+  closeWDTac Market.get_oiLong_ok_iff Market.get_rawBasisLong_ok_iff oiLong rawBasisLong close_tail_long_kept
 
 theorem closeWD_short_kept {m : Ptr} (hv : SpanValid m Market.size) (rawB : UInt64) {s s' : SvmState}
     (hSp : StackRoom s 16)
     (h : closeSingleLegSide m Market.oiShortOff Market.rawBasisShortOff Market.adlShortOff rawB true s = .ok () s') :
     KeepsLong (Market.read s m) (Market.read s' m) ∧
       (Market.read s' m).rawBasisShort = (Market.read s m).rawBasisShort - rawB := by
-  unfold closeSingleLegSide at h
-  obtain ⟨oi, s1, hk1, hh1⟩ := (bind_ok_iff _ _ _ _ _).mp h
-  obtain ⟨hv1, hs1⟩ := (Market.get_oiShort_ok_iff _ _ _ _).mp hk1
-  subst hv1
-  have hs1' := hs1.symm; subst hs1'
-  obtain ⟨r, s2, hk2, hh2⟩ := (bind_ok_iff _ _ _ _ _).mp hh1
-  obtain ⟨hv2, hs2⟩ := (Market.get_rawBasisShort_ok_iff _ _ _ _).mp hk2
-  subst hv2
-  have hs2' := hs2.symm; subst hs2'
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hh2
-  obtain ⟨r', s3, hks, hh3⟩ := (bind_ok_iff _ _ _ _ _).mp hh2
-  obtain ⟨hle, hv3, hn, hs3⟩ := (checkedSub64_ok_iff _ _ _ _ _ _).mp hks
-  have hs3' := hs3.symm; subst hs3'
-  by_cases c1 : ((Market.read s m).oiShort == 0 || (Market.read s m).rawBasisShort == 0) = true
-  · simp only [c1, ↓reduceIte] at hh3
-    obtain ⟨_, _, hkp, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
-    obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp hkp
-    obtain ⟨k, e⟩ := close_tail_short_kept hv _ _ r' (hSp.mono (by omega)) hh4
-    exact ⟨k, by rw [e]; exact hv3⟩
-  · simp only [c1, Bool.false_eq_true, ↓reduceIte] at hh3
-    by_cases c2 : (rawB == (Market.read s m).rawBasisShort) = true
-    · simp only [c2, ↓reduceIte] at hh3
-      obtain ⟨_, _, hkp, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
-      obtain ⟨-, rfl⟩ := (pure_ok_iff _ _ _ _).mp hkp
-      obtain ⟨k, e⟩ := close_tail_short_kept hv _ _ r' (hSp.mono (by omega)) hh4
-      exact ⟨k, by rw [e]; exact hv3⟩
-    · simp only [c2, Bool.false_eq_true, ↓reduceIte] at hh3
-      obtain ⟨oiRed, s4, hkR, hh4⟩ := (bind_ok_iff _ _ _ _ _).mp hh3
-      obtain ⟨-, -, hst⟩ := mulDiv64_step (hSp.mono (by omega)) hkR
-      have r4 := Market.read_eq_of_memStackOr hv hst.2.1 (fun _ _ h => h)
-      obtain ⟨k, e⟩ := close_tail_short_kept hv _ _ r' (StackStep.room_after (need := 8) (k := 8)
-        (hSp.mono (by omega)) hst.1) hh4
-      rw [r4] at k
-      exact ⟨k, by rw [e]; exact hv3⟩
-
+  closeWDTac Market.get_oiShort_ok_iff Market.get_rawBasisShort_ok_iff oiShort rawBasisShort close_tail_short_kept
 
 /-- `ADL_MIN` healthy-leg invariant on one side. -/
 def HealthyLeg (raw oi : UInt64) : Prop :=
@@ -3027,31 +2617,6 @@ section TradeOps
 
 open Percolator.Core.TradeAndLiqOps Percolator.Core.Kernels
 
-set_option hygiene false in
-local macro "pk " h:ident " with " v:ident st:ident run:ident : tactic =>
-  `(tactic| (have key := (bind_ok_iff _ _ _ _ _).mp $h
-             clear $h
-             obtain ⟨$v, $st, $run, $h⟩ := key))
-
-set_option hygiene false in
-local macro "pw " h:ident : tactic =>
-  `(tactic| (have key := LeanSVM.Verify.bind_loadU64_ok $h
-             clear $h
-             have $h := key))
-
-set_option hygiene false in
-local macro "pb " h:ident : tactic =>
-  `(tactic| (have key := LeanSVM.Verify.bind_loadU8_ok $h
-             clear $h
-             have $h := key))
-
-private theorem ifRunT {α : Type} {p : Prop} [Decidable p] {a b : SolanaM α}
-    {s t : SvmState} {v : α} (h : (if p then a else b) s = .ok v t) :
-    (p ∧ a s = .ok v t) ∨ (¬ p ∧ b s = .ok v t) := by
-  by_cases hp : p
-  · exact Or.inl ⟨hp, by simpa only [ite_eq_left hp] using h⟩
-  · exact Or.inr ⟨hp, by simpa only [ite_eq_right hp] using h⟩
-
 private theorem reqOwner_pure (m k : Ptr) (e : UInt64) :
     PureM (PortfolioHeader.require_owner m k e) := by
   unfold PortfolioHeader.require_owner
@@ -3130,7 +2695,7 @@ theorem settleMatcherOffersLoop_leg_step {dData takerData lpData ctx : Ptr} {i :
   by_cases hi : i < MAX_LEGS
   · rw [dite_eq_left hi] at h
     pw h
-    rcases ifRunT h with ⟨hk, h⟩ | ⟨hk, h⟩
+    rcases ifRunL h with ⟨hk, h⟩ | ⟨hk, h⟩
     · refine ⟨fun _ => ?_, fun hn => absurd ⟨hi, hk⟩ hn⟩
       pw h
       pw h
@@ -3141,32 +2706,32 @@ theorem settleMatcherOffersLoop_leg_step {dData takerData lpData ctx : Ptr} {i :
       pb h
       pw h
       pw h
-      pk h with quote sQ hQuote
+      peel h with quote sQ hQuote
       rcases quote with ⟨price, qty⟩
       dsimp only at h
       have hv := Percolator.Verify.TypedTradeAndLiqSpecs.matcherLeg_valid hQuote
       obtain ⟨hPr, hQt, hP1, hP2, hQ1, hQ2, hL1, hL2, hSQ⟩ := hv
       subst hSQ
       subst hPr hQt
-      pk h with u1 s1 hS1
+      peel h with u1 s1 hS1
       obtain rfl := (storeU64_ok_iff _ _ _ _ _ _).mp hS1
-      pk h with u2 s2 hS2
+      peel h with u2 s2 hS2
       obtain rfl := (storeU64_ok_iff _ _ _ _ _ _).mp hS2
-      pk h with u3 s3 hS3
+      peel h with u3 s3 hS3
       obtain rfl := (storeU8_ok_iff _ _ _ _ _ _).mp hS3
-      pk h with u4 s4 hS4
+      peel h with u4 s4 hS4
       obtain rfl := (storeU64_ok_iff _ _ _ _ _ _).mp hS4
-      pk h with u5 s5 hS5
+      peel h with u5 s5 hS5
       obtain rfl := (storeU64_ok_iff _ _ _ _ _ _).mp hS5
       have hFacts : MatcherLegFacts sQ ctx i := by
         unfold MatcherLegFacts
         exact ⟨UInt64.lt_iff_toNat_lt.mp hP1, hP2, UInt64.lt_iff_toNat_lt.mp hQ1, hQ2, hL1, hL2⟩
       refine ⟨hFacts, ?_⟩
-      rcases ifRunT h with ⟨hNet, h⟩ | ⟨hPlain, h⟩
-      · pk h with traded sN hTrade
+      rcases ifRunL h with ⟨hNet, h⟩ | ⟨hPlain, h⟩
+      · peel h with traded sN hTrade
         cases traded
         exact ⟨sN, Or.inl ⟨beq_iff_eq.mp hNet, hTrade⟩, h⟩
-      · pk h with traded sN hTrade
+      · peel h with traded sN hTrade
         cases traded
         exact ⟨sN, Or.inr ⟨fun he => hPlain (beq_iff_eq.mpr he), hTrade⟩, h⟩
     · refine ⟨fun hh => absurd hh.2 hk, fun _ => ?_⟩
@@ -3175,18 +2740,6 @@ theorem settleMatcherOffersLoop_leg_step {dData takerData lpData ctx : Ptr} {i :
     refine ⟨fun hh => absurd hh.1 hi, fun _ => ?_⟩
     exact ((pure_ok_iff _ _ _ _).mp h).2
 
-
-set_option hygiene false in
-local macro "pkk " h:ident " with " v:ident st:ident run:ident : tactic =>
-  `(tactic| obtain ⟨$v, $st, $run, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
-
-set_option hygiene false in
-local macro "psk " h:ident : tactic =>
-  `(tactic| obtain ⟨_, _, _, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
-
-set_option hygiene false in
-local macro "pcc " h:ident " with " hc:ident : tactic =>
-  `(tactic| obtain ⟨$hc, $h⟩ := LeanSVM.Verify.bind_require_ok $h)
 
 private theorem twmUnpack_pure (input : Ptr) :
     PureM (Percolator.Core.TradeAndLiqOps.TradeWithMatcherPrefixAccs.unpack input) := by
@@ -3226,24 +2779,24 @@ theorem handleTradeWithMatcher_binds_limit_and_buy {input : Ptr} {s post : SvmSt
       settleMatcherOffersLoop (AccountView.dataPtr dex) (AccountView.dataPtr taker)
         (AccountView.dataPtr lp) ctxBuf 0 settlePre = .ok () post := by
   unfold handleTradeWithMatcher at h
-  pkk h with source parsePre hParse
+  peel h with source parsePre hParse
   rcases source with ⟨n, first, slice, pid⟩
   have hPs : parsePre = s := PureM.parseIxOnly input s _ _ hParse
   rw [hPs] at hParse
   dsimp only at h
-  pcc h with hMin
-  pkk h with k8 stateK hK8
+  passCheck h with hMin
+  peel h with k8 stateK hK8
   have hk8v : k8 = s.readU8 (slice.ptr + 1) := by
     have := ((loadU8_ok_iff _ _ _ _ _).mp hK8).1
     rw [hPs] at this
     exact this
   have hSK : stateK = s := by rw [((loadU8_ok_iff _ _ _ _ _).mp hK8).2, hPs]
   rw [hSK] at h
-  pcc h with hK
+  passCheck h with hK
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hK
-  pcc h with hCount
-  pcc h with hLength
-  pkk h with accounts parsed hAccounts
+  passCheck h with hCount
+  passCheck h with hLength
+  peel h with accounts parsed hAccounts
   have hPa : parsed = s := twmUnpack_pure input s _ _ hAccounts
   rw [hPa] at hAccounts h
   rcases accounts with ⟨dex, taker, owner, lp, prog, ctx, otherIx, otherProg⟩
@@ -3262,19 +2815,19 @@ theorem handleTradeWithMatcher_binds_limit_and_buy {input : Ptr} {s post : SvmSt
   pskipE h by (Percolator.Verify.TypedLiqMode1.requireDexP_pure _ _ _) -- LP DEX key
   pskipE h by (reqOwner_pure _ _ _) -- taker owner key
   pskipE h by (pureZeroKey' _) -- zero matcher context probe
-  pcc h with hBound
+  passCheck h with hBound
   pskipE h by (reqMatcherCtx_pure _ _ _) -- LP context key
   pskipE h by (PureM.isExecutable _) -- executable flag
-  pcc h with hExec
+  passCheck h with hExec
   pskipE h by (PureM.requireKeyNe _ _ _) -- external program
   pskipE h by (PureM.requireKeyEq _ _ _) -- context owner
   pskipE h by (PureM.dataLen _) -- context size
-  pcc h with hSize
+  passCheck h with hSize
   pw h -- previous sequence
-  pkk h with curSlot sCk hCk -- clock
-  pkk h with mktArr sMa hMa -- market array
-  pkk h with request reqState hReq
-  pkk h with context contextState hContext -- context buffer
+  peel h with curSlot sCk hCk -- clock
+  peel h with mktArr sMa hMa -- market array
+  peel h with request reqState hReq
+  peel h with context contextState hContext -- context buffer
   have hClk : LeanSVM.getClockSlot s = .ok curSlot sCk := (kernClock_iff curSlot s sCk).mp hCk
   obtain ⟨-, hSpCk, -⟩ := getClockSlot_ok_spec curSlot s sCk (by omega) hNe hClk
   obtain ⟨hMaP, hMaS⟩ := (stackAlloc_ok_iff _ _ _ _).mp hMa
@@ -3290,20 +2843,7 @@ theorem handleTradeWithMatcher_binds_limit_and_buy {input : Ptr} {s post : SvmSt
   have hRqSp : reqState.stackSp = request := by rw [hRqS]
   have hCtxEq : context = s.stackSp - 40 - 64 - 416 - 56 := by
     rw [hCxP, hRqSp, hRqP, hMaSp, hMaP, hSpCk]
-  have hCtxNW : context.toNat + 56 ≤ s.stackSp.toNat := by
-    have e1 : (s.stackSp - 40).toNat = s.stackSp.toNat - 40 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by have : (40 : UInt64).toNat = 40 := rfl; omega))
-        |>.trans (by rfl)
-    have e2 : (s.stackSp - 40 - 64).toNat = s.stackSp.toNat - 40 - 64 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by
-        rw [e1]; have : (64 : UInt64).toNat = 64 := rfl; omega)) |>.trans (by rw [e1]; rfl)
-    have e3 : (s.stackSp - 40 - 64 - 416).toNat = s.stackSp.toNat - 40 - 64 - 416 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by
-        rw [e2]; have : (416 : UInt64).toNat = 416 := rfl; omega)) |>.trans (by rw [e2]; rfl)
-    have e4 : (s.stackSp - 40 - 64 - 416 - 56).toNat = s.stackSp.toNat - 40 - 64 - 416 - 56 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by
-        rw [e3]; have : (56 : UInt64).toNat = 56 := rfl; omega)) |>.trans (by rw [e3]; rfl)
-    rw [hCtxEq, e4]; omega
+  have hCtxNW : context.toNat + 56 ≤ s.stackSp.toNat := by rw [hCtxEq]; u64_arith
   have hNWc : ∀ off : Nat, off ≤ 56 → context.toNat + off ≤ 2 ^ 64 := by
     intro off ho
     have : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
@@ -3321,16 +2861,16 @@ theorem handleTradeWithMatcher_binds_limit_and_buy {input : Ptr} {s post : SvmSt
   psk h -- context request
   psk h -- context count
   psk h -- context slot
-  pkk h with extra afterMarkets hOffers
-  rcases ifRunT h with ⟨hExtraPresent, h⟩ | ⟨hExtraMissing, h⟩ <;>
+  peel h with extra afterMarkets hOffers
+  rcases ifRunL h with ⟨hExtraPresent, h⟩ | ⟨hExtraMissing, h⟩ <;>
     (first
      | have hPresent := hExtraPresent
        psk h -- distinct extra account marker
-       pcc h with hExtra
+       passCheck h with hExtra
      | skip) <;>
-    pkk h with called afterCpi hCpi
+    peel h with called afterCpi hCpi
   all_goals
-    pkk h with validated headerState hHeader
+    peel h with validated headerState hHeader
     have hHeaderOk := Percolator.Verify.TypedTradeAndLiqSpecs.matcherHeader_valid hHeader
     psk h -- freshness buffer
     psk h -- freshness program ID
@@ -3340,11 +2880,11 @@ theorem handleTradeWithMatcher_binds_limit_and_buy {input : Ptr} {s post : SvmSt
     psk h -- freshness trail count
     psk h -- core arguments buffer
     psk h -- core arguments freshness pointer
-    pkk h with w1 sW1 hW1
-    pkk h with w2 sW2 hW2
-    pkk h with w3 sW3 hW3
-    pkk h with w4 sW4 hW4
-    pkk h with w5 settlePre hW5
+    peel h with w1 sW1 hW1
+    peel h with w2 sW2 hW2
+    peel h with w3 sW3 hW3
+    peel h with w4 sW4 hW4
+    peel h with w5 settlePre hW5
     have hs1 := (storeU64_ok_iff _ _ _ _ _ _).mp hW1
     have hs2 := (storeU64_ok_iff _ _ _ _ _ _).mp hW2
     have hs3 := (storeU64_ok_iff _ _ _ _ _ _).mp hW3
@@ -3406,10 +2946,7 @@ theorem computeMarginReq_exact (effQty markPrice bps r : UInt64) (s s' : SvmStat
     obtain ⟨q1, s1, h1, h2⟩ := (bind_ok_iff _ _ _ _ _).mp h
     obtain ⟨-, hq1, hSp1, hMem1⟩ := mulDiv64Ceil_ok_spec _ _ _ _ s s1 (by omega) h1
     have hsp1 : 8 ≤ s1.stackSp.toNat := by
-      have h8 : (8 : UInt64).toNat = 8 := rfl
-      rcases hSp1 with hh | hh
-      · rw [hh]; omega
-      · rw [hh, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h8]; omega)), h8]; omega
+      rcases hSp1 with hh | hh <;> rw [hh] <;> u64_arith
     obtain ⟨-, hq2, -, -⟩ := mulDiv64Ceil_ok_spec _ _ _ _ s1 s' hsp1 h2
     exact ⟨h0, by rw [hq2, hq1]⟩
 
@@ -3428,7 +2965,7 @@ theorem applyExecSpread_clamp_band (mData fL fS qty execPrice : UInt64) (s s' : 
   by_cases h0 : (execPrice == 0) = true
   · exact Or.inl (beq_iff_eq.mp h0)
   · simp only [h0, Bool.false_eq_true, ↓reduceIte] at h
-    obtain ⟨markP, s1, h1, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+    peel h with markP s1 h1
     obtain ⟨hMk, hs1⟩ := (Market.get_markPrice_ok_iff _ _ _ _).mp h1
     rw [hs1] at h
     by_cases h2 : (execPrice == markP) = true
@@ -3436,13 +2973,13 @@ theorem applyExecSpread_clamp_band (mData fL fS qty execPrice : UInt64) (s s' : 
       exact (beq_iff_eq.mp h2).trans hMk
     · rw [ite_eq_right h2] at h
       right; right
-      obtain ⟨imB, s2, h3, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+      peel h with imB s2 h3
       obtain ⟨hIm, hs2⟩ := (Market.get_imBps_ok_iff _ _ _ _).mp h3
       rw [hs2] at h
-      obtain ⟨mmB, s3, h4, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+      peel h with mmB s3 h4
       obtain ⟨hMm, hs3⟩ := (Market.get_mmBps_ok_iff _ _ _ _).mp h4
       rw [hs3] at h
-      obtain ⟨maxSlip, s4, h5, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+      peel h with maxSlip s4 h5
       obtain ⟨-, hq, -, -⟩ := mulDiv64_ok_spec _ _ _ _ _ _ hsp h5
       obtain ⟨hReq, -⟩ := bind_require_ok h
       have hLe := UInt64.le_iff_toNat_le.mp (of_decide_eq_true hReq)
@@ -3563,68 +3100,38 @@ theorem handleTrade_arg_wiring {input : Ptr} {s post : SvmState}
     fun _ _ _ => rfl
   have sp8 : ∀ (st : SvmState) (a : UInt64) (v : UInt8), (st.writeU8 a v).stackSp = st.stackSp :=
     fun _ _ _ => rfl
-  have k5 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨mktArr, s1, hA1, h⟩ := k5
+  peel h with mktArr s1 hA1
   obtain ⟨hm1, hs1⟩ := (stackAlloc_ok_iff _ _ _ _).mp hA1
   rw [hAl8] at hm1
-  have k6 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u2, s2, hS2, h⟩ := k6
+  peel h with u2 s2 hS2
   have hs2 := (storeU64_ok_iff _ _ _ _ _ _).mp hS2
-  have k7 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨fc, s3, hA3, h⟩ := k7
+  peel h with fc s3 hA3
   obtain ⟨hf3, hs3⟩ := (stackAlloc_ok_iff _ _ _ _).mp hA3
   rw [hAl40] at hf3
-  have k8 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u4, s4, hS4, h⟩ := k8
+  peel h with u4 s4 hS4
   have hs4 := (storeU64_ok_iff _ _ _ _ _ _).mp hS4
-  have k9 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u5, s5, hS5, h⟩ := k9
+  peel h with u5 s5 hS5
   have hs5 := (storeU64_ok_iff _ _ _ _ _ _).mp hS5
-  have k10 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u6, s6, hS6, h⟩ := k10
+  peel h with u6 s6 hS6
   have hs6 := (storeU64_ok_iff _ _ _ _ _ _).mp hS6
-  have k11 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u7, s7, hS7, h⟩ := k11
+  peel h with u7 s7 hS7
   have hs7 := (storeU64_ok_iff _ _ _ _ _ _).mp hS7
-  have k12 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u8, s8, hS8, h⟩ := k12
+  peel h with u8 s8 hS8
   have hs8 := (storeU64_ok_iff _ _ _ _ _ _).mp hS8
-  have k13 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨args, s9, hA9, h⟩ := k13
+  peel h with args s9 hA9
   obtain ⟨ha9, hs9⟩ := (stackAlloc_ok_iff _ _ _ _).mp hA9
   rw [hAl40] at ha9
-  have k14 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u10, s10, hS10, h⟩ := k14
+  peel h with u10 s10 hS10
   have hs10 := (storeU64_ok_iff _ _ _ _ _ _).mp hS10
-  have k15 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u11, s11, hS11, h⟩ := k15
+  peel h with u11 s11 hS11
   have hs11 := (storeU64_ok_iff _ _ _ _ _ _).mp hS11
-  have k16 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u12, s12, hS12, h⟩ := k16
+  peel h with u12 s12 hS12
   have hs12 := (storeU8_ok_iff _ _ _ _ _ _).mp hS12
-  have k17 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u13, s13, hS13, h⟩ := k17
+  peel h with u13 s13 hS13
   have hs13 := (storeU64_ok_iff _ _ _ _ _ _).mp hS13
-  have k18 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u14, s14, hS14, h⟩ := k18
+  peel h with u14 s14 hS14
   have hs14 := (storeU64_ok_iff _ _ _ _ _ _).mp hS14
-  have k19 := (bind_ok_iff _ _ _ _ _).mp h
-  clear h
-  obtain ⟨u15, s15, hS15, h⟩ := k19
+  peel h with u15 s15 hS15
   have hs15 := (storeU64_ok_iff _ _ _ _ _ _).mp hS15
   -- stack arithmetic
   have hSp1 : s1.stackSp = mktArr := by rw [hs1]
@@ -3638,18 +3145,7 @@ theorem handleTrade_arg_wiring {input : Ptr} {s post : SvmState}
   have hfc : fc = s.stackSp - 8 - 40 := by rw [hf3, hSp2, hm1]
   have hargs : args = s.stackSp - 8 - 40 - 40 := by rw [ha9, hSp8, hfc]
   have hSpS : STACK_MEM_HI.toNat ≤ 2 ^ 64 := by decide
-  have hArgsN : args.toNat + 40 ≤ s.stackSp.toNat := by
-    have h8 : (8 : UInt64).toNat = 8 := rfl
-    have h40 : (40 : UInt64).toNat = 40 := rfl
-    have e1 : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h8]; omega)) |>.trans (by rw [h8])
-    have e2 : (s.stackSp - 8 - 40).toNat = s.stackSp.toNat - 8 - 40 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [e1, h40]; omega)) |>.trans
-        (by rw [e1, h40])
-    have e3 : (s.stackSp - 8 - 40 - 40).toNat = s.stackSp.toNat - 8 - 40 - 40 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [e2, h40]; omega)) |>.trans
-        (by rw [e2, h40])
-    rw [hargs, e3]; omega
+  have hArgsN : args.toNat + 40 ≤ s.stackSp.toNat := by rw [hargs]; u64_arith
   have hArgsHi : STACK_MEM_HI.toNat ≥ s.stackSp.toNat := hHi
   have hNW : ∀ off : Nat, off ≤ 40 → args.toNat + off ≤ 2 ^ 64 := by
     intro off ho
@@ -3711,7 +3207,7 @@ theorem handleTrade_arg_wiring {input : Ptr} {s post : SvmState}
   refine ⟨dex, mkt, pflL, ownerL, pflS, ownerS, ix, pid, args, s15, hU, hLen10, hargs, ?_, hSpA, hM8,
     hW9, hQ16, by rw [hE24, hep], ?_⟩
   · rw [← hep]; exact of_decide_eq_true hMaxP
-  · rcases ifRunT h with ⟨hm, h⟩ | ⟨hm, h⟩
+  · rcases ifRunL h with ⟨hm, h⟩ | ⟨hm, h⟩
     · exact Or.inl ⟨beq_iff_eq.mp hm, h⟩
     · exact Or.inr ⟨fun he => hm (beq_iff_eq.mpr he), h⟩
 
@@ -3848,19 +3344,9 @@ theorem handleTrade_open_arm_spread_band {input : Ptr} {s post : SvmState}
     hCore⟩ := handleTrade_arg_wiring (by omega) hHi h
   refine ⟨dex, mkt, pflL, ownerL, pflS, ownerS, ix, pid, args, sA, hU, hargs, hM8, fun hmode => ?_⟩
   have hSp800 : StackRoom sA 800 := by
-    have h8 : (8 : UInt64).toNat = 8 := rfl
-    have h40 : (40 : UInt64).toNat = 40 := rfl
-    have e1 : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h8]; omega)) |>.trans (by rw [h8])
-    have e2 : (s.stackSp - 8 - 40).toNat = s.stackSp.toNat - 8 - 40 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [e1, h40]; omega)) |>.trans
-        (by rw [e1, h40])
-    have e3 : (s.stackSp - 8 - 40 - 40).toNat = s.stackSp.toNat - 8 - 40 - 40 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [e2, h40]; omega)) |>.trans
-        (by rw [e2, h40])
     unfold StackRoom
-    rw [hSpA, hargs, e3]
-    constructor <;> omega
+    rw [hSpA, hargs]
+    constructor <;> u64_arith
   rcases hCore with ⟨h4, -⟩ | ⟨-, hTC⟩
   · rw [hmode] at h4; exact absurd h4 (by decide)
   · exact tradeCore_mode0_spread_band (hQF dex mkt pflL ownerL pflS ownerS ix pid hU) hSp800
