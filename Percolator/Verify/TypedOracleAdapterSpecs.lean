@@ -1977,5 +1977,26 @@ theorem oracleAdapter_init_pythV2_rejects_zero_feedId
   svm_peel_all h
   assumption
 
+/-- **F3:** a successful `handleInitAdapter` has `1 ≤ maxFeedAge ≤ MAX_ORACLE_STALENESS` (9000). -/
+theorem oracleAdapter_init_maxFeedAge_capped (input : Ptr) (s s' : SvmState)
+    (h : handleInitAdapter input s = .ok () s') :
+    ∃ (n : UInt64) (adp : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      Input.parseIxOnly input s = .ok (n, adp, ix, progId) s ∧
+      1 ≤ s.readU64 (ix.ptr + 4) ∧ s.readU64 (ix.ptr + 4) ≤ MAX_ORACLE_STALENESS := by
+  unfold handleInitAdapter at h
+  obtain ⟨⟨n, adp, ix, progId⟩, hParse, h⟩ := bind_pureM_ok h
+  dsimp only at h
+  svm_peel h
+  svm_peel h
+  obtain ⟨admin, _, h⟩ := bind_pureM_ok h
+  obtain ⟨percProg, _, h⟩ := bind_pureM_ok h
+  obtain ⟨mkt, _, h⟩ := bind_pureM_ok h
+  obtain ⟨feed, _, h⟩ := bind_pureM_ok h
+  svm_peel_all h
+  refine ⟨n, adp, ix, progId, hParse, ?_⟩
+  exact hg.1.1
+
+#print axioms oracleAdapter_init_maxFeedAge_capped
+
 end Percolator.Verify.TypedOracleAdapterSpecs
 

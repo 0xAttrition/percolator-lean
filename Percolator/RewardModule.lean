@@ -350,18 +350,16 @@ theorem virtBidsCapped_in_bounds (Q r : Nat) (hQ : 1 ≤ Q) (hr : 1 ≤ r) :
 
 /-! ### Runtime Helpers & Outlined CPIs -/
 
-/-- Overflow-free `min MAX_VIRT_BIDS (ceil(totalPot * resRate / POS_SCALE))`: NEVER overflows `UInt64`
+/-- Overflow-free `ceil(totalPot * resRate / POS_SCALE)`, REJECTED (`PErr.invalidParams`) if `> MAX_VIRT_BIDS`; never overflows `UInt64`
     even if `resRate == MAX_RATE_E6 (10^12)` and `totalPot >= 18.4M` quote units! -/
 def computeVirtBidsU64 (totalPot resRate : UInt64) : SolanaM UInt64 := do
-  if resRate <= POS_SCALE then
-    if totalPot >= MAX_VIRT_BIDS then return MAX_VIRT_BIDS
-    let v ← mulDiv64Ceil totalPot resRate POS_SCALE
-    return if v > MAX_VIRT_BIDS then MAX_VIRT_BIDS else v
-  else
-    let q := totalPot / POS_SCALE
-    if q >= MAX_VIRT_BIDS / resRate then return MAX_VIRT_BIDS
-    let v ← mulDiv64Ceil totalPot resRate POS_SCALE
-    return if v > MAX_VIRT_BIDS then MAX_VIRT_BIDS else v
+  -- F7: REJECT (never silently saturate) when `ceil(Q * r / 10^6) > MAX_VIRT_BIDS`.
+  -- (`resRate > POS_SCALE`: `q > MAX/r` ⇒ `q*r > MAX` ⇒ exact reject; else the ceil is `< 2^63`, no u64 overflow.)
+  if resRate > POS_SCALE then
+    SolanaM.require (totalPot / POS_SCALE <= MAX_VIRT_BIDS / resRate) PErr.invalidParams
+  let v ← mulDiv64Ceil totalPot resRate POS_SCALE
+  SolanaM.require (v <= MAX_VIRT_BIDS) PErr.invalidParams
+  return v
 
 def requireNonDup (acc : AccountView) : SolanaM Unit :=
   AccountView.requireNonDup acc PErr.aliasedAccounts

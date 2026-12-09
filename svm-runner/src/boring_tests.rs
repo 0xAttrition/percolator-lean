@@ -10511,7 +10511,7 @@ pub fn test_56_issue25_oracle_adapter_funding_gate_and_clamp(
     write_feed(&mut e.svm, feed2, init_p2, clk.slot);
     let mut init2 = vec![0u8; 28];
     init2[0] = 0; init2[1] = orac2_bump; init2[2] = 0;
-    init2[4..12].copy_from_slice(&1_000_000u64.to_le_bytes());
+    init2[4..12].copy_from_slice(&9_000u64.to_le_bytes());
     init2[12..20].copy_from_slice(&500u64.to_le_bytes());
     init2[20..28].copy_from_slice(&500u64.to_le_bytes()); // fundingBpsPerStep = 500 (5% -> exceeds both remBudget & maxFundDelta!)
     send_ok(&mut e.svm, Instruction {
@@ -11345,6 +11345,189 @@ pub fn test_64_companion_pdd_regressions(
     println!("       [t64] Companion PDD regressions PASSED: dead-feed crank rejected (300, lastOracleSlot frozen), Hawkes vol seeded at Init + Trade #1 persists price -> Trade #2 not blind!");
 }
 
+/// Test 66: Grok companion F3/F6/F7/F8 regressions (zero core ABI change).
+///   F3: `OracleAdapter.InitAdapter` rejects `maxFeedAge > 9000` (`2^64-1`, `9001`) with `Custom(103)`; `9000` accepted.
+///   F6: `LimitMatcher.CrankTrailing` rejects a non-`STATUS_ACTIVE` market (`Custom(101)`).
+///   F7: `RewardModule.StartEpoch` rejects `ceil(Q*r/1e6) > 2^62-1` (`Custom(103)`) instead of saturating.
+///   F8: `PercolatorVault.SetVaultMatcher` rejects an AMM slot with `maxFeedAge` outside `1..=300` (`Custom(507)`).
+pub fn test_66_companion_grok_f3_f6_f7_f8_regressions(
+    elf: &[u8],
+    limit_matcher_elf: &[u8],
+    adapter_elf: &[u8],
+    pv_elf: &[u8],
+    reward_elf: &[u8],
+    oracle_amm_elf: &[u8],
+) {
+    let patch = |svm: &mut LiteSVM, a: Address, off: usize, v: &[u8]| {
+        let mut acc = svm.get_account(&a).unwrap();
+        acc.data[off..off + v.len()].copy_from_slice(v);
+        svm.set_account(a, acc).unwrap();
+    };
+
+    // ---------- F6: CrankTrailing requires STATUS_ACTIVE ----------
+    {
+        let mut e = BoringEnv::new(elf);
+        let lm_prog = Address::new_unique();
+        e.svm.add_program(lm_prog, limit_matcher_elf).unwrap();
+        let btc = e.create_market(100 * POS_SCALE, 10, 1000, 500, 100, 5, 75);
+        let btc_mid = read_u64(&e.svm, &btc, 8);
+        let alice = e.create_trader(1_000 * POS_SCALE, 200 * POS_SCALE);
+        let ctx = create_prog_acc(&mut e.svm, &lm_prog, 896);
+        send_ok(&mut e.svm, Instruction { program_id: lm_prog, accounts: vec![
+            AccountMeta::new(ctx, false), AccountMeta::new_readonly(alice.kp.pubkey(), true),
+            AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(e.dex, false),
+        ], data: vec![0u8] }, &e.payer, &[&e.payer, &alice.kp]);
+        let mut d = vec![1u8, 4, 3, 0, 0, 0xFF];
+        d.extend_from_slice(&btc_mid.to_le_bytes());
+        d.extend_from_slice(&0u64.to_le_bytes());
+        d.extend_from_slice(&(100 * POS_SCALE).to_le_bytes());
+        d.extend_from_slice(&POS_SCALE.to_le_bytes());
+        d.extend_from_slice(&0u64.to_le_bytes());
+        d.extend_from_slice(&200u64.to_le_bytes());
+        send_ok(&mut e.svm, Instruction { program_id: lm_prog, accounts: vec![
+            AccountMeta::new(ctx, false), AccountMeta::new_readonly(alice.kp.pubkey(), true),
+        ], data: d }, &e.payer, &[&e.payer, &alice.kp]);
+        let crank = Instruction { program_id: lm_prog, accounts: vec![
+            AccountMeta::new(ctx, false), AccountMeta::new_readonly(btc, false),
+        ], data: vec![5u8, 4] };
+        let wm_off = 256 + 4 * 80 + 24;
+        e.update_oracle(btc, 105 * POS_SCALE, 0, 0);
+        // Wind-down / resolved status: ratchet MUST be rejected and the watermark untouched.
+        patch(&mut e.svm, btc, MKT_STATUS, &[2u8]);
+        send_err_custom(&mut e.svm, crank.clone(), &e.payer, &[&e.payer], 101, "F6: CrankTrailing MUST reject non-ACTIVE market (101)");
+        assert_eq!(read_u64(&e.svm, &ctx, wm_off), 100 * POS_SCALE, "F6: watermark untouched on non-ACTIVE market");
+        patch(&mut e.svm, btc, MKT_STATUS, &[0u8]);
+        send_ok(&mut e.svm, crank, &e.payer, &[&e.payer]);
+        assert_eq!(read_u64(&e.svm, &ctx, wm_off), 105 * POS_SCALE, "F6: ACTIVE market still ratchets");
+    }
+
+    // ---------- F3 + F8: adapter maxFeedAge cap; vault AMM slot maxFeedAge 1..=300 ----------
+    {
+        let mut e = BoringEnv::new(elf);
+        let adp_prog = Address::new_unique();
+        let pv_prog = Address::new_unique();
+        let amm_prog = Address::new_unique();
+        e.svm.add_program(adp_prog, adapter_elf).unwrap();
+        e.svm.add_program(pv_prog, pv_elf).unwrap();
+        e.svm.add_program(amm_prog, oracle_amm_elf).unwrap();
+        let pyth_prog_id = Address::from_str_const("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
+        let btc_fid = [0x44u8; 32];
+        let mut clk: Clock = e.svm.get_sysvar();
+        if clk.unix_timestamp < 1_760_000_000 { clk.unix_timestamp = 1_760_000_000; e.svm.set_sysvar(&clk); }
+        let btc_feed = create_prog_acc(&mut e.svm, &pyth_prog_id, 133);
+        {
+            let cur_ts = e.svm.get_sysvar::<Clock>().unix_timestamp;
+            let mut acc = e.svm.get_account(&btc_feed).unwrap();
+            acc.data[0..8].copy_from_slice(&[34, 241, 35, 99, 157, 126, 244, 205]);
+            acc.data[40] = 1;
+            acc.data[41..73].copy_from_slice(&btc_fid);
+            acc.data[73..81].copy_from_slice(&((100 * POS_SCALE) as i64).to_le_bytes());
+            acc.data[89..93].copy_from_slice(&(-6i32).to_le_bytes());
+            acc.data[93..101].copy_from_slice(&cur_ts.to_le_bytes());
+            acc.data[125..133].copy_from_slice(&e.slot.to_le_bytes());
+            e.svm.set_account(btc_feed, acc).unwrap();
+        }
+        let btc_adp_kp = create_prog_acc_kp(&mut e.svm, &adp_prog, ADP_SIZE);
+        let btc_adp = btc_adp_kp.pubkey();
+        let (btc_pda, btc_bump) = Address::find_program_address(&[b"orac", btc_adp.as_ref()], &adp_prog);
+        let m_btc = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(&mut e.svm, ix_create_market(e.prog_id, e.dex, m_btc, e.mint, btc_pda, e.admin.pubkey(), 100 * POS_SCALE, 10, 500, 1000, 500, 50, 25, 75, 1_000_000 * POS_SCALE), &e.payer, &[&e.payer, &e.admin]);
+        e.markets.push(m_btc);
+        let init_adp = |e: &BoringEnv, age: u64| -> Instruction {
+            let mut ib = vec![0u8; 60];
+            ib[1] = btc_bump; ib[2] = 1;
+            ib[4..12].copy_from_slice(&age.to_le_bytes()); ib[12..20].copy_from_slice(&500u64.to_le_bytes());
+            ib[28..60].copy_from_slice(&btc_fid);
+            Instruction { program_id: adp_prog, accounts: vec![
+                AccountMeta::new(btc_adp, true), AccountMeta::new_readonly(e.admin.pubkey(), false),
+                AccountMeta::new_readonly(e.prog_id, false), AccountMeta::new_readonly(m_btc, false),
+                AccountMeta::new_readonly(btc_feed, false),
+            ], data: ib }
+        };
+        // F3
+        for bad in [u64::MAX, 200_000u64, 9_001u64] {
+            let ix = init_adp(&e, bad);
+            send_err_custom(&mut e.svm, ix, &e.payer, &[&e.payer, &btc_adp_kp], 103, "F3: InitAdapter MUST reject maxFeedAge > 9000 (103)");
+        }
+        let ix = init_adp(&e, 9_000);
+        send_ok(&mut e.svm, ix, &e.payer, &[&e.payer, &btc_adp_kp]);
+        let btc_id = read_u64(&e.svm, &m_btc, 8);
+
+        // F8
+        let vault_kp = create_prog_acc_kp(&mut e.svm, &pv_prog, PV_SIZE);
+        let vault = vault_kp.pubkey();
+        let (v_pda, v_bump) = Address::find_program_address(&[b"pvlt", vault.as_ref()], &pv_prog);
+        let v_pfl = create_prog_acc(&mut e.svm, &e.prog_id, PFL_SIZE);
+        e.portfolios.push(v_pfl);
+        let v_fee_tok = create_tok_acc(&mut e.svm, &e.mint, &v_pda, 0);
+        send_ok(&mut e.svm, ix_init_pv_vault(pv_prog, vault, e.payer.pubkey(), e.dex, v_pfl, v_pda, v_fee_tok, e.prog_id, amm_prog, v_bump, 0, 100_000 * POS_SCALE, POS_SCALE, &[btc_id]), &e.payer, &[&e.payer, &vault_kp]);
+        let amm_ctx_kp = create_prog_acc_kp(&mut e.svm, &amm_prog, ORACLE_AMM_SIZE);
+        let amm_ctx = amm_ctx_kp.pubkey();
+        let mkts = [OracleAmmMarketSpec { feed: btc_feed, mkt: m_btc, adp: btc_adp, feed_type: 1, corr_group: 1, market_id: btc_id, max_inv_qty: 100 * POS_SCALE, max_fill_qty: 50 * POS_SCALE, max_feed_age: 60, max_conf_bps: 500, feed_id: Some(btc_fid) }];
+        send_ok(
+            &mut e.svm,
+            ix_init_oracle_amm_ev(
+                amm_prog, amm_ctx, v_pfl, e.prog_id, 0, 20, 5, 15, 5, 20_000, 20_000,
+                OracleAmmEvCfg { cross_beta_bps: 10, toxic_flow_max_bps: 40, basis_surcharge_bps: 10_000, quad_impact_bps: 20, vol_mult_bps: 5_000, ewma_decay_slots: 32 },
+                &mkts,
+            ),
+            &e.payer, &[&e.payer, &amm_ctx_kp],
+        );
+        let age_off = AMM_SLOTS_BASE + 24;
+        let set_m = ix_set_pv_matcher(pv_prog, vault, e.payer.pubkey(), v_pfl, v_pda, e.prog_id, Some(amm_ctx), None);
+        for bad in [0u64, 301, 1_000_000_000_000] {
+            patch(&mut e.svm, amm_ctx, age_off, &bad.to_le_bytes());
+            send_err_custom(&mut e.svm, set_m.clone(), &e.payer, &[&e.payer, &vault_kp], 507, "F8: SetVaultMatcher MUST reject maxFeedAge outside 1..=300 (507)");
+        }
+        patch(&mut e.svm, amm_ctx, age_off, &300u64.to_le_bytes());
+        send_ok(&mut e.svm, set_m, &e.payer, &[&e.payer, &vault_kp]);
+    }
+
+    // ---------- F7: StartEpoch rejects (not saturates) an over-cap virtual bid ----------
+    {
+        let mut e = BoringEnv::new(elf);
+        let rew_prog = Address::new_unique();
+        e.svm.add_program(rew_prog, reward_elf).unwrap();
+        let rew_cfg_kp = create_prog_acc_kp(&mut e.svm, &rew_prog, REW_SIZE);
+        let rew_cfg = rew_cfg_kp.pubkey();
+        let (rew_pda, rew_bump) = Address::find_program_address(&[b"rewm", rew_cfg.as_ref()], &rew_prog);
+        let m_rew = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        send_ok(
+            &mut e.svm,
+            ix_create_market_with_reward(e.prog_id, e.dex, m_rew, e.mint, e.oracle.pubkey(), e.payer.pubkey(),
+                100 * POS_SCALE, 10, 500, 0, 1000, 500, 50, 50, 75, 1_000_000 * POS_SCALE, POS_SCALE, rew_pda),
+            &e.payer, &[&e.payer],
+        );
+        e.markets.push(m_rew);
+        let t_mint = Address::new_unique();
+        {
+            let mut md = vec![0u8; 82];
+            md[36..44].copy_from_slice(&(1_000_000 * POS_SCALE).to_le_bytes());
+            md[44] = 6; md[45] = 1;
+            e.svm.set_account(t_mint, Account { lamports: 10_000_000, data: md, owner: TOKEN_PROGRAM_ID, executable: false, rent_epoch: 0 }).unwrap();
+        }
+        let rew_qv  = create_tok_acc(&mut e.svm, &e.mint, &rew_pda, 0);
+        let rew_esc = create_tok_acc(&mut e.svm, &t_mint, &rew_pda, 0);
+        send_ok(
+            &mut e.svm,
+            ix_init_reward(rew_prog, rew_cfg, e.payer.pubkey(), e.prog_id, e.dex, m_rew, rew_pda,
+                e.mint, rew_qv, TOKEN_PROGRAM_ID, t_mint, rew_esc, TOKEN_PROGRAM_ID, None,
+                rew_bump, 0, 32, 100_000, 100_000),
+            &e.payer, &[&e.payer, &rew_cfg_kp],
+        );
+        let ep = create_prog_acc(&mut e.svm, &rew_prog, EPOCH_SIZE);
+        let start = ix_start_epoch(rew_prog, rew_cfg, ep, e.dex, m_rew, rew_pda, e.mint, e.dex_vault, rew_qv, TOKEN_PROGRAM_ID, e.prog_id);
+        // r = MAX_RATE_E6 (1e12), Q = 1e13  =>  ceil(Q*r/1e6) = 1e19 > 2^62-1: MUST reject (103), not saturate.
+        patch(&mut e.svm, rew_cfg, 344, &1_000_000_000_000u64.to_le_bytes());
+        patch(&mut e.svm, rew_cfg, 368, &10_000_000_000_000u64.to_le_bytes());
+        send_err_custom(&mut e.svm, start.clone(), &e.payer, &[&e.payer], 103, "F7: StartEpoch MUST reject over-cap virtBids (103)");
+        // Same rate, Q = 1e6  =>  ceil = 1e12 <= cap: accepted.
+        patch(&mut e.svm, rew_cfg, 368, &1_000_000u64.to_le_bytes());
+        send_ok(&mut e.svm, start, &e.payer, &[&e.payer]);
+    }
+    println!("       [t66] Grok companion F3/F6/F7/F8 regressions PASSED: maxFeedAge cap (103), trailing non-ACTIVE (101), virtBids over-cap reject (103), vault AMM maxFeedAge 1..=300 (507)!");
+}
+
 pub fn test_63_overnight_audit_pdd_regressions(
     elf: &[u8],
     adp_elf: &[u8],
@@ -11863,4 +12046,5 @@ mod tests {
     #[test] fn boring_62_post_adl_margin_accuracy_and_bleed_bound() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_62_post_adl_margin_accuracy_and_bleed_bound(&e); }
     #[test] fn boring_63_overnight_audit_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, _, ins) = load_elfs(); test_63_overnight_audit_pdd_regressions(&e, &adp, &pv, &oamm, &ins); }
     #[test] fn boring_64_companion_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, ewo, _) = load_elfs(); test_64_companion_pdd_regressions(&e, &adp, &pv, &oamm, &ewo); }
+    #[test] fn boring_66_companion_grok_f3_f6_f7_f8_regressions() { let (e, _, lm, adp, pv, rew, oamm, _, _) = load_elfs(); test_66_companion_grok_f3_f6_f7_f8_regressions(&e, &lm, &adp, &pv, &rew, &oamm); }
 }

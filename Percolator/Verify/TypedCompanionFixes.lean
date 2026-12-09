@@ -4,6 +4,8 @@ import LeanSVM.Verify
 import Percolator.Matcher
 import Percolator.OracleAdapter
 import Percolator.PercolatorVault
+import Percolator.RewardModule
+import Percolator.LimitMatcher
 import LeanSVM.Verify.DoStep
 
 namespace Percolator.Verify.TypedCompanionFixes
@@ -431,5 +433,60 @@ theorem percolatorVault_fresh_receipt_requires_signer
 #print axioms oracleAdapter_carry_preserves_base_clock
 #print axioms commitBasePublication_preserves_config
 #print axioms percolatorVault_fresh_receipt_requires_signer
+
+/-! ### Grok F3/F6/F7/F8 companion guards -/
+
+/-- **F7:** `computeVirtBidsU64` never saturates: success ⇒ the exact `ceil(Q·r/10^6)` is `≤ MAX_VIRT_BIDS`
+    (over-cap inputs are rejected with `PErr.invalidParams` instead of inflating `quotePaid`). -/
+theorem rewardModule_virtBids_rejects_overcap (p r v : UInt64) (s s' : SvmState)
+    (h : RewardModule.computeVirtBidsU64 p r s = .ok v s') : v ≤ RewardModule.MAX_VIRT_BIDS := by
+  unfold RewardModule.computeVirtBidsU64 at h
+  split at h
+  · svm_peel_all h
+    rw [bind_ok_iff] at h
+    obtain ⟨w, s1, _, h⟩ := h
+    svm_peel_all h
+    cases h; exact hg
+  · dsimp only at h
+    rw [bind_ok_iff] at h
+    obtain ⟨w, s1, _, h⟩ := h
+    svm_peel_all h
+    cases h; exact hg
+
+theorem oracleAdapter_maxOracleStaleness_rejects_extremes :
+    OracleAdapter.MAX_ORACLE_STALENESS = MAX_STALENESS ∧
+    ¬ (200_000 ≤ OracleAdapter.MAX_ORACLE_STALENESS) ∧
+    ¬ (0xFFFFFFFFFFFFFFFF ≤ OracleAdapter.MAX_ORACLE_STALENESS) := by decide
+
+/-- **F6:** a successful `CrankTrailing` read `status == STATUS_ACTIVE` from the pinned market
+    (resolved / wind-down markets are rejected with `PErr.invalidStatus`). -/
+theorem limitMatcher_crankTrailing_requires_active (input : Ptr) (s s' : SvmState)
+    (h : LimitMatcher.handleCrankTrailing input s = .ok () s') :
+    ∃ (ctx mkt : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr) (s1 : SvmState),
+      parseStrict2 input PErr.aliasedAccounts s = .ok (ctx, mkt, ix, progId) s1 ∧
+      s1.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE := by
+  unfold LimitMatcher.handleCrankTrailing at h
+  rw [bind_ok_iff] at h
+  obtain ⟨⟨ctx, mkt, ix, progId⟩, s1, hParse, h⟩ := h
+  dsimp only at h
+  svm_peel_all h
+  exact ⟨ctx, mkt, ix, progId, s1, hParse, by assumption⟩
+
+/-- **F8:** a successful `checkAmmNoCustomFeedLoop` at slot `i` implies `1 ≤ maxFeedAge ≤ 300`
+    (the canonical `OracleAmmMatcher` `InitOracleAmm` range). -/
+theorem percolatorVault_ammSlot_feedAge_bounded (mcData : Ptr) (i mcCount : UInt64) (s s' : SvmState)
+    (h : PercolatorVault.checkAmmNoCustomFeedLoop mcData i mcCount s = .ok () s') (hi : i < mcCount) :
+    let sPtr := mcData + OracleAmmMatcher.AmmOff.slotsBase + i * OracleAmmMatcher.AmmOff.slotStride
+    1 ≤ s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxFeedAge) ∧
+    s.readU64 (sPtr + OracleAmmMatcher.AmmSlotOff.maxFeedAge) ≤ 300 := by
+  rw [PercolatorVault.checkAmmNoCustomFeedLoop] at h
+  simp only [hi, dite_true] at h
+  svm_peel_all h
+  exact ⟨hg.1.2, hg.2⟩
+
+#print axioms rewardModule_virtBids_rejects_overcap
+#print axioms oracleAdapter_maxOracleStaleness_rejects_extremes
+#print axioms limitMatcher_crankTrailing_requires_active
+#print axioms percolatorVault_ammSlot_feedAge_bounded
 
 end Percolator.Verify.TypedCompanionFixes

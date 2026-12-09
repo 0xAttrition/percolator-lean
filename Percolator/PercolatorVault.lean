@@ -455,7 +455,9 @@ def checkAmmNoCustomFeedLoop (mcData : Ptr) (i mcCount : UInt64) : SolanaM Unit 
     let sPtr := mcData + OracleAmmMatcher.AmmOff.slotsBase + i * OracleAmmMatcher.AmmOff.slotStride
     let ft ← loadU8 sPtr OracleAmmMatcher.AmmSlotOff.feedType
     let mcConf ← loadU64 sPtr OracleAmmMatcher.AmmSlotOff.maxConfBps
-    SolanaM.require (ft != OracleAdapter.FEED_CUSTOM && mcConf <= 500) VErr.matcherNotAllowed
+    let mcAge ← loadU64 sPtr OracleAmmMatcher.AmmSlotOff.maxFeedAge
+    -- F8: canonical `OracleAmmMatcher` caps `maxFeedAge` at `1..=300`.
+    SolanaM.require (ft != OracleAdapter.FEED_CUSTOM && mcConf <= 500 && mcAge >= 1 && mcAge <= 300) VErr.matcherNotAllowed
     checkAmmNoCustomFeedLoop mcData (i + 1) mcCount
   else
     return ()

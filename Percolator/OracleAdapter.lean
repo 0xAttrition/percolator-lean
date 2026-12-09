@@ -38,6 +38,9 @@ def MAGIC_ADAPTER : UInt32 := 0x5044414F -- "OADP"
 def MAGIC_FEED    : UInt32 := 0x44454546 -- "FEED"
 def TAG_ORAC_AUTH : UInt32 := 0x6361726F -- "orac"
 
+/-- F3: upper bound on adapter `maxFeedAge` (slots/seconds), matching `Market.maxStaleness <= MAX_STALENESS`. -/
+def MAX_ORACLE_STALENESS : UInt64 := 9_000
+
 /-- Supported on-chain oracle account formats. -/
 def FEED_CUSTOM      : UInt8 := 0
 def FEED_PYTH_V2     : UInt8 := 1
@@ -553,7 +556,7 @@ def handleInitAdapter (input : Ptr) : SolanaM Unit := do
   let maxConfBps  ← loadU64 ix.ptr 12
   let fundBpsStep ← loadU64 ix.ptr 20
   SolanaM.require (feedType <= FEED_SWITCHBOARD) OErr.badFeedFormat
-  SolanaM.require (maxFeedAge >= 1 && maxConfBps <= BPS_DEN && fundBpsStep <= BPS_DEN) PErr.invalidParams
+  SolanaM.require (maxFeedAge >= 1 && maxFeedAge <= MAX_ORACLE_STALENESS && maxConfBps <= BPS_DEN && fundBpsStep <= BPS_DEN) PErr.invalidParams
 
   if ix.len >= 60 && feedType == FEED_PYTH_V2 then
     let fid0 ← loadU64 ix.ptr 28

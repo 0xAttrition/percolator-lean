@@ -775,6 +775,8 @@ def handleCrankTrailing (input : Ptr) : SolanaM Unit := do
   let mData := AccountView.dataPtr mkt
   SolanaM.require ((← loadU32 mData MktOff.magic) == MAGIC_MARKET) LErr.badMarket
   SolanaM.require (← pubkeyEq (mData + MktOff.dex) (d + BookOff.dex)) LErr.badMarket
+  -- F6: never ratchet off a resolved / wind-down (stale) mark.
+  SolanaM.require ((← loadU8 mData MktOff.status) == STATUS_ACTIVE) PErr.invalidStatus
 
   let slotIdx := (← loadU8 ix.ptr 1).toUInt64
   SolanaM.require (slotIdx < MAX_ORDERS) LErr.badSlot
