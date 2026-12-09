@@ -398,16 +398,15 @@ def IsPflAcct (progId : Pubkey) (a : ChainAcct) : Prop :=
 def IsRetiredAcct (progId : Pubkey) (a : ChainAcct) : Prop :=
   a.owner = progId ∧ 4 ≤ a.data.size ∧ byteArrayReadU32 a.data 0 = MAGIC_CLOSED
 
-/-- Sum of a per-leg `UInt64` field over the *active* leg slots of a portfolio. -/
+/-- Sum of a per-leg `UInt64` field over all `MAX_LEGS` slots of a portfolio
+    (matching `TypedKernelSpecs.legSum` and `Promises.PflTotalLockedMmExact`). -/
 def legSum (f : Leg → UInt64) (a : ChainAcct) : Nat :=
-  ((List.range MAX_LEGS.toNat).map fun j =>
-    if (legOf a j).active = 0 then 0 else (f (legOf a j)).toNat).sum
+  ((List.range MAX_LEGS.toNat).map fun j => (f (legOf a j)).toNat).sum
 
-/-- Portfolio MM exactness: header totals equal the sums over active legs. -/
+/-- Portfolio locked-MM exactness: `totalLockedMm` equals the exact sum of `lockedMm`
+    across all 8 leg slots (matching `Promises.PflTotalLockedMmExact` and `TypedKernelSpecs.legSum`). -/
 def PflMmExact (a : ChainAcct) : Prop :=
-  (pflOf a).totalLockedMm.toNat = legSum Leg.lockedMm a ∧
-  (pflOf a).totalMm.toNat = legSum Leg.cachedMm a ∧
-  (pflOf a).totalIm.toNat = legSum Leg.cachedIm a
+  (pflOf a).totalLockedMm.toNat = legSum Leg.lockedMm a
 
 /-- Dex bucket conservation `C + I + R + F + B = V`. -/
 def DexBucketsConserved (d : Dex) : Prop :=
@@ -490,19 +489,38 @@ theorem AuthFrozen.trans {progId dexKey : Pubkey} {c1 c2 c3 : AccountDb}
 
 /-! ## 3. Typed world, ledger, and the per-handler obligation interface -/
 
-/-- Deployment parameters of a typed chain trace over the compiled `Core.dispatch`. -/
+/-- Deployment parameters of a typed chain trace over the compiled `Core.dispatch`
+    (matching `Assumptions.PercolatorTCB` 1:1). -/
 structure TypedWorld where
   progId : Pubkey
   dexKey : Pubkey
   vaultKey : Pubkey
+  vaultBump : UInt8
   isOffCurve : IsOffCurvePda
   allowedSigners : Pubkey → Prop
   allowedInboundPdas : Pubkey → Prop
   /-- The vault token account key is an off-curve program PDA (nobody can sign for it). -/
   hVaultOff : isOffCurve vaultKey
+  /-- The vault PDA is derived from `[TAG_DEX_VAULT, dexKey, vaultBump]` under `progId`. -/
+  hVaultDerived :
+    pdaDerive (pda3SeedsBytes TAG_DEX_VAULT dexKey vaultBump) (pubkeyToBytes progId) =
+      pubkeyToBytes vaultKey
+  /-- Cryptographic PDA target-seed uniqueness: no other `(otherDex, otherBump)` can derive `vaultKey`. -/
+  hVaultUnique :
+    PdaTargetSeedUnique vaultKey (pda3SeedsBytes TAG_DEX_VAULT dexKey vaultBump)
+      (pubkeyToBytes progId)
 
 namespace TypedWorld
 variable (w : TypedWorld)
+
+/-- Derived 3-seed vault PDA uniqueness: any `TAG_DEX_VAULT` signing PDA equal to `w.vaultKey`
+    must use `w.dexKey` and `w.vaultBump`. -/
+theorem vaultPdaTargetSeedUnique (otherKey : Pubkey) (otherBump : UInt8)
+    (hEq : pdaDerive (pda3SeedsBytes TAG_DEX_VAULT otherKey otherBump) (pubkeyToBytes w.progId) =
+           pubkeyToBytes w.vaultKey) :
+    otherKey = w.dexKey ∧ otherBump = w.vaultBump := by
+  have ⟨_, hKey, hBump⟩ := pda3_target_seed_unique w.hVaultUnique hEq
+  exact ⟨hKey, hBump⟩
 
 /-- The Agave chain step over the compiled `Percolator.Core.dispatch` (`CpiPolicyAgave` matchers). -/
 abbrev Step : AccountDb → AccountDb → List Pubkey → Prop :=
