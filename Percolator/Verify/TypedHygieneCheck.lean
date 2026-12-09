@@ -29,6 +29,7 @@ import Percolator.Verify.TypedTradeWire2
 import Percolator.Verify.TypedTradeWire3
 import Percolator.Verify.TypedComposition
 import Percolator.Verify.TypedInsSlippageAndNoSat
+import Percolator.Verify.TypedCensorshipBounds
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -109,6 +110,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedTradeWire3.",
     "Percolator.Verify.TypedComposition.",
     "Percolator.Verify.TypedInsSlippageAndNoSat.",
+    "Percolator.Verify.TypedCensorshipBounds.",
     "Percolator.Verify.PureKernels.",
     "Percolator.Verify.PureTradeCore.",
     "Percolator.Verify.PureLiquidateAndWindDown.",
