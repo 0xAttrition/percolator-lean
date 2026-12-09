@@ -55,10 +55,20 @@ When a losing position settles a loss on a market, cash is taken strictly in thi
 ## What traders and insurance LPs get
 
 ### 1. Your money is where the exchange says it is.
-- **Promise:** Every dollar on the books (collateral, insurance, payout pots, rewards, and market buffers) sits in one token vault that no key controls.
+- **Promise.** Every dollar on the books (collateral, insurance, payout pots, rewards, and market buffers)
+  sits in one token vault whose transfer authority is an off-curve PDA.
 - **Example:** You deposit $10,000 and do nothing; whatever anyone else does, your balance never goes down.
 - **Catch:** Unsolicited token transfers sent straight to the vault outside an exchange deposit can leave extra uncounted tokens there, never a shortage.
-- **Proof (Tier A, unconditional over every `ProgramAgaveTrace`):** [`TypedComposition.vault_never_insolvent`](Percolator/Verify/TypedComposition.lean#L68) (`C + I + R + F + B = V ≤ SPL vault`, surplus never decreases), [`TypedComposition.bounty_not_claimable`](Percolator/Verify/TypedComposition.lean#L90) (exact inflow/outflow telescoping, `unauthorisedOut = 0`), [`TypedComposition.no_unauthorized_outflow`](Percolator/Verify/TypedComposition.lean#L76). Assumes the vault is an off-curve PDA nobody can sign for (fields of `TypedWorld`). *"Your own balance never goes down" is not a separate whole-trace theorem; it follows from per-handler specs plus these.*
+- **Freeze authority.** By default, `handleInitDex` with `allowFreeze = 0` rejects a mint with a freeze authority.
+  Opting in with `allowFreeze = 1` permits a USDC-style mint whose freeze authority can freeze the vault and
+  block transfers. The trace model excludes that freeze because it falls outside `SplTokenV1AcctRule`.
+- **Proof (Tier A).** Every `ProgramAgaveTrace` from `w.Inv` preserves `C + I + R + F + B = V ≤ SPL vault` and
+  nondecreasing surplus. `TypedWorld` assumes an off-curve vault PDA that nobody can sign for.
+  [`programAgaveTrace_vault_never_insolvent`](Percolator/Verify/TypedComposition.lean#L102)
+- The associated `TypedChainTrace` theorems give exact inflow/outflow telescoping and `unauthorisedOut = 0`.
+  The per-account balance claim uses per-handler specs together with these trace results.
+  [`bounty_not_claimable`](Percolator/Verify/TypedComposition.lean#L90),
+  [`no_unauthorized_outflow`](Percolator/Verify/TypedComposition.lean#L76)
 
 ### 2. Only you can move your money or trade for you.
 - **Promise:** Nobody else can withdraw from your account, trade from it, close it, or change who owns it. Without your signature the only things that happen to it are: someone deposits into it; your profit or loss is settled at the current mark; a position is liquidated below maintenance margin; a position is reduced by ADL because a trader on the other side went bankrupt; a position is closed once the market enters wind-down; you are paid out when a closed market is settled. If you opted in to a market-maker program as a liquidity provider, it can also fill you within the cost limits in item 4.
@@ -114,13 +124,41 @@ When a losing position settles a loss on a market, cash is taken strictly in thi
 - **Cross-margin catch:** if a cleared leg has a shortfall, every other open leg must already be refreshed in the current slot and its market passed as a trailing account; a stale sibling blocks `Op 13` until a permissionless `Op 10` refreshes it.
 - **Example:** Your market's oracle stops past its staleness limit while you hold $10,000 of collateral. Anyone starts wind-down and closes every open leg without a counterparty or your signature, resolves the market, and you withdraw with your own signature while your other markets keep operating.
 - **Catch:** On a live market with a fresh oracle and non-empty buffer, closing still needs a counterparty; exit assumes your transactions get included in blocks.
-- **Proof (Tier B — constructive witnesses on the compiled `Core.dispatch`, not "every state has an exit"):** [`TypedOutageExit.constructive_outage_exit_clear_to_withdraw`](Percolator/Verify/TypedOutageExit.lean#L1430), [`TypedOutageExit.constructive_outage_exit_claim_to_withdraw`](Percolator/Verify/TypedOutageExit.lean#L1588), [`TypedOutageExit.constructive_outage_exit_two_portfolio_full`](Percolator/Verify/TypedOutageExit.lean#L1748) (single-market / flat-sibling portfolios); [`TypedGeneralLiveness.op13_clearDeadLeg_winddown_nonzero_oi`](Percolator/Verify/TypedGeneralLiveness.lean#L1868) (wind-down with live OI), [`TypedGeneralLiveness.op7_withdraw_open_leg_stale_oracle`](Percolator/Verify/TypedGeneralLiveness.lean#L2617) (withdraw with an open stale-oracle sibling leg), [`TypedGeneralLiveness.op17_claimResolved_final_sweep`](Percolator/Verify/TypedGeneralLiveness.lean#L432) (assumes nonzero `insuranceAuth` and `bufferAuth`; when either authority is zero, orphan funds sweep to `rewardAccrued` if `rewardRecipient ≠ 0` or remain unwithdrawable in insurance/buffer, `boring_49`); and [`TypedMultiMarketOutageExit.multiMarket_withdraw_stale_sibling_ok`](Percolator/Verify/TypedMultiMarketOutageExit.lean#L1993) — a user with open legs in **two** markets exits via `Op 14 → Op 13 → Op 16 → Op 10 → Op 7`, with the stale sibling refreshed by an explicit `Op 10`. Its preconditions (`TwoMktHyps`) are narrow — **both legs are zero-effective-exposure dead legs**: the sibling leg is settled on a side with zero open interest, **and** the wound-down market `m0` has `oiLong = 0 ∧ oiShort = 0`, `activeLegs = 1`, the user's `rawBasis` equal to the whole side and the opposite raw 0; plus the freed lock covers `minMm` (`lockOk`) and no other leg is open (`otherFlat`). A user with a live-OI position in a second market is **not** covered by this witness. `op7_withdraw_open_leg_stale_oracle` is a handler-level spec (Tier D), not a chain trace. The two reachability theorems [`TypedGenesisReachable.from_genesis_initDex_agaveTrace_preserves_globalInv`](Percolator/Verify/TypedGenesisReachable.lean#L1051), [`TypedWindDownTrace.dex_to_windDown_reachable`](Percolator/Verify/TypedWindDownTrace.lean#L3550) are **not composed with each other**: `dex_to_windDown_reachable` starts from an arbitrary chain with a Dex and reaches `Op 14` on an **empty** market, and neither reaches any exit witness's precondition. Exercised by `boring_45`–`boring_49`, `boring_55`, `boring_57`.
+- **Proof (Tier B).** The compiled `Core.dispatch` exit witnesses cover single-market or flat-sibling portfolios.
+  The `Op 16` step assumes `totalPosPnl ≠ 0`. The claim-containing exits require a strict remainder
+  (`posPnl.toNat < totalPosPnl.toNat`) at `Op 17`.
+  [Clear to withdraw](Percolator/Verify/TypedOutageExit.lean#L1430),
+  [claim to withdraw](Percolator/Verify/TypedOutageExit.lean#L1588),
+  [two-portfolio exit](Percolator/Verify/TypedOutageExit.lean#L1748)
+- The separate final `Op 17` sweep witness assumes `posPnl = totalPosPnl` and nonzero `insuranceAuth` and
+  `bufferAuth`. For a zero authority, orphan funds sweep to `rewardAccrued` if `rewardRecipient ≠ 0` or
+  remain unwithdrawable in the corresponding bucket (`boring_49`).
+  [`op17_claimResolved_final_sweep`](Percolator/Verify/TypedGeneralLiveness.lean#L432)
+- The live-OI wind-down `Op 13` witness assumes a non-losing leg and a stale oracle. There is also a Tier D
+  `Op 7` handler spec for withdrawal with an open sibling leg whose oracle is stale.
+  [`op13_clearDeadLeg_winddown_nonzero_oi`](Percolator/Verify/TypedGeneralLiveness.lean#L1702),
+  [`op7_withdraw_open_leg_stale_oracle`](Percolator/Verify/TypedGeneralLiveness.lean#L2395)
+- The two-market witness takes `Op 14 → Op 13 → Op 16 → Op 10 → Op 7`, refreshing the sibling with `Op 10`.
+  `TwoMktHyps` assumes both legs have zero effective exposure. The sibling is settled on a zero-OI side.
+  The winding-down market has zero OI on both sides, one active leg, the user's raw basis equal to the whole
+  side, zero raw basis on the opposite side, and `totalPosPnl ≠ 0`. The freed lock covers `minMm` (`lockOk`),
+  and all other legs are flat (`otherFlat`).
+  [`multiMarket_withdraw_stale_sibling_ok`](Percolator/Verify/TypedMultiMarketOutageExit.lean#L1937)
+- The genesis and wind-down reachability theorems are separate. The latter starts from a chain with a Dex and
+  reaches `Op 14` on an empty market. The exit witnesses start from their own preconditions.
+  [Genesis reachability](Percolator/Verify/TypedGenesisReachable.lean#L1051),
+  [wind-down reachability](Percolator/Verify/TypedWindDownTrace.lean#L3550).
+  LiteSVM exercises exit paths in `boring_45`–`boring_49`, `boring_55`, and `boring_57`.
 
 ### 11. Withdrawing.
 - **Promise:** If you are above initial margin after the withdrawal, one transaction signed by you gets the money out. A stalled oracle does not block it when your other legs are flat or already refreshed.
 - **Example:** Your portfolio holds $8,000 of collateral against $5,000 of initial margin; a single transaction signed by you withdraws $3,000 to your token account even if one market's oracle is stalled.
 - **Catch:** The withdrawal must refresh active non-bankrupt positions in the same slot and be included in a block.
-- **Proof (Tier B/D):** [`TypedOutageExit.op7_withdraw_constructive`](Percolator/Verify/TypedOutageExit.lean#L205) (1-tx `ProgramAgaveStep`), [`TypedVaultSpecs.handleWithdrawCollateral_spec`](Percolator/Verify/TypedVaultSpecs.lean#L2811), and [`TypedGeneralLiveness.op7_withdraw_open_leg_stale_oracle`](Percolator/Verify/TypedGeneralLiveness.lean#L2617).
+- The constructive `Op 7` proof uses one `ProgramAgaveStep` (Tier B). The Tier D handler specs cover
+  collateral withdrawal, including the case with an open stale-oracle sibling leg.
+  [Constructive withdrawal](Percolator/Verify/TypedOutageExit.lean#L205),
+  [withdrawal handler spec](Percolator/Verify/TypedVaultSpecs.lean#L2688),
+  [stale-oracle withdrawal](Percolator/Verify/TypedGeneralLiveness.lean#L2395)
 
 ### 12. Providing insurance liquidity (`InsuranceModule`).
 - **Promise:** Share-pool math blocks LP-to-LP dilution and skims: deposits price at combined NAV `I + F`, require `STATUS_ACTIVE` and `F · 10_000 ≤ (I + F) · maxFrontBps` (late depositors never buy into an over-fronted or wind-down pool), require a signer for a fresh receipt, and bind `cooldownSlots` into the pool PDA seeds. Even with **no keeper at all**, the cash you can withdraw immediately after any accepted deposit is at least `(10_000 − maxFrontBps)/10_000` of it — **50 %** at `maxFrontBps = 5000`, 100 % at `0` — **less the minting-truncation term below, which can be as large as ~50 % when only one share is minted.**
@@ -140,7 +178,7 @@ Tiers: **A** unconditional chain invariant over every `ProgramAgaveTrace`; **B**
 
 | # | Sentence | Theorems | Tier |
 |---|---|---|---|
-| 1 | Books are backed; no unauthorized outflow | `vault_never_insolvent`, `bounty_not_claimable`, `no_unauthorized_outflow` (`TypedComposition`) | A |
+| 1 | Vault backing and outflow authorization | [Solvency][vault-trace], [outflow][vault-outflow] | A |
 | 2 | Only you move your money / trade | `no_unauthorized_outflow`, `core_outflow_ops_exhaustive`; `handleWithdrawCollateral_spec`, `handleTrade_spec`, `handleCloseAccount_spec` | A + D |
 | 3 | Counterparty cannot change terms; no admin | `market_rules_frozen_trace_unconditional` (10 fields), `live_code_iff_not_dead`, `typed_proofB_cross_market_isolation` | A + C |
 | 4 | Signed limit price and opening-IM checks (mode-0 open-arm spread band and exact trade-fee formula: `TypedCoreExactRules`; mode-1 / Op 23 band and end-to-end fee: Core code + `boring_53`) | `tradeCore_openImChecks`, `handleTradeWithMatcher_spec`, `matcherLeg_valid`, `limitMatcher_trigger_price_sound` | D |
@@ -159,6 +197,20 @@ Tiers: **A** unconditional chain invariant over every `ProgramAgaveTrace`; **B**
 
 ## Trust boundary and tests
 
-- **TCB:** the Lean kernel; the pinned `lean-svm` `b37b7af5…` runtime model (Agave semantics, SPL Token v1, PDA derivation); `lean-svm build --certify` (checks lowering, optimization and refinement for all 11 compiled targets, and verifies the emitted ELF layout/bytes against the assembler's own output; `Lower`, the assembler and `emitElf` remain in the TCB, and no `CertifiedElfBinding` / `StaticProgramEquiv` theorem instantiates the production `.so` files yet); the `TypedWorld` assumptions (off-curve vault PDA, PDA seed uniqueness, signer authenticity). `TypedHygieneCheck` runs a build-time **syntactic heuristic** (`Hygiene.auditNamespace`) over the 47 non-empty audited namespaces (all of `Percolator/Verify/`, including `Percolator.Verify.KernelSpecs.`) on every `lake build`; it is not a semantic proof of non-vacuity. `lean-svm` `CalleeLink` gaps (legacy handler, `commitOneCpiAccount` realloc/owner) are listed in [`PROOFS.md` §7](PROOFS.md). Details: [`PROOFS.md` §7](PROOFS.md).
-- **Tests (defined in the tree; this documentation pass did not execute them):** 11 `--certify` ELFs, 17 LiteSVM suites, and 67 release tests in [`svm-runner/src/boring_tests.rs`](svm-runner/src/boring_tests.rs) (64 `boring_*` including `boring_62` post-ADL margin/bleed, `boring_63` overnight audit regressions and `boring_64` companion PDD regressions (`EwmaOracle` dead-feed `feedStale` rejection; `OracleAmmMatcher` `lastFeedPrice` / ADL-active skew neutralization), plus 3 `companion_*`).
+- The TCB includes the Lean kernel, the pinned `lean-svm` `9d624a28` runtime model (Agave, SPL Token v1, and
+  PDA derivation), and the `TypedWorld` assumptions (off-curve vault PDA, unique seeds, and signer authenticity).
+  `lean-svm build --certify` checks lowering, optimization, refinement, and the emitted ELF layout and bytes
+  against the assembler's output for all 11 targets. `Lower`, the assembler, and `emitElf` remain in the TCB.
+  The production ELFs lack a `CertifiedElfBinding` or `StaticProgramEquiv` theorem.
+  `TypedHygieneCheck` uses the syntactic `Hygiene.auditNamespace` heuristic over 47 non-empty namespaces on
+  every `lake build`, including `Percolator.Verify.KernelSpecs.`. The proof catalog details the trust boundary
+  and the `CalleeLink` legacy handler and `commitOneCpiAccount` gaps. [Proof catalog §7][tcb]
+- The tree defines 11 certified ELF targets, 17 LiteSVM suites, and 69 release tests (66 `boring_*` and
+  3 `companion_*`). Commit `cac0572` records a 69/69 release run. `boring_67` covers the `EwmaOracle` settle
+  guards and `RewardModule`'s mint-extension policy, which uses the `LeanSVM.Token2022` SDK walk.
+  [Release tests](svm-runner/src/boring_tests.rs)
 - **Run everything:** `./scripts/build-and-test.sh`.
+
+[vault-trace]: Percolator/Verify/TypedComposition.lean#L102
+[vault-outflow]: Percolator/Verify/TypedComposition.lean#L76
+[tcb]: PROOFS.md#7-trusted-computing-base

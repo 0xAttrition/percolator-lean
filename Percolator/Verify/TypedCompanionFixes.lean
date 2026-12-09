@@ -486,20 +486,111 @@ theorem percolatorVault_ammSlot_feedAge_bounded (mcData : Ptr) (i mcCount : UInt
   svm_peel_all h
   exact ⟨hg.1.2, hg.2⟩
 
-/-- **F1 + F2:** a successful `EwmaOracle.handleTriggerSettle` read `status == STATUS_ACTIVE`
-    from the pinned market before latching (F2). F1 (Pyth `publishTime` age bounded by
-    `min settleMaxAge maxFeedAge` inside `parseOracleFeed`) is enforced by the same handler and
-    exercised end-to-end by LiteSVM `boring_67`; only the status half is a compiled-handler spec. -/
+private theorem getClockSlotAndTs_ok {slot ts : UInt64} {s s' : SvmState}
+    (h : getClockSlotAndTs s = .ok (slot, ts) s') :
+    slot = s.slot ∧ ts = s.unixTimestamp := by
+  unfold getClockSlotAndTs at h
+  obtain ⟨buf, sAlloc, hAlloc, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨_, rfl⟩ := (stackAlloc_ok_iff _ _ _ _).mp hAlloc
+  obtain ⟨rc, sClock, hClock, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨hRc, h⟩ := bind_require_ok h
+  have hZero : rc = 0 := beq_iff_eq.mp hRc
+  subst rc
+  have hBuf : buf ≠ 0 := by
+    intro hNull
+    rw [hNull, (sysGetClock_spec 0 _).1 rfl] at hClock
+    cases hClock
+  have hValid : buf.toNat < ACC_MEM_LO.toNat ∧ buf.toNat % 8 = 0 := by
+    by_cases hBad : buf.toNat ≥ ACC_MEM_LO.toNat ∨ buf.toNat % 8 ≠ 0
+    · rw [sysGetClock_abort buf _ hBad] at hClock
+      cases hClock
+    · omega
+  obtain ⟨sWritten, hWritten, hSlot, _, _, _, hTs⟩ :=
+    (sysGetClock_spec buf { s with stackSp := buf }).2 hBuf hValid.1 hValid.2
+  rw [hWritten] at hClock
+  injection hClock with _ hState
+  rw [← hState] at h
+  svm_peel_all h
+  rw [UInt64.add_zero, hSlot, hTs] at h
+  have ⟨hPair, _⟩ := (pure_ok_iff _ _ _ _).mp h
+  exact ⟨congrArg Prod.fst hPair, congrArg Prod.snd hPair⟩
+
+private theorem parseOracleFeed_pyth_fresh (feed : AccountView) (ek eo ef : Ptr) (pinFid : Bool)
+    (maxAge curSlot curTs : UInt64) (quote : UInt64 × UInt64) (s s' : SvmState)
+    (h : parseOracleFeed feed ek eo ef FEED_PYTH_V2 pinFid false maxAge curSlot curTs s = .ok quote s') :
+    let pubTime := s.readU64 (AccountView.dataPtr feed + PythOff.publishTime)
+    (pubTime >>> 63) = 0 ∧ (curTs >>> 63) = 0 ∧
+    ((pubTime ≤ curTs ∧ curTs - pubTime ≤ maxAge) ∨
+      (curTs < pubTime ∧ pubTime - curTs ≤ 30)) ∧
+    s.readU64 (AccountView.dataPtr feed + PythOff.postedSlot) ≤ curSlot := by
+  unfold parseOracleFeed at h
+  simp only [show (FEED_PYTH_V2 == FEED_CUSTOM) = false by decide, beq_self_eq_true,
+    Bool.false_eq_true, ↓reduceIte] at h
+  svm_peel_all h
+  cases pinFid <;> simp only [Bool.false_eq_true, ↓reduceIte] at h <;> svm_peel_all h
+  all_goals
+    have hFresh : ¬ _ := fun hStale => do_fail_ne_ok _ _ _ _ (hg hStale)
+    simpa only [Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_true, Bool.or_eq_true,
+      beq_iff_eq, decide_eq_true_eq, Bool.not_eq_false, and_assoc] using hFresh
+
+open EwmaOracle in
+/-- Successful settlement requires an active market (F2) and a strict parse at the smaller configured age
+    limit (F1). For Pyth V2, the published timestamp must be fresh against the clock's Unix timestamp,
+    including the parser's 30-second tolerance for future timestamps. -/
 theorem ewmaOracle_triggerSettle_requires_active_and_fresh_pyth (input : Ptr) (s s' : SvmState)
     (h : EwmaOracle.handleTriggerSettle input s = .ok () s') :
-    ∃ (mkt : AccountView) (s1 : SvmState),
-      s1.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE := by
+    ∃ (n : UInt64) (cfg mkt settleFeed : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr)
+      (sClock sFeed : SvmState) (quote : UInt64 × UInt64),
+      let d := AccountView.dataPtr cfg
+      let feedKind := sClock.readU8 (d + EwoOff.settleFeedKind)
+      let flags := sClock.readU8 (d + EwoOff.flags)
+      let settleMaxAge := sClock.readU64 (d + EwoOff.settleMaxAge)
+      let maxFeedAge := sClock.readU64 (d + EwoOff.maxFeedAge)
+      let maxAge := min settleMaxAge maxFeedAge
+      let pubTime := sClock.readU64 (AccountView.dataPtr settleFeed + PythOff.publishTime)
+      parseIxOnly input s = .ok (n, cfg, ix, progId) s ∧
+      AccountView.nextCursor cfg s = .ok mkt s ∧
+      AccountView.nextCursor mkt s = .ok settleFeed s ∧
+      s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE ∧
+      getClockSlotAndTs s = .ok (s.slot, s.unixTimestamp) sClock ∧
+      parseOracleFeed settleFeed (d + EwoOff.settleFeed) (d + EwoOff.settleFeedOwner)
+        (d + EwoOff.settleFeedId) feedKind ((flags &&& FLAG_PIN_SETTLE_FID) != 0) false
+        maxAge s.slot s.unixTimestamp sClock = .ok quote sFeed ∧
+      (feedKind = FEED_PYTH_V2 →
+        (pubTime >>> 63) = 0 ∧ (s.unixTimestamp >>> 63) = 0 ∧
+        ((pubTime ≤ s.unixTimestamp ∧ s.unixTimestamp - pubTime ≤ maxAge) ∨
+          (s.unixTimestamp < pubTime ∧ pubTime - s.unixTimestamp ≤ 30)) ∧
+        sClock.readU64 (AccountView.dataPtr settleFeed + PythOff.postedSlot) ≤ s.slot) := by
   unfold EwmaOracle.handleTriggerSettle at h
-  rw [bind_ok_iff] at h
-  obtain ⟨⟨n, cfg, ix, progId⟩, s1, hParse, h⟩ := h
+  rw [do_bind_pure_ok_iff (PureM.parseIxOnly input)] at h
+  obtain ⟨⟨n, cfg, ix, progId⟩, hParse, h⟩ := h
+  dsimp only at h
+  obtain ⟨_, h⟩ := bind_require_ok h
+  rw [do_bind_pure_ok_iff (PureM.nextCursor cfg)] at h
+  obtain ⟨mkt, hMkt, h⟩ := h
+  rw [do_bind_pure_ok_iff (PureM.nextCursor mkt)] at h
+  obtain ⟨settleFeed, hFeed, h⟩ := h
+  svm_peel_all h
+  have hActive : s.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_ACTIVE := hg
+  obtain ⟨⟨curSlot, curTs⟩, sClock, hClock, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  obtain ⟨rfl, rfl⟩ := getClockSlotAndTs_ok hClock
   dsimp only at h
   svm_peel_all h
-  exact ⟨_, _, hg⟩
+  obtain ⟨quote, sFeed, hOracle, _⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  have minAge (a b : UInt64) : (if a < b then a else b) = min a b := by
+    by_cases hLt : a < b
+    · simp only [hLt, ↓reduceIte, UInt64.min_def, UInt64.le_of_lt hLt]
+    · by_cases hEq : a = b
+      · subst b
+        simp [UInt64.min_def]
+      · have hLe : ¬ a ≤ b := fun h => hLt (UInt64.lt_of_le_of_ne h hEq)
+        simp only [hLt, hLe, ↓reduceIte, UInt64.min_def]
+  rw [minAge] at hOracle
+  refine ⟨n, cfg, mkt, settleFeed, ix, progId, sClock, sFeed, quote,
+    hParse, hMkt, hFeed, hActive, hClock, hOracle, ?_⟩
+  intro hPyth
+  rw [hPyth] at hOracle
+  exact parseOracleFeed_pyth_fresh _ _ _ _ _ _ _ _ _ _ _ hOracle
 
 private theorem rejectMintExt_ok {tm len : UInt64} {ty : UInt16} {s s' : SvmState}
     (h : RewardModule.rejectMintExt tm len ty s = .ok () s') :

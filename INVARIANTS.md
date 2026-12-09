@@ -4,7 +4,11 @@ This file lists what the exchange is supposed to guarantee, who can attack it, a
 
 **Tiers** (from [`PROOFS.md` §1](PROOFS.md)): **A** unconditional over every `ProgramAgaveTrace` of the compiled `Percolator.Core.dispatch`; **B** constructive witness on the compiled dispatch; **C** conditional theorem or explicit arithmetic bound; **D** compiled single-handler / companion spec; **E** pure model.
 
-**Scale (measured):** Typed Core 2,578 lines (`Percolator/Core/`) + `Layout.lean` 464; 8 companions 6,635 lines; 44 `Typed*` files (43 audited + `TypedHygieneCheck`) + 4 `Pure*` verification modules, 75,427 lines; `TypedHygieneCheck` audits 47 non-empty namespaces (axioms `[propext, Classical.choice, Quot.sound]`; a syntactic unused-existential heuristic, not a semantic non-vacuity proof). Proofs are checked against the compiled program on `lean-svm` `b37b7af563d1…` (Lean `v4.36.0`).
+The typed Core spans 2,578 lines, with another 464 in `Layout.lean`. The eight companions span 6,635 lines.
+The proof stack has 44 `Typed*` files (43 audited plus `TypedHygieneCheck`) and four `Pure*` files.
+`TypedHygieneCheck` audits 47 non-empty namespaces for the allowed axioms
+`[propext, Classical.choice, Quot.sound]` and uses a syntactic heuristic for unused existentials.
+Lean `v4.36.0` checks proofs against the program on the pinned `lean-svm` revision `9d624a28`.
 
 ---
 
@@ -14,7 +18,7 @@ This file lists what the exchange is supposed to guarantee, who can attack it, a
 
 | Adversary | Can | Cannot (and why) |
 |---|---|---|
-| **Any signer / any program** | Submit any transaction sequence on any of the 21 live opcodes, with any signer set, interleaved with arbitrary external transactions. | Move SPL vault funds except through opcodes `7, 9, 12, 21, 25` (Tier A: `no_unauthorized_outflow`); break 5-bucket conservation; change frozen authorities or market rules (Tier A). |
+| **Any signer or program** | Submit any of 21 live opcodes and modeled external steps. | [Tier A claims][custody] |
 | **Market creator / oracle authority** | Walk the price at up to `maxMoveBps` per slot (half on back-to-back slots) and supply a capped external funding rate. | Change fees, margins, speed limit, funding cap, or its own key after creation (Tier A: `RulesFrozen`, `w.Frozen`). Move price faster than the clamp (Tier D: `handleUpdateOracle_spec`, `core_op4_oracle_auth_and_clamp`). |
 | **Censoring block leader** | Delay oracle updates and choose their slot gaps. | Push a position that started the window healthy into bad debt within the proven windows at `mm = 1000`, `liqFee = 50` (Tier C, §2 row 8). Order transactions — **not** prevented. |
 | **Hostile counterparty / matcher** | Fill an account that opted in, within fee/spread/margin limits. | Alter an existing position, raise its fee or margin (frozen rules, Tier A), or block a signed withdrawal (Core guards + `handleWithdrawCollateral_spec`; Tier D). |
@@ -22,17 +26,25 @@ This file lists what the exchange is supposed to guarantee, who can attack it, a
 | **Insurance LP (early/late/donor)** | Deposit, withdraw, donate to the pool. | Buy into an over-fronted/wind-down pool; drain more than their share (Tier D/C). **Not** prevented: forfeiting `F` on mid-fronting exit (§2 row 11). |
 | **Third party during an outage** | Start wind-down, refresh/clear/resolve/claim for anyone (`Op 14/10/13/16/17` are permissionless). | Withdraw for the owner — `Op 7` always needs the owner's signature. |
 
+For modeled traces, Tier A preserves five-bucket conservation, frozen authorities, and frozen market rules.
+Vault debits occur only on opcodes `7, 9, 12, 21, 25`. [Tier A theorems][custody]
+
 ### 1.2 Trusted computing base
 
 | Item | Status | Boundary |
 |---|---|---|
 | Lean 4 kernel, build hygiene | `[propext, Classical.choice, Quot.sound]` only | `TypedHygieneCheck` over 47 non-empty prefixes (41 `Typed*`, 4 `Pure*`, `Percolator.Core.Kernels.Specs.`, `Percolator.Verify.KernelSpecs.`; syntactic heuristic with known false negatives); no `sorry`, `native_decide` or `bv_decide` tactic in `Percolator/`. `decide +kernel` is used in 4 files (see `PROOFS.md` §3). |
-| `lean-svm` pin | `b37b7af563d1efc91f8be8211b62e85dcc080964` | Agave runtime/syscall model (`SanitizedTx`, `CpiPolicyAgave`, `AgaveExternalIxStep`, `CalleeLink`), SPL Token v1 semantics, PDA derivation. |
+| `lean-svm` pin | `9d624a28b0ecfdf946711013b942723acfaaee23` | Agave, SPL Token v1, PDA derivation. |
 | `--certify` | 11 targets (9 production + 2 fixtures) in `scripts/build-and-test.sh` | Lowering, optimization and refinement checks, plus a check of the emitted ELF layout/bytes against the assembler's own output. `Lower`, the assembler and `emitElf` remain in the TCB; no `CertifiedElfBinding` / `StaticProgramEquiv` theorem instantiates the production `.so` files yet. |
 | `TypedWorld` assumptions | Structure fields | Vault is an off-curve PDA derived from `[TAG_DEX_VAULT, dex, bump]`, seed-unique, never an allowed inbound-CPI signer; signer authenticity via `allowedSigners`. |
 | Companion CPI contracts | Hypotheses of Tier-C/D theorems | `CoreInsDepositCpiContract`, `LpTrace` (hypotheses). `CalleeHardening` is a proven conclusion (`calleeLinkFacts`); `typed_proofD_calleeLinked_cash_floor` is a pure `LpPool`/`LpTrace` model result conjoined with it. `CalleeLink` gaps: **b1–b3** — legacy `calleeLinkedCpiHandler` passes `id` for clock/rent/`isExecutable` sysvars, only the `Full` handler copies them; **b5** — `commitOneCpiAccount` patches only the original `dataLen` plus lamports, not realloc/owner changes. |
-| SPL quote mint | Deployment fact | Classic SPL Token v1, no Token-2022 hooks/fees. |
+| SPL quote mint | Deployment fact | Classic SPL Token v1. See the freeze-authority boundary below. |
 | Upgrade authority | **Outside every theorem** | No loader or upgrade-authority statement appears in `Typed*`/`Pure*`. |
+
+The default `handleInitDex` policy (`allowFreeze = 0`) rejects any quote mint with a freeze authority.
+`allowFreeze = 1` opts into mints such as USDC. Their freeze authority can freeze the vault and block transfers.
+`FreezeAccount` on the vault falls outside `SplTokenV1AcctRule`, the reduced rule used by the trace model.
+[InitDex mint checks](Percolator/Core/SimpleOps.lean#L34)
 
 ### 1.3 Global assumptions every Tier-A statement carries
 
@@ -60,11 +72,41 @@ A `TypedWorld w` (above) and a start state with `w.Inv c0` — or a `CleanGenesi
 | 14 | **Cross-market isolation** of a market `m1` and a victim portfolio under hostile dispatch and external steps, relative to an `AccDb`/`M2Op` model. | [`TypedProofBAndD.typed_proofB_cross_market_isolation`](Percolator/Verify/TypedProofBAndD.lean#L356) | C | Byte-to-model link (`hLink`), model solvency and `foldApply` success are hypotheses; the model is not the whole program. | `boring_50` |
 | 15 | **Liquidation:** flat-capped fee `min(maxFee, freeCap + lockedMm)` with exact SPL transfer; every active non-flat leg refreshed in the current slot (`checkAllLegsFreshLoop`) before fee/takeover. | [`TypedTradeAndLiqSpecs.handleLiquidate_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L622), [`TypedTradeAndLiqSpecs.checkAllLegsFreshLoop_snapshot`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L312), [`TypedLiqPhases.liqFeeBlock_spec`](Percolator/Verify/TypedLiqPhases.lean#L535); pure [`PureLiquidateAndWindDown.pureOp12Liquidate_fee_exact`](Percolator/Verify/PureLiquidateAndWindDown.lean#L645), [`PureLiquidateAndWindDown.pureOp12Liquidate_anti_selective_all_active_legs_fresh`](Percolator/Verify/PureLiquidateAndWindDown.lean#L625) | D / E | Below-maintenance trigger and exact fee: [`TypedCoreExactRules.handleLiquidate_trigger_and_exact_fee`](Percolator/Verify/TypedCoreExactRules.lean#L2263); healthy victims rejected: [`TypedCoreExactRules.handleLiquidate_rejects_healthy_victim`](Percolator/Verify/TypedCoreExactRules.lean#L2385); sibling freshness from the pre-state: [`TypedCoreExactRules.op12_anti_selective_sibling_fresh`](Percolator/Verify/TypedCoreExactRules.lean#L2973). | `boring_57` |
 | 16 | **Trade:** both owners sign and portfolios differ; opening IM checks after crediting both legs; matcher quote bounds and signed `limitPrice`. | [`TypedTradeAndLiqSpecs.handleTrade_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L449), [`TypedTradeAndLiqSpecs.tradeCore_openImChecks`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L354), [`TypedTradeAndLiqSpecs.handleTradeWithMatcher_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L1201), [`TypedTradeAndLiqSpecs.matcherLeg_valid`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L69); pure [`PureTradeCore.pureOp23MatcherBatch_intermediate_opening_leg_im_enforced`](Percolator/Verify/PureTradeCore.lean#L1768) | D / E | Per-handler, not whole-trace. Mode-0 open-arm spread band `imBps − mmBps`: [`TypedCoreExactRules.applyExecSpread_clamp_band`](Percolator/Verify/TypedCoreExactRules.lean#L3419), [`TypedCoreExactRules.tradeCore_mode0_spread_band`](Percolator/Verify/TypedCoreExactRules.lean#L3761), [`TypedCoreExactRules.handleTrade_open_arm_spread_band`](Percolator/Verify/TypedCoreExactRules.lean#L3831); exact fee formula [`TypedCoreExactRules.computeMarginReq_exact`](Percolator/Verify/TypedCoreExactRules.lean#L3390); Op 23 binds `limitPrice`/`buy`: [`TypedCoreExactRules.handleTradeWithMatcher_binds_limit_and_buy`](Percolator/Verify/TypedCoreExactRules.lean#L3207). On Op 23, `limitPrice ≠ 0` sets `allowWideClose = 1`, intentionally disabling the `imBps − mmBps` band on reduce-only closes (`boring_54`) in favor of the taker's signed `limitPrice`; mode-1 band (when `allowWideClose = 0`) and end-to-end trade-fee charge remain Core code + `boring_53`/`boring_54`. Ordering/MEV not covered. | `boring_53`, `boring_54` |
-| 17 | **Wind-down exit (permissionless except `Op 7`):** `Op 14/10/13/16/17` take no signer; `Op 7` requires the owner. Constructive exits: single-market/flat-sibling (`TypedOutageExit`), live-OI `Op 13`, open-leg stale-oracle `Op 7`, final `Op 17` sweep (`TypedGeneralLiveness`), two-market exit with explicit `Op 10` sibling refresh (`TypedMultiMarketOutageExit`). | [`TypedOutageExit.constructive_outage_exit_clear_to_withdraw`](Percolator/Verify/TypedOutageExit.lean#L1430), [`TypedOutageExit.constructive_outage_exit_claim_to_withdraw`](Percolator/Verify/TypedOutageExit.lean#L1588), [`TypedOutageExit.constructive_outage_exit_two_portfolio_full`](Percolator/Verify/TypedOutageExit.lean#L1748), [`TypedOutageExit.op7_withdraw_constructive`](Percolator/Verify/TypedOutageExit.lean#L205), [`TypedGeneralLiveness.op13_clearDeadLeg_winddown_nonzero_oi`](Percolator/Verify/TypedGeneralLiveness.lean#L1868), [`TypedGeneralLiveness.op7_withdraw_open_leg_stale_oracle`](Percolator/Verify/TypedGeneralLiveness.lean#L2617), [`TypedGeneralLiveness.op17_claimResolved_final_sweep`](Percolator/Verify/TypedGeneralLiveness.lean#L432), [`TypedMultiMarketOutageExit.multiMarket_withdraw_stale_sibling_ok`](Percolator/Verify/TypedMultiMarketOutageExit.lean#L1993) | B | Witnesses, not a theorem that every state has an exit. `op17_claimResolved_final_sweep` assumes nonzero `insuranceAuth` and `bufferAuth` (when either is zero, orphan funds sweep to `rewardAccrued` if `rewardRecipient ≠ 0` or remain locked, `boring_49`). Multi-market needs `TwoMktHyps`: settled sibling leg on a zero-OI side **and** wound-down `m0` with `oiLong = oiShort = 0`, `activeLegs = 1`, user `rawBasis` = whole side, opposite raw 0 (both legs are zero-effective-exposure dead legs; a live-OI second-market position is **not** covered), `lockOk`, `otherFlat`. `op7_withdraw_open_leg_stale_oracle` is a handler-level spec, not a chain trace; `dex_to_windDown_reachable` is uncomposed with genesis and reaches `Op 14` on an empty market. Stale siblings block `Op 13` with `sf > 0` until `Op 10`. Assumes block inclusion. | `boring_45`–`49`, `boring_55`, `boring_57` |
+| 17 | **Wind-down exit.** Only `Op 7` needs the owner. | [Witnesses][exits] | B | See below. | [Tests][bo] |
 | 18 | **Insurance — dead shares, signer, pricing:** first deposit `> 1_000`, locks dead shares and donation; fresh receipt needs a signer; mint/burn at combined NAV; `cooldownSlots ≤ 1_512_000` bound into PDA seeds. | [`TypedModuleMathAndIns.first_ins_deposit_locks_donation`](Percolator/Verify/TypedModuleMathAndIns.lean#L113), [`TypedModuleMathAndIns.insModule_deposit_fresh_receipt_requires_signer`](Percolator/Verify/TypedModuleMathAndIns.lean#L540), [`TypedModuleMathAndIns.insModule_init_pins_authorities`](Percolator/Verify/TypedModuleMathAndIns.lean#L366), [`TypedModuleMathAndIns.insModule_deposit_share_mint`](Percolator/Verify/TypedModuleMathAndIns.lean#L585), [`TypedModuleMathAndIns.insModule_withdraw_share_burn`](Percolator/Verify/TypedModuleMathAndIns.lean#L628) | D | | `boring_59`–`61`, `boring_63` |
 | 19 | **Insurance — cash floor:** immediately-withdrawable cash after an accepted deposit ≥ `(10⁴ − maxFrontBps)/10⁴` of it, minus the truncation term. | [`TypedModuleMathAndIns.insModule_compiled_late_deposit_cash_floor`](Percolator/Verify/TypedModuleMathAndIns.lean#L689), [`TypedProofBAndD.typed_proofD_calleeLinked_cash_floor`](Percolator/Verify/TypedProofBAndD.lean#L726) (pure `LpPool`/`LpTrace` model), [`TypedInsSlippageAndNoSat.ins_deposit_exact_truncation_floor`](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L58) | D / C | Chain-level [`TypedChainComposition.typedChainTrace_late_depositor_ins_floor`](Percolator/Verify/TypedChainComposition.lean#L1111) needs `HandlerInsDeposit` (undischarged). | — |
 | 20 | **Insurance — honest LP disclosures:** (a) cash-only exit `⌊burn·I/S⌋` **forfeits the leaver's pro-rata claim on `F` mid-fronting**, accruing to remaining LPs and the 1,000 dead shares; (b) minting truncation `1/(m+1)`: < 0.1 % only for `m ≥ 1,000`, < 0.01 % only for `m ≥ 10,000`; `handleDeposit` requires only `m > 0` (no `minShares` guard), so at `m = 1` up to ~50 % can be lost — check `m` off-chain. | [`TypedInsuranceSpecs.withdraw_cash_only_preserves_both`](Percolator/Verify/TypedInsuranceSpecs.lean#L654), [`TypedInsSlippageAndNoSat.ins_deposit_exact_truncation_floor`](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L58) | D / C | Zero-loss-per-LP-share under an honest keeper is **not** proven. | — |
 | 21 | **`NoSatLoss` arithmetic at `MAX_RAW = 10¹⁶`:** `rawB·dK ≤ (2⁶⁴−1)·(POS_SCALE·K_SCALE)` for `rawB ≤ MAX_RAW` iff `dK ≤ 18_446_744_073_709`; under `rawB ≤ 1000·oi`, iff `oi·dK ≤ 184_467_440_737_095_516_150_000_000`; compiled `mulDiv64CeilSat` is exact below these. | [`TypedInsSlippageAndNoSat.noSatLoss_of_maxRaw_and_priceDrift`](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L122), [`TypedInsSlippageAndNoSat.noSatLoss_maxRaw_priceDrift_iff`](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L128), [`TypedInsSlippageAndNoSat.noSatLoss_adl_oiDrift_iff`](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L142), [`TypedInsSlippageAndNoSat.noSatLoss_concrete_bounds`](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L160) | C | Arithmetic only. [`TypedChainComposition.typedChainTrace_noSatLoss_discharge`](Percolator/Verify/TypedChainComposition.lean#L1278) still assumes `rawBasis ≤ MAX_OI = 10¹³` and the undischarged `HandlerKRate`: **the `MAX_RAW` bound is not wired into the trace theorem.** | — |
+
+---
+
+### Wind-down exit witnesses
+
+The `Op 14/10/13/16/17` steps take no signer. The exit witnesses assume block inclusion. A shortfall on
+`Op 13` requires a fresh sibling, refreshed by `Op 10` if needed.
+
+- The single-market and flat-sibling witnesses include an `Op 16` step with `totalPosPnl ≠ 0`. The two
+  claim-containing witnesses require `posPnl.toNat < totalPosPnl.toNat` at `Op 17`.
+  [Clear to withdraw](Percolator/Verify/TypedOutageExit.lean#L1430),
+  [claim to withdraw](Percolator/Verify/TypedOutageExit.lean#L1588),
+  [two-portfolio exit](Percolator/Verify/TypedOutageExit.lean#L1748),
+  [constructive withdrawal](Percolator/Verify/TypedOutageExit.lean#L205)
+- The live-OI `Op 13` witness assumes a non-losing leg and a stale oracle. The stale-oracle `Op 7` result
+  is a handler-level spec. The separate final `Op 17` sweep witness assumes `posPnl = totalPosPnl` and nonzero
+  `insuranceAuth` and `bufferAuth`. For a zero authority, orphan funds go to `rewardAccrued` if
+  `rewardRecipient ≠ 0` or remain locked in that bucket (`boring_49`).
+  [`Op 13` close](Percolator/Verify/TypedGeneralLiveness.lean#L1702),
+  [`Op 7` withdrawal](Percolator/Verify/TypedGeneralLiveness.lean#L2395),
+  [`Op 17` final sweep](Percolator/Verify/TypedGeneralLiveness.lean#L432)
+- The two-market exit refreshes the sibling with `Op 10`. `TwoMktHyps` requires two zero-effective-exposure
+  dead legs, with a settled sibling on a zero-OI side and a winding-down market with zero OI on both sides,
+  one active leg, the user's raw basis equal to the whole side, zero opposite-side raw basis, and
+  `totalPosPnl ≠ 0`. It also requires `lockOk` and `otherFlat`.
+  [Two-market exit](Percolator/Verify/TypedMultiMarketOutageExit.lean#L1937)
+- The separate wind-down reachability theorem starts with a Dex and reaches `Op 14` on an empty market.
+  [Wind-down reachability](Percolator/Verify/TypedWindDownTrace.lean#L3550)
+
+LiteSVM covers exit cases in `boring_45`–`boring_49`, `boring_55`, and `boring_57`.
 
 ---
 
@@ -75,13 +117,51 @@ Each companion is a standalone zero-key sBPF program; the specs are compiled-han
 | Program | Invariant | Theorem |
 |---|---|---|
 | `OracleAdapter` | Init pins feed type, program, market and optional feed id (`nextCursor`-bound), caps `maxFeedAge ≤ MAX_ORACLE_STALENESS` (`boring_66`), and rejects 60B+ PythV2 init with zero `feedId` (`OErr.badFeedId`); crank checks pinned program, market and feed id (`nextCursor`-bound) before the update CPI. Hybrid horizon and base clock are **helper-level only** (`prepareHybridBase`; not linked to `lastOracleSlot` or `Op 14`). | [`TypedOracleAdapterSpecs.oracleAdapter_init_pins_feed_and_market`](Percolator/Verify/TypedOracleAdapterSpecs.lean#L1866), [`TypedOracleAdapterSpecs.oracleAdapter_crank_respects_pin_and_auth`](Percolator/Verify/TypedOracleAdapterSpecs.lean#L859), [`TypedOracleAdapterSpecs.oracleAdapter_init_pythV2_rejects_zero_feedId`](Percolator/Verify/TypedOracleAdapterSpecs.lean#L1955), [`TypedOracleAdapterSpecs.oracleAdapter_init_maxFeedAge_capped`](Percolator/Verify/TypedOracleAdapterSpecs.lean#L1981), [`TypedCompanionFixes.oracleAdapter_hybrid_ah_horizon_bounded`](Percolator/Verify/TypedCompanionFixes.lean#L270), [`TypedCompanionFixes.oracleAdapter_carry_preserves_base_clock`](Percolator/Verify/TypedCompanionFixes.lean#L316) |
-| `EwmaOracle` | Init pins authorities; crank price clamp and horizon; crank binds horizon & CPI price. **Terminal-state handling is not proven** (`ewmaOracle_terminal_monotonic` has a content-free conclusion and is not evidence); `TriggerSettle` has no theorem | [`TypedEwmaAndOcoSpecs.ewmaOracle_init_pins_authorities`](Percolator/Verify/TypedEwmaAndOcoSpecs.lean#L491), [`TypedEwmaAndOcoSpecs.ewmaOracle_crank_price_clamp_and_horizon`](Percolator/Verify/TypedEwmaAndOcoSpecs.lean#L371), [`TypedCompanionStrengthened.ewmaOracle_crank_binds_horizon_and_cpi_price`](Percolator/Verify/TypedCompanionStrengthened.lean#L510) |
+| `EwmaOracle` | Init authority pins, crank price/horizon checks, and settle guards. | [Specs](#ewmaoracle) |
 | `Matcher` | Config needs authority; caller checks, return header and per-leg fill/spread bounds (it does not read `limitPrice`). There is **no caller check** in `Matcher`, and the notional-weighted discount theorem is a pure arithmetic mirror (the scan's sum-of-`cappedFill·mark` meaning is unproved) | [`TypedMatcherSpecs.matcher_config_requires_authority`](Percolator/Verify/TypedMatcherSpecs.lean#L992), [`TypedMatcherSpecs.matcher_match_return_header_and_bounds`](Percolator/Verify/TypedMatcherSpecs.lean#L1324), [`TypedCompanionFixes.matcher_notional_weighted_discount_bound`](Percolator/Verify/TypedCompanionFixes.lean#L18), [`TypedCompanionStrengthened.matcher_match_binds_allowed_and_notional_spread`](Percolator/Verify/TypedCompanionStrengthened.lean#L1189) |
 | `LimitMatcher` | Place needs owner signer; fill checks `lpPfl` and caller; trigger price sound; `CrankTrailing` requires `STATUS_ACTIVE` (`boring_66`). OCO sibling clearing is **helper-level only** (`limitMatcher_oco_sync_reduces_sibling`); `limitMatcher_oco_fill_cancels_sibling` only shows an inactive slot makes `tryFillOrderSlot` a no-op and is **not** evidence of sibling clearing; `InitBook` has no theorem | [`TypedCompanionSuite.limitMatcher_place_requires_owner_signer`](Percolator/Verify/TypedCompanionSuite.lean#L104), [`TypedCompanionSuite.limitMatcher_match_checks_lpPfl_and_caller`](Percolator/Verify/TypedCompanionSuite.lean#L222), [`TypedCompanionSuite.limitMatcher_trigger_price_sound`](Percolator/Verify/TypedCompanionSuite.lean#L310), [`TypedCompanionFixes.limitMatcher_crankTrailing_requires_active`](Percolator/Verify/TypedCompanionFixes.lean#L463), [`TypedCompanionStrengthened.limitMatcher_oco_sync_reduces_sibling`](Percolator/Verify/TypedCompanionStrengthened.lean#L1901) |
 | `OracleAmmMatcher` | Init pins `lpPfl` and authorities; config-needs-authority theorem has untied witnesses (the program has no config opcode); fills bounded; stale/invalid/over-wide feeds cannot reach the quote stores (blackout fails closed); increasing fills use the exact quantity cap and price band | [`TypedOracleAmmSpecs.oracleAmm_init_pins_lpPfl_and_authorities`](Percolator/Verify/TypedOracleAmmSpecs.lean#L779), [`TypedOracleAmmSpecs.oracleAmm_config_requires_authority`](Percolator/Verify/TypedOracleAmmSpecs.lean#L1004), [`TypedCompanionSuite.oracleAmm_blackout_fail_closed`](Percolator/Verify/TypedCompanionSuite.lean#L819), [`TypedCompanionSuite.oracleAmm_nonReducing_clamp_exact`](Percolator/Verify/TypedCompanionSuite.lean#L831), [`TypedCompanionStrengthened.oracleAmm_match_enforces_paused_allowed_and_caps`](Percolator/Verify/TypedCompanionStrengthened.lean#L1525) |
-| `PercolatorVault` | Init pins authorities; NAV bounds on deposit/withdraw; fresh receipt needs a signer; AMM slot `1 ≤ maxFeedAge ≤ 300` enforced (`boring_66`); margin helpers equal Core kernels. NAV witnesses are untied; `SetVaultMatcher` and `VaultTakeoverLiquidate` (value-moving) have no theorem | [`TypedCompanionSuite.percolatorVault_init_pins_authorities`](Percolator/Verify/TypedCompanionSuite.lean#L894), [`TypedCompanionSuite.percolatorVault_deposit_withdraw_nav_bounds`](Percolator/Verify/TypedCompanionSuite.lean#L1148), [`TypedCompanionFixes.percolatorVault_fresh_receipt_requires_signer`](Percolator/Verify/TypedCompanionFixes.lean#L384), [`TypedCompanionFixes.percolatorVault_ammSlot_feedAge_bounded`](Percolator/Verify/TypedCompanionFixes.lean#L477), [`TypedFrozenAndGenesis.pvComputeMarginWithAdlFloor_eq_core`](Percolator/Verify/TypedFrozenAndGenesis.lean#L231) |
-| `RewardModule` | Init pins authorities (`parseIxOnly`-bound); `computeVirtBidsU64` rejects overcap (`> MAX_VIRT_BIDS`, `boring_66`); deposit/claim conservation is **arithmetic only**; full `StartEpoch` and `SettleEpoch` handlers are **unproved** | [`TypedRewardModuleSpecs.rewardModule_init_pins_authorities`](Percolator/Verify/TypedRewardModuleSpecs.lean#L1268), [`TypedRewardModuleSpecs.rewardModule_deposit_claim_conserved`](Percolator/Verify/TypedRewardModuleSpecs.lean#L798), [`TypedCompanionFixes.rewardModule_virtBids_rejects_overcap`](Percolator/Verify/TypedCompanionFixes.lean#L441) |
+| `PercolatorVault` | Authority pins, receipt signer, feed age, and margin. | [Specs](#percolatorvault) |
+| `RewardModule` | Authority pins, virtual bid cap, and mint extension policy. | [Specs](#rewardmodule) |
 | `InsuranceModule` | See rows 18–20 | `TypedModuleMathAndIns`, `TypedInsuranceSpecs` |
+
+### EwmaOracle
+
+- Init pins authorities. The crank specs bound price and horizon and bind the price passed to CPI.
+  [Init](Percolator/Verify/TypedEwmaAndOcoSpecs.lean#L491),
+  [crank clamp and horizon](Percolator/Verify/TypedEwmaAndOcoSpecs.lean#L371),
+  [crank CPI price](Percolator/Verify/TypedCompanionStrengthened.lean#L497)
+- Successful `TriggerSettle` requires `STATUS_ACTIVE` and checks Pyth V2 `publishTime` against the clock,
+  using `min(settleMaxAge, maxFeedAge)` for past quotes and 30 seconds of future tolerance (`boring_67`).
+  [`TriggerSettle` theorem](Percolator/Verify/TypedCompanionFixes.lean#L540)
+- Terminal-state monotonicity remains open. `ewmaOracle_terminal_monotonic` only exposes a state byte and
+  a settled-price read. [Terminal-state specification](Percolator/Verify/TypedEwmaAndOcoSpecs.lean#L535)
+
+### PercolatorVault
+
+- Init pins authorities, a fresh receipt needs a signer, and AMM slots enforce `1 ≤ maxFeedAge ≤ 300`
+  (`boring_66`). The margin helpers equal the Core kernels.
+  [Init](Percolator/Verify/TypedCompanionSuite.lean#L894),
+  [receipt signer](Percolator/Verify/TypedCompanionFixes.lean#L388),
+  [AMM feed age](Percolator/Verify/TypedCompanionFixes.lean#L479),
+  [margin helpers](Percolator/Verify/TypedFrozenAndGenesis.lean#L231)
+- The compiled withdrawal pays `floor(burn × (capital + lockedMm) / totalShares)`, where `lockedMm`
+  is the portfolio's total locked maintenance margin. Core requires enough free `capital` for the payout
+  and enough total capital after the payout to cover `totalIm`. The NAV theorem has untied witnesses.
+  [Withdrawal handler](Percolator/PercolatorVault.lean#L1041),
+  [NAV bounds](Percolator/Verify/TypedCompanionSuite.lean#L1147)
+
+### RewardModule
+
+- Init pins authorities via `parseIxOnly`. `computeVirtBidsU64` rejects results above `MAX_VIRT_BIDS`
+  (`boring_66`). Deposit/claim conservation is an arithmetic theorem.
+  [Init](Percolator/Verify/TypedRewardModuleSpecs.lean#L1242),
+  [bid cap](Percolator/Verify/TypedCompanionFixes.lean#L443),
+  [deposit/claim arithmetic](Percolator/Verify/TypedRewardModuleSpecs.lean#L772)
+- The Token-2022 mint check reuses the verified `LeanSVM.Token2022` SDK TLV walk to reject unsafe mint
+  extensions. `boring_67` exercises this policy.
+  [Mint check](Percolator/RewardModule.lean#L410),
+  [compiled extension rejection theorem](Percolator/Verify/TypedCompanionFixes.lean#L623)
 
 ---
 
@@ -90,6 +170,14 @@ Each companion is a standalone zero-key sBPF program; the specs are compiled-han
 - Oracle honesty, transaction ordering/MEV, market-maker price quality, fee-recipient fairness, and counterparty availability on a live market are out of scope (see [`README.md`](README.md)).
 - Whole-trace market PnL solvency, "full payout at any refreshed snapshot", honest-keeper zero-loss-per-share, a general bounded-transaction exit theorem, and program immutability are **not** proven in the Typed stack ([`PROOFS.md` §8](PROOFS.md)).
 - `HandlerInsDeposit` and `HandlerKRate` are not discharged; chain theorems that name them are conditional.
-- **Unproved companion handlers (6 of 29):** `InitBook` (`LimitMatcher`); `TriggerSettle` (`EwmaOracle`); `SetVaultMatcher`, `VaultTakeoverLiquidate` (`PercolatorVault`); `StartEpoch`, `SettleEpoch` (`RewardModule`) (`CrankTrailing` now has compiled `STATUS_ACTIVE` spec `limitMatcher_crankTrailing_requires_active`).
+- Five companion handlers still lack compiled specs. They are `LimitMatcher.InitBook`,
+  `PercolatorVault.SetVaultMatcher`, `PercolatorVault.VaultTakeoverLiquidate`, `RewardModule.StartEpoch`,
+  and `RewardModule.SettleEpoch`.
 - **Partial-ADL dust legs:** a mode-0 liquidation that stays `STATUS_ACTIVE` can leave sub-1-lot opposite legs with `legCloseCap = 0` that neither `mode = 1` nor `Op 13` can close until wind-down or until added size restores a non-zero cap (see [`PROOFS.md` §8](PROOFS.md); deleting `cap = 0` legs on `STATUS_ACTIVE` without reducing `oi` would inflate `adl` and healthy bystanders' `effQty`/`MM`).
-- **Verified gates on `main`:** `lake build --wfail` (287 jobs), hardened `TypedHygieneCheck` (47/47 namespaces, 0 unconstrained existentials, strictly `[propext, Classical.choice, Quot.sound]`), 11/11 `--certify` sBPF v3 ELFs, 17/17 LiteSVM suites, and **68/68** `cargo test --release` tests (65 `boring_*` including `boring_62`–`boring_64` & `boring_66`, plus 3 `companion_*`).
+- Commit `cac0572` records 69/69 release tests passing (66 `boring_*` through `boring_67` and 3 `companion_*`).
+  The other gates are `lake build --wfail`, `TypedHygieneCheck` (47/47 namespaces,
+  0 unconstrained existentials), certification of 11/11 sBPF v3 ELFs, and 17/17 LiteSVM suites.
+
+[custody]: PROOFS.md#51-tier-a--unconditional-over-every-programagavetrace
+[exits]: #wind-down-exit-witnesses
+[bo]: svm-runner/src/boring_tests.rs
