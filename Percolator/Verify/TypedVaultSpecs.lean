@@ -1,5 +1,7 @@
+import Percolator.Verify.TypedKernelSpecs
+import Percolator.Layout
+import LeanSVM.Verify
 import Percolator.Core.VaultOps
-import Percolator.Verify.KernelSpecs.Primitives
 import LeanSVM.Verify.TypedCpi
 import LeanSVM.Verify.TypedProgram
 
@@ -29,22 +31,54 @@ def rewardSlots : TransferSlots := ⟨5, 3, 4⟩
 variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
   {ix : ByteArray} {pid : Pubkey} {hCpi : VerifyCpiHandler}
 
-private theorem kernel_checkToken_iff (tok : AccountView) (s s' : SvmState) :
+theorem kernel_checkToken_iff (tok : AccountView) (s s' : SvmState) :
     checkTokenProg tok s = .ok () s' ↔ accKey s tok = splTokenProgId ∧ s' = s := by
-  unfold checkTokenProg
-  exact prog_checkTokenProg_ok_iff tok s s'
+  unfold checkTokenProg accKey readPubkey splTokenProgId
+  simp only [bind_ok_iff, loadU64_ok_iff, require_ok_iff, beq_iff_eq]
+  have e0 : SPL_TOK_W0 = CPI.TOKEN_PROG_W0 := rfl
+  have e1 : SPL_TOK_W1 = CPI.TOKEN_PROG_W1 := rfl
+  have e2 : SPL_TOK_W2 = CPI.TOKEN_PROG_W2 := rfl
+  have e3 : SPL_TOK_W3 = CPI.TOKEN_PROG_W3 := rfl
+  constructor
+  · rintro ⟨_, _, ⟨rfl, rfl⟩, _, _, ⟨h0, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨h1, rfl⟩,
+            _, _, ⟨rfl, rfl⟩, _, _, ⟨h2, rfl⟩, _, _, ⟨rfl, rfl⟩, h3, rfl⟩
+    rw [u64_add_0] at h0; rw [h0, h1, h2, h3, e0, e1, e2, e3]; exact ⟨rfl, rfl⟩
+  · rintro ⟨hEq, rfl⟩
+    injection hEq with h0 h1 h2 h3
+    exact ⟨_, _, ⟨rfl, rfl⟩, (), _, ⟨by rw [u64_add_0, h0, e0], rfl⟩,
+      _, _, ⟨rfl, rfl⟩, (), _, ⟨by rw [h1, e1], rfl⟩,
+      _, _, ⟨rfl, rfl⟩, (), _, ⟨by rw [h2, e2], rfl⟩,
+      _, _, ⟨rfl, rfl⟩, by rw [h3, e3], rfl⟩
 
 private theorem kernel_pubkeyIsZero_ok_iff (p : Ptr) (r : Bool) (s s' : SvmState) :
     pubkeyIsZero p s = .ok r s' ↔ r = decide (readPubkey s p = Pubkey.zero) ∧ s' = s := by
   unfold pubkeyIsZero
-  exact prog_pubkeyIsZero_ok_iff p r s s'
+  simp only [bind_ok_iff, loadU64_ok_iff, pure_ok_iff]
+  have hBool : ∀ st : SvmState,
+      ((st.readU64 (p + 0) ||| st.readU64 (p + 8) ||| st.readU64 (p + 16) ||| st.readU64 (p + 24)) == 0) =
+      decide (readPubkey st p = Pubkey.zero) := by
+    intro st; have hMem := memIsZero32_iff_readPubkey st p
+    unfold memIsZero32 memReadU64 at hMem; rw [u64_add_0]
+    cases hb : ((st.readU64 p ||| st.readU64 (p + 8) ||| st.readU64 (p + 16) ||| st.readU64 (p + 24)) == 0)
+    · symm; exact decide_eq_false fun hEq => by
+        have := hMem.mpr hEq
+        change ((st.readU64 p ||| st.readU64 (p + 8) ||| st.readU64 (p + 16) ||| st.readU64 (p + 24)) == 0) = true at this
+        rw [hb] at this; cases this
+    · symm; exact decide_eq_true (hMem.mp hb)
+  constructor
+  · rintro ⟨_, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, rfl, rfl⟩
+    exact ⟨hBool s', rfl⟩
+  · rintro ⟨rfl, rfl⟩
+    exact ⟨_, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, (hBool s').symm, rfl⟩
 
 /-- `Kernels.getClockSlot` and `LeanSVM.getClockSlot` agree on every successful read.
     The error code differs, and that code is irrelevant once `sysGetClock` returns 0. -/
 private theorem kernel_getClock_iff (slot : UInt64) (s s' : SvmState) :
     Percolator.Core.Kernels.getClockSlot s = .ok slot s' ↔
       LeanSVM.getClockSlot s = .ok slot s' :=
-  prog_getClockSlot_ok_iff_leanSVM slot s s'
+  by
+    unfold Percolator.Core.Kernels.getClockSlot LeanSVM.getClockSlot LeanSVM.getClock loadU64
+    simp only [bind_ok_iff, require_ok_iff, u64_add_0]
 
 private theorem checkVault_ok {d mint vault tok : Ptr} {s s' : SvmState}
     (h : checkDexVaultAndMint d mint vault tok s = .ok () s') :

@@ -17,6 +17,7 @@
        `cpiHandler` / `callerProgramId` at the fee CPI from `TypedLiqMeta` (`MPq`), everything goes through `GSum`
        (no `InactiveLegsClean`, no `PflMmExactRead`).
 -/
+import Percolator.Verify.TypedVaultSpecs
 import LeanSVM
 import Percolator.Verify.TypedChainComposition
 import Percolator.Verify.TypedTradeWire1
@@ -685,7 +686,7 @@ theorem checkVault_tok {d : Ptr} {mint vault tok : AccountView} {s s' : SvmState
   rcases (rawLoadU8_ok_iff ..).mp hL with ⟨rfl, rfl⟩
   rcases (require_ok_iff ..).mp hR with ⟨_, rfl⟩
   rw [bind_ok_iff] at h; rcases h with ⟨⟨⟩, s1, hT, h⟩
-  exact ((prog_checkTokenProg_ok_iff tok _ _).mp hT).1
+  exact ((Percolator.Verify.TypedVaultSpecs.kernel_checkToken_iff tok _ _).mp hT).1
 
 section KeyFacts
 

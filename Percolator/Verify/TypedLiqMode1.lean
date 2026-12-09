@@ -201,8 +201,9 @@ private theorem verifyLegFreshAgainstMkt_stack (pflData lp mkt progId curSlot : 
     have ⟨_, hok⟩ := bind_require_ok hok
     have hok := bind_loadU64_ok hok
     rw [bind_ok_iff] at hok; rcases hok with ⟨loss, s1, hCeil, hok⟩
-    change Program.mulDiv64CeilSat _ _ _ _ = _ at hCeil
-    have ⟨_, hAcc1, hSt1⟩ := KernelSpecs.mulDiv64CeilSat_spec _ _ (POS_SCALE * K_SCALE) loss s s1 (hSp.mono (by omega)) (by decide) hCeil
+    have ⟨_, hStepC⟩ := Percolator.Core.Kernels.Specs.mulDiv64CeilSat_spec (d := POS_SCALE * K_SCALE) (by decide) (hSp.mono (by omega)) hCeil
+    have hAcc1 : KernelSpecs.AccMemUnchanged s s1 := fun x hx => hStepC.2.1 x (fun h => h.elim hx False.elim)
+    have hSt1 : StackStep s s1 8 := hStepC.1
     have hok := bind_loadU64_ok hok
     have hok := bind_loadU64_ok hok
     rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hok with ⟨_, _, hok⟩

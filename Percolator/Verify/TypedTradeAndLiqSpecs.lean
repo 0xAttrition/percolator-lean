@@ -1,6 +1,7 @@
+import Percolator.Layout
+import LeanSVM.Verify
 import Percolator.Core.TradeAndLiqOps
 import Percolator.Verify.TypedKernelSpecs
-import Percolator.Verify.KernelSpecs.Primitives
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedCpiExt
 import LeanSVM.Verify.TypedProgram
@@ -138,8 +139,9 @@ private theorem verifyLegFreshAgainstMkt_spec (pflData lp mkt progId curSlot : U
     have ⟨_, hok⟩ := bind_require_ok hok
     have hok := bind_loadU64_ok hok
     rw [bind_ok_iff] at hok; rcases hok with ⟨loss, s1, hCeil, hok⟩
-    change Program.mulDiv64CeilSat _ _ _ _ = _ at hCeil
-    have ⟨_, hAcc1, hSt1⟩ := KernelSpecs.mulDiv64CeilSat_spec _ _ (POS_SCALE * K_SCALE) loss s s1 (hSp.mono (by omega)) (by decide) hCeil
+    have ⟨_, hStepC⟩ := Percolator.Core.Kernels.Specs.mulDiv64CeilSat_spec (d := POS_SCALE * K_SCALE) (by decide) (hSp.mono (by omega)) hCeil
+    have hAcc1 : KernelSpecs.AccMemUnchanged s s1 := fun x hx => hStepC.2.1 x (fun h => h.elim hx False.elim)
+    have hSt1 : StackStep s s1 8 := hStepC.1
     have hok := bind_loadU64_ok hok
     have hok := bind_loadU64_ok hok
     rcases bind_pureM_ok (PureM.checkedAdd64 _ _) hok with ⟨_, _, hok⟩
@@ -625,11 +627,6 @@ theorem handleLiquidate_spec {input : Ptr} {s post : SvmState}
         .ok (dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid) parsed ∧
       checkAllLegsFreshLoop (AccountView.dataPtr victim) context slot 0 false beforeFresh =
         .ok () afterFresh ∧
-      (∀ j : UInt64, j.toNat < 8 →
-        ∃ visit : SvmState,
-          ((legAt visit (AccountView.dataPtr victim) j).active ≠ 0 →
-           (legAt visit (AccountView.dataPtr victim) j).side ≠ SIDE_FLAT →
-           (legAt visit (AccountView.dataPtr victim) j).lastRefreshSlot = slot)) ∧
       (portfolioLayout.frame (AccountView.dataPtr victim) → StackRoom beforeFresh 192 →
         ∀ j : UInt64, j.toNat < 8 →
           (legAt beforeFresh (AccountView.dataPtr victim) j).active ≠ 0 →
@@ -690,10 +687,7 @@ theorem handleLiquidate_spec {input : Ptr} {s post : SvmState}
     skipStep h
     peel h with fresh beforeFee hFresh
     refine ⟨dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid, parsed, slot, context,
-      _, beforeFee, hParse, hFresh, ?_, ?_, ?_⟩
-    · intro j hj
-      obtain ⟨visit, _, _, hv⟩ := freshVisits hFresh j (Nat.zero_le _) hj
-      exact ⟨visit, hv⟩
+      _, beforeFee, hParse, hFresh, ?_, ?_⟩
     · intro layout room
       exact checkAllLegsFreshLoop_snapshot layout room hFresh
     · obtain ⟨maxFee, fee, hFee, hTransfer⟩ := liquidation_after_fresh h

@@ -17,9 +17,9 @@
   4. `typedChainTrace_{preserves_globalInv, vault_never_insolvent, no_unauthorized_outflow,
      bounty_not_claimable, late_depositor_ins_floor, noSatLoss_discharge}`.
 -/
-import Percolator.Verify.Spec
+import Percolator.Layout
+import LeanSVM.Verify
 import Percolator.Core.Dispatch
-import Percolator.Verify.ChainPnlSolvent
 
 namespace Percolator.Verify.TypedChainComposition
 
@@ -216,6 +216,13 @@ theorem route_cases {o : UInt8} {input : Ptr} {s s' : SvmState}
 private theorem bind_ok {α β : Type} {m : SolanaM α} {f : α → SolanaM β}
     {a : α} {s s1 : SvmState} (hm : m s = .ok a s1) : (m >>= f) s = f a s1 := by
   change SolanaM.bind m f s = f a s1; unfold SolanaM.bind; rw [hm]
+
+/-- Deleted / unassigned instruction opcodes: `1`, `3`, `15`, `18`, `20`, and `op ≥ 26`. -/
+def isDeadOp (op : UInt8) : Prop :=
+  op = 1 ∨ op = 3 ∨ op = 15 ∨ op = 18 ∨ op = 20 ∨ 26 ≤ op.toNat
+
+/-- Exact P&L fixed-point denominator `POS_SCALE * K_SCALE = 10^10`. -/
+def chainPnlDenom : Nat := POS_SCALE.toNat * K_SCALE.toNat
 
 private theorem dead_beq_false (op c : UInt8) (hDead : isDeadOp op)
     (hc : c ≠ 1 ∧ c ≠ 3 ∧ c ≠ 15 ∧ c ≠ 18 ∧ c ≠ 20 ∧ c.toNat < 26) : (op == c) = false := by
@@ -1106,7 +1113,7 @@ def TypedNoSatLoss (w : TypedWorld) (c : AccountDb) : Prop :=
       (legOf p j).side ≠ SIDE_FLAT → 0 < (legOf p j).rawBasis.toNat →
       kSideOf (mktOf m) (legOf p j).side < (legOf p j).entryK.toNat →
       (legOf p j).rawBasis.toNat * ((legOf p j).entryK.toNat - kSideOf (mktOf m) (legOf p j).side)
-        ≤ (UInt64.size - 1) * ChainPnlSolvent.D_PNL
+        ≤ (UInt64.size - 1) * chainPnlDenom
 
 /-- One biased-K update moves K by at most `delta` and stays in `[0, K_MAX]`. -/
 theorem kUpdate64_move_le (k : UInt64) (isPos : Bool) (delta : UInt64)
@@ -1168,15 +1175,15 @@ def TypedKRate (w : TypedWorld) (lag δ : Nat) : AccountDb → Prop :=
       kSideOf m l.side = (kSeq l.entryK steps).toNat
 
 theorem noSatLoss_arith {rawB diff : Nat} (hRaw : rawB ≤ MAX_OI.toNat)
-    (hDiff : diff ≤ MAX_PRICE.toNat * K_SCALE.toNat) : rawB * diff ≤ (UInt64.size - 1) * ChainPnlSolvent.D_PNL := by
+    (hDiff : diff ≤ MAX_PRICE.toNat * K_SCALE.toNat) : rawB * diff ≤ (UInt64.size - 1) * chainPnlDenom := by
   have hO : MAX_OI.toNat = 10 ^ 13 := by decide
   have hP : MAX_PRICE.toNat = 10 ^ 12 := by decide
   have hK : K_SCALE.toNat = 10 ^ 4 := by decide
-  have hD : ChainPnlSolvent.D_PNL = 10 ^ 10 := by decide
+  have hD : chainPnlDenom = 10 ^ 10 := by decide
   have h19 : (10 ^ 19 : Nat) ≤ UInt64.size - 1 := by decide
   calc rawB * diff ≤ MAX_OI.toNat * (MAX_PRICE.toNat * K_SCALE.toNat) := Nat.mul_le_mul hRaw hDiff
-    _ = 10 ^ 19 * ChainPnlSolvent.D_PNL := by rw [hO, hP, hK, hD]
-    _ ≤ (UInt64.size - 1) * ChainPnlSolvent.D_PNL := Nat.mul_le_mul_right ChainPnlSolvent.D_PNL h19
+    _ = 10 ^ 19 * chainPnlDenom := by rw [hO, hP, hK, hD]
+    _ ≤ (UInt64.size - 1) * chainPnlDenom := Nat.mul_le_mul_right chainPnlDenom h19
 
 theorem typedKDrift_noSatLoss {w : TypedWorld} {B : Nat} {c : AccountDb}
     (hB : B ≤ MAX_PRICE.toNat * K_SCALE.toNat) (h : TypedKDrift w B c) : TypedNoSatLoss w c :=
@@ -1191,7 +1198,7 @@ theorem keeper_rate_noSatLoss {entryK : UInt64} {steps : List (Bool × UInt64)} 
     (hE : entryK.toNat ≤ K_MAX.toNat) (hδ : ∀ s ∈ steps, s.2.toNat ≤ δ)
     (hLen : steps.length ≤ lag) (hRate : lag * δ ≤ MAX_PRICE.toNat * K_SCALE.toNat)
     (hRaw : rawB ≤ MAX_OI.toNat) :
-    rawB * (entryK.toNat - (kSeq entryK steps).toNat) ≤ (UInt64.size - 1) * ChainPnlSolvent.D_PNL := by
+    rawB * (entryK.toNat - (kSeq entryK steps).toNat) ≤ (UInt64.size - 1) * chainPnlDenom := by
   obtain ⟨_, hDown, _⟩ := kSeq_drift δ steps entryK hE hδ
   apply noSatLoss_arith hRaw
   have : steps.length * δ ≤ lag * δ := Nat.mul_le_mul_right δ hLen

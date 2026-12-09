@@ -1,6 +1,7 @@
 /- Compiled insurance-handler contracts and their refinement into insurance pool traces. -/
+import Percolator.Layout
+import LeanSVM.Verify
 import Percolator.InsuranceModule
-import Percolator.Verify.Spec
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedStruct
 import LeanSVM.Verify.TypedAccounts
@@ -2509,50 +2510,93 @@ theorem insPoolTrace_res_implies_f_zero
       | resolveSweep _ _ _ _ => rfl
   exact hInv (IN, FN, SN, rN) hTr hRes
 
+/-! ### Persistent-account (`ChainAcct`) view of a market used by the Core insurance step law -/
+
+def acctMagic (a : ChainAcct) : UInt32 := byteArrayReadU32 a.data 0
+def isLiveMktAcct (progId : Pubkey) (a : ChainAcct) : Prop :=
+  a.owner = progId ∧ a.data.size = MktOff.size.toNat ∧ acctMagic a = MAGIC_MARKET
+def acctMktStatus (a : ChainAcct) : UInt8 := byteArrayRead a.data MktOff.status.toNat
+def acctMktMaxFrontBps (a : ChainAcct) : UInt16 := byteArrayReadU16 a.data MktOff.maxFrontBps.toNat
+def acctMktInsurance (a : ChainAcct) : UInt64 := byteArrayReadU64 a.data MktOff.insurance.toNat
+def acctMktInsFronted (a : ChainAcct) : UInt64 := byteArrayReadU64 a.data MktOff.insFronted.toNat
+def acctMktInsuranceAuth (a : ChainAcct) : Pubkey := byteArrayReadPubkey a.data MktOff.insuranceAuth.toNat
+
+/-- **Core Insurance Custody & Origination-Cap Step Law (`MktInsStepLaw`)**:
+    Captures EVERY possible Core transition `(I₁, F₁) → (I₂, F₂)` on a live market `a1 → a2`:
+    - Status monotonicity on resolved: `acctMktStatus a1 = STATUS_RESOLVED → acctMktStatus a2 = STATUS_RESOLVED`.
+    - Zero fronted on resolved: once resolved from non-resolved (or already `F₁ = 0`), `F₂ = 0`.
+    - **Case 1 (No `Op 9` withdrawal)**:
+      - If `acctMktStatus a2 ≠ STATUS_RESOLVED`:
+        combined `I + F` never drops (`I₁ + F₁ ≤ I₂ + F₂`), AND either `(I₁ ≤ I₂ ∧ F₂ ≤ F₁)`
+        (e.g., untouched / deposit / repayment — no spontaneous fronting) OR fronting ran
+        (`I₂ + F₂ = I₁ + F₁ ∧ F₂ * BPS_DEN ≤ (I₂ + F₂) * maxFrontBps`).
+      - If `acctMktStatus a2 = STATUS_RESOLVED`:
+        whenever `acctMktInsuranceAuth a1 ≠ Pubkey.zero` (an authorized custodian exists),
+        resolution/dust-sweep NEVER reduces liquid cash `I` (`I₁ ≤ I₂`; only `F` may be swept to `0`).
+    - **Case 2 (`Op 9` withdrawal by `insuranceAuth`)**:
+      `acctMktInsuranceAuth a1 ≠ Pubkey.zero ∧ acctMktInsuranceAuth a1 ∈ signers ∧ F₂ = F₁ ∧ I₂ ≤ I₁`
+      (withdraws ONLY up to unencumbered cash `I₁`, leaving `F` untouched!). -/
+def MktInsStepLaw (progId : Pubkey) (signers : List Pubkey) (a1 a2 : ChainAcct) : Prop :=
+  isLiveMktAcct progId a1 → isLiveMktAcct progId a2 →
+    let I1 := (acctMktInsurance a1).toNat
+    let F1 := (acctMktInsFronted a1).toNat
+    let I2 := (acctMktInsurance a2).toNat
+    let F2 := (acctMktInsFronted a2).toNat
+    (acctMktStatus a1 = STATUS_RESOLVED → acctMktStatus a2 = STATUS_RESOLVED) ∧
+    (acctMktStatus a2 = STATUS_RESOLVED → (acctMktStatus a1 ≠ STATUS_RESOLVED ∨ F1 = 0) → F2 = 0) ∧
+    ((acctMktInsuranceAuth a1 ≠ Pubkey.zero ∧ acctMktInsuranceAuth a1 ∈ signers ∧
+      F2 = F1 ∧ I2 ≤ I1) ∨
+     ((acctMktStatus a2 ≠ STATUS_RESOLVED →
+        I1 + F1 ≤ I2 + F2 ∧
+        ((I1 ≤ I2 ∧ F2 ≤ F1) ∨
+          (I2 + F2 = I1 + F1 ∧ F2 * BPS_DEN.toNat ≤ (I2 + F2) * (acctMktMaxFrontBps a1).toNat))) ∧
+      (acctMktStatus a2 = STATUS_RESOLVED →
+        acctMktInsuranceAuth a1 ≠ Pubkey.zero → I1 ≤ I2)))
+
 /-- A Core market transition with the pool authority absent from the signers refines to pool steps. -/
 theorem core_mktInsStepLaw_refines_insPoolTrace
     {percProgId : Pubkey} {signers : List Pubkey} {m1 m2 : ChainAcct} {S : Nat}
-    (hLaw : Spec.MktInsStepLaw percProgId signers m1 m2)
-    (hL1 : Spec.isLiveMktAcct percProgId m1) (hL2 : Spec.isLiveMktAcct percProgId m2)
-    (hAuthNZ : Spec.acctMktInsuranceAuth m1 ≠ Pubkey.zero)
-    (hNoSig : Spec.acctMktInsuranceAuth m1 ∉ signers)
-    (hPreResF : Spec.acctMktStatus m1 = STATUS_RESOLVED → (Spec.acctMktInsFronted m1).toNat = 0) :
-    InsPoolTrace (Spec.acctMktMaxFrontBps m1).toNat
-      ((Spec.acctMktInsurance m1).toNat, (Spec.acctMktInsFronted m1).toNat, S,
-        decide (Spec.acctMktStatus m1 = STATUS_RESOLVED))
-      ((Spec.acctMktInsurance m2).toNat, (Spec.acctMktInsFronted m2).toNat, S,
-        decide (Spec.acctMktStatus m2 = STATUS_RESOLVED)) := by
-  let I1 := (Spec.acctMktInsurance m1).toNat
-  let F1 := (Spec.acctMktInsFronted m1).toNat
-  let I2 := (Spec.acctMktInsurance m2).toNat
-  let F2 := (Spec.acctMktInsFronted m2).toNat
-  let maxBps := (Spec.acctMktMaxFrontBps m1).toNat
+    (hLaw : MktInsStepLaw percProgId signers m1 m2)
+    (hL1 : isLiveMktAcct percProgId m1) (hL2 : isLiveMktAcct percProgId m2)
+    (hAuthNZ : acctMktInsuranceAuth m1 ≠ Pubkey.zero)
+    (hNoSig : acctMktInsuranceAuth m1 ∉ signers)
+    (hPreResF : acctMktStatus m1 = STATUS_RESOLVED → (acctMktInsFronted m1).toNat = 0) :
+    InsPoolTrace (acctMktMaxFrontBps m1).toNat
+      ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S,
+        decide (acctMktStatus m1 = STATUS_RESOLVED))
+      ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S,
+        decide (acctMktStatus m2 = STATUS_RESOLVED)) := by
+  let I1 := (acctMktInsurance m1).toNat
+  let F1 := (acctMktInsFronted m1).toNat
+  let I2 := (acctMktInsurance m2).toNat
+  let F2 := (acctMktInsFronted m2).toNat
+  let maxBps := (acctMktMaxFrontBps m1).toNat
   obtain ⟨hResMono, hB, hC⟩ := hLaw hL1 hL2
-  have hResZeroF : Spec.acctMktStatus m2 = STATUS_RESOLVED → F2 = 0 := by
+  have hResZeroF : acctMktStatus m2 = STATUS_RESOLVED → F2 = 0 := by
     intro hSt2
-    by_cases hSt1 : Spec.acctMktStatus m1 = STATUS_RESOLVED
+    by_cases hSt1 : acctMktStatus m1 = STATUS_RESOLVED
     · exact hB hSt2 (Or.inr (hPreResF hSt1))
     · exact hB hSt2 (Or.inl hSt1)
   rcases hC with ⟨_, hSig, _, _⟩ | ⟨hNonRes, hRes⟩
   · exact absurd hSig hNoSig
-  · by_cases hSt2 : Spec.acctMktStatus m2 = STATUS_RESOLVED
+  · by_cases hSt2 : acctMktStatus m2 = STATUS_RESOLVED
     · have hCash : I1 ≤ I2 := hRes hSt2 hAuthNZ
       have hF20 : F2 = 0 := hResZeroF hSt2
-      have hDec2 : decide (Spec.acctMktStatus m2 = STATUS_RESOLVED) = true := decide_eq_true hSt2
-      change InsPoolTrace maxBps (I1, F1, S, decide (Spec.acctMktStatus m1 = STATUS_RESOLVED))
-        (I2, F2, S, decide (Spec.acctMktStatus m2 = STATUS_RESOLVED))
+      have hDec2 : decide (acctMktStatus m2 = STATUS_RESOLVED) = true := decide_eq_true hSt2
+      change InsPoolTrace maxBps (I1, F1, S, decide (acctMktStatus m1 = STATUS_RESOLVED))
+        (I2, F2, S, decide (acctMktStatus m2 = STATUS_RESOLVED))
       rw [hDec2, hF20]
-      have h1 : InsPoolStep maxBps (I1, F1, S, decide (Spec.acctMktStatus m1 = STATUS_RESOLVED)) (I1, 0, S, true) :=
+      have h1 : InsPoolStep maxBps (I1, F1, S, decide (acctMktStatus m1 = STATUS_RESOLVED)) (I1, 0, S, true) :=
         InsPoolStep.resolveSweep I1 F1 S _
       have h2 : InsPoolStep maxBps (I1, 0, S, true) (I1 + (I2 - I1), 0, S, true) :=
         InsPoolStep.donate I1 0 S (I2 - I1) true
       rw [show I1 + (I2 - I1) = I2 by omega] at h2
       exact InsPoolTrace.trans (InsPoolTrace.single h1) (InsPoolTrace.single h2)
-    · have hSt1 : Spec.acctMktStatus m1 ≠ STATUS_RESOLVED := fun h1 => hSt2 (hResMono h1)
-      have hDec1 : decide (Spec.acctMktStatus m1 = STATUS_RESOLVED) = false := decide_eq_false hSt1
-      have hDec2 : decide (Spec.acctMktStatus m2 = STATUS_RESOLVED) = false := decide_eq_false hSt2
-      change InsPoolTrace maxBps (I1, F1, S, decide (Spec.acctMktStatus m1 = STATUS_RESOLVED))
-        (I2, F2, S, decide (Spec.acctMktStatus m2 = STATUS_RESOLVED))
+    · have hSt1 : acctMktStatus m1 ≠ STATUS_RESOLVED := fun h1 => hSt2 (hResMono h1)
+      have hDec1 : decide (acctMktStatus m1 = STATUS_RESOLVED) = false := decide_eq_false hSt1
+      have hDec2 : decide (acctMktStatus m2 = STATUS_RESOLVED) = false := decide_eq_false hSt2
+      change InsPoolTrace maxBps (I1, F1, S, decide (acctMktStatus m1 = STATUS_RESOLVED))
+        (I2, F2, S, decide (acctMktStatus m2 = STATUS_RESOLVED))
 
       rw [hDec1, hDec2]
       rcases hNonRes hSt2 with ⟨hSumLe, ⟨hILe, hFLe⟩ | ⟨hSumEq, hCap⟩⟩
@@ -2638,17 +2682,17 @@ inductive CombinedInsStep (percProgId poolKey : Pubkey) (maxFrontBps : Nat) :
          (s'.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat,
          decide (s'.readU8 (AccountView.dataPtr mkt + MktOff.status) = STATUS_RESOLVED))
   | coreMktStep {signers : List Pubkey} {m1 m2 : ChainAcct} {S : Nat}
-      (hLaw : Spec.MktInsStepLaw percProgId signers m1 m2)
-      (hL1 : Spec.isLiveMktAcct percProgId m1) (hL2 : Spec.isLiveMktAcct percProgId m2)
-      (hAuthEq : Spec.acctMktInsuranceAuth m1 = poolKey)
+      (hLaw : MktInsStepLaw percProgId signers m1 m2)
+      (hL1 : isLiveMktAcct percProgId m1) (hL2 : isLiveMktAcct percProgId m2)
+      (hAuthEq : acctMktInsuranceAuth m1 = poolKey)
       (hPoolNZ : poolKey ≠ Pubkey.zero)
       (hNoSig : poolKey ∉ signers)
-      (hMaxBps : (Spec.acctMktMaxFrontBps m1).toNat = maxFrontBps) :
+      (hMaxBps : (acctMktMaxFrontBps m1).toNat = maxFrontBps) :
       CombinedInsStep percProgId poolKey maxFrontBps
-        ((Spec.acctMktInsurance m1).toNat, (Spec.acctMktInsFronted m1).toNat, S,
-          decide (Spec.acctMktStatus m1 = STATUS_RESOLVED))
-        ((Spec.acctMktInsurance m2).toNat, (Spec.acctMktInsFronted m2).toNat, S,
-          decide (Spec.acctMktStatus m2 = STATUS_RESOLVED))
+        ((acctMktInsurance m1).toNat, (acctMktInsFronted m1).toNat, S,
+          decide (acctMktStatus m1 = STATUS_RESOLVED))
+        ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S,
+          decide (acctMktStatus m2 = STATUS_RESOLVED))
 
 /-- Reflexive-transitive interleaved trace of Core market transitions and compiled `InsuranceModule`
     `Deposit` / `Withdraw` transitions. -/

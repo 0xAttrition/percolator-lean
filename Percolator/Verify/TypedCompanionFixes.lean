@@ -1,8 +1,10 @@
+import Percolator.Verify.TypedKernelSpecs
+import Percolator.Layout
+import LeanSVM.Verify
 import Percolator.Matcher
 import Percolator.OracleAdapter
 import Percolator.PercolatorVault
 import LeanSVM.Verify.DoStep
-import Percolator.Verify.KernelSpecs.Primitives
 
 namespace Percolator.Verify.TypedCompanionFixes
 
@@ -52,7 +54,7 @@ private def notionalValue (n : Matcher.Notional) : Nat :=
 
 private theorem mulHiNat (a b : UInt64) :
     (Core.Kernels.mulHi64 a b).toNat = a.toNat * b.toNat / 2 ^ 64 :=
-  KernelSpecs.mulHi64_toNat a b
+  Core.Kernels.Specs.mulHi64_spec a b
 
 private theorem notional_compare (a b : Matcher.Notional) :
     a.le b = true ↔ notionalValue a ≤ notionalValue b := by

@@ -1,5 +1,7 @@
+import Percolator.Verify.TypedKernelSpecs
+import Percolator.Layout
+import LeanSVM.Verify
 import Percolator.Core.SimpleOps
-import Percolator.Verify.KernelSpecs.Primitives
 import LeanSVM.Verify.TypedCpiExt
 
 /-!
@@ -42,10 +44,10 @@ local macro "step " h:ident " into " val:rcasesPat ", " st:rcasesPat ", " pf:rca
     obtain ⟨$val:rcasesPat, $st:rcasesPat, $pf:rcasesPat, $h:ident⟩ := $h:ident)
 
 private theorem clock {c m sg ix p k} (b : TxSlotBundle c m sg ix p k)
-    {t : SvmState} {slot : UInt64} (h : Program.getClockSlot b.sPre = .ok slot t) :
+    {t : SvmState} {slot : UInt64} (h : Core.Kernels.getClockSlot b.sPre = .ok slot t) :
     slot = b.sPre.slot ∧ MemStackOr b.sPre t (fun _ => False) ∧ MathSpecs.StackRoom t 32 := by
   have hClk : getClockSlotWithErr Err.invalidAccountData b.sPre = .ok slot t := by
-    simpa only [Program.getClockSlot, getClockSlotWithErr, getClock, loadU64, u64_add_0] using h
+    simpa only [Core.Kernels.getClockSlot, getClockSlotWithErr, getClock, loadU64, u64_add_0] using h
   have hf := getClockSlotWithErr_preserves_bundle b (dirty := [])
     (MemStackOr.refl b.sPre _) (by change 41 ≤ STACK_MEM_HI.toNat; decide)
     (Nat.le_refl _) (by change STACK_MEM_HI.toNat % 8 = 0; decide) hClk
@@ -951,22 +953,22 @@ theorem handleCloseAccount_spec {c metas signers ix p t}
     · simp only [Bind.bind, SolanaM.bind, SolanaM.fail] at run
       cases run
 
-private theorem pureTokenCheck (a : AccountView) : PureM (Program.checkTokenProg a) := by
-  unfold Program.checkTokenProg
+private theorem pureTokenCheck (a : AccountView) : PureM (Core.Kernels.checkTokenProg a) := by
+  unfold Core.Kernels.checkTokenProg
   exact PureM.bind (PureM.loadU64 _ _) fun _ =>
     PureM.bind (PureM.require _ _) fun _ => PureM.bind (PureM.loadU64 _ _) fun _ =>
     PureM.bind (PureM.require _ _) fun _ => PureM.bind (PureM.loadU64 _ _) fun _ =>
     PureM.bind (PureM.require _ _) fun _ => PureM.bind (PureM.loadU64 _ _) fun _ =>
     PureM.require _ _
 
-private theorem pureZeroKey (p : Ptr) : PureM (Program.pubkeyIsZero p) := by
-  unfold Program.pubkeyIsZero
+private theorem pureZeroKey (p : Ptr) : PureM (Core.Kernels.pubkeyIsZero p) := by
+  unfold Core.Kernels.pubkeyIsZero
   exact PureM.bind (PureM.loadU64 _ _) fun _ => PureM.bind (PureM.loadU64 _ _) fun _ =>
     PureM.bind (PureM.loadU64 _ _) fun _ => PureM.bind (PureM.loadU64 _ _) fun _ =>
     PureM.pure _
 
-private theorem pureSystemCheck (a : AccountView) : PureM (Program.checkSysProg a) := by
-  unfold Program.checkSysProg
+private theorem pureSystemCheck (a : AccountView) : PureM (Core.Kernels.checkSysProg a) := by
+  unfold Core.Kernels.checkSysProg
   exact PureM.bind (pureZeroKey _) fun _ => PureM.require _ _
 
 local macro "peelPure " h:ident " using " pf:term : tactic =>
@@ -1148,8 +1150,8 @@ theorem handleInitDex_spec {c metas signers ix p t}
   change 0 = (0 : Nat)
   rfl
 
-private theorem pureFunding (cfg : UInt64) : PureM (Program.checkFundingCfg cfg) := by
-  unfold Program.checkFundingCfg
+private theorem pureFunding (cfg : UInt64) : PureM (Core.Kernels.checkFundingCfg cfg) := by
+  unfold Core.Kernels.checkFundingCfg
   apply PureM.ite
   · intro _
     exact PureM.require _ _

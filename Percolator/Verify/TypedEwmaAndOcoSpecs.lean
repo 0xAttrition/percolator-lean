@@ -2,7 +2,8 @@
 Percolator.Verify.TypedEwmaAndOcoSpecs — handler proofs on compiled SolanaM terms.
 Kernel only: [propext, Classical.choice, Quot.sound]. No sorry, no custom axioms.
 -/
-import Percolator.Verify.Assumptions
+import Percolator.Layout
+import LeanSVM.Verify
 import Percolator.EwmaOracle
 import Percolator.LimitMatcher
 namespace Percolator.Verify.TypedEwmaAndOcoSpecs

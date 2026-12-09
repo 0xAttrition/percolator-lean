@@ -2938,3 +2938,51 @@ theorem settleAndRefreshLeg_spec {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UI
 end
 
 end Percolator.Core.Kernels.Specs
+
+namespace Percolator.Verify.KernelSpecs
+
+open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe getClockSlot
+open LeanSVM.Verify
+
+/-- Account memory (`≥ STACK_MEM_HI`) is byte-for-byte unchanged. -/
+def AccMemUnchanged (s s' : SvmState) : Prop :=
+  memEqOutside s'.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat)
+
+theorem AccMemUnchanged.refl (s : SvmState) : AccMemUnchanged s s :=
+  memEqOutside_refl s.mem _
+
+theorem AccMemUnchanged.trans {s1 s2 s3 : SvmState}
+    (h12 : AccMemUnchanged s1 s2) (h23 : AccMemUnchanged s2 s3) : AccMemUnchanged s1 s3 :=
+  memEqOutside_trans h23 h12
+
+theorem AccMemUnchanged.to_memStackOr {s s' : SvmState} {R : UInt64 → Prop}
+    (h : AccMemUnchanged s s') :
+    memEqOutside s'.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat ∨ R x) :=
+  DoStep.memEqOutside_union_left h
+
+theorem stackStep_mono {s1 s2 : SvmState} {k1 k2 : Nat}
+    (h : MathSpecs.StackStep s1 s2 k1) (hle : k1 ≤ k2) : MathSpecs.StackStep s1 s2 k2 :=
+  ⟨by have := h.1; omega, h.2⟩
+
+theorem bind_loadU32_ok {α : Type} {p off : UInt64} {f : UInt32 → SolanaM α} {r : α} {s s' : SvmState}
+    (h : (loadU32 p off >>= f) s = .ok r s') : f (s.readU32 (p + off)) s = .ok r s' := by
+  rcases (DoStep.do_bind_ok_iff ..).mp h with ⟨_, _, hLd, hF⟩
+  rcases DoStep.do_readU32_ok hLd with ⟨rfl, rfl⟩; exact hF
+
+theorem do_if_jp_ok {α : Type} {c : Prop} [Decidable c] {m : SolanaM Unit} {jp : Unit → SolanaM α}
+    {r : α} {s s' : SvmState}
+    (h : (if c then (m >>= jp) else jp ()) s = .ok r s') :
+    ∃ s1, (if c then m else pure ()) s = .ok () s1 ∧ jp () s1 = .ok r s' := by
+  by_cases hc : c
+  · simp only [hc, ↓reduceIte, bind_ok_iff] at h ⊢; rcases h with ⟨⟨⟩, s1, h1, h2⟩; exact ⟨s1, h1, h2⟩
+  · simp only [hc, ↓reduceIte, pure_ok_iff] at h ⊢; exact ⟨s, ⟨trivial, rfl⟩, h⟩
+
+theorem do_if_val_jp_ok {α β : Type} {c : Prop} [Decidable c] {m1 m2 : SolanaM α} {jp : α → SolanaM β}
+    {r : β} {s s' : SvmState}
+    (h : (if c then (m1 >>= jp) else (m2 >>= jp)) s = .ok r s') :
+    ∃ a s1, (if c then m1 else m2) s = .ok a s1 ∧ jp a s1 = .ok r s' := by
+  by_cases hc : c
+  · simp only [hc, ↓reduceIte, bind_ok_iff] at h ⊢; exact h
+  · simp only [hc, ↓reduceIte, bind_ok_iff] at h ⊢; exact h
+
+end Percolator.Verify.KernelSpecs

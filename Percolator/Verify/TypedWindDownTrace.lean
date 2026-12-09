@@ -1,3 +1,4 @@
+import Percolator.Verify.TypedVaultSpecs
 import Percolator.Verify.TypedWindDownAndLiveness
 
 /-!
@@ -1108,7 +1109,7 @@ theorem op7_checkDexVault {dData : Ptr} {mint vaultPda tokProg : AccountView} {s
   exact bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hT, rfl⟩)
     (bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hM, rfl⟩)
     (bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hV, rfl⟩)
-    (bind_step ((prog_checkTokenProg_ok_iff _ _ _).mpr ⟨hTok, rfl⟩)
+    (bind_step ((Percolator.Verify.TypedVaultSpecs.kernel_checkToken_iff _ _ _).mpr ⟨hTok, rfl⟩)
     (bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hMint, rfl⟩) ((requireKeyEq_ok_iff ..).mpr ⟨hVault, rfl⟩)))))
 
 theorem op7_readU32_of_eqHi {s1 s2 : SvmState} {lo p : UInt64}
