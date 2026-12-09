@@ -1943,5 +1943,33 @@ theorem oracleAdapter_init_pins_feed_and_market
     rw [← hF0]
     exact out.pinOk hnz
 
+/-- **Issue #42 item 5e (`OErr.badFeedId`):** Successful `handleInitAdapter` on a 60B+ Pyth V2
+    instruction (`ix.len ≥ 60 ∧ feedType = FEED_PYTH_V2`) requires a nonzero 32-byte `feedId`
+    (`fid0 ||| fid1 ||| fid2 ||| fid3 ≠ 0`); a zero Pyth V2 feed ID is always rejected. -/
+theorem oracleAdapter_init_pythV2_rejects_zero_feedId
+    (input : Ptr) (s s' : SvmState)
+    (h : handleInitAdapter input s = .ok () s') :
+    ∃ (n : UInt64) (adp : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      Input.parseIxOnly input s = .ok (n, adp, ix, progId) s ∧
+      (ix.len ≥ 60 → s.readU8 (ix.ptr + 2) = FEED_PYTH_V2 →
+        (s.readU64 (ix.ptr + 28) ||| s.readU64 (ix.ptr + 36) |||
+         s.readU64 (ix.ptr + 44) ||| s.readU64 (ix.ptr + 52)) ≠ 0) := by
+  unfold handleInitAdapter at h
+  obtain ⟨⟨n, adp, ix, progId⟩, hParse, h⟩ := bind_pureM_ok h
+  dsimp only at h
+  svm_peel h
+  svm_peel h
+  obtain ⟨admin, _, h⟩ := bind_pureM_ok h
+  obtain ⟨percProg, _, h⟩ := bind_pureM_ok h
+  obtain ⟨mkt, _, h⟩ := bind_pureM_ok h
+  obtain ⟨feed, _, h⟩ := bind_pureM_ok h
+  svm_peel_all h
+  refine ⟨n, adp, ix, progId, hParse, fun hLen hPyth => ?_⟩
+  have hCond : (decide (ix.len ≥ 60) && s.readU8 (ix.ptr + 2) == FEED_PYTH_V2) = true := by
+    simp [hLen, hPyth]
+  simp only [hCond, ↓reduceIte] at h
+  svm_peel_all h
+  assumption
+
 end Percolator.Verify.TypedOracleAdapterSpecs
 

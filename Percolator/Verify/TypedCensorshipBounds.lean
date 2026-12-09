@@ -586,20 +586,22 @@ theorem compiled_handleUpdateOracle_effMaxMove_matches
     (hLo : 400 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hNe : s.stackSp - 40 ≠ 0)
     (h : Core.SimpleOps.handleUpdateOracle input s = .ok () s') :
-    ∃ mkt, SpanValid (AccountView.dataPtr mkt) Market.size →
-      (Market.read s (AccountView.dataPtr mkt)).lastOracleSlot.toNat < s.slot.toNat ∧
-      (Market.read s' (AccountView.dataPtr mkt)).lastOracleSlot = s.slot ∧
-      (¬ ((Market.read s (AccountView.dataPtr mkt)).oiLong = 0 ∧
-          (Market.read s (AccountView.dataPtr mkt)).oiShort = 0 ∧
-          (Market.read s (AccountView.dataPtr mkt)).rawBasisLong = 0 ∧
-          (Market.read s (AccountView.dataPtr mkt)).rawBasisShort = 0) →
-        Within (Market.read s (AccountView.dataPtr mkt)).markPrice.toNat
-          (Market.read s' (AccountView.dataPtr mkt)).markPrice.toNat
-          (effMove (Market.read s (AccountView.dataPtr mkt)).maxMoveBps.toNat s.slot.toNat
-            (Market.read s (AccountView.dataPtr mkt)).lastOracleSlot.toNat)) := by
-  obtain ⟨mkt, _, _, _, _, _, _, hspec⟩ :=
+    ∃ mkt oracleAuth ix progId,
+      Lifecycle.UpdateOracleAccs.unpack input s = .ok (mkt, oracleAuth, ix, progId) s ∧
+      (SpanValid (AccountView.dataPtr mkt) Market.size →
+        (Market.read s (AccountView.dataPtr mkt)).lastOracleSlot.toNat < s.slot.toNat ∧
+        (Market.read s' (AccountView.dataPtr mkt)).lastOracleSlot = s.slot ∧
+        (¬ ((Market.read s (AccountView.dataPtr mkt)).oiLong = 0 ∧
+            (Market.read s (AccountView.dataPtr mkt)).oiShort = 0 ∧
+            (Market.read s (AccountView.dataPtr mkt)).rawBasisLong = 0 ∧
+            (Market.read s (AccountView.dataPtr mkt)).rawBasisShort = 0) →
+          Within (Market.read s (AccountView.dataPtr mkt)).markPrice.toNat
+            (Market.read s' (AccountView.dataPtr mkt)).markPrice.toNat
+            (effMove (Market.read s (AccountView.dataPtr mkt)).maxMoveBps.toNat s.slot.toNat
+              (Market.read s (AccountView.dataPtr mkt)).lastOracleSlot.toNat))) := by
+  obtain ⟨mkt, oracleAuth, ix, progId, hUnpack, _, _, hspec⟩ :=
     TypedOracleAdapterSpecs.core_op4_oracle_auth_and_clamp input s s' hLo hHi hNe h
-  refine ⟨mkt, fun hv => ?_⟩
+  refine ⟨mkt, oracleAuth, ix, progId, hUnpack, fun hv => ?_⟩
   obtain ⟨newPrice, eff, hLast, hGt, hMark, _, _, _, hEff, hClamp, -⟩ := hspec hv
   refine ⟨UInt64.lt_iff_toNat_lt.mp hGt, hLast, fun hne => ?_⟩
   rcases hClamp with hEmpty | hDiff
@@ -609,6 +611,7 @@ theorem compiled_handleUpdateOracle_effMaxMove_matches
     rw [← hE, hMark, ← diffU64_toNat]
     exact hDiff
 
+open Percolator.TypedAccounts in
 /-- **Chaining the compiled handler into the schedule model**: a successful compiled update at slot
     `s.slot` extends any model `Reach` from the new `(slot, price)` back to the previous
     `(lastOracleSlot, markPrice)` — the compiled handler is exactly one `Reach.step`. -/
@@ -617,19 +620,22 @@ theorem compiled_handleUpdateOracle_is_reach_step
     (hLo : 400 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hNe : s.stackSp - 40 ≠ 0)
     (h : Core.SimpleOps.handleUpdateOracle input s = .ok () s') (E q : Nat) :
-    ∃ mkt, SpanValid (AccountView.dataPtr mkt) Market.size →
-      s.slot.toNat ≤ E →
-      (¬ ((Market.read s (AccountView.dataPtr mkt)).oiLong = 0 ∧
-          (Market.read s (AccountView.dataPtr mkt)).oiShort = 0 ∧
-          (Market.read s (AccountView.dataPtr mkt)).rawBasisLong = 0 ∧
-          (Market.read s (AccountView.dataPtr mkt)).rawBasisShort = 0)) →
-      Reach (Market.read s (AccountView.dataPtr mkt)).maxMoveBps.toNat E s.slot.toNat
-        (Market.read s' (AccountView.dataPtr mkt)).markPrice.toNat q →
-      Reach (Market.read s (AccountView.dataPtr mkt)).maxMoveBps.toNat E
-        (Market.read s (AccountView.dataPtr mkt)).lastOracleSlot.toNat
-        (Market.read s (AccountView.dataPtr mkt)).markPrice.toNat q := by
-  obtain ⟨mkt, hm⟩ := compiled_handleUpdateOracle_effMaxMove_matches input s s' hLo hHi hNe h
-  refine ⟨mkt, fun hv hE hne hr => ?_⟩
+    ∃ mkt oracleAuth ix progId,
+      Lifecycle.UpdateOracleAccs.unpack input s = .ok (mkt, oracleAuth, ix, progId) s ∧
+      (SpanValid (AccountView.dataPtr mkt) Market.size →
+        s.slot.toNat ≤ E →
+        (¬ ((Market.read s (AccountView.dataPtr mkt)).oiLong = 0 ∧
+            (Market.read s (AccountView.dataPtr mkt)).oiShort = 0 ∧
+            (Market.read s (AccountView.dataPtr mkt)).rawBasisLong = 0 ∧
+            (Market.read s (AccountView.dataPtr mkt)).rawBasisShort = 0)) →
+        Reach (Market.read s (AccountView.dataPtr mkt)).maxMoveBps.toNat E s.slot.toNat
+          (Market.read s' (AccountView.dataPtr mkt)).markPrice.toNat q →
+        Reach (Market.read s (AccountView.dataPtr mkt)).maxMoveBps.toNat E
+          (Market.read s (AccountView.dataPtr mkt)).lastOracleSlot.toNat
+          (Market.read s (AccountView.dataPtr mkt)).markPrice.toNat q) := by
+  obtain ⟨mkt, oracleAuth, ix, progId, hUnpack, hm⟩ :=
+    compiled_handleUpdateOracle_effMaxMove_matches input s s' hLo hHi hNe h
+  refine ⟨mkt, oracleAuth, ix, progId, hUnpack, fun hv hE hne hr => ?_⟩
   obtain ⟨hGt, _, hW⟩ := hm hv
   exact Reach.step _ _ _ _ _ hGt hE (hW hne) hr
 

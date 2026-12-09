@@ -80,8 +80,8 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
 -- Log each failed audit as a build error and continue so all namespaces are checked.
 #eval show CommandElabM Unit from liftTermElabM do
   for nsPrefix in [
-    "Percolator.Verify.TypedKernelSpecs.",
     "Percolator.Core.Kernels.Specs.",
+    "Percolator.Verify.KernelSpecs.",
     "Percolator.Verify.TypedTradeAndLiqSpecs.",
     "Percolator.Verify.TypedChainComposition.",
     "Percolator.Verify.TypedCompanionFixes.",
@@ -97,7 +97,6 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedOracleAmmSpecs.",
     "Percolator.Verify.TypedOracleAdapterSpecs.",
     "Percolator.Verify.TypedCompanionSuite.",
-    "Percolator.Verify.TypedKernelInvMkt.",
     "Percolator.Verify.TypedKernelInvPfl.",
     "Percolator.Verify.TypedCommitAndSplBridge.",
     "Percolator.Verify.TypedPnlSolvent.",
