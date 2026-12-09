@@ -19,6 +19,7 @@ import Percolator.Verify.TypedChainComposition
 import Percolator.Verify.TypedSimpleSpecs
 import LeanSVM.Verify.FrameAuto
 import LeanSVM.Verify.PeelFrameAuto
+import LeanSVM.Verify.SymExec
 import Percolator.Verify.TypedVaultWire
 
 namespace Percolator.Verify.TypedSimpleWire
@@ -28,7 +29,7 @@ open Percolator Percolator.TypedAccounts Percolator.Core.SimpleOps
 open Percolator.Verify.TypedChainComposition
 open Percolator.Verify.TypedSimpleSpecs
 open Percolator.Verify.TypedVaultWire (DirtyOK stepFacts_core dirtyOK_market_upd dirtyOK_market)
-open LeanSVM.Verify.TxCommitFrame LeanSVM.Verify.FrameAuto
+open LeanSVM.Verify.TxCommitFrame LeanSVM.Verify.FrameAuto LeanSVM.Verify.SymExec
 
 /-! ## 1. `CpiHandlerFree` Bridge & Shared `AccountDb` Preservation Helpers -/
 
@@ -56,23 +57,22 @@ private theorem cpiFree_bind {α β : Type} {m : SolanaM α} {f : α → SolanaM
   obtain ⟨a, s1, h1, h2'⟩ := (bind_ok_iff m f b s s').mp h
   exact (bind_ok_iff m f b _ _).mpr ⟨a, { s1 with cpiHandler := h2 }, hm h2 s s1 a h1, hf a h2 s1 s' b h2'⟩
 
-private theorem cpiFree_ite {α : Type} (p : Prop) [Decidable p] {a b : SolanaM α}
-    (ha : CpiHandlerFree a) (hb : CpiHandlerFree b) : CpiHandlerFree (if p then a else b) := by
+private theorem cpiFree_ite {α : Type} (p : Prop) [Decidable p] {a b : SolanaM α} (ha : CpiHandlerFree a) (hb :
+    CpiHandlerFree b) : CpiHandlerFree (if p then a else b) := by
   split <;> assumption
 
-private theorem cpiFree_dite {α : Type} (p : Prop) [Decidable p] {a : p → SolanaM α} {b : ¬ p → SolanaM α}
-    (ha : ∀ h, CpiHandlerFree (a h)) (hb : ∀ h, CpiHandlerFree (b h)) :
-    CpiHandlerFree (if h : p then a h else b h) := by
+private theorem cpiFree_dite {α : Type} (p : Prop) [Decidable p] {a : p → SolanaM α} {b : ¬ p → SolanaM α} (ha : ∀ h,
+    CpiHandlerFree (a h)) (hb : ∀ h, CpiHandlerFree (b h)) : CpiHandlerFree (if h : p then a h else b h) := by
   split
   · exact ha _
   · exact hb _
 
-private theorem cpiFree_cond {α : Type} (c : Bool) {t e : SolanaM α}
-    (ht : CpiHandlerFree t) (he : CpiHandlerFree e) : CpiHandlerFree (if c then t else e) := by
+private theorem cpiFree_cond {α : Type} (c : Bool) {t e : SolanaM α} (ht : CpiHandlerFree t) (he : CpiHandlerFree e) :
+    CpiHandlerFree (if c then t else e) := by
   cases c <;> assumption
 
-private theorem writeU64_with_cpi (s : SvmState) (p v : UInt64) (h2 : VerifyCpiHandler) :
-    ({ s with cpiHandler := h2 }).writeU64 p v = { s.writeU64 p v with cpiHandler := h2 } := by
+private theorem writeU64_with_cpi (s : SvmState) (p v : UInt64) (h2 : VerifyCpiHandler) : ({ s with cpiHandler := h2
+    }).writeU64 p v = { s.writeU64 p v with cpiHandler := h2 } := by
   cases s
   rfl
 
@@ -89,11 +89,9 @@ private theorem cpiFree_sysGetClock (outPtr : UInt64) : CpiHandlerFree (sysGetCl
       cases h
       simp only [writeU64_with_cpi]
 
-private theorem bool_rec_split {P : Prop} {α : Type}
-    (f : Bool.Reflects false P → α) (t : Bool.Reflects true P → α)
-    (b : Bool) (hb : b.Reflects P) (Q : α → Prop)
-    (hf : ∀ h, Q (f h)) (ht : ∀ h, Q (t h)) :
-    Q (Bool.rec (motive := fun x => x.Reflects P → α) f t b hb) := by
+private theorem bool_rec_split {P : Prop} {α : Type} (f : Bool.Reflects false P → α) (t : Bool.Reflects true P → α) (b
+    : Bool) (hb : b.Reflects P) (Q : α → Prop) (hf : ∀ h, Q (f h)) (ht : ∀ h, Q (t h)) : Q (Bool.rec (motive := fun x
+    => x.Reflects P → α) f t b hb) := by
   cases b
   · exact hf hb
   · exact ht hb
@@ -113,8 +111,8 @@ private theorem cpiFree_mulDiv64 (a b denom : UInt64) : CpiHandlerFree (Math.mul
 private theorem cpiFree_require (c : Bool) (e : UInt64) : CpiHandlerFree (SolanaM.require c e) :=
   cpiFree_ite _ (cpiFree_pure _) (cpiFree_fail _)
 
-private theorem cpiFree_skipAccounts (rem : UInt64) (cursor : Ptr) :
-    CpiHandlerFree (Input.skipAccounts cursor rem) := by
+private theorem cpiFree_skipAccounts (rem : UInt64) (cursor : Ptr) : CpiHandlerFree (Input.skipAccounts cursor rem) :=
+    by
   suffices aux : ∀ (n : Nat) (r : UInt64) (c : Ptr), r.toNat = n → CpiHandlerFree (Input.skipAccounts c r) from
     aux rem.toNat rem cursor rfl
   intro n
@@ -132,8 +130,8 @@ private theorem cpiFree_skipAccounts (rem : UInt64) (cursor : Ptr) :
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp [hr]))]
     simp [hr]
 
-private theorem cpiFree_zeroWords (base offset nWords : UInt64) :
-    CpiHandlerFree (CPI.zeroWords base offset nWords) := by
+private theorem cpiFree_zeroWords (base offset nWords : UInt64) : CpiHandlerFree (CPI.zeroWords base offset nWords) :=
+    by
   suffices aux : ∀ (n : Nat) (nw o : UInt64), nw.toNat = n →
       CpiHandlerFree (CPI.zeroWords base o nw) from
     aux nWords.toNat nWords offset rfl
@@ -150,13 +148,13 @@ private theorem cpiFree_zeroWords (base offset nWords : UInt64) :
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp [hnw]))]
     simp [hnw]
 
-private theorem cpiFree_zeroWordsLoop (nWords : UInt64) (base off : Ptr) :
-    CpiHandlerFree (Percolator.Core.Kernels.zeroWordsLoop base off nWords) :=
+private theorem cpiFree_zeroWordsLoop (nWords : UInt64) (base off : Ptr) : CpiHandlerFree
+    (Percolator.Core.Kernels.zeroWordsLoop base off nWords) :=
   Percolator.Core.Kernels.Specs.zeroWordsLoop_eq base nWords.toNat off nWords rfl ▸
     cpiFree_zeroWords base off nWords
 
-private theorem cpiFree_checkAllLegsFlatLoop (pflData idx : UInt64) :
-    CpiHandlerFree (Percolator.Core.Kernels.checkAllLegsFlatLoop pflData idx) := by
+private theorem cpiFree_checkAllLegsFlatLoop (pflData idx : UInt64) : CpiHandlerFree
+    (Percolator.Core.Kernels.checkAllLegsFlatLoop pflData idx) := by
   suffices aux : ∀ (n : Nat) (i : UInt64), (MAX_LEGS - i).toNat = n →
       CpiHandlerFree (Percolator.Core.Kernels.checkAllLegsFlatLoop pflData i) from
     aux (MAX_LEGS - idx).toNat idx rfl
@@ -226,10 +224,9 @@ local elab "prove_cpi_free" : tactic => do
     solve 300 goal
     return []
 
-private theorem commitAcctsGo_with_cpi (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec)
-    (sPost : SvmState) (h2 : VerifyCpiHandler) (idx : Nat) (ms : List TxAccMeta)
-    (ss : List SerializedAccSpec) (acc : Pubkey → Option ChainAcct) :
-    commitAcctsGo allMetas allSpecs { sPost with cpiHandler := h2 } idx ms ss acc =
+private theorem commitAcctsGo_with_cpi (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec) (sPost :
+    SvmState) (h2 : VerifyCpiHandler) (idx : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec) (acc : Pubkey →
+    Option ChainAcct) : commitAcctsGo allMetas allSpecs { sPost with cpiHandler := h2 } idx ms ss acc =
       commitAcctsGo allMetas allSpecs sPost idx ms ss acc := by
   induction ms generalizing idx ss acc with
   | nil => rfl
@@ -241,10 +238,9 @@ private theorem commitAcctsGo_with_cpi (allMetas : List TxAccMeta) (allSpecs : L
       split <;> exact ih (idx + 1) ss _
 
 /-- A CPI-free handler obligation only needs the default-handler serialization. -/
-private theorem pres_of_cpiFree {w : TypedWorld} {o : LiveOp} (hm : ∀ i, CpiHandlerFree (o.handler i))
-    (h : ∀ c metas signers ix t, AgaveTxBounds c metas signers ix → w.Inv c →
-      o.handler ACC_MEM_LO (serializeTx c metas signers ix w.progId) = .ok () t →
-      StepFacts w (.live o) c (commitTx c metas signers t)) : HandlerPres w o := by
+private theorem pres_of_cpiFree {w : TypedWorld} {o : LiveOp} (hm : ∀ i, CpiHandlerFree (o.handler i)) (h : ∀ c metas
+    signers ix t, AgaveTxBounds c metas signers ix → w.Inv c → o.handler ACC_MEM_LO (serializeTx c metas signers ix
+    w.progId) = .ok () t → StepFacts w (.live o) c (commitTx c metas signers t)) : HandlerPres w o := by
   intro c metas signers ix hCpi sPost hB hInv _ _ hRun
   have hRun0 := hm ACC_MEM_LO defaultCpiHandler _ sPost () hRun
   have hs : { serializeTxWithCpi c metas signers ix w.progId hCpi with cpiHandler := defaultCpiHandler } =
@@ -271,44 +267,42 @@ local macro "getField " h:ident " via " thm:ident : tactic =>
     step $h:ident into _, _, gf
     rw [(($thm:ident ..).mp gf).2] at $h:ident))
 
-private theorem ite_ok {α : Type} {c : Prop} [Decidable c] {a b : SolanaM α} {s : SvmState} {r : SvmStep α}
-    (h : (if c then a else b) s = r) : a s = r ∨ b s = r := by
+private theorem ite_ok {α : Type} {c : Prop} [Decidable c] {a b : SolanaM α} {s : SvmState} {r : SvmStep α} (h : (if c
+    then a else b) s = r) : a s = r ∨ b s = r := by
   by_cases hc : c
   · exact Or.inl ((congrFun (ite_eq_left hc) s).symm.trans h)
   · exact Or.inr ((congrFun (ite_eq_right hc) s).symm.trans h)
 
-private theorem acctOrEmpty_some_eq {c : AccountDb} {k : Pubkey} {a : ChainAcct}
-    (h : c.accts k = some a) : c.acctOrEmpty k = a := by
+private theorem acctOrEmpty_some_eq {c : AccountDb} {k : Pubkey} {a : ChainAcct} (h : c.accts k = some a) :
+    c.acctOrEmpty k = a := by
   rw [Chain.acctOrEmpty, h]
 
-private theorem acct_eq {c metas signers ix p n} (b : TxSlotBundle c metas signers ix p n) {i : Fin n}
-    {a : ChainAcct} (h : c.accts (b.key i) = some a) : b.acct i = a :=
+private theorem acct_eq {c metas signers ix p n} (b : TxSlotBundle c metas signers ix p n) {i : Fin n} {a : ChainAcct}
+    (h : c.accts (b.key i) = some a) : b.acct i = a :=
   acctOrEmpty_some_eq h
 
-private theorem memStackOr_accMem {s0 s1 : SvmState} {W : UInt64 → Prop} (hMem : MemStackOr s0 s1 W) :
-    ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ W x → s1.mem x = s0.mem x := fun x hx hNW =>
+private theorem memStackOr_accMem {s0 s1 : SvmState} {W : UInt64 → Prop} (hMem : MemStackOr s0 s1 W) : ∀ x : UInt64,
+    ACC_MEM_LO.toNat ≤ x.toNat → ¬ W x → s1.mem x = s0.mem x := fun x hx hNW =>
   hMem x fun h => h.elim (fun hSt => by
     have hLt : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
     omega) hNW
 
 /-- `W` misses the header and data bytes of every canonical slot whose key is outside `D`. -/
-private def SlotsAvoid (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey)
-    (D : Pubkey → Prop) (W : UInt64 → Prop) : Prop :=
+private def SlotsAvoid (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey) (D : Pubkey → Prop) (W :
+    UInt64 → Prop) : Prop :=
   ∀ (j : Nat) (hj : j < metas.length),
     ((txAccSpecs c metas signers)[j]'(by rwa [txAccSpecs_length])).isDup = false →
     ¬ D (metas[j]'hj).key → ∀ x, inSlotHeaderOrData (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
       (c.acctOrEmpty (metas[j]'hj).key).data.size x → ¬ W x
 
-private theorem SlotsAvoid.or {c metas signers D} {W₁ W₂ : UInt64 → Prop}
-    (h₁ : SlotsAvoid c metas signers D W₁) (h₂ : SlotsAvoid c metas signers D W₂) :
-    SlotsAvoid c metas signers D (fun x => W₁ x ∨ W₂ x) :=
+private theorem SlotsAvoid.or {c metas signers D} {W₁ W₂ : UInt64 → Prop} (h₁ : SlotsAvoid c metas signers D W₁) (h₂ :
+    SlotsAvoid c metas signers D W₂) : SlotsAvoid c metas signers D (fun x => W₁ x ∨ W₂ x) :=
   fun j hj hnd hD x hx hW => hW.elim (h₁ j hj hnd hD x hx) (h₂ j hj hnd hD x hx)
 
-private theorem slotsAvoid_of_slots {c metas signers ix p k}
-    (b : TxSlotBundle c metas signers ix p k) {D : Pubkey → Prop} {R : UInt64 → Prop} {dirty : List Nat}
-    (hKey : ∀ i : Fin k, i.val ∈ dirty → D (b.key i))
-    (hSub : ∀ x, R x → ∃ (i : Fin k), i.val ∈ dirty ∧ b.nonDup i = true ∧
-      inSlotFull (b.slotPtr i.val) (b.acct i).data.size x) : SlotsAvoid c metas signers D R := by
+private theorem slotsAvoid_of_slots {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {D : Pubkey →
+    Prop} {R : UInt64 → Prop} {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → D (b.key i)) (hSub : ∀ x, R x →
+    ∃ (i : Fin k), i.val ∈ dirty ∧ b.nonDup i = true ∧ inSlotFull (b.slotPtr i.val) (b.acct i).data.size x) :
+    SlotsAvoid c metas signers D R := by
   intro j hj hnd hCl x hx hR
   obtain ⟨i, hi, hndi, hFullI⟩ := hSub x hR
   have hNeIdx : i.val ≠ j := fun heq => hCl (by
@@ -320,27 +314,27 @@ private theorem slotsAvoid_of_slots {c metas signers ix p k}
     (Nat.lt_of_lt_of_le i.isLt b.hLen) hj hNeIdx (b.hNonDup i hndi) hnd
     (inSlotHeaderOrData_sub_inSlotFull hInfo.2.1 hx) hFullI
 
-private theorem slotsAvoid_dirty {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k)
-    {D : Pubkey → Prop} {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → D (b.key i)) :
-    SlotsAvoid c metas signers D (b.inDirtySlots dirty) :=
+private theorem slotsAvoid_dirty {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {D : Pubkey →
+    Prop} {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → D (b.key i)) : SlotsAvoid c metas signers D
+    (b.inDirtySlots dirty) :=
   slotsAvoid_of_slots b hKey fun _ h => h
 
-private theorem slotsAvoid_dirtyData {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k)
-    {D : Pubkey → Prop} {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → D (b.key i)) :
-    SlotsAvoid c metas signers D (b.inDirtyDataSlots dirty) :=
+private theorem slotsAvoid_dirtyData {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {D : Pubkey →
+    Prop} {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → D (b.key i)) : SlotsAvoid c metas signers D
+    (b.inDirtyDataSlots dirty) :=
   slotsAvoid_of_slots b hKey fun _ h => (b.inDirtyDataSlots_sub_inDirtySlots h)
 
-/-- The account frame needed by `stepFacts_core`: clean keys retain their owner and
-    data, and a newly materialized clean key has an empty account. -/
+/-- The account frame needed by `stepFacts_core`: clean keys retain their owner and data, and a newly materialized
+    clean key has an empty account. -/
 private structure AccountFrame (c c' : AccountDb) (dirty : Pubkey → Prop) : Prop where
   present : ∀ k a, ¬ dirty k → c.accts k = some a →
     ∃ a', c'.accts k = some a' ∧ a'.owner = a.owner ∧ a'.data = a.data
   absent : ∀ k, ¬ dirty k → c.accts k = none → ∀ a', c'.accts k = some a' →
     a'.owner = Pubkey.zero ∧ a'.data.size = 0
 
-private theorem accountFrame_of_avoid {c metas signers ix p sPost} {D : Pubkey → Prop} {W : UInt64 → Prop}
-    (hB : AgaveTxBounds c metas signers ix) (hMem : MemStackOr (serializeTx c metas signers ix p) sPost W)
-    (hDisj : SlotsAvoid c metas signers D W) : AccountFrame c (commitTx c metas signers sPost) D := by
+private theorem accountFrame_of_avoid {c metas signers ix p sPost} {D : Pubkey → Prop} {W : UInt64 → Prop} (hB :
+    AgaveTxBounds c metas signers ix) (hMem : MemStackOr (serializeTx c metas signers ix p) sPost W) (hDisj :
+    SlotsAvoid c metas signers D W) : AccountFrame c (commitTx c metas signers sPost) D := by
   have hM := memStackOr_accMem hMem
   refine ⟨fun k a hk ha => ?_, fun k hk hn a ha => ?_⟩
   · obtain ⟨a', ha', owner, bytes, _⟩ := commitTx_preserves_acct_outside_written_slots
@@ -368,35 +362,33 @@ private def DexPresFields (d1 d2 : Dex) : Prop :=
   d1.vaultPda = d2.vaultPda ∧ d1.vaultBalance = d2.vaultBalance ∧
   (DexBucketsConserved d1 ↔ DexBucketsConserved d2)
 
-private theorem AccountFrame.dex_preserved {w : TypedWorld} {c post : AccountDb} {dirty : Pubkey → Prop}
-    (h : AccountFrame c post dirty) (hClean : ¬ dirty w.dexKey) : DexAccountPres w c post := by
+private theorem AccountFrame.dex_preserved {w : TypedWorld} {c post : AccountDb} {dirty : Pubkey → Prop} (h :
+    AccountFrame c post dirty) (hClean : ¬ dirty w.dexKey) : DexAccountPres w c post := by
   intro d hd hDex hPda hConserved
   obtain ⟨d', hd', hOwner, hData⟩ := h.present _ _ hClean hd
   have hRead : dexOf d' = dexOf d := congrArg Dex.readBytes hData
   exact ⟨d', hd', ⟨hOwner.trans hDex.1, hData ▸ hDex.2.1, hRead ▸ hDex.2.2⟩, hRead ▸ hPda,
     hRead ▸ hConserved, congrArg Dex.quoteMint hRead, congrArg Dex.vaultBalance hRead⟩
 
-private theorem dexAccountPres_of {w : TypedWorld} {c post : AccountDb} {d d' : ChainAcct}
-    (hd : c.accts w.dexKey = some d) (hd' : post.accts w.dexKey = some d') (hIs : IsDexAcct w.progId d')
-    (hF : DexPresFields (dexOf d') (dexOf d)) : DexAccountPres w c post := by
+private theorem dexAccountPres_of {w : TypedWorld} {c post : AccountDb} {d d' : ChainAcct} (hd : c.accts w.dexKey =
+    some d) (hd' : post.accts w.dexKey = some d') (hIs : IsDexAcct w.progId d') (hF : DexPresFields (dexOf d') (dexOf
+    d)) : DexAccountPres w c post := by
   intro old hOld _ hv hc
   cases hd.symm.trans hOld
   exact ⟨d', hd', hIs, hF.2.2.1.trans hv, hF.2.2.2.2.mpr hc, hF.2.1, hF.2.2.2.1⟩
 
 private theorem spl_eq_of_data_eq {a a' : ChainAcct} (hO : a'.owner = a.owner) (hD : a'.data = a.data) :
-    (a'.isInitSplTokenV1 ↔ a.isInitSplTokenV1) ∧ a'.splMint = a.splMint ∧
-    a'.splOwner = a.splOwner ∧ a'.splDelegateOpt = a.splDelegateOpt ∧ a'.splAmount = a.splAmount := by
+    (a'.isInitSplTokenV1 ↔ a.isInitSplTokenV1) ∧ a'.splMint = a.splMint ∧ a'.splOwner = a.splOwner ∧ a'.splDelegateOpt
+    = a.splDelegateOpt ∧ a'.splAmount = a.splAmount := by
   simp only [ChainAcct.isInitSplTokenV1, ChainAcct.splState, ChainAcct.splMint, ChainAcct.splOwner,
     ChainAcct.splDelegateOpt, ChainAcct.splAmount, hO, hD, and_self]
 
 /-- `StepFacts` for a commit whose writes `W` avoid every slot outside the dirty keys `D`. -/
-private theorem stepFacts_of_avoid {w : TypedWorld} {o : LiveOp} {c metas signers ix sPost}
-    {W : UInt64 → Prop} (D : Pubkey → Prop) (hB : AgaveTxBounds c metas signers ix) (hInv : w.Inv c)
-    (hMem : MemStackOr (serializeTx c metas signers ix w.progId) sPost W)
-    (hDisj : SlotsAvoid c metas signers D W) (hVault : ¬ D w.vaultKey)
-    (hDex : D w.dexKey → DexAccountPres w c (commitTx c metas signers sPost))
-    (hDirty : ∀ k, D k → DirtyOK w c (commitTx c metas signers sPost) k) :
-    StepFacts w (.live o) c (commitTx c metas signers sPost) := by
+private theorem stepFacts_of_avoid {w : TypedWorld} {o : LiveOp} {c metas signers ix sPost} {W : UInt64 → Prop} (D :
+    Pubkey → Prop) (hB : AgaveTxBounds c metas signers ix) (hInv : w.Inv c) (hMem : MemStackOr (serializeTx c metas
+    signers ix w.progId) sPost W) (hDisj : SlotsAvoid c metas signers D W) (hVault : ¬ D w.vaultKey) (hDex : D
+    w.dexKey → DexAccountPres w c (commitTx c metas signers sPost)) (hDirty : ∀ k, D k → DirtyOK w c (commitTx c metas
+    signers sPost) k) : StepFacts w (.live o) c (commitTx c metas signers sPost) := by
   have clean := accountFrame_of_avoid hB hMem hDisj
   refine stepFacts_core hInv D clean.present clean.absent hDirty ?_
   intro d v hd hv hDl hPda hConserved hToken hMint hOwner hDelegate hBacked
@@ -409,48 +401,46 @@ private theorem stepFacts_of_avoid {w : TypedWorld} {o : LiveOp} {c metas signer
     by rwa [hBalance, hAmount], Nat.le_of_eq (by rw [hBalance, hAmount]),
     fun _ => Nat.le_of_eq (congrArg UInt64.toNat hAmount.symm)⟩
 
-private theorem ne_dex {w : TypedWorld} {c : AccountDb} {k : Pubkey} (hInv : w.Inv c)
-    (hD : (c.acctOrEmpty k).data.size ≠ Dex.size.toNat) : w.dexKey ≠ k := by
+private theorem ne_dex {w : TypedWorld} {c : AccountDb} {k : Pubkey} (hInv : w.Inv c) (hD : (c.acctOrEmpty
+    k).data.size ≠ Dex.size.toNat) : w.dexKey ≠ k := by
   obtain ⟨dA, -, hdA, hDl, -⟩ := id hInv
   rintro rfl
   exact hD ((congrArg (·.data.size) (acctOrEmpty_some_eq hdA)).trans hDl.2.1)
 
-private theorem ne_vault {w : TypedWorld} {c : AccountDb} {k : Pubkey} (hInv : w.Inv c)
-    (hV : (c.acctOrEmpty k).data.size ≠ 165) : w.vaultKey ≠ k := by
+private theorem ne_vault {w : TypedWorld} {c : AccountDb} {k : Pubkey} (hInv : w.Inv c) (hV : (c.acctOrEmpty
+    k).data.size ≠ 165) : w.vaultKey ≠ k := by
   obtain ⟨-, vA, -, -, -, -, hvA, hVi, -⟩ := id hInv
   rintro rfl
   exact hV ((congrArg (·.data.size) (acctOrEmpty_some_eq hvA)).trans hVi.2.1)
 
-private theorem SlotsAvoid.mono {c metas signers D} {W W' : UInt64 → Prop} (h : SlotsAvoid c metas signers D W)
-    (hW : ∀ x, W' x → W x) : SlotsAvoid c metas signers D W' :=
+private theorem SlotsAvoid.mono {c metas signers D} {W W' : UInt64 → Prop} (h : SlotsAvoid c metas signers D W) (hW :
+    ∀ x, W' x → W x) : SlotsAvoid c metas signers D W' :=
   fun j hj hnd hD x hx hW' => h j hj hnd hD x hx (hW x hW')
 
-private theorem not_mkt {p : Pubkey} {a : ChainAcct} {sz : UInt64} (h : a.data.size = sz.toNat)
-    (hne : sz.toNat ≠ Market.size.toNat := by decide) : ¬ IsMktAcct p a := fun hm => hne (h ▸ hm.2.1)
+private theorem not_mkt {p : Pubkey} {a : ChainAcct} {sz : UInt64} (h : a.data.size = sz.toNat) (hne : sz.toNat ≠
+    Market.size.toNat := by decide) : ¬ IsMktAcct p a := fun hm => hne (h ▸ hm.2.1)
 
-private theorem not_pfl {p : Pubkey} {a : ChainAcct} {sz : UInt64} (h : a.data.size = sz.toNat)
-    (hne : sz.toNat ≠ portfolioLayout.totalSize.toNat := by decide) : ¬ IsPflAcct p a :=
+private theorem not_pfl {p : Pubkey} {a : ChainAcct} {sz : UInt64} (h : a.data.size = sz.toNat) (hne : sz.toNat ≠
+    portfolioLayout.totalSize.toNat := by decide) : ¬ IsPflAcct p a :=
   fun hp => hne (h ▸ hp.2.1)
 
-private theorem not_retired {p : Pubkey} {a : ChainAcct} {m : UInt32} (h : byteArrayReadU32 a.data 0 = m)
-    (hne : m ≠ MAGIC_CLOSED := by decide) : ¬ IsRetiredAcct p a := fun hr => hne (h ▸ hr.2.2)
+private theorem not_retired {p : Pubkey} {a : ChainAcct} {m : UInt32} (h : byteArrayReadU32 a.data 0 = m) (hne : m ≠
+    MAGIC_CLOSED := by decide) : ¬ IsRetiredAcct p a := fun hr => hne (h ▸ hr.2.2)
 
 /-- One present data slot rewritten in place. -/
-private theorem stepFacts_slot {w : TypedWorld} {o : LiveOp} {c metas signers ix n sPost}
-    {b : TxSlotBundle c metas signers ix w.progId n} {i : Fin n} {old : ChainAcct} {sz : UInt64}
-    (hInv : w.Inv c) (hold : c.accts (b.key i) = some old) (hSz : old.data.size = sz.toNat)
-    (hFrame : MemStackOr b.sPre sPost (b.inDirtyDataSlots [i.val]))
-    (hDirty : DirtyOK w c (commitTx c metas signers sPost) (b.key i))
-    (hD : sz.toNat ≠ Dex.size.toNat := by decide) (hV : sz.toNat ≠ 165 := by decide) :
-    StepFacts w (.live o) c (commitTx c metas signers sPost) :=
+private theorem stepFacts_slot {w : TypedWorld} {o : LiveOp} {c metas signers ix n sPost} {b : TxSlotBundle c metas
+    signers ix w.progId n} {i : Fin n} {old : ChainAcct} {sz : UInt64} (hInv : w.Inv c) (hold : c.accts (b.key i) =
+    some old) (hSz : old.data.size = sz.toNat) (hFrame : MemStackOr b.sPre sPost (b.inDirtyDataSlots [i.val])) (hDirty
+    : DirtyOK w c (commitTx c metas signers sPost) (b.key i)) (hD : sz.toNat ≠ Dex.size.toNat := by decide) (hV :
+    sz.toNat ≠ 165 := by decide) : StepFacts w (.live o) c (commitTx c metas signers sPost) :=
   stepFacts_of_avoid (· = b.key i) b.hB hInv hFrame
     (slotsAvoid_dirtyData b fun _ h => congrArg b.key (Fin.ext (List.mem_singleton.mp h)))
     (ne_vault hInv (acctOrEmpty_some_eq hold ▸ hSz ▸ hV))
     (absurd · (ne_dex hInv (acctOrEmpty_some_eq hold ▸ hSz ▸ hD))) fun _ h => h ▸ hDirty
 
-private theorem in_slot_dirty {c metas signers ix p n} {b : TxSlotBundle c metas signers ix p n} {i : Fin n}
-    {a : ChainAcct} {sz : UInt64} {dirty : List Nat} {x : UInt64} (nd : b.nonDup i = true) (hi : i.val ∈ dirty)
-    (h : c.accts (b.key i) = some a) (hs : a.data.size = sz.toNat) (hx : inSpan (b.dataPtr i.val) sz x) :
+private theorem in_slot_dirty {c metas signers ix p n} {b : TxSlotBundle c metas signers ix p n} {i : Fin n} {a :
+    ChainAcct} {sz : UInt64} {dirty : List Nat} {x : UInt64} (nd : b.nonDup i = true) (hi : i.val ∈ dirty) (h :
+    c.accts (b.key i) = some a) (hs : a.data.size = sz.toNat) (hx : inSpan (b.dataPtr i.val) sz x) :
     b.inDirtyDataSlots dirty x := ⟨i, hi, nd, by
   unfold inSpan at hx
   unfold inSpanNat
@@ -458,18 +448,14 @@ private theorem in_slot_dirty {c metas signers ix p n} {b : TxSlotBundle c metas
   omega⟩
 
 /-- The dex slot `i` (fields kept) and a market-sized slot `j`, both rewritten in place. -/
-private theorem stepFacts_dexMkt {w : TypedWorld} {o : LiveOp} {c metas signers ix n sPost}
-    {b : TxSlotBundle c metas signers ix w.progId n} {i j : Fin n} {d m : ChainAcct}
-    (hInv : w.Inv c) (ni : b.nonDup i = true) (nj : b.nonDup j = true)
-    (wi : metaIsWritable metas (b.key i) = true) (wj : metaIsWritable metas (b.key j) = true)
-    (hd : c.accts (b.key i) = some d) (hm : c.accts (b.key j) = some m) (hDl : IsDexAcct w.progId d)
-    (sm : m.data.size = Market.size.toNat)
-    (hFrame : MemStackOr b.sPre sPost (fun x => inSpan (b.dataPtr i.val) Dex.size x ∨
-      inSpan (b.dataPtr j.val) Market.size x))
-    (hF : DexPresFields (Dex.read sPost (b.dataPtr i.val)) (dexOf d))
-    (hMkt : ∀ m', (commitTx c metas signers sPost).accts (b.key j) = some m' → m'.owner = m.owner →
-      m'.data.size = m.data.size → mktOf m' = Market.read sPost (b.dataPtr j.val) →
-      DirtyOK w c (commitTx c metas signers sPost) (b.key j)) :
+private theorem stepFacts_dexMkt {w : TypedWorld} {o : LiveOp} {c metas signers ix n sPost} {b : TxSlotBundle c metas
+    signers ix w.progId n} {i j : Fin n} {d m : ChainAcct} (hInv : w.Inv c) (ni : b.nonDup i = true) (nj : b.nonDup j
+    = true) (wi : metaIsWritable metas (b.key i) = true) (wj : metaIsWritable metas (b.key j) = true) (hd : c.accts
+    (b.key i) = some d) (hm : c.accts (b.key j) = some m) (hDl : IsDexAcct w.progId d) (sm : m.data.size =
+    Market.size.toNat) (hFrame : MemStackOr b.sPre sPost (fun x => inSpan (b.dataPtr i.val) Dex.size x ∨ inSpan
+    (b.dataPtr j.val) Market.size x)) (hF : DexPresFields (Dex.read sPost (b.dataPtr i.val)) (dexOf d)) (hMkt : ∀ m',
+    (commitTx c metas signers sPost).accts (b.key j) = some m' → m'.owner = m.owner → m'.data.size = m.data.size →
+    mktOf m' = Market.read sPost (b.dataPtr j.val) → DirtyOK w c (commitTx c metas signers sPost) (b.key j)) :
     StepFacts w (.live o) c (commitTx c metas signers sPost) := by
   have hDirty : MemStackOr b.sPre sPost (b.inDirtyDataSlots [i.val, j.val]) := hFrame.weaken fun _ hx =>
     hx.elim (in_slot_dirty ni (by simp) hd hDl.2.1) (in_slot_dirty nj (by simp) hm sm)
@@ -499,26 +485,26 @@ private theorem dirtyOK_of {w : TypedWorld} {c c' : AccountDb} {k : Pubkey} {pre
   fmkt _ h hm _ := ⟨post, hPost, Or.inr (hFmkt (Option.some.inj (hPre.symm.trans h) ▸ hm))⟩
   fret _ h hr := ⟨post, hPost, hRet (Option.some.inj (hPre.symm.trans h) ▸ hr)⟩
 
-private theorem slot_dirty {c metas signers ix p n} {b : TxSlotBundle c metas signers ix p n} {i : Fin n}
-    {a : ChainAcct} {sz : UInt64} {s t : SvmState} (nd : b.nonDup i = true)
-    (h : c.accts (b.key i) = some a) (hs : a.data.size = sz.toNat)
-    (hW : MemStackOr s t (inSpan (b.dataPtr i.val) sz)) : MemStackOr s t (b.inDirtyDataSlots [i.val]) :=
+private theorem slot_dirty {c metas signers ix p n} {b : TxSlotBundle c metas signers ix p n} {i : Fin n} {a :
+    ChainAcct} {sz : UInt64} {s t : SvmState} (nd : b.nonDup i = true) (h : c.accts (b.key i) = some a) (hs :
+    a.data.size = sz.toNat) (hW : MemStackOr s t (inSpan (b.dataPtr i.val) sz)) : MemStackOr s t (b.inDirtyDataSlots
+    [i.val]) :=
   hW.weaken fun _ => in_slot_dirty nd (List.mem_singleton_self _) h hs
 
-private theorem stackOnly {s t : SvmState} {W : UInt64 → Prop}
-    (h : memEqOutside t.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat)) : MemStackOr s t W :=
+private theorem stackOnly {s t : SvmState} {W : UInt64 → Prop} (h : memEqOutside t.mem s.mem (fun x => x.toNat <
+    STACK_MEM_HI.toNat)) : MemStackOr s t W :=
   fun x hx => h x fun hs => hx (Or.inl hs)
 
-private theorem structMemWrites_within {s t : SvmState} {base size off width : UInt64}
-    (hv : SpanValid base size) (fit : off.toNat + width.toNat ≤ size.toNat)
-    (h : StructMemWrites base [⟨off, width⟩] s t) : MemStackOr s t (inSpan base size) :=
+private theorem structMemWrites_within {s t : SvmState} {base size off width : UInt64} (hv : SpanValid base size) (fit
+    : off.toNat + width.toNat ≤ size.toNat) (h : StructMemWrites base [⟨off, width⟩] s t) : MemStackOr s t (inSpan
+    base size) :=
   MemStackOr.weaken (fun _ ⟨g, hg, hx⟩ => by
     cases List.mem_singleton.mp hg
     exact hv.inSpan_sub fit hx) h
 
-private theorem clock_frame {c m sg ix p k} (b : TxSlotBundle c m sg ix p k)
-    {t : SvmState} {slot : UInt64} (h : Percolator.Core.Kernels.getClockSlot b.sPre = .ok slot t) :
-    slot = b.sPre.slot ∧ MemStackOr b.sPre t (fun _ => False) ∧ MathSpecs.StackRoom t 1000 := by
+private theorem clock_frame {c m sg ix p k} (b : TxSlotBundle c m sg ix p k) {t : SvmState} {slot : UInt64} (h :
+    Percolator.Core.Kernels.getClockSlot b.sPre = .ok slot t) : slot = b.sPre.slot ∧ MemStackOr b.sPre t (fun _ =>
+    False) ∧ MathSpecs.StackRoom t 1000 := by
   have hClk : getClockSlotWithErr Err.invalidAccountData b.sPre = .ok slot t := by
     simpa only [Percolator.Core.Kernels.getClockSlot, getClockSlotWithErr, getClock, loadU64, u64_add_0] using h
   have hf := getClockSlotWithErr_preserves_bundle b (dirty := []) (MemStackOr.refl b.sPre _)
@@ -529,9 +515,9 @@ private theorem clock_frame {c m sg ix p k} (b : TxSlotBundle c m sg ix p k)
   exact (by decide : 1000 ≤ (STACK_MEM_HI - 40).toNat ∧ (STACK_MEM_HI - 40).toNat ≤ STACK_MEM_HI.toNat)
 
 
-private theorem legSum_eq_of_slotListBytes_eq {f : Leg → UInt64} {a1 a2 : ChainAcct}
-    (h : portfolioLayout.slotListBytes a1.data = portfolioLayout.slotListBytes a2.data) :
-    TypedChainComposition.legSum f a1 = TypedChainComposition.legSum f a2 := by
+private theorem legSum_eq_of_slotListBytes_eq {f : Leg → UInt64} {a1 a2 : ChainAcct} (h :
+    portfolioLayout.slotListBytes a1.data = portfolioLayout.slotListBytes a2.data) : TypedChainComposition.legSum f a1
+    = TypedChainComposition.legSum f a2 := by
   unfold TypedChainComposition.legSum legOf
   refine congrArg List.sum (List.map_congr_left fun j hj => ?_)
   have hj : j < portfolioLayout.count.toNat := List.mem_range.mp hj
@@ -544,13 +530,11 @@ private theorem pureOwnedCM (a : AccountView) (p n : UInt64) : PureM (checkOwned
     PureM.bind (PureM.dataLen _) fun _ => PureM.require _ _
 
 /-- `requireWritable`, `checkOwned` and `checkUninitErr` on a slot: a present, owned, zero-magic account. -/
-private theorem fresh_slot {c m sg ix p k} (b : TxSlotBundle c m sg ix p k) {i : Fin k}
-    (nd : b.nonDup i = true) {size : UInt64} (min4 : 4 ≤ size.toNat) {err : UInt64} {t : SvmState}
-    (h : (AccountView.requireWritable (b.slotPtr i.val) >>= fun _ =>
-      checkOwned (b.slotPtr i.val) b.progIdPtr size >>= fun _ => checkUninitErr (b.slotPtr i.val) err)
-        b.sPre = .ok () t) :
-    t = b.sPre ∧ metaIsWritable m (b.key i) = true ∧ ∃ a, c.accts (b.key i) = some a ∧ a.owner = p ∧
-      a.data.size = size.toNat ∧ byteArrayReadU32 a.data 0 = 0 ∧ SpanValid (b.dataPtr i.val) size := by
+private theorem fresh_slot {c m sg ix p k} (b : TxSlotBundle c m sg ix p k) {i : Fin k} (nd : b.nonDup i = true) {size
+    : UInt64} (min4 : 4 ≤ size.toNat) {err : UInt64} {t : SvmState} (h : (AccountView.requireWritable (b.slotPtr
+    i.val) >>= fun _ => checkOwned (b.slotPtr i.val) b.progIdPtr size >>= fun _ => checkUninitErr (b.slotPtr i.val)
+    err) b.sPre = .ok () t) : t = b.sPre ∧ metaIsWritable m (b.key i) = true ∧ ∃ a, c.accts (b.key i) = some a ∧
+    a.owner = p ∧ a.data.size = size.toNat ∧ byteArrayReadU32 a.data 0 = 0 ∧ SpanValid (b.dataPtr i.val) size := by
   obtain ⟨w, h⟩ := bind_pureM_unit_ok (PureM.requireWritable _) h
   obtain ⟨o, h⟩ := bind_pureM_unit_ok (pureOwnedCM _ _ _) h
   obtain ⟨_, a, ha, ho, hs, hv⟩ := b.lift_checkOwned nd (by omega) o
@@ -559,10 +543,9 @@ private theorem fresh_slot {c m sg ix p k} (b : TxSlotBundle c m sg ix p k) {i :
 
 /-! ## 3. Ops 14, 5, 22 (`startWindDown`, `initPortfolio`, `setPortfolioMatcher`) -/
 
-private theorem startWindDown_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix)
-    (run : handleStartWindDown ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t)
-    (b0 : StartWindDownAccs.Bundle c metas signers ix p) :
-    MemStackOr b0.tx.sPre t (inSpan b0.mktData Market.size) := by
+private theorem startWindDown_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix) (run :
+    handleStartWindDown ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) (b0 : StartWindDownAccs.Bundle c
+    metas signers ix p) : MemStackOr b0.tx.sPre t (inSpan b0.mktData Market.size) := by
   unfold handleStartWindDown at run
   step run into ⟨_, _, _⟩, _, unpack
   obtain ⟨rfl, b, rfl, rfl, rfl⟩ := StartWindDownAccs.unpack_sound bounds unpack
@@ -585,11 +568,11 @@ theorem startWindDown_pres (w : TypedWorld) : HandlerPres w .startWindDown :=
           ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, fun hs =>
             absurd hs (by decide : STATUS_WINDDOWN ≠ STATUS_RESOLVED)⟩⟩) hR)
 
-private theorem initPortfolio_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix)
-    (run : handleInitPortfolio ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t)
-    (b0 : Lifecycle.InitPortfolioAccs.Bundle c metas signers ix p) :
-    ∃ old, c.accts b0.pflKey = some old ∧ old.data.size = PflOff.size.toNat ∧
-      byteArrayReadU32 old.data 0 = 0 ∧ MemStackOr b0.tx.sPre t (inSpan b0.pflData PflOff.size) := by
+private theorem initPortfolio_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix) (run :
+    handleInitPortfolio ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) (b0 :
+    Lifecycle.InitPortfolioAccs.Bundle c metas signers ix p) : ∃ old, c.accts b0.pflKey = some old ∧ old.data.size =
+    PflOff.size.toNat ∧ byteArrayReadU32 old.data 0 = 0 ∧ MemStackOr b0.tx.sPre t (inSpan b0.pflData PflOff.size) :=
+    by
   unfold handleInitPortfolio at run
   step run into ⟨_, _, _, _, _⟩, _, unpack
   obtain ⟨rfl, b, rfl, rfl, rfl, rfl, rfl⟩ := Lifecycle.InitPortfolioAccs.unpack_sound bounds unpack
@@ -627,12 +610,11 @@ theorem initPortfolio_pres (w : TypedWorld) : HandlerPres w .initPortfolio :=
     rw [hLegs j (List.mem_range.mp hj)]
     rfl
 
-private theorem setPortfolioMatcher_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix)
-    (run : handleSetPortfolioMatcher ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t)
-    (b0 : Lifecycle.SetPortfolioMatcherBaseAccs.Bundle c metas signers ix p) :
-    ∃ old, c.accts b0.pflKey = some old ∧ old.owner = p ∧ old.data.size = PflOff.size.toNat ∧
-      byteArrayReadU32 old.data 0 = MAGIC_PORTFOLIO ∧
-      MemStackOr b0.tx.sPre t (inSpan b0.pflData PflOff.size) := by
+private theorem setPortfolioMatcher_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix) (run :
+    handleSetPortfolioMatcher ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) (b0 :
+    Lifecycle.SetPortfolioMatcherBaseAccs.Bundle c metas signers ix p) : ∃ old, c.accts b0.pflKey = some old ∧
+    old.owner = p ∧ old.data.size = PflOff.size.toNat ∧ byteArrayReadU32 old.data 0 = MAGIC_PORTFOLIO ∧ MemStackOr
+    b0.tx.sPre t (inSpan b0.pflData PflOff.size) := by
   unfold handleSetPortfolioMatcher at run
   step run into ⟨_, _, _, _⟩, _, unpack
   obtain ⟨rfl, b, rfl, rfl, rfl, rfl⟩ := Lifecycle.SetPortfolioMatcherBaseAccs.unpack_sound bounds unpack
@@ -678,15 +660,15 @@ theorem setPortfolioMatcher_pres (w : TypedWorld) : HandlerPres w .setPortfolioM
 private def oracleWriteSpan (mData : Ptr) (x : UInt64) : Prop :=
   inSpan (mData + Market.markPriceOff) 16 x ∨ inSpan (mData + Market.kLongOff) 16 x
 
-private theorem oracleWriteSpan_sub {mData : Ptr} (hv : SpanValid mData Market.size)
-    {x : UInt64} (hx : oracleWriteSpan mData x) : inSpan mData Market.size x := by
+private theorem oracleWriteSpan_sub {mData : Ptr} (hv : SpanValid mData Market.size) {x : UInt64} (hx :
+    oracleWriteSpan mData x) : inSpan mData Market.size x := by
   rcases hx with hx | hx <;> exact hv.inSpan_sub (by decide) hx
 
 private def mktInvFields (m : Market) :=
   (m.adlLong, m.adlShort, m.maxFrontBps, m.realizedPool, m.insFronted, m.status, m.resolvedNum, m.resolvedDen)
 
-private theorem mktGlobalInv_of_fields {m m' : Market} (h : mktInvFields m' = mktInvFields m)
-    (hm : MktGlobalInv m) : MktGlobalInv m' := by
+private theorem mktGlobalInv_of_fields {m m' : Market} (h : mktInvFields m' = mktInvFields m) (hm : MktGlobalInv m) :
+    MktGlobalInv m' := by
   simp only [mktInvFields, Prod.mk.injEq] at h
   simp only [MktGlobalInv, h]
   exact hm
@@ -698,8 +680,8 @@ private def MktKeep (m' m : Market) : Prop :=
 private theorem MktKeep.congr {m1 m2 m : Market} (h : m1 = m2) (k : MktKeep m2 m) : MktKeep m1 m := h ▸ k
 
 /-- The oracle writes keep everything `dirtyOK_market` needs. -/
-private theorem oracle_keep {s1 s2 : SvmState} {base : Ptr} (hv : SpanValid base Market.size)
-    (hMem : MemStackOr s1 s2 (oracleWriteSpan base)) : MktKeep (Market.read s2 base) (Market.read s1 base) := by
+private theorem oracle_keep {s1 s2 : SvmState} {base : Ptr} (hv : SpanValid base Market.size) (hMem : MemStackOr s1 s2
+    (oracleWriteSpan base)) : MktKeep (Market.read s2 base) (Market.read s1 base) := by
   have frame (off w : UInt64) (hFit : off.toNat + w.toNat ≤ Market.size.toNat)
       (hPrice : off.toNat + w.toNat ≤ 80 ∨ 96 ≤ off.toNat)
       (hFunding : off.toNat + w.toNat ≤ 256 ∨ 272 ≤ off.toNat) :
@@ -737,9 +719,9 @@ private theorem oracle_keep {s1 s2 : SvmState} {base : Ptr} (hv : SpanValid base
   exact ⟨h.1, h.2.1, h.2.2.1, mktGlobalInv_of_fields h.2.2.2⟩
 
 /-- An 8-byte field at `lo` or `lo + 8` lies in the 16-byte span at `lo`. -/
-private theorem pair_span {mData lo off : UInt64} (hv : SpanValid mData Market.size)
-    (hlo : lo.toNat + 16 ≤ Market.size.toNat) (ho : off.toNat = lo.toNat ∨ off.toNat = lo.toNat + 8)
-    {t0 t : SvmState} (hw : StructMemWrites mData [⟨off, 8⟩] t0 t) : MemStackOr t0 t (inSpan (mData + lo) 16) :=
+private theorem pair_span {mData lo off : UInt64} (hv : SpanValid mData Market.size) (hlo : lo.toNat + 16 ≤
+    Market.size.toNat) (ho : off.toNat = lo.toNat ∨ off.toNat = lo.toNat + 8) {t0 t : SvmState} (hw : StructMemWrites
+    mData [⟨off, 8⟩] t0 t) : MemStackOr t0 t (inSpan (mData + lo) 16) :=
   MemStackOr.weaken (fun x ⟨_, hq, hx⟩ => by
     cases List.mem_singleton.mp hq
     have h1 := (hv.field_noWrap (w := 16) hlo).1
@@ -749,13 +731,11 @@ private theorem pair_span {mData lo off : UInt64} (hv : SpanValid mData Market.s
     simp only [h1, h2, show (16 : UInt64).toNat = 16 from rfl, show (8 : UInt64).toNat = 8 from rfl] at hx ⊢
     omega) hw
 
-private theorem applySidePay_core {mData : Ptr} (delta : UInt64) {s s' : SvmState}
-    (hSp : MathSpecs.StackRoom s 16) (getOiW getRW getOiL getRL : SolanaM UInt64)
-    (addK subK : UInt64 → SolanaM UInt64)
-    (h1 : PureM getOiW) (h2 : PureM getRW) (h3 : PureM getOiL) (h4 : PureM getRL)
-    (hAdd : ∀ s g a t, addK g s = .ok a t →
-      MemStackOr s t (inSpan (mData + Market.kLongOff) 16) ∧ t.stackSp = s.stackSp)
-    (hSub : ∀ s l a t, subK l s = .ok a t → MemStackOr s t (inSpan (mData + Market.kLongOff) 16))
+private theorem applySidePay_core {mData : Ptr} (delta : UInt64) {s s' : SvmState} (hSp : MathSpecs.StackRoom s 16)
+    (getOiW getRW getOiL getRL : SolanaM UInt64) (addK subK : UInt64 → SolanaM UInt64) (h1 : PureM getOiW) (h2 : PureM
+    getRW) (h3 : PureM getOiL) (h4 : PureM getRL) (hAdd : ∀ s g a t, addK g s = .ok a t → MemStackOr s t (inSpan
+    (mData + Market.kLongOff) 16) ∧ t.stackSp = s.stackSp) (hSub : ∀ s l a t, subK l s = .ok a t → MemStackOr s t
+    (inSpan (mData + Market.kLongOff) 16))
     (h : (do
       let oiW ← getOiW
       let rW ← getRW
@@ -766,8 +746,8 @@ private theorem applySidePay_core {mData : Ptr} (delta : UInt64) {s s' : SvmStat
       let _ ← addK gain
       let loss ← if rL == 0 then pure deltaK else mulDiv64Ceil oiL deltaK rL
       let _ ← subK loss
-      pure ()) s = .ok () s') :
-    MemStackOr s s' (inSpan (mData + Market.kLongOff) 16) := by
+      pure ()) s = .ok () s') : MemStackOr s s'
+    (inSpan (mData + Market.kLongOff) 16) := by
   obtain ⟨_, -, h⟩ := bind_pureM_ok h1 h
   obtain ⟨_, -, h⟩ := bind_pureM_ok h2 h
   obtain ⟨_, -, h⟩ := bind_pureM_ok h3 h
@@ -797,10 +777,9 @@ private theorem applySidePay_core {mData : Ptr} (delta : UInt64) {s s' : SvmStat
   exact ((f6.weaken fun _ h => h.elim).trans_same f7).trans_same
     ((f8.weaken fun _ h => h.elim).trans_same (hSub _ _ _ _ hSubK))
 
-private theorem applySidePay_frame (mData : Ptr) (hv : SpanValid mData Market.size)
-    (winLong : Bool) (delta : UInt64) {s s' : SvmState} (hSp : MathSpecs.StackRoom s 16)
-    (h : Percolator.Core.SimpleOps.applySidePay mData winLong delta s = .ok () s') :
-    MemStackOr s s' (inSpan (mData + Market.kLongOff) 16) := by
+private theorem applySidePay_frame (mData : Ptr) (hv : SpanValid mData Market.size) (winLong : Bool) (delta : UInt64)
+    {s s' : SvmState} (hSp : MathSpecs.StackRoom s 16) (h : Percolator.Core.SimpleOps.applySidePay mData winLong delta
+    s = .ok () s') : MemStackOr s s' (inSpan (mData + Market.kLongOff) 16) := by
   change (if delta == 0 then return () else do
     let oiW ← if winLong then Market.get_oiLong mData else Market.get_oiShort mData
     let rW ← if winLong then Market.get_rawBasisLong mData else Market.get_rawBasisShort mData
@@ -840,8 +819,8 @@ private theorem applySidePay_frame (mData : Ptr) (hv : SpanValid mData Market.si
         (Market.read_after_sub_kShort _ _ _ _ _ _ hv hr).2.2.2.2) h
 
 /-- The oracle tail after the notional check: optional side payment, then price and slot. -/
-private theorem oracleSet_frame {mData : Ptr} (hv : SpanValid mData Market.size) {net : Bool × UInt64}
-    {price slot : UInt64} {s t : SvmState} (hRoom : MathSpecs.StackRoom s 16)
+private theorem oracleSet_frame {mData : Ptr} (hv : SpanValid mData Market.size) {net : Bool × UInt64} {price slot :
+    UInt64} {s t : SvmState} (hRoom : MathSpecs.StackRoom s 16)
     (h : (if net.2 > 0 then Percolator.Core.SimpleOps.applySidePay mData net.1 net.2 >>= fun _ => do
         Market.set_markPrice mData price
         Market.set_lastOracleSlot mData slot
@@ -857,19 +836,16 @@ private theorem oracleSet_frame {mData : Ptr} (hv : SpanValid mData Market.size)
     · step h into ⟨⟩, s5, hs1
       exact ⟨s5, applySidePay_frame mData hv _ _ hRoom hs1, h⟩
     · exact ⟨_, MemStackOr.refl _ _, h⟩
-  step hSet into ⟨⟩, s6, hSetP
-  exact (hFr5.weaken fun _ h => Or.inr h).trans_same
-    (((pair_span hv (by decide) (Or.inl rfl) (Market.read_after_set_markPrice _ _ _ _ hv hSetP).2).trans_same
-      (pair_span hv (by decide) (Or.inr (by decide)) (Market.read_after_set_lastOracleSlot _ _ _ _ hv hSet).2)).weaken
-        fun _ => Or.inl)
+  refine (hFr5.weaken fun _ h => Or.inr h).trans_same ?_
+  svm_symexec hSet
+  svm_frame_close
 
 /-- The oracle tail from the notional check on. -/
-private theorem oracleTail_frame {mData maxOi price : UInt64}
-    {jp : Unit → SolanaM Unit} {s2 t : SvmState} (hRoom2 : MathSpecs.StackRoom s2 500)
-    (hTail : (if maxOi > 0 then mulDiv64Ceil maxOi price POS_SCALE >>= fun c =>
-      SolanaM.require (decide (c ≤ MAX_MKT_NOTIONAL)) PErr.oiLimitExceeded >>= jp else jp ()) s2 = .ok () t)
-    (hJp : ∀ {s3}, MathSpecs.StackRoom s3 16 → jp () s3 = .ok () t → MemStackOr s3 t (oracleWriteSpan mData)) :
-    MemStackOr s2 t (oracleWriteSpan mData) := by
+private theorem oracleTail_frame {mData maxOi price : UInt64} {jp : Unit → SolanaM Unit} {s2 t : SvmState} (hRoom2 :
+    MathSpecs.StackRoom s2 500) (hTail : (if maxOi > 0 then mulDiv64Ceil maxOi price POS_SCALE >>= fun c =>
+    SolanaM.require (decide (c ≤ MAX_MKT_NOTIONAL)) PErr.oiLimitExceeded >>= jp else jp ()) s2 = .ok () t) (hJp : ∀
+    {s3}, MathSpecs.StackRoom s3 16 → jp () s3 = .ok () t → MemStackOr s3 t (oracleWriteSpan mData)) : MemStackOr s2 t
+    (oracleWriteSpan mData) := by
   split at hTail
   · step hTail into _, s3, mdc
     have hf := MathSpecs.mulDiv64Ceil_full_spec _ _ _ _ _ _ (hRoom2.mono (by decide)) mdc
@@ -877,13 +853,11 @@ private theorem oracleTail_frame {mData maxOi price : UInt64}
     exact (stackOnly hf.2.2.2.2.2.2.1).trans_same (hJp ((hf.2.2.2.2.2.1.room_after hRoom2).mono (by decide)) hTail)
   · exact hJp (hRoom2.mono (by decide)) hTail
 
-private theorem updateOracle_frame {c metas signers ix p t}
-    (bounds : AgaveTxBounds c metas signers ix)
-    (run : handleUpdateOracle ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) :
-    ∃ b : Lifecycle.UpdateOracleAccs.Bundle c metas signers ix p,
-      ∃ old, c.accts b.mktKey = some old ∧ old.owner = p ∧ old.data.size = Market.size.toNat ∧
-      (mktOf old).magic = MAGIC_MARKET ∧ metaIsWritable metas b.mktKey = true ∧
-      SpanValid b.mktData Market.size ∧ MemStackOr b.tx.sPre t (oracleWriteSpan b.mktData) := by
+private theorem updateOracle_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix) (run :
+    handleUpdateOracle ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) : ∃ b :
+    Lifecycle.UpdateOracleAccs.Bundle c metas signers ix p, ∃ old, c.accts b.mktKey = some old ∧ old.owner = p ∧
+    old.data.size = Market.size.toNat ∧ (mktOf old).magic = MAGIC_MARKET ∧ metaIsWritable metas b.mktKey = true ∧
+    SpanValid b.mktData Market.size ∧ MemStackOr b.tx.sPre t (oracleWriteSpan b.mktData) := by
   unfold handleUpdateOracle at run
   step run into ⟨_, _, _, _⟩, _, unpack
   obtain ⟨rfl, b, rfl, rfl, rfl, rfl⟩ := Lifecycle.UpdateOracleAccs.unpack_sound bounds unpack
@@ -943,9 +917,9 @@ theorem updateOracle_pres (w : TypedWorld) : HandlerPres w .updateOracle :=
 /-! ## 5. Op 19 `closeAccount_pres` -/
 
 /-- Lamport writes to a canonical slot avoid every slot's header and data bytes. -/
-private theorem lamports_avoid {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {i : Fin k}
-    (ndi : b.nonDup i = true) {D : Pubkey → Prop} :
-    SlotsAvoid c metas signers D (inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8) := by
+private theorem lamports_avoid {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {i : Fin k} (ndi :
+    b.nonDup i = true) {D : Pubkey → Prop} : SlotsAvoid c metas signers D (inSpan (b.slotPtr i.val +
+    ABI.accLamportsOffset) 8) := by
   intro j hj hndj _ x hx hLam
   have hIi := serializeTx_slot_info c metas signers ix p b.hB (Nat.lt_of_lt_of_le i.isLt b.hLen) (b.hNonDup i ndi)
   have hIj := serializeTx_slot_info c metas signers ix p b.hB hj hndj
@@ -966,10 +940,9 @@ private theorem lamports_avoid {c metas signers ix p k} (b : TxSlotBundle c meta
     rcases serializeTx_nonDup_disj_slots c metas signers ix p b.hB
       (Nat.lt_of_lt_of_le i.isLt b.hLen) hj hEq (b.hNonDup i ndi) hndj with h | h <;> omega
 
-private theorem setLamports_memStackOr {c metas signers ix p k}
-    (b : TxSlotBundle c metas signers ix p k) {i : Fin k} (ndi : b.nonDup i = true)
-    {v : UInt64} {s t : SvmState} (h : AccountView.setLamports (b.slotPtr i.val) v s = .ok () t) :
-    MemStackOr s t (inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8) := by
+private theorem setLamports_memStackOr {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {i : Fin k}
+    (ndi : b.nonDup i = true) {v : UInt64} {s t : SvmState} (h : AccountView.setLamports (b.slotPtr i.val) v s = .ok
+    () t) : MemStackOr s t (inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8) := by
   have hIi := b.slot_info ndi
   have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
   obtain rfl := (rawStoreU64_ok_iff ..).mp h
@@ -978,16 +951,13 @@ private theorem setLamports_memStackOr {c metas signers ix p k}
     omega
   exact fun x hx => mem_writeU64_outside_span s _ x v hNW (fun hIn => hx (Or.inr hIn))
 
-private theorem closeAccount_frame {c metas signers ix p t}
-    (bounds : AgaveTxBounds c metas signers ix)
-    (run : handleCloseAccount ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) :
-    ∃ b : Percolator.Core.SimpleOps.CloseAccountAccs.Bundle c metas signers ix p,
-      ∃ old, c.accts b.accKey = some old ∧ old.owner = p ∧
-      (old.data.size = PflOff.size.toNat ∨ old.data.size = Market.size.toNat) ∧
-      metaIsWritable metas b.accKey = true ∧ t.readU32 b.accData = MAGIC_CLOSED ∧
-      MemStackOr b.tx.sPre t (fun x => b.tx.inDirtyDataSlots [0] x ∨
-        inSpan (b.tx.slotPtr 0 + ABI.accLamportsOffset) 8 x ∨
-        inSpan (b.tx.slotPtr b.destCanon.val + ABI.accLamportsOffset) 8 x) := by
+private theorem closeAccount_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix) (run :
+    handleCloseAccount ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) : ∃ b :
+    Percolator.Core.SimpleOps.CloseAccountAccs.Bundle c metas signers ix p, ∃ old, c.accts b.accKey = some old ∧
+    old.owner = p ∧ (old.data.size = PflOff.size.toNat ∨ old.data.size = Market.size.toNat) ∧ metaIsWritable metas
+    b.accKey = true ∧ t.readU32 b.accData = MAGIC_CLOSED ∧ MemStackOr b.tx.sPre t (fun x => b.tx.inDirtyDataSlots [0]
+    x ∨ inSpan (b.tx.slotPtr 0 + ABI.accLamportsOffset) 8 x ∨ inSpan (b.tx.slotPtr b.destCanon.val +
+    ABI.accLamportsOffset) 8 x) := by
   unfold handleCloseAccount at run
   step run into ⟨_, _, _, _, _⟩, _, unpack
   obtain ⟨rfl, b, rfl, rfl, rfl, rfl, rfl⟩ := Percolator.Core.SimpleOps.CloseAccountAccs.unpack_sound bounds unpack
@@ -1089,13 +1059,10 @@ private theorem closeAccount_frame {c metas signers ix p t}
     exact ⟨b, old, hold, hOwn, Or.inr hSz, wi, hMag, hMem⟩
   cases run
 
-private theorem ownerLen_pres_of_close_frame {c metas signers ix p k}
-    (b : TxSlotBundle c metas signers ix p k) {i j : Fin k}
-    (ni : b.nonDup i = true) (nj : b.nonDup j = true) {s t : SvmState}
-    (h : MemStackOr s t (fun x => b.inDirtyDataSlots [i.val] x ∨
-      inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8 x ∨
-      inSpan (b.slotPtr j.val + ABI.accLamportsOffset) 8 x))
-    (x : UInt64) (hx : inSlotOwnerDataLen (b.slotPtr i.val) x) : t.mem x = s.mem x := by
+private theorem ownerLen_pres_of_close_frame {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {i j :
+    Fin k} (ni : b.nonDup i = true) (nj : b.nonDup j = true) {s t : SvmState} (h : MemStackOr s t (fun x =>
+    b.inDirtyDataSlots [i.val] x ∨ inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8 x ∨ inSpan (b.slotPtr j.val +
+    ABI.accLamportsOffset) 8 x)) (x : UInt64) (hx : inSlotOwnerDataLen (b.slotPtr i.val) x) : t.mem x = s.mem x := by
   have hi := b.slot_info ni
   have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have dataStart : (b.dataPtr i.val).toNat = (b.slotPtr i.val).toNat + 88 := dataPtr_toNat_of_lt (by omega)
@@ -1146,8 +1113,8 @@ private def MktPresFields (m1 m2 : Market) : Prop :=
 private theorem mktPres_refl (m : Market) : MktPresFields m m :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-private theorem mktPres_trans {a b c : Market} (h1 : MktPresFields a b) (h2 : MktPresFields b c) :
-    MktPresFields a c := by
+private theorem mktPres_trans {a b c : Market} (h1 : MktPresFields a b) (h2 : MktPresFields b c) : MktPresFields a c
+    := by
   obtain ⟨hm1, hs1, hf1, hd1, hl1, hr1, hn1, hden1, hfreeze1⟩ := h1
   obtain ⟨hm2, hs2, hf2, hd2, hl2, hr2, hn2, hden2, hfreeze2⟩ := h2
   exact ⟨hm1.trans hm2, hs1.trans hs2, hf1.trans hf2, hd1.trans hd2, hl1.trans hl2, hr1.trans hr2,
@@ -1157,6 +1124,7 @@ private def MktPresRes (m1 m2 : Market) : Prop :=
   MktPresFields m1 m2 ∧ m1.insFronted = m2.insFronted
 
 private theorem mktPresRes_refl (m : Market) : MktPresRes m m := ⟨mktPres_refl m, rfl⟩
+
 private theorem mktPresRes_trans {a b c : Market} (h1 : MktPresRes a b) (h2 : MktPresRes b c) :
     MktPresRes a c := ⟨mktPres_trans h1.1 h2.1, h1.2.trans h2.2⟩
 
@@ -1181,33 +1149,29 @@ private structure SweepFrame (d m : Ptr) (s t : SvmState) (delta : Int) : Prop w
 private theorem SweepFrame.refl (d m : Ptr) (s : SvmState) : SweepFrame d m s s 0 :=
   ⟨MemStackOr.refl _ _, rfl, rfl, rfl, rfl, by rw [Int.add_zero], mktPresRes_refl _⟩
 
-private theorem SweepFrame.trans {d m : Ptr} {s t u : SvmState} {a b : Int}
-    (f : SweepFrame d m s t a) (g : SweepFrame d m t u b) : SweepFrame d m s u (a + b) :=
+private theorem SweepFrame.trans {d m : Ptr} {s t u : SvmState} {a b : Int} (f : SweepFrame d m s t a) (g : SweepFrame
+    d m t u b) : SweepFrame d m s u (a + b) :=
   ⟨f.memory.trans_same g.memory, g.magic.trans f.magic, g.mint.trans f.mint,
     g.vault.trans f.vault, g.balance.trans f.balance,
     by rw [g.buckets, f.buckets, Int.add_assoc], mktPresRes_trans g.market f.market⟩
 
-private theorem SweepFrame.marketWrite {d m : Ptr} {s t : SvmState} {off size : UInt64}
-    (hd : SpanValid d Dex.size) (hm : SpanValid m Market.size)
-    (disj : spansDisjoint d Dex.size m Market.size) (hFit : off.toNat + size.toNat ≤ Market.size.toNat)
-    (writes : StructMemWrites m [⟨off, size⟩] s t)
-    (hMarket : MktPresRes (Market.read t m) (Market.read s m)) : SweepFrame d m s t 0 := by
+private theorem SweepFrame.marketWrite {d m : Ptr} {s t : SvmState} {off size : UInt64} (hd : SpanValid d Dex.size)
+    (hm : SpanValid m Market.size) (disj : spansDisjoint d Dex.size m Market.size) (hFit : off.toNat + size.toNat ≤
+    Market.size.toNat) (writes : StructMemWrites m [⟨off, size⟩] s t) (hMarket : MktPresRes (Market.read t m)
+    (Market.read s m)) : SweepFrame d m s t 0 := by
   have frame := structMemWrites_within hm hFit writes
   have eq := Dex.read_eq_of_memStackOr hd frame
     (fun _ hx hy => not_inSpan_of_spansDisjoint disj hy hx)
   exact ⟨frame.weaken fun _ => Or.inr, congrArg Dex.magic eq, congrArg Dex.quoteMint eq,
     congrArg Dex.vaultPda eq, congrArg Dex.vaultBalance eq, by rw [eq, Int.add_zero], hMarket⟩
 
-private theorem SweepFrame.dexWrite {d m : Ptr} {s t : SvmState} {off size : UInt64} {delta : Int}
-    (hd : SpanValid d Dex.size) (hm : SpanValid m Market.size)
-    (disj : spansDisjoint d Dex.size m Market.size) (hFit : off.toNat + size.toNat ≤ Dex.size.toNat)
-    (writes : StructMemWrites d [⟨off, size⟩] s t)
-    (hMagic : (Dex.read t d).magic = (Dex.read s d).magic)
-    (hMint : (Dex.read t d).quoteMint = (Dex.read s d).quoteMint)
-    (hVault : (Dex.read t d).vaultPda = (Dex.read s d).vaultPda)
-    (hBalance : (Dex.read t d).vaultBalance = (Dex.read s d).vaultBalance)
-    (hBuckets : (dexBucketTotal (Dex.read t d) : Int) = dexBucketTotal (Dex.read s d) + delta) :
-    SweepFrame d m s t delta := by
+private theorem SweepFrame.dexWrite {d m : Ptr} {s t : SvmState} {off size : UInt64} {delta : Int} (hd : SpanValid d
+    Dex.size) (hm : SpanValid m Market.size) (disj : spansDisjoint d Dex.size m Market.size) (hFit : off.toNat +
+    size.toNat ≤ Dex.size.toNat) (writes : StructMemWrites d [⟨off, size⟩] s t) (hMagic : (Dex.read t d).magic =
+    (Dex.read s d).magic) (hMint : (Dex.read t d).quoteMint = (Dex.read s d).quoteMint) (hVault : (Dex.read t
+    d).vaultPda = (Dex.read s d).vaultPda) (hBalance : (Dex.read t d).vaultBalance = (Dex.read s d).vaultBalance)
+    (hBuckets : (dexBucketTotal (Dex.read t d) : Int) = dexBucketTotal (Dex.read s d) + delta) : SweepFrame d m s t
+    delta := by
   have frame := structMemWrites_within hd hFit writes
   have eq := Market.read_eq_of_memStackOr hm frame
     (fun _ hx hy => not_inSpan_of_spansDisjoint disj hx hy)
@@ -1254,15 +1218,11 @@ local macro "sweep_move " h:ident " for " amount:ident " by " setM:ident ", " su
     rw [stateEq]
     exact credited))
 
-private theorem sweepResolvedDust_pres {dData mData : Ptr}
-    (hd : SpanValid dData Dex.size) (hm : SpanValid mData Market.size)
-    (hDisj : spansDisjoint dData Dex.size mData Market.size)
-    {s t : SvmState} (hIns0 : (Market.read s mData).insFronted = 0)
-    (hRun : Percolator.Core.Kernels.sweepResolvedDust dData mData s = .ok () t) :
-    MemStackOr s t (fun x => inSpan dData Dex.size x ∨ inSpan mData Market.size x) ∧
-    DexPresFields (Dex.read t dData) (Dex.read s dData) ∧
-    MktPresFields (Market.read t mData) (Market.read s mData) ∧
-    (Market.read t mData).insFronted = 0 := by
+private theorem sweepResolvedDust_pres {dData mData : Ptr} (hd : SpanValid dData Dex.size) (hm : SpanValid mData
+    Market.size) (hDisj : spansDisjoint dData Dex.size mData Market.size) {s t : SvmState} (hIns0 : (Market.read s
+    mData).insFronted = 0) (hRun : Percolator.Core.Kernels.sweepResolvedDust dData mData s = .ok () t) : MemStackOr s
+    t (fun x => inSpan dData Dex.size x ∨ inSpan mData Market.size x) ∧ DexPresFields (Dex.read t dData) (Dex.read s
+    dData) ∧ MktPresFields (Market.read t mData) (Market.read s mData) ∧ (Market.read t mData).insFronted = 0 := by
   suffices frame : SweepFrame dData mData s t 0 by
     have buckets : dexBucketTotal (Dex.read t dData) = dexBucketTotal (Dex.read s dData) := by
       have h := frame.buckets
@@ -1372,23 +1332,21 @@ private theorem sweepResolvedDust_pres {dData mData : Ptr}
   · obtain ⟨_, rfl⟩ := (pure_ok_iff ..).mp hRun
     exact SweepFrame.refl _ _ _
 
-private theorem mktGlobalInv_resolved {m' m : Market} {a d : UInt64} (h : MktGlobalInv m)
-    (hL : m'.adlLong = m.adlLong) (hS : m'.adlShort = m.adlShort) (hF : m'.maxFrontBps = m.maxFrontBps)
-    (hI : m'.insFronted = 0) (hN : m'.resolvedNum = if a < d then a else d) (hD : m'.resolvedDen = d) :
-    MktGlobalInv m' := by
+private theorem mktGlobalInv_resolved {m' m : Market} {a d : UInt64} (h : MktGlobalInv m) (hL : m'.adlLong =
+    m.adlLong) (hS : m'.adlShort = m.adlShort) (hF : m'.maxFrontBps = m.maxFrontBps) (hI : m'.insFronted = 0) (hN :
+    m'.resolvedNum = if a < d then a else d) (hD : m'.resolvedDen = d) : MktGlobalInv m' := by
   refine ⟨hL ▸ h.1, hS ▸ h.2.1, hF ▸ h.2.2.1, Or.inr hI, fun _ => hI, fun _ => ?_⟩
   rw [hN, hD]
   split
   · exact UInt64.le_iff_toNat_le.mp (UInt64.le_of_lt ‹_›)
   · exact Nat.le_refl _
 
-private theorem resolveMarket_frame {c metas signers ix p t}
-    (bounds : AgaveTxBounds c metas signers ix)
-    (run : handleResolveMarket ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) :
-    ∃ b : Lifecycle.ResolveMarketAccs.Bundle c metas signers ix p, ∃ d m,
-      c.accts b.dexKey = some d ∧ c.accts b.mktKey = some m ∧ IsDexAcct p d ∧ IsMktAcct p m ∧
-      MemStackOr b.tx.sPre t (fun x => inSpan b.dexData Dex.size x ∨ inSpan b.mktData Market.size x) ∧
-      DexPresFields (Dex.read t b.dexData) (dexOf d) ∧ MktKeep (Market.read t b.mktData) (mktOf m) := by
+private theorem resolveMarket_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix) (run :
+    handleResolveMarket ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) : ∃ b :
+    Lifecycle.ResolveMarketAccs.Bundle c metas signers ix p, ∃ d m, c.accts b.dexKey = some d ∧ c.accts b.mktKey =
+    some m ∧ IsDexAcct p d ∧ IsMktAcct p m ∧ MemStackOr b.tx.sPre t (fun x => inSpan b.dexData Dex.size x ∨ inSpan
+    b.mktData Market.size x) ∧ DexPresFields (Dex.read t b.dexData) (dexOf d) ∧ MktKeep (Market.read t b.mktData)
+    (mktOf m) := by
   unfold handleResolveMarket at run
   step run into ⟨_, _, _, _⟩, _, unpack
   obtain ⟨rfl, b, rfl, rfl, rfl, rfl⟩ := Lifecycle.ResolveMarketAccs.unpack_sound bounds unpack
@@ -1471,10 +1429,9 @@ private theorem splitWhenTwoCM {α : Type} {c : Prop} [Decidable c]
   · simp only [hc, ↓reduceIte] at h ⊢
     exact ⟨s, rfl, h⟩
 
-private theorem dataKeyDisjCM {c m sg ix p k} (b : TxSlotBundle c m sg ix p k)
-    {i j : Fin k} (hne : j ≠ i) (ni : b.nonDup i = true) (nj : b.nonDup j = true)
-    {sz : Ptr} (fit : sz.toNat ≤ (b.acct i).data.size) :
-    spansDisjoint (b.dataPtr i.val) sz (AccountView.keyPtr (b.slotPtr j.val)) 32 := by
+private theorem dataKeyDisjCM {c m sg ix p k} (b : TxSlotBundle c m sg ix p k) {i j : Fin k} (hne : j ≠ i) (ni :
+    b.nonDup i = true) (nj : b.nonDup j = true) {sz : Ptr} (fit : sz.toNat ≤ (b.acct i).data.size) : spansDisjoint
+    (b.dataPtr i.val) sz (AccountView.keyPtr (b.slotPtr j.val)) 32 := by
   have hi := slot_data_span ni (w := sz) (Nat.le_trans fit (Nat.le_add_right _ _))
   have hj := slot_subspan (off := ABI.accKeyOffset) (w := 32) nj (by
     simp [slotSize, ABI.accKeyOffset]
@@ -1489,20 +1446,17 @@ private def MarketInitFields (d : Pubkey) (long short : UInt64) (m : Market) : P
 
 private abbrev MktCreateFields (d : Pubkey) := MarketInitFields d ADL_ONE ADL_ONE
 
-private theorem mktCreate_globalInv {d : Pubkey} {m : Market} (h : MktCreateFields d m) : MktGlobalInv m :=
+private theorem mktCreate_globalInv
+    {d : Pubkey} {m : Market} (h : MktCreateFields d m) : MktGlobalInv m :=
   ⟨UInt64.le_of_eq h.2.2.2.2.1, UInt64.le_of_eq h.2.2.2.2.2.1, h.2.2.1, Or.inr h.2.2.2.2.2.2.2,
     fun _ => h.2.2.2.2.2.2.2, fun hs => absurd (hs.symm.trans h.2.1) (by decide)⟩
 
-private theorem mktCreate_write_disj {mData off w : UInt64} {s1 s2 : SvmState} {d : Pubkey} {long short : UInt64}
-    (vm : SpanValid mData Market.size) (hFit : off.toNat + w.toNat ≤ Market.size.toNat)
-    (hDisj08 : off.toNat + w.toNat ≤ 0 ∨ 8 ≤ off.toNat)
-    (hDisjDex : off.toNat + w.toNat ≤ 16 ∨ 48 ≤ off.toNat)
-    (hDisjRp : off.toNat + w.toNat ≤ 176 ∨ 184 ≤ off.toNat)
-    (hDisjAdl : off.toNat + w.toNat ≤ 240 ∨ 256 ≤ off.toNat)
-    (hDisjIf : off.toNat + w.toNat ≤ 360 ∨ 368 ≤ off.toNat)
-    (hw : StructMemWrites mData [⟨off, w⟩] s1 s2)
-    (hPre : MarketInitFields d long short (Market.read s1 mData)) :
-    MemStackOr s1 s2 (inSpan mData Market.size) ∧ MarketInitFields d long short (Market.read s2 mData) := by
+private theorem mktCreate_write_disj {mData off w : UInt64} {s1 s2 : SvmState} {d : Pubkey} {long short : UInt64} (vm
+    : SpanValid mData Market.size) (hFit : off.toNat + w.toNat ≤ Market.size.toNat) (hDisj08 : off.toNat + w.toNat ≤ 0
+    ∨ 8 ≤ off.toNat) (hDisjDex : off.toNat + w.toNat ≤ 16 ∨ 48 ≤ off.toNat) (hDisjRp : off.toNat + w.toNat ≤ 176 ∨ 184
+    ≤ off.toNat) (hDisjAdl : off.toNat + w.toNat ≤ 240 ∨ 256 ≤ off.toNat) (hDisjIf : off.toNat + w.toNat ≤ 360 ∨ 368 ≤
+    off.toNat) (hw : StructMemWrites mData [⟨off, w⟩] s1 s2) (hPre : MarketInitFields d long short (Market.read s1
+    mData)) : MemStackOr s1 s2 (inSpan mData Market.size) ∧ MarketInitFields d long short (Market.read s2 mData) := by
   have fits : ∀ g ∈ ([⟨off, w⟩] : List FieldSpan), g.off.toNat + g.size.toNat ≤ Market.size.toNat := by
     intro g hg
     cases List.mem_singleton.mp hg
@@ -1531,8 +1485,8 @@ private theorem mktCreate_write_disj {mData off w : UInt64} {s1 s2 : SvmState} {
   · exact (hw.readU64_of_disj vm (off := Market.insFrontedOff) (by decide) fits
       (separate (by omega))).trans fronted
 
-private theorem marketInit_transport {d : Pubkey} {long short : UInt64} {m m' : Market}
-    (h : m' = m) (hm : MarketInitFields d long short m) : MarketInitFields d long short m' := h ▸ hm
+private theorem marketInit_transport {d : Pubkey} {long short : UInt64} {m m' : Market} (h : m' = m) (hm :
+    MarketInitFields d long short m) : MarketInitFields d long short m' := h ▸ hm
 
 local macro "market_store " h:ident " via " setter:ident " in " span:ident " keeping " frame:ident ", "
     facts:ident : tactic =>
@@ -1543,16 +1497,12 @@ local macro "market_store " h:ident " via " setter:ident " in " span:ident " kee
     have $facts := marketInit_transport readback (by exact $facts)
     have $frame := updated))
 
-private theorem createMarket_initMkt_tail {mData dexKeyPtr oracleKeyPtr ixPtr ixLen : UInt64}
-    {d : Pubkey} {maxFrontBps : UInt16} {mid initPrice maxStaleness imBps mmBps liqFeeBps
-      tradeFeeBps maxMoveBps maxOi minMm fundingCfg : UInt64}
-    {s t : SvmState}
-    (vm : SpanValid mData Market.size)
-    (vdex : SpanValid dexKeyPtr 32) (hdDisj : spansDisjoint mData Market.size dexKeyPtr 32)
-    (hdKey : readPubkey s dexKeyPtr = d)
-    (hFront : maxFrontBps.toNat ≤ BPS_DEN.toNat)
-    (hSpLo : 41 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hSpAlign : s.stackSp.toNat % 8 = 0)
+private theorem createMarket_initMkt_tail {mData dexKeyPtr oracleKeyPtr ixPtr ixLen : UInt64} {d : Pubkey}
+    {maxFrontBps : UInt16} {mid initPrice maxStaleness imBps mmBps liqFeeBps tradeFeeBps maxMoveBps maxOi minMm
+    fundingCfg : UInt64} {s t : SvmState} (vm : SpanValid mData Market.size) (vdex : SpanValid dexKeyPtr 32) (hdDisj :
+    spansDisjoint mData Market.size dexKeyPtr 32) (hdKey : readPubkey s dexKeyPtr = d) (hFront : maxFrontBps.toNat ≤
+    BPS_DEN.toNat) (hSpLo : 41 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (hSpAlign :
+    s.stackSp.toNat % 8 = 0)
     (run : (do
       zeroWordsRun mData (Market.size >>> 3)
       Market.set_magic mData MAGIC_MARKET
@@ -1579,7 +1529,8 @@ private theorem createMarket_initMkt_tail {mData dexKeyPtr oracleKeyPtr ixPtr ix
       Market.set_fundingCfg mData fundingCfg
       if ixLen >= 155 then Market.copy_insuranceAuth mData (ixPtr + 123)
       if ixLen >= 187 then Market.copy_bufferAuth mData (ixPtr + 155)) s = .ok () t) :
-    MemStackOr s t (inSpan mData Market.size) ∧ MktCreateFields d (Market.read t mData) := by
+    MemStackOr s t (inSpan mData Market.size)
+    ∧ MktCreateFields d (Market.read t mData) := by
   step run into ⟨⟩, s0, hZero
   obtain ⟨w0, hSp0, _, _, _, _, _, h64, _⟩ := zeroInit_all_zero_fields _ _ vm (by decide) hZero
   have f0 : MemStackOr s s0 (inSpan mData Market.size) := structMemWrites_within vm (by decide) w0
@@ -1696,15 +1647,13 @@ private theorem createMarket_initMkt_tail {mData dexKeyPtr oracleKeyPtr ixPtr ix
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) facts run
   exact ⟨(frame.trans_same f).trans_same g, facts⟩
 
-private theorem createMarket_frame {c metas signers ix p t}
-    (bounds : AgaveTxBounds c metas signers ix)
-    (run : handleCreateMarket ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) :
-    ∃ b : Lifecycle.CreateMarketAccs.Bundle c metas signers ix p, ∃ d oldM,
-      c.accts b.dexKey = some d ∧ c.accts b.mktKey = some oldM ∧ IsDexAcct p d ∧
-      oldM.data.size = Market.size.toNat ∧ (mktOf oldM).magic = 0 ∧
-      metaIsWritable metas b.dexKey = true ∧ metaIsWritable metas b.mktKey = true ∧
-      MemStackOr b.tx.sPre t (fun x => inSpan b.dexData Dex.size x ∨ inSpan b.mktData Market.size x) ∧
-      DexPresFields (Dex.read t b.dexData) (dexOf d) ∧ MktCreateFields b.dexKey (Market.read t b.mktData) := by
+private theorem createMarket_frame {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix) (run :
+    handleCreateMarket ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) : ∃ b :
+    Lifecycle.CreateMarketAccs.Bundle c metas signers ix p, ∃ d oldM, c.accts b.dexKey = some d ∧ c.accts b.mktKey =
+    some oldM ∧ IsDexAcct p d ∧ oldM.data.size = Market.size.toNat ∧ (mktOf oldM).magic = 0 ∧ metaIsWritable metas
+    b.dexKey = true ∧ metaIsWritable metas b.mktKey = true ∧ MemStackOr b.tx.sPre t (fun x => inSpan b.dexData
+    Dex.size x ∨ inSpan b.mktData Market.size x) ∧ DexPresFields (Dex.read t b.dexData) (dexOf d) ∧ MktCreateFields
+    b.dexKey (Market.read t b.mktData) := by
   unfold handleCreateMarket at run
   step run into ⟨_, _, _, _, _, _⟩, _, unpack
   obtain ⟨rfl, b, rfl, rfl, rfl, rfl, rfl, rfl⟩ := Lifecycle.CreateMarketAccs.unpack_sound bounds unpack
@@ -1810,17 +1759,15 @@ private theorem pureUninitCM (a : AccountView) (e : UInt64) : PureM (checkUninit
   unfold checkUninitErr checkMagic
   exact PureM.bind (PureM.readDataU32 a 0) fun _ => PureM.require _ _
 
-private theorem pureM_coreTokenProg (a : AccountView) :
-    PureM (Percolator.Core.Kernels.checkTokenProg a) := by
+private theorem pureM_coreTokenProg (a : AccountView) : PureM (Percolator.Core.Kernels.checkTokenProg a) := by
   unfold Percolator.Core.Kernels.checkTokenProg
   exact PureM.bind (PureM.loadU64 _ _) fun _ => PureM.bind (PureM.require _ _) fun _ =>
     PureM.bind (PureM.loadU64 _ _) fun _ => PureM.bind (PureM.require _ _) fun _ =>
     PureM.bind (PureM.loadU64 _ _) fun _ => PureM.bind (PureM.require _ _) fun _ =>
     PureM.bind (PureM.loadU64 _ _) fun _ => PureM.require _ _
 
-private theorem core_checkTokenProg_ok {tokProg : AccountView} {s s' : SvmState}
-    (h : Percolator.Core.Kernels.checkTokenProg tokProg s = .ok () s') :
-    accKey s tokProg = splTokenProgId ∧ s' = s := by
+private theorem core_checkTokenProg_ok {tokProg : AccountView} {s s' : SvmState} (h :
+    Percolator.Core.Kernels.checkTokenProg tokProg s = .ok () s') : accKey s tokProg = splTokenProgId ∧ s' = s := by
   unfold Percolator.Core.Kernels.checkTokenProg at h
   unfold accKey readPubkey splTokenProgId
   simp only [bind_ok_iff, loadU64_ok_iff, require_ok_iff, beq_iff_eq] at h
@@ -1830,8 +1777,8 @@ private theorem core_checkTokenProg_ok {tokProg : AccountView} {s s' : SvmState}
   rw [← hw0, ← hw1, ← hw2, ← hw3, h0, h1, h2, h3]
   exact ⟨rfl, rfl⟩
 
-private theorem readPubkey_eq_of_mem_eq {sa sb : SvmState} (h : sa.mem = sb.mem) (p : Ptr) :
-    readPubkey sa p = readPubkey sb p := by
+private theorem readPubkey_eq_of_mem_eq {sa sb : SvmState} (h : sa.mem = sb.mem) (p : Ptr) : readPubkey sa p =
+    readPubkey sb p := by
   unfold readPubkey SvmState.readU64 SvmState.readU32
   rw [h]
 
@@ -1847,9 +1794,9 @@ local macro "peelReqID " h:ident : tactic =>
     obtain ⟨_, _, hTmpReqID, $h:ident⟩ := $h:ident
     rw [((require_ok_iff ..).mp hTmpReqID).2] at $h:ident))
 
-private theorem withinSlot_full {c metas signers ix p n} {b : TxSlotBundle c metas signers ix p n}
-    {i : Fin n} {base size x : Ptr} (h : WithinSlot b i base size) (hx : inSpan base size x) :
-    inSlotFull (b.slotPtr i.val) (b.acct i).data.size x := by
+private theorem withinSlot_full {c metas signers ix p n} {b : TxSlotBundle c metas signers ix p n} {i : Fin n} {base
+    size x : Ptr} (h : WithinSlot b i base size) (hx : inSpan base size x) : inSlotFull (b.slotPtr i.val) (b.acct
+    i).data.size x := by
   unfold WithinSlot slotSize inSpan inSlotFull inSpanNat at *
   omega
 
@@ -2146,68 +2093,54 @@ theorem initDex_pres (w : TypedWorld) : HandlerPres w .initDex := by
 
 /-! ## 8b. Private compatibility shims for `TypedGenesisReachable` (`wire%`) -/
 
-private theorem bundle_nonDup_disj_slots {c m sg ix p k} (b : TxSlotBundle c m sg ix p k)
-    {i j : Fin k} (hne : i ≠ j) (ni : b.nonDup i = true) (nj : b.nonDup j = true) :
-    (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + ABI.maxPermittedDataIncrease.toNat ≤
-        (b.slotPtr j.val).toNat ∨
-      (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + ABI.maxPermittedDataIncrease.toNat ≤
-        (b.slotPtr i.val).toNat :=
+private theorem bundle_nonDup_disj_slots {c m sg ix p k} (b : TxSlotBundle c m sg ix p k) {i j : Fin k} (hne : i ≠ j)
+    (ni : b.nonDup i = true) (nj : b.nonDup j = true) : (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size +
+    ABI.maxPermittedDataIncrease.toNat ≤ (b.slotPtr j.val).toNat ∨ (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size
+    + ABI.maxPermittedDataIncrease.toNat ≤ (b.slotPtr i.val).toNat :=
   TxCommitFrame.slotDisjoint hne ni nj
 
-private theorem inDirtyDataSlots_sub {c metas signers ix p k}
-    (b : TxSlotBundle c metas signers ix p k) {i : Fin k}
-    (nd : b.nonDup i = true) {sz : UInt64} {dirty : List Nat} (hi : i.val ∈ dirty)
-    (hs : sz.toNat ≤ (b.acct i).data.size) {x : UInt64} (hx : inSpan (b.dataPtr i.val) sz x) :
-    b.inDirtyDataSlots dirty x := by
+private theorem inDirtyDataSlots_sub {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {i : Fin k}
+    (nd : b.nonDup i = true) {sz : UInt64} {dirty : List Nat} (hi : i.val ∈ dirty) (hs : sz.toNat ≤ (b.acct
+    i).data.size) {x : UInt64} (hx : inSpan (b.dataPtr i.val) sz x) : b.inDirtyDataSlots dirty x := by
   refine ⟨i, hi, nd, ?_⟩
   unfold inSpan at hx; unfold inSpanNat; omega
 
-private theorem disj_of_inDirtyDataSlots {c metas signers ix p k}
-    (b : TxSlotBundle c metas signers ix p k) (DirtyKeys : Pubkey → Prop)
-    {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → DirtyKeys (b.key i)) :
-    SlotsAvoid c metas signers DirtyKeys (b.inDirtyDataSlots dirty) :=
+private theorem disj_of_inDirtyDataSlots {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) (DirtyKeys
+    : Pubkey → Prop) {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → DirtyKeys (b.key i)) : SlotsAvoid c metas
+    signers DirtyKeys (b.inDirtyDataSlots dirty) :=
   slotsAvoid_dirtyData b hKey
 
-private theorem disj_of_inDirtySlots {c metas signers ix p k}
-    (b : TxSlotBundle c metas signers ix p k) (DirtyKeys : Pubkey → Prop)
-    {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → DirtyKeys (b.key i)) :
-    SlotsAvoid c metas signers DirtyKeys (b.inDirtySlots dirty) :=
+private theorem disj_of_inDirtySlots {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) (DirtyKeys :
+    Pubkey → Prop) {dirty : List Nat} (hKey : ∀ i : Fin k, i.val ∈ dirty → DirtyKeys (b.key i)) : SlotsAvoid c metas
+    signers DirtyKeys (b.inDirtySlots dirty) :=
   slotsAvoid_dirty b hKey
 
-private theorem cpiFree_unpack_initDex (i : Ptr) :
-    CpiHandlerFree (Lifecycle.InitDexAccs.unpack i) := by
+private theorem cpiFree_unpack_initDex (i : Ptr) : CpiHandlerFree (Lifecycle.InitDexAccs.unpack i) := by
   prove_cpi_free
 
-private theorem cpiFree_requireWritable (a : AccountView) :
-    CpiHandlerFree (AccountView.requireWritable a) := by
+private theorem cpiFree_requireWritable (a : AccountView) : CpiHandlerFree (AccountView.requireWritable a) := by
   prove_cpi_free
 
-private theorem cpiFree_checkFresh (a : AccountView) (p n : UInt64) :
-    CpiHandlerFree (AccountView.requireWritable a >>= fun _ =>
-      checkOwned a p n >>= fun _ => checkUninitErr a) := by
+private theorem cpiFree_checkFresh (a : AccountView) (p n : UInt64) : CpiHandlerFree (AccountView.requireWritable a
+    >>= fun _ => checkOwned a p n >>= fun _ => checkUninitErr a) := by
   prove_cpi_free
 
-private theorem pureM_coreSysProg (a : AccountView) :
-    PureM (Percolator.Core.Kernels.checkSysProg a) :=
+private theorem pureM_coreSysProg (a : AccountView) : PureM (Percolator.Core.Kernels.checkSysProg a) :=
   PureM_checkSystemProgWithErr a PErr.invalidSysProg
 
-private theorem core_checkSysProg_ok {sysProg : AccountView} {s s' : SvmState}
-    (h : Percolator.Core.Kernels.checkSysProg sysProg s = .ok () s') :
-    accKey s sysProg = systemProgId ∧ s' = s :=
+private theorem core_checkSysProg_ok {sysProg : AccountView} {s s' : SvmState} (h :
+    Percolator.Core.Kernels.checkSysProg sysProg s = .ok () s') : accKey s sysProg = systemProgId ∧ s' = s :=
   (checkSystemProgWithErr_ok_iff sysProg PErr.invalidSysProg s s').mp h
 
-private theorem readPubkey_eq_of_disj_W {s1 s2 : SvmState} {pk : Ptr} {W : UInt64 → Prop}
-    (hv : SpanValid pk 32) (hMem : MemStackOr s1 s2 W) (hD : ∀ x, inSpan pk 32 x → ¬ W x) :
-    readPubkey s2 pk = readPubkey s1 pk :=
+private theorem readPubkey_eq_of_disj_W {s1 s2 : SvmState} {pk : Ptr} {W : UInt64 → Prop} (hv : SpanValid pk 32) (hMem
+    : MemStackOr s1 s2 W) (hD : ∀ x, inSpan pk 32 x → ¬ W x) : readPubkey s2 pk = readPubkey s1 pk :=
   hMem.readPubkey_disjoint hv hD
 
-private theorem lamports_disj_inSlotHeaderOrData {c metas signers ix p k}
-    (b : TxSlotBundle c metas signers ix p k) {i : Fin k} (ndi : b.nonDup i = true)
-    (j : Nat) (hj : j < metas.length)
-    (hndj : ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false) :
-    ∀ x : UInt64, inSlotHeaderOrData (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
-      (c.acctOrEmpty (metas[j]'hj).key).data.size x →
-      ¬ inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8 x := by
+private theorem lamports_disj_inSlotHeaderOrData {c metas signers ix p k} (b : TxSlotBundle c metas signers ix p k) {i
+    : Fin k} (ndi : b.nonDup i = true) (j : Nat) (hj : j < metas.length) (hndj : ((txAccSpecs c metas signers)[j]'(by
+    rw [txAccSpecs_length]; exact hj)).isDup = false) : ∀ x : UInt64, inSlotHeaderOrData (accPtr ACC_MEM_LO
+    (txAccSpecs c metas signers) j) (c.acctOrEmpty (metas[j]'hj).key).data.size x → ¬ inSpan (b.slotPtr i.val +
+    ABI.accLamportsOffset) 8 x := by
   intro x hx hLam
   have hIi := serializeTx_slot_info c metas signers ix p b.hB
     (Nat.lt_of_lt_of_le i.isLt b.hLen) (b.hNonDup i ndi)
@@ -2242,9 +2175,9 @@ private theorem lamports_disj_inSlotHeaderOrData {c metas signers ix p k}
 
 /-! ## 9. Master `SimpleOpsPres` Wire & Kernel-Purity Axiom Verification -/
 
-/-- All 8 `Percolator.Core.SimpleOps` handlers preserve `TypedWorld.Inv`, `TypedWorld.Frozen`,
-    and the ledger inequality `S + V' ≤ S' + V` (with zero SPL outflow) unconditionally over
-    compiled `Percolator.Core.dispatch` (`CpiPolicyAgave` + `AgaveTxBounds`). -/
+/-- All 8 `Percolator.Core.SimpleOps` handlers preserve `TypedWorld.Inv`, `TypedWorld.Frozen`, and the ledger
+    inequality `S + V' ≤ S' + V` (with zero SPL outflow) unconditionally over compiled `Percolator.Core.dispatch`
+    (`CpiPolicyAgave` + `AgaveTxBounds`). -/
 theorem simpleOpsPres (w : TypedWorld) : SimpleOpsPres w where
   initDex := initDex_pres w
   createMarket := createMarket_pres w
