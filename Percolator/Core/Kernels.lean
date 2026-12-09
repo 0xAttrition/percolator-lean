@@ -232,6 +232,29 @@ def mulDiv64CeilSat (a b denom : UInt64) : SolanaM UInt64 := do
   else
     if q * denom == a * b then return q else return q + 1
 
+/-- Exact effective quantity `⌈rawB · oi / raw⌉` of a leg with raw basis `rawB` on a side with
+    `(oi, raw)` (`oi ≥ raw` ⇒ `rawB`). Never under-states the true notional (no floored-`adl` truncation);
+    result `≤ rawB` whenever `oi ≤ raw`, so `mulDiv64Ceil` cannot overflow. -/
+@[inline] def effQtyCeil (rawB oi raw : UInt64) : SolanaM UInt64 := do
+  if raw == 0 then return 0
+  else if oi >= raw then return rawB
+  else mulDiv64Ceil rawB oi raw
+
+/-- Exact closeable quantity `⌊rawB · oi / raw⌋` (the `Trade` close cap of a leg). The `> 0` gates on the
+    post-trade remainder use this (NOT `effQtyCeil`) so no 1-raw dust leg with floor-cap `0` (unclosable
+    through `Trade`) can ever be left behind, while margin always uses `effQtyCeil`. -/
+@[inline] def legCloseCap (rawB oi raw : UInt64) : SolanaM UInt64 := do
+  if raw == 0 then return 0
+  else if oi >= raw then return rawB
+  else mulDiv64 rawB oi raw
+
+/-- `effQtyCeil` for a leg of `side` with `rawB` against the live `Market` data `mData`. -/
+@[inline] def sideEffQty (mData : Ptr) (side : UInt8) (rawB : UInt64) : SolanaM UInt64 := do
+  let isLong := side == SIDE_LONG
+  let oi  ← loadU64 mData (if isLong then Market.oiLongOff else Market.oiShortOff)
+  let raw ← loadU64 mData (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
+  effQtyCeil rawB oi raw
+
 def computeMarginReq (effQty markPrice bps : UInt64) : SolanaM UInt64 := do
   if effQty == 0 then return 0
   mulDiv64Ceil (← mulDiv64Ceil effQty markPrice POS_SCALE) bps BPS_DEN
@@ -245,7 +268,7 @@ def computeMarginWithFloor (effQty markPrice bps floor : UInt64) : SolanaM UInt6
     - Normal leg (`bankruptMark == 0` or `requireLocked == true`): enforces `bankruptMark == 0`,
       exact `leg.entryK == mkt.kSide` (price & funding), `(mkt.lastOracleSlot != curSlot || leg.postOracle == 1)`
       (same-slot pre-oracle staleness & zero-`dK` cancellation), AND live ADL/margin coherence
-      (`leg.cachedMm == computeMarginWithFloor(rawB * adlSide / ADL_ONE, markP, mmBps, minMm)`).
+      (`leg.cachedMm == computeMarginWithFloor(effQtyCeil rawB oiSide rawSide, markP, mmBps, minMm)`).
     - Bankrupt-probed leg (`bankruptMark == 1`, allowed ONLY in `Liquidate` when `requireLocked == false`):
       re-verifies LIVE against `mkt` that `leg.entryK > mkt.kSide` and `loss > posPnl + freeCap + lockedMm`,
       defeating pre-oracle `probeBankrupt → positive UpdateOracle → Liquidate`! -/
@@ -264,11 +287,10 @@ def verifyLegFreshAgainstMkt (pflData lp mkt progId curSlot : UInt64) (requireLo
     let lastOrac ← Market.get_lastOracleSlot mData
     SolanaM.require (lastOrac != curSlot || (← Leg.get_postOracle lp) == 1) PErr.stalePortfolioLeg
     let rawB    ← Leg.get_rawBasis lp
-    let adlSide ← loadU64 mData (if side == SIDE_LONG then Market.adlLongOff else Market.adlShortOff)
     let markP   ← Market.get_markPrice mData
     let mmBps   ← Market.get_mmBps mData
     let minMm   ← Market.get_minMm mData
-    let effRaw  ← mulDiv64 rawB adlSide ADL_ONE
+    let effRaw  ← sideEffQty mData side rawB
     let expMm0  ← computeMarginWithFloor effRaw markP mmBps minMm
     let expMm   := if rawB > 0 && expMm0 < minMm then minMm else expMm0
     SolanaM.require ((← Leg.get_cachedMm lp) == expMm) PErr.stalePortfolioLeg
@@ -492,8 +514,7 @@ def legEffectiveQty (mktData lp : Ptr) : SolanaM UInt64 := do
   let side ← Leg.get_side lp
   let rawB ← Leg.get_rawBasis lp
   if side == SIDE_FLAT || rawB == 0 then return 0
-  let adl ← loadU64 mktData (if side == SIDE_LONG then Market.adlLongOff else Market.adlShortOff)
-  mulDiv64 rawB adl ADL_ONE
+  sideEffQty mktData side rawB
 
 /-- Refresh `cachedMm` / `cachedIm` on `slotIdx`, maintain exact `pfl.totalMm` / `pfl.totalIm`,
     and rebalance this leg's isolated `lockedMm` firewall against `pfl.capital` (`freeCapital`)
@@ -834,9 +855,9 @@ def bilateralReduceCore (mData fLData fSData : Ptr) (slotL slotS qty redL redS c
     let rLegL' := rLegL - redL
     let rLegS' := rLegS - redS
     if rLegL' > 0 then
-      SolanaM.require ((← mulDiv64 rLegL' adlL' ADL_ONE) > 0) PErr.invalidParams
+      SolanaM.require ((← legCloseCap rLegL' oiL' rMktL') > 0) PErr.invalidParams
     if rLegS' > 0 then
-      SolanaM.require ((← mulDiv64 rLegS' adlS' ADL_ONE) > 0) PErr.invalidParams
+      SolanaM.require ((← legCloseCap rLegS' oiS' rMktS') > 0) PErr.invalidParams
   Market.set_oiLong mData oiL'
   Market.set_oiShort mData oiS'
   Market.set_rawBasisLong mData rMktL'
@@ -902,8 +923,8 @@ def bilateralReduceCore (mData fLData fSData : Ptr) (slotL slotS qty redL redS c
     let adlS' ← deriveAdlU64 oiS' rS'
     let newRawL ← checkedAdd64 (← Leg.get_rawBasis lpL) rawAddL
     let newRawS ← checkedAdd64 (← Leg.get_rawBasis lpS) rawAddS
-    SolanaM.require ((← mulDiv64 newRawL adlL' ADL_ONE) > 0 &&
-                     (← mulDiv64 newRawS adlS' ADL_ONE) > 0) PErr.invalidParams
+    SolanaM.require ((← legCloseCap newRawL oiL' rL') > 0 &&
+                     (← legCloseCap newRawS oiS' rS') > 0) PErr.invalidParams
 
     let fee ← computeMarginReq qty markP (← Market.get_tradeFeeBps mData)
     if fee > 0 then
@@ -1002,8 +1023,7 @@ def bilateralReduceCore (mData fLData fSData : Ptr) (slotL slotS qty redL redS c
     -- Reduce seller & release freed `lockedMm` to seller's `freeCapital` BEFORE spread transfer!
     let rSell' := rSell - rawXfer
     if rSell' > 0 then
-      let adlSide ← loadU64 mData (if mode == 2 then Market.adlLongOff else Market.adlShortOff)
-      SolanaM.require ((← mulDiv64 rSell' adlSide ADL_ONE) > 0) PErr.invalidParams
+      SolanaM.require ((← legCloseCap rSell' oiSide rMktSide) > 0) PErr.invalidParams
     debitLegRaw mData fLData slotSell rawXfer curSlot
 
     if mode == 2 then

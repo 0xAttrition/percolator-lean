@@ -253,8 +253,7 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   -- Flat capped liquidation fee strictly bounded by `freeCap + legLock`
   -- (NEVER touches any other leg's `lockedMm` firewall!).
   let markP ← Market.get_markPrice mData
-  let adlSide ← if side == SIDE_LONG then Market.get_adlLong mData else Market.get_adlShort mData
-  let closeEff ← mulDiv64 rawClose adlSide ADL_ONE
+  let closeEff ← Kernels.sideEffQty mData side rawClose
   let notional ← mulDiv64Ceil closeEff markP POS_SCALE
   let maxFee ← mulDiv64 notional (← Market.get_liqFeeBps mData) BPS_DEN
   let liqFee := if maxFee < availCap then maxFee else availCap
@@ -264,7 +263,7 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
   if remRaw > 0 then
     let minMm  ← Market.get_minMm mData
     let mmBps  ← Market.get_mmBps mData
-    let remEff ← mulDiv64 remRaw adlSide ADL_ONE
+    let remEff ← Kernels.sideEffQty mData side remRaw
     let remMm  ← computeMarginWithFloor remEff markP mmBps minMm
     let postAvail := availCap - liqFee
     let postEq ← checkedAdd64 postAvail posPnl
@@ -339,11 +338,11 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
       let mut eff := if effProp < minOi then effProp else minOi
       let rL' ← checkedSub64 rL (if side == SIDE_LONG  then rawClose else 0)
       let rS' ← checkedSub64 rS (if side == SIDE_SHORT then rawClose else 0)
-      -- Gap #4A Fix: if a >10^9:1 wipeout would leave sub-nanounit dust OI (`adl' == 0` with `oi' > 0`),
+      -- Gap #4A + D3 Fix: if a >1000:1 wipeout would leave dust OI (`0 < adl' < ADL_MIN` with `oi' > 0`),
       -- snap remaining dust OI to 0 so dead legs clear cleanly via `ClearDeadLeg` (no unclosable zombie!).
       if eff < minOi then
         let remOi := minOi - eff
-        if (rL' > 0 && (← deriveAdlU64 remOi rL') == 0) || (rS' > 0 && (← deriveAdlU64 remOi rS') == 0) then
+        if (rL' > 0 && (← deriveAdlU64 remOi rL') < ADL_MIN) || (rS' > 0 && (← deriveAdlU64 remOi rS') < ADL_MIN) then
           eff := minOi
       let oiL' := oiL - eff
       let oiS' := oiS - eff

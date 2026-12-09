@@ -10963,6 +10963,140 @@ pub fn test_61_issue36_fresh_receipt_requires_signer(elf: &[u8], ins_mod_elf: &[
     println!("       [t61] Issue #36.2 PASSED: fresh InsReceipt requires receipt signer while subsequent deposits remain seamless!");
 }
 
+
+/// Test 62: PDD post-ADL margin accuracy & round-trip bleed bound (D1 `effQtyCeil` + D2 exact winner credit + D3 `ADL_MIN` snap).
+///   (A) Bad-debt liquidation that would leave dust OI at `adl = 1e-4 < ADL_MIN` snaps the dust cleanly to 0
+///       (no lingering `0 < adl < ADL_MIN`).
+///   (B) On a heavily ADL-reduced side (`adl ~ 1%`, still >= `ADL_MIN`), a fresh max-leverage short is margined at the
+///       exact ceil effective quantity, then survives 5 consecutive legal `+maxMoveBps` oracle moves (keeper-refreshed
+///       every move) and a permissionless takeover liquidation with ZERO buffer / insurance / bad-debt drain.
+///   The D2 round-trip bleed bound itself is proved in `Percolator.Verify.TypedAdlSafety`.
+pub fn test_62_post_adl_margin_accuracy_and_bleed_bound(elf: &[u8]) {
+    const ADL_MIN_V: u64 = 1_000_000;
+    let mut e = BoringEnv::new(elf);
+
+    // ---------------- (A) ADL_MIN dust snap ----------------
+    {
+        // $100, im=10%, mm=5%, liqFee=50bps, tradeFee=0, maxMove=75bps
+        let m = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 75);
+        e.deposit_buffer(m, 100 * POS_SCALE);
+        let big_l = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+        let tiny_l = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+        let bk_s = e.create_trader(500 * POS_SCALE, 52 * POS_SCALE);
+        let tiny_s = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+        let q_big = 4_999_500u64;
+        let q_tiny = 500u64; // 1e-4 of total OI -> remaining adl would be 1e5 < ADL_MIN
+        e.trade(m, &big_l, &bk_s, 0, q_big);
+        e.trade(m, &tiny_l, &tiny_s, 0, q_tiny);
+        // Push price up until bk_s is deeply bankrupt.
+        e.update_oracle(m, 114 * POS_SCALE, 0, 0);
+        let keeper_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+        send_ok(
+            &mut e.svm,
+            ix_liquidate(e.prog_id, e.dex, m, bk_s.pfl, keeper_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID),
+            &e.payer, &[&e.payer],
+        );
+        let adl_l = read_u64(&e.svm, &m, MKT_ADL_LONG);
+        let adl_s = read_u64(&e.svm, &m, MKT_ADL_SHORT);
+        assert!(adl_l == 0 || adl_l >= ADL_MIN_V, "D3: adlLong must never linger in (0, ADL_MIN): {}", adl_l);
+        assert!(adl_s == 0 || adl_s >= ADL_MIN_V, "D3: adlShort must never linger in (0, ADL_MIN): {}", adl_s);
+        assert_eq!(e.oi_long(m), 0, "D3: dust OI (1e-4 of side) snapped to 0 instead of lingering at adl=1e-4");
+        assert_eq!(read_u64(&e.svm, &m, MKT_OI_SHORT), 0, "D3: both sides snapped together");
+        // Dead legs clear cleanly via ClearDeadLeg (no unclosable zombie).
+        for t in [&big_l, &tiny_l] {
+                send_ok(&mut e.svm, ix_clear_dead_leg(e.prog_id, e.dex, m, t.pfl), &e.payer, &[&e.payer]);
+            }
+        e.check("t62-A");
+    }
+
+    // ---------------- (B) heavily ADL-reduced short side ----------------
+    let m = e.create_market(100 * POS_SCALE, 10, 1000, 500, 50, 0, 75);
+    e.deposit_buffer(m, 100 * POS_SCALE);
+    let bk_l = e.create_trader(500 * POS_SCALE, 52 * POS_SCALE);
+    let s1 = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+    let l2 = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+    let s2 = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+    e.trade(m, &bk_l, &s1, 0, 5 * POS_SCALE);
+    e.trade(m, &l2, &s2, 0, POS_SCALE / 20); // 0.05 BTC -> ~1% of OI
+    e.update_oracle(m, 86 * POS_SCALE, 0, 0);
+    let keeper_tok = create_tok_acc(&mut e.svm, &e.mint, &e.payer.pubkey(), 0);
+    send_ok(
+        &mut e.svm,
+        ix_liquidate(e.prog_id, e.dex, m, bk_l.pfl, keeper_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID),
+        &e.payer, &[&e.payer],
+    );
+    let adl_s = read_u64(&e.svm, &m, MKT_ADL_SHORT);
+    assert!(adl_s >= ADL_MIN_V && adl_s < ADL_ONE / 50, "short side heavily ADL-reduced (~1%) but above ADL_MIN: {}", adl_s);
+    let oi_s0 = read_u64(&e.svm, &m, MKT_OI_SHORT);
+    let r_s0 = read_u64(&e.svm, &m, MKT_RAW_BASIS_SHORT);
+    assert!(oi_s0 > 0 && r_s0 > oi_s0 && r_s0 <= 1000 * oi_s0, "reduced side invariant: 0 < oi < raw <= 1000*oi ({}, {})", oi_s0, r_s0);
+
+    // New max-leverage short N (1 BTC @ $86: true IM = $8.60) vs fresh long M.
+    let n_qty = POS_SCALE;
+    let nn = e.create_trader(1_000 * POS_SCALE, 8_700_000);
+    let mm_l = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+    e.trade(m, &mm_l, &nn, 0, n_qty);
+    let mid = read_u64(&e.svm, &m, 8);
+    let leg = |e: &BoringEnv| -> (usize, u64, u64, u64) {
+        for sl in 0..8usize {
+            let base = 144 + sl * 104;
+            if read_u8(&e.svm, &nn.pfl, base) != 0 && read_u64(&e.svm, &nn.pfl, base + 8) == mid {
+                return (sl, read_u64(&e.svm, &nn.pfl, base + 48), read_u64(&e.svm, &nn.pfl, base + 72), read_u64(&e.svm, &nn.pfl, base + 80));
+            }
+        }
+        panic!("N leg missing");
+    };
+    let ceil_div = |a: u128, b: u128| (a + b - 1) / b;
+    let margin = |eff: u128, px: u128, bps: u128| ceil_div(ceil_div(eff * px, POS_SCALE as u128) * bps, 10_000).max(POS_SCALE as u128);
+    let (_, raw_b, c_mm, c_im) = leg(&e);
+    let oi_s = read_u64(&e.svm, &m, MKT_OI_SHORT) as u128;
+    let r_s = read_u64(&e.svm, &m, MKT_RAW_BASIS_SHORT) as u128;
+    let eff = ceil_div(raw_b as u128 * oi_s, r_s);
+    assert!(eff * r_s >= raw_b as u128 * oi_s, "D1: eff never under-states true notional");
+    assert!(eff * r_s < raw_b as u128 * oi_s + r_s, "D1: eff is the tightest ceiling");
+    assert_eq!(c_mm as u128, margin(eff, 86 * POS_SCALE as u128, 500), "cachedMm == exact ceil-eff MM");
+    assert_eq!(c_im as u128, margin(eff, 86 * POS_SCALE as u128, 1000), "cachedIm == exact ceil-eff IM");
+    // No >1e-6 relative understatement of the nominal 1 BTC IM ($8.60).
+    assert!(c_im as u128 * 1_000_000 >= 8_600_000u128 * 999_999, "IM not understated vs nominal: {}", c_im);
+
+    let buf0 = read_u64(&e.svm, &m, MKT_BUFFER);
+    let ins0 = read_u64(&e.svm, &m, MKT_INSURANCE);
+    let bd0 = read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID);
+
+    // 5 consecutive legal +maxMoveBps moves, keeper-refreshing N every move.
+    let mut px = read_u64(&e.svm, &m, MKT_MARK_PRICE);
+    for _ in 0..5 {
+        e.advance_slot(2);
+        px += (px as u128 * 75 / 10_000) as u64;
+        send_ok(&mut e.svm, ix_update_oracle(e.prog_id, m, e.oracle.pubkey(), px, 0, 0), &e.payer, &[&e.payer, &e.oracle]);
+        e.refresh(m, &nn);
+    }
+    assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), buf0, "5 legal moves: ZERO buffer drain");
+    assert_eq!(read_u64(&e.svm, &m, MKT_INSURANCE), ins0, "5 legal moves: ZERO insurance drain");
+    // Keep moving up until N is liquidatable (equity < MM), then permissionless takeover.
+    let liq = e.create_trader(10_000 * POS_SCALE, 5_000 * POS_SCALE);
+    let mut done = false;
+    for _ in 0..6 {
+        e.advance_slot(2);
+        px += (px as u128 * 75 / 10_000) as u64;
+        send_ok(&mut e.svm, ix_update_oracle(e.prog_id, m, e.oracle.pubkey(), px, 0, 0), &e.payer, &[&e.payer, &e.oracle]);
+        e.refresh(m, &nn);
+        e.svm.expire_blockhash();
+        let bh = e.svm.latest_blockhash();
+        let ix = ix_liquidate_ext(e.prog_id, e.dex, m, nn.pfl, keeper_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 1, 0, Some((liq.pfl, liq.kp.pubkey())));
+        let msg = Message::new(&[ix], Some(&e.payer.pubkey()));
+        let r = e.svm.send_transaction(Transaction::new(&[&e.payer, &liq.kp], msg, bh));
+        if r.is_ok() { done = true; break; }
+    }
+    assert!(done, "N became liquidatable and was taken over by the vault/liquidator");
+    assert_eq!(find_leg(&e, nn.pfl, m), (0, 0), "N fully closed by takeover");
+    assert_eq!(read_u64(&e.svm, &m, MKT_BUFFER), buf0, "liquidation: ZERO buffer drain");
+    assert_eq!(read_u64(&e.svm, &m, MKT_INSURANCE), ins0, "liquidation: ZERO insurance drain");
+    assert_eq!(read_u64(&e.svm, &m, MKT_CUM_BAD_DEBT_PAID), bd0, "liquidation: ZERO bad debt");
+    e.check("t62-B");
+    println!("       [t62] D1/D2/D3 verified: ADL_MIN dust snap, exact ceil post-ADL margin, 5 legal moves + liquidation with 0 buffer/insurance/bad-debt drain!");
+}
+
 #[cfg(test)]
 fn test_matcher_notional_weighted_discount(elf: &[u8], matcher_elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
@@ -11262,4 +11396,5 @@ mod tests {
         test_vault_fresh_receipt_signer(&core, &vault, &amm);
     }
 
+    #[test] fn boring_62_post_adl_margin_accuracy_and_bleed_bound() { let (e, _, _, _, _, _, _, _, _) = load_elfs(); test_62_post_adl_margin_accuracy_and_bleed_bound(&e); }
 }

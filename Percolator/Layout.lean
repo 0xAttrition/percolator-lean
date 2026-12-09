@@ -14,6 +14,9 @@ namespace Percolator
 
 def POS_SCALE        : UInt64 := 1_000_000          -- 10^6 (size & price fixed-point scale)
 def ADL_ONE          : UInt64 := 1_000_000_000      -- 10^9 (derived side ADL index scale)
+/-- Minimum live derived ADL index (0.1% remaining scale ⇒ `rawSide ≤ 1000 · oiSide` on every live side;
+    matches `MAX_RAW = 1000 · MAX_OI`). Wipeouts deeper than this snap the dust OI to 0. -/
+def ADL_MIN          : UInt64 := 1_000_000          -- 10^6 (99.9% ADL wipeout floor)
 /-- Extra 4 decimal digits in `kLong`/`kShort` accumulators: cuts post-ADL reduced-side
     rounding bleed by 10,000× while preserving ~42 yr of max-cap funding room at $100k BTC
     (~4.2 yr at $1M `MAX_PRICE`). -/

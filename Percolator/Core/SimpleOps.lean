@@ -142,13 +142,20 @@ def handleCreateMarket (input : Ptr) : SolanaM Unit := do
   if ix.len >= 187 then
     Market.copy_bufferAuth mData (ix.ptr + 155)
 
+/-- Exact winner-side credit per `deltaK`: `⌊oiW · deltaK / rW⌋` (`rW == 0 ∨ oiW ≥ rW` ⇒ `deltaK`).
+    Mirrors the loser's `⌈oiL · deltaK / rL⌉` debit, so with `oiW = oiL` the pair never creates money
+    and a flat round trip bleeds at most 1 k-unit per raw (no `adl`-floor 50% bleed). -/
+@[inline] def winnerGainK (oiW rW deltaK : UInt64) : SolanaM UInt64 := do
+  if rW == 0 || oiW >= rW then return deltaK else mulDiv64 oiW deltaK rW
+
 private def applySidePay (mData : Ptr) (winLong : Bool) (delta : UInt64) : SolanaM Unit := do
   if delta == 0 then return ()
-  let adlW ← if winLong then Market.get_adlLong mData else Market.get_adlShort mData
+  let oiW ← if winLong then Market.get_oiLong mData else Market.get_oiShort mData
+  let rW ← if winLong then Market.get_rawBasisLong mData else Market.get_rawBasisShort mData
   let oiL ← if winLong then Market.get_oiShort mData else Market.get_oiLong mData
   let rL ← if winLong then Market.get_rawBasisShort mData else Market.get_rawBasisLong mData
   let deltaK ← checkedMul64 delta K_SCALE
-  let gain ← mulDiv64 adlW deltaK ADL_ONE
+  let gain ← winnerGainK oiW rW deltaK
   if winLong then
     let _ ← Market.add_kLong mData gain
   else
