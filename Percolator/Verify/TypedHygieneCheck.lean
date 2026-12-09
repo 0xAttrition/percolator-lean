@@ -6,6 +6,7 @@ import Percolator.Verify.TypedSimpleSpecs
 import Percolator.Verify.TypedEwmaAndOcoSpecs
 import Percolator.Verify.TypedMatcherSpecs
 import Percolator.Verify.TypedRewardModuleSpecs
+import Percolator.Verify.TypedCompanionSuite
 import Percolator.Verify.TypedKernelInvMkt
 import Percolator.Verify.TypedKernelInvPfl
 import Percolator.Verify.TypedPnlSolvent
@@ -66,6 +67,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedEwmaAndOcoSpecs.",
     "Percolator.Verify.TypedMatcherSpecs.",
     "Percolator.Verify.TypedRewardModuleSpecs.",
+    "Percolator.Verify.TypedCompanionSuite.",
     "Percolator.Verify.TypedKernelInvMkt.",
     "Percolator.Verify.TypedKernelInvPfl.",
     "Percolator.Verify.TypedPnlSolvent.",
