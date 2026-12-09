@@ -1,7 +1,7 @@
 /-
 Insurance share pricing, compiled insurance-handler contracts, and directed rounding.
 -/
-import Percolator.Verify.T11InsuranceModule
+import Percolator.Verify.TypedInsuranceSpecs
 import Percolator.Verify.TypedKernelSpecs
 import Percolator.Verify.TypedTradeAndLiqSpecs
 import LeanSVM.Verify.ProRata
@@ -16,7 +16,7 @@ namespace Percolator.Verify.TypedModuleMathAndIns
 
 open LeanSVM LeanSVM.Input LeanSVM.Verify LeanSVM.Verify.DoStep
 open LeanSVM.Verify.MathSpecs
-open InsuranceModule
+open InsuranceModule TypedInsuranceSpecs
 open SharePool
 
 /-! ### Share pricing -/
@@ -165,7 +165,7 @@ private theorem traceBacking {cash fronted total cap : Nat}
     (hb : cap ≤ 10_000) (ht : 0 < total)
     (hc : fronted * 10_000 ≤ (cash + fronted) * cap)
     {last : Nat × Nat × Nat × Bool}
-    (h : T11.InsPoolTrace cap (cash, fronted, total, false) last) :
+    (h : InsPoolTrace cap (cash, fronted, total, false) last) :
     0 < last.2.2.1 ∧
     (last.2.2.2 = false → (cash + fronted) * last.2.2.1 ≤ (last.1 + last.2.1) * total) ∧
     ((cash + fronted) * (10_000 - cap)) * last.2.2.1 ≤ (last.1 * 10_000) * total := by
@@ -245,7 +245,7 @@ theorem insModule_late_depositor_unconditional_cash_floor
     {cash fronted total finalCash finalFronted finalTotal cap amount : Nat} {resolved : Bool}
     (hCapBps : cap ≤ 10_000) (hCap : fronted * 10_000 ≤ (cash + fronted) * cap)
     (hTotal : 0 < total) (hNav : 0 < cash + fronted)
-    (hTrace : T11.InsPoolTrace cap (cash, fronted, total, false)
+    (hTrace : InsPoolTrace cap (cash, fronted, total, false)
       (finalCash, finalFronted, finalTotal, resolved)) :
     let minted := sharesOf amount total (cash + fronted)
     0 < finalTotal ∧
@@ -262,7 +262,7 @@ theorem insModule_late_depositor_ins5000_floor
     {cash fronted total finalCash finalFronted finalTotal cap amount : Nat} {resolved : Bool}
     (hCapBps : cap ≤ 5000) (hCap : fronted * 10_000 ≤ (cash + fronted) * cap)
     (hTotal : 0 < total) (hNav : 0 < cash + fronted)
-    (hTrace : T11.InsPoolTrace cap (cash, fronted, total, false)
+    (hTrace : InsPoolTrace cap (cash, fronted, total, false)
       (finalCash, finalFronted, finalTotal, resolved)) :
     let minted := sharesOf amount total (cash + fronted)
     0 < finalTotal ∧
@@ -547,24 +547,21 @@ theorem insModule_deposit_fresh_receipt_requires_signer {input : Ptr} {s s' : Sv
       let cap := (s.readU16 (m + MktOff.maxFrontBps)).toNat
       s.readU8 (m + MktOff.status) = STATUS_ACTIVE ∧
       fronted * 10_000 ≤ (cash + fronted) * cap ∧
-      (T11.inAccMem a.receipt 88 → T11.inAccMem r InsRecOff.size.toNat →
+      (inAccMem a.receipt 88 → inAccMem r InsRecOff.size.toNat →
         s.readU32 (r + InsRecOff.magic) = 0 →
         AccountView.isSigner a.receipt s = .ok true s) := by
   obtain ⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog,
     _, _, hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9, _, _, _, _, _, _, _,
-    hActive, hSigner, _, _, hCap, _⟩ := T11.compiled_deposit_pricing_and_cpi hStack hRun
+    hActive, hSigner, _, _, hCap, _, _⟩ := compiled_deposit_pricing_and_cpi hStack hRun
   refine ⟨⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog⟩,
     ⟨hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩,
-    hActive, hCap, fun hR hData hFresh => ?_⟩
-  have hs := hSigner hR hData hFresh
-  change SvmStep.ok (s.readU8 (receipt + ABI.accIsSignerOffset) != 0) s = .ok true s
-  rw [bne_iff_ne.mpr hs]
+    hActive, hCap, hSigner⟩
 
 def InsDepositSpec (input : Ptr) (s s' : SvmState) : Prop :=
   ∃ a : InsLiquidityAccounts, a.Parsed input s ∧
-    (T11.InsDepositLayoutOk s a.pool a.receipt a.owner a.dex a.market a.token
+    (InsDepositLayoutOk s a.pool a.receipt a.owner a.dex a.market a.token
       a.mint a.vault a.tokenProgram a.core →
-    T11.CoreInsDepositCpiContract (accKey s a.core) s.cpiHandler →
+    CoreInsDepositCpiContract (accKey s a.core) s.cpiHandler →
     let p := AccountView.dataPtr a.pool
     let r := AccountView.dataPtr a.receipt
     let m := AccountView.dataPtr a.market
@@ -591,7 +588,7 @@ theorem insModule_deposit_share_mint {input : Ptr} {s s' : SvmState}
     InsDepositSpec input s s' := by
   obtain ⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog,
     _, _, hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9,
-    _, _, _, _, _, _, _, hRef⟩ := T11.compiled_insDeposit_refines_insPoolStep hStack hStackHi hRun
+    _, _, _, _, _, _, _, hRef⟩ := compiled_insDeposit_refines_insPoolStep hStack hStackHi hRun
   refine ⟨⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog⟩,
     ⟨hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩, fun hLayout hCore => ?_⟩
   obtain ⟨_, hCash, hFronted, _, _, hRec, hMint⟩ := hRef hLayout hCore
@@ -607,9 +604,9 @@ def InsWithdrawSpec (input : Ptr) (s s' : SvmState) : Prop :=
     (accOwner s a.market = accKey s a.core →
     MktOff.size.toNat ≤ (s.readU64 (a.market + ABI.accDataLenOffset)).toNat →
     s.readU32 (AccountView.dataPtr a.market + MktOff.magic) = MAGIC_MARKET →
-    T11.InsWithdrawLayoutOk s a.pool a.receipt a.owner a.dex a.market a.token
+    InsWithdrawLayoutOk s a.pool a.receipt a.owner a.dex a.market a.token
       a.mint a.vault a.tokenProgram a.core →
-    T11.CoreInsWithdrawCpiContract (accKey s a.core) s.cpiHandler →
+    CoreInsWithdrawCpiContract (accKey s a.core) s.cpiHandler →
     let p := AccountView.dataPtr a.pool
     let r := AccountView.dataPtr a.receipt
     let m := AccountView.dataPtr a.market
@@ -635,7 +632,7 @@ theorem insModule_withdraw_share_burn {input : Ptr} {s s' : SvmState}
   obtain ⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog,
     _, hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9,
     _, _, _, _, _, _, _, _, _, hRef⟩ :=
-    T11.compiled_insWithdraw_refines_insPoolStep hStack hStackHi hRun
+    compiled_insWithdraw_refines_insPoolStep hStack hStackHi hRun
   refine ⟨⟨n, pool, receipt, owner, dex, market, tok, mint, vault, tokProg, core, ix, prog⟩,
     ⟨hParse, hCount, hLen, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩,
     fun hOwner hLen hMagic hLayout hCore => ?_⟩
@@ -653,7 +650,7 @@ theorem insModule_close_requires_empty_receipt {input : Ptr} {s s' : SvmState}
       readPubkey s (AccountView.dataPtr receipt + InsRecOff.owner) = accKey s owner ∧
       s.readU64 (AccountView.dataPtr receipt + InsRecOff.shares) = 0 := by
   obtain ⟨receipt, owner, ix, prog, hp, hs, _, _, hOwner, hEmpty, _⟩ :=
-    T11.compiled_closeReceipt_auth h
+    compiled_closeReceipt_auth h
   refine ⟨receipt, owner, ix, prog, hp, ?_, hOwner, hEmpty⟩
   change SvmStep.ok (s.readU8 (owner + ABI.accIsSignerOffset) != 0) s = .ok true s
   rw [bne_iff_ne.mpr hs]
@@ -693,9 +690,9 @@ theorem insModule_compiled_late_deposit_cash_floor {input : Ptr} {s s' : SvmStat
     {a : InsLiquidityAccounts} {finalCash finalFronted finalTotal : Nat} {resolved : Bool}
     (hp : a.Parsed input s) (hStack : 672 < s.stackSp.toNat)
     (hStackHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (hRun : handleDeposit input s = .ok () s')
-    (hLayout : T11.InsDepositLayoutOk s a.pool a.receipt a.owner a.dex a.market a.token
+    (hLayout : InsDepositLayoutOk s a.pool a.receipt a.owner a.dex a.market a.token
       a.mint a.vault a.tokenProgram a.core)
-    (hCore : T11.CoreInsDepositCpiContract (accKey s a.core) s.cpiHandler) :
+    (hCore : CoreInsDepositCpiContract (accKey s a.core) s.cpiHandler) :
     let p := AccountView.dataPtr a.pool
     let m := AccountView.dataPtr a.market
     let amount := (s.readU64 (a.ix.ptr + 1)).toNat
@@ -705,7 +702,7 @@ theorem insModule_compiled_late_deposit_cash_floor {input : Ptr} {s s' : SvmStat
     let cap := (s.readU16 (m + MktOff.maxFrontBps)).toNat
     let mint := sharesOf amount total (cash + fronted)
     0 < total → cap ≤ 10_000 →
-    T11.CombinedInsTrace (accKey s a.core) (accKey s a.pool) cap
+    CombinedInsTrace (accKey s a.core) (accKey s a.pool) cap
       ((s'.readU64 (m + MktOff.insurance)).toNat, (s'.readU64 (m + MktOff.insFronted)).toNat,
         (s'.readU64 (p + InsPoolOff.totalShares)).toNat, false)
       (finalCash, finalFronted, finalTotal, resolved) →
@@ -731,8 +728,8 @@ theorem insModule_compiled_late_deposit_cash_floor {input : Ptr} {s s' : SvmStat
   change (s'.readU64 (m + MktOff.insurance)).toNat = cash + amount at hPostCash
   change (s'.readU64 (m + MktOff.insFronted)).toNat = fronted at hPostFronted
   rw [hPostCash, hPostFronted, hPostTotal] at hTail
-  have hTail' := T11.combinedInsTrace_refines_insPoolTrace hTail (fun hr => by cases hr)
-  have hTrace := (T11.InsPoolTrace.single (.deposit cash fronted total amount false hNav)).trans hTail'
+  have hTail' := combinedInsTrace_refines_insPoolTrace hTail (fun hr => by cases hr)
+  have hTrace := (InsPoolTrace.single (.deposit cash fronted total amount false hNav)).trans hTail'
   have hs : StackRoom s 16 := ⟨by omega, hStackHi⟩
   obtain ⟨b, hb, _, hCap, _⟩ := insModule_deposit_fresh_receipt_requires_signer hs hRun
   cases hp.unique hb
