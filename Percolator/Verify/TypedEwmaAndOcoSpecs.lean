@@ -172,6 +172,14 @@ private theorem goBind {α : Type} {m : SolanaM α} {k : α → SolanaM Unit} {s
 private theorem goPureRet {α : Type} {v : α} {k : α → SolanaM Unit} {s s' : SvmState}
     (h : (SolanaM.pure v >>= k) s = .ok () s') : k v s = .ok () s' := by
   have ⟨a, hp, hk⟩ := goPure (PureM.solanaPure v) h; rw [(do_solanaPure_ok_iff v a s s).mp hp |>.1] at hk; exact hk
+private theorem strip_guard {c p : Bool} {err : UInt64} {X : SolanaM Unit} {s s' : SvmState}
+    (h : (if c = true then (SolanaM.require p err >>= fun _ => X) else X) s = .ok () s') :
+    X s = .ok () s' := by
+  by_cases hc : c = true
+  · rw [if_pos hc, bind_ok_iff] at h; rcases h with ⟨_, s2, hR, hk⟩
+    have hr := (require_ok_iff p err () s s2).mp hR
+    have hs2 : s = s2 := Eq.symm hr.2; subst hs2; exact hk
+  · rw [if_neg hc] at h; exact h
 private theorem writable_byte_ne {acc : AccountView} {s : SvmState} {b : Bool}
     (h : AccountView.isWritable acc s = .ok b s) (hb : b = true) :
     s.readU8 (acc + ABI.accIsWritableOffset) ≠ 0 := by
@@ -434,22 +442,22 @@ theorem ewmaOracle_crank_price_clamp_and_horizon
       by_cases hC : (decide (rawP > 0) && decide (rawC ≤ maxC)) = true
       · rw [ite_left hC] at h
         have h := goPureRet h
-        exact pack h (step_of_settle curMark (if rawP < BPS_DEN then BPS_DEN else rawP)
+        exact pack (strip_guard h) (step_of_settle curMark (if rawP < BPS_DEN then BPS_DEN else rawP)
           maxAllowed isEmpty) feed
       · rw [ite_right hC] at h
         by_cases hE : isEmpty = true
-        · rw [ite_left hE] at h; exact pack (goPureRet h) (Or.inr (Or.inl rfl)) feed
+        · rw [ite_left hE] at h; exact pack (strip_guard (goPureRet h)) (Or.inr (Or.inl rfl)) feed
         · rw [ite_right hE] at h; have ⟨prem, _, h⟩ := goU64' h
           by_cases hZ : (prem == 0 || prem == PREM_ZERO) = true
-          · rw [ite_left hZ] at h; exact pack (goPureRet h) (Or.inr (Or.inl rfl)) feed
+          · rw [ite_left hZ] at h; exact pack (strip_guard (goPureRet h)) (Or.inr (Or.inl rfl)) feed
           · rw [ite_right hZ] at h; have ⟨_, _, h⟩ := goU64' h; have ⟨_, _, h⟩ := goU64' h
             have ⟨_, _, _, h⟩ := goBind h; have ⟨rawN, _, _, h⟩ := goBind h
             let nudge := if rawN < maxAllowed then rawN else maxAllowed
             by_cases hUp : prem > PREM_ZERO
-            · rw [ite_left hUp] at h; exact pack (goPureRet h) (step_of_nudge curMark
+            · rw [ite_left hUp] at h; exact pack (strip_guard (goPureRet h)) (step_of_nudge curMark
                 (if curMark + nudge ≤ MAX_PRICE then curMark + nudge else MAX_PRICE)
                 maxAllowed nudge isEmpty (minChoice_le rawN maxAllowed) (Or.inl rfl)) feed
-            · rw [ite_right hUp] at h; exact pack (goPureRet h) (step_of_nudge curMark
+            · rw [ite_right hUp] at h; exact pack (strip_guard (goPureRet h)) (step_of_nudge curMark
                 (if curMark > nudge + BPS_DEN then curMark - nudge else BPS_DEN)
                 maxAllowed nudge isEmpty (minChoice_le rawN maxAllowed) (Or.inr rfl)) feed
     · rw [ite_right hp] at h
@@ -457,18 +465,18 @@ theorem ewmaOracle_crank_price_clamp_and_horizon
       have hdead : ¬ ((decide (rawP > 0) && false) = true) := by rw [Bool.and_false]; decide
       rw [ite_right hdead] at h
       by_cases hE : isEmpty = true
-      · rw [ite_left hE] at h; exact pack (goPureRet h) (Or.inr (Or.inl rfl)) feed
+      · rw [ite_left hE] at h; exact pack (strip_guard (goPureRet h)) (Or.inr (Or.inl rfl)) feed
       · rw [ite_right hE] at h; have ⟨prem, _, h⟩ := goU64' h
         by_cases hZ : (prem == 0 || prem == PREM_ZERO) = true
-        · rw [ite_left hZ] at h; exact pack (goPureRet h) (Or.inr (Or.inl rfl)) feed
+        · rw [ite_left hZ] at h; exact pack (strip_guard (goPureRet h)) (Or.inr (Or.inl rfl)) feed
         · rw [ite_right hZ] at h; have ⟨_, _, h⟩ := goU64' h; have ⟨_, _, h⟩ := goU64' h
           have ⟨_, _, _, h⟩ := goBind h; have ⟨rawN, _, _, h⟩ := goBind h
           let nudge := if rawN < maxAllowed then rawN else maxAllowed
           by_cases hUp : prem > PREM_ZERO
-          · rw [ite_left hUp] at h; exact pack (goPureRet h) (step_of_nudge curMark
+          · rw [ite_left hUp] at h; exact pack (strip_guard (goPureRet h)) (step_of_nudge curMark
               (if curMark + nudge ≤ MAX_PRICE then curMark + nudge else MAX_PRICE)
               maxAllowed nudge isEmpty (minChoice_le rawN maxAllowed) (Or.inl rfl)) feed
-          · rw [ite_right hUp] at h; exact pack (goPureRet h) (step_of_nudge curMark
+          · rw [ite_right hUp] at h; exact pack (strip_guard (goPureRet h)) (step_of_nudge curMark
               (if curMark > nudge + BPS_DEN then curMark - nudge else BPS_DEN)
               maxAllowed nudge isEmpty (minChoice_le rawN maxAllowed) (Or.inr rfl)) feed
 

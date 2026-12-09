@@ -622,23 +622,36 @@ theorem ewmaOracle_crank_binds_horizon_and_cpi_price
       unfold LiveCrankPrice
       by_cases liveOk : (decide (rawP > 0) && confOk) = true
       · rw [ite_eq_left liveOk] at h
-        exact ⟨_, finish (bindPureValue h), by rw [ite_eq_left liveOk]⟩
+        replace h := bind_pure_ok h
+        simp only [liveOk, Bool.not_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h
+        exact ⟨_, finish h, by rw [ite_eq_left liveOk]⟩
       · rw [ite_eq_right liveOk] at h
+        have hLiveF : (decide (rawP > 0) && confOk) = false := Bool.eq_false_iff.mpr liveOk
         by_cases he : empty = true
         · rw [ite_eq_left he] at h
-          exact ⟨mark, finish (bindPureValue h), by rw [ite_eq_right liveOk, ite_eq_left he]⟩
+          replace h := bind_pure_ok h
+          have he' := he; dsimp only [empty, m] at he'
+          simp only [hLiveF, he', Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at h
+          exact ⟨mark, finish h, by rw [ite_eq_right liveOk, ite_eq_left he]⟩
         · rw [ite_eq_right he] at h
+          have hEmptyF : empty = false := Bool.eq_false_iff.mpr he
+          have hEmptyF' := hEmptyF; dsimp only [empty, m] at hEmptyF'
           readWord h
           let prem := ready.readU64 (m + MktOff.premiumEwma)
           by_cases hz : (prem == 0 || prem == PREM_ZERO) = true
           · rw [ite_eq_left hz] at h
-            exact ⟨mark, finish (bindPureValue h), by rw [ite_eq_right liveOk, ite_eq_right he, ite_eq_left hz]⟩
+            replace h := bind_pure_ok h
+            simp only [hLiveF, hEmptyF', Bool.not_false, Bool.and_self, ↓reduceIte] at h
+            guard h with hNe
+            simp at hNe
           · rw [ite_eq_right hz] at h
             iterate 2 (readWord h)
             step h with first intermediate hFirst
             step h with raw after hRaw
             rw [← iteBind] at h
             step h with next nextState hNext
+            simp only [hLiveF, hEmptyF', Bool.not_false, Bool.and_self, ↓reduceIte] at h
+            guard h with _
             have hPrice : ewmaAfterHoursPrice mark last now move maxStep prem
                 (ready.readU64 (d + EwoOff.decaySlots)) (ready.readU64 (d + EwoOff.markHorizonSlots))
                 ready = .ok next nextState := by

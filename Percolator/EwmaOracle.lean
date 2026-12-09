@@ -445,6 +445,11 @@ def handleCrank (input : Ptr) : SolanaM Unit := do
             pure (if up <= MAX_PRICE then up else MAX_PRICE)
           else
             pure (if curMark > nudge + BPS_DEN then curMark - nudge else BPS_DEN)
+    -- C-1 fix: a dead / wide-conf feed with a zero-drift step must NOT CPI a no-op `UpdateOracle`
+    -- (it would refresh `lastOracleSlot` forever and permanently block `Op 14 StartWindDown`).
+    -- Empty markets stay a pass-through (nothing to wind down / mark).
+    if !(rawP > 0 && liveConfOk) && !isEmpty then
+      SolanaM.require (nextMark != curMark) OErr.feedStale
     cpiUpdateOracle cfg mkt ewoPda percProg nextMark bump
     storeU64 d EwoOff.ewmaPrice     nextMark
     storeU64 d EwoOff.lastCrankSlot curSlot

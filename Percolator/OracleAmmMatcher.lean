@@ -709,6 +709,9 @@ def initAmmMarketsLoop (d ixPtr percProgKey : Ptr) (curAcc : AccountView) (idx n
     if (flags &&& 1) != 0 then
       pubkeyCopy (sPtr + AmmSlotOff.feedId) (descPtr + 48)
     storeU32 sPtr AmmSlotOff.flowEwmaBiased FLOW_ZERO.toUInt32
+    -- F-05 / C-6: seed `lastFeedPrice` from the oracle-synced `mkt_i.markPrice` (the feed account may not be
+    -- parseable at Init) so Trade #1/#2 never see `prevP == 0`.
+    storeU64 sPtr AmmSlotOff.lastFeedPrice (← loadU64 mData MktOff.markPrice)
     let nextAcc ← if idx + 1 < nMkts then AccountView.nextCursor adpAcc else pure 0
     initAmmMarketsLoop d ixPtr percProgKey nextAcc (idx + 1) nMkts
 termination_by (nMkts.toNat - idx.toNat)
@@ -879,7 +882,9 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
         if dt >= decaySlots then pure 0
         else mulDiv64Ceil prevVol (decaySlots - dt) decaySlots
       let instVol ←
-        if prevP > 0 then do
+        -- F-05 / C-6: before the first real fill (`prevSlot == 0`) a direct/Trade-#1 quote (`authMag == 0`) has no
+        -- jump reference (the Init seed may be arbitrarily old and would wedge opens); from Trade #2 on it does.
+        if prevP > 0 && (authMag > 0 || prevSlot != 0) then do
           let dP := if feedP > prevP then feedP - prevP else prevP - feedP
           let rawV ← mulDiv64 dP BPS_DEN prevP
           pure (if rawV < BPS_DEN then rawV else BPS_DEN)
@@ -920,8 +925,10 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
       -- `rawBasis > effectiveQty` could flip a paused Liquidation Vault or ramping AMM into `mode = 0`!).
       SolanaM.require (mode == 1 || (mode == 4 && (isRamping &&& 2) == 0)) AErr.paused
       SolanaM.require (fillQty > 0) PErr.invalidParams
+      -- C-3: after ADL `rawBasis` overstates effective exposure (`rawSide > oiSide`); the matcher cannot see
+      -- `oi*`, so neutralize the raw-inflated inventory rebate while ADL is active.
       let rawSkew ← mulDiv64 ammInv maxSkew maxInv
-      let skewBps := if rawSkew < maxSkew then rawSkew else maxSkew
+      let skewBps := if (isRamping &&& 2) != 0 then 0 else if rawSkew < maxSkew then rawSkew else maxSkew
       let redSp   ← loadU64 d AmmOff.reduceSpreadBps
       if isBuying then do
         let refP ← checkedAdd64 (if markP > feedP then markP else feedP) confPad
@@ -1078,6 +1085,10 @@ def handleInitOracleAmm (input : Ptr) : SolanaM Unit := do
     storeU32 sPtr AmmSlotOff.flowEwmaBiased curFlow.toUInt32
     storeU64 sPtr AmmSlotOff.lastAmmInv     ammInv
     storeU8  sPtr AmmSlotOff.lastAmmSide    ammSide
+  else if decaySlots > 0 && prevSlot == 0 then
+    -- Before the first real fill, ONLY re-sync the price reference (no vol/slot/flow writes): Trade #1 stores its
+    -- feed price so Trade #2 sees the full Trade #1 -> Trade #2 jump as `instVol`.
+    storeU64 sPtr AmmSlotOff.lastFeedPrice  feedP
 
   storeU64 d AmmOff.quotesBase       execPrice
   storeU64 d (AmmOff.quotesBase + 8) fillQty

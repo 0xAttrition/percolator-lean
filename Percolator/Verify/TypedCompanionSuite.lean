@@ -522,13 +522,14 @@ private theorem amm_trailing_stores_readback (d execPrice fillQty reqSeq : UInt6
         readU64_writeU32_disjoint _ _ _ _ (by omega) (by omega) (by omega),
         SvmState.readU64_writeU64_same]
 
-private theorem amm_jp_readback {c : Prop} [Decidable c] {A B C D E F : SolanaM Unit}
+private theorem amm_jp_readback {c c2 : Prop} [Decidable c] [Decidable c2] {A B C D E F G : SolanaM Unit}
     (d execPrice fillQty reqSeq : UInt64) (s0 s' : SvmState) (hdNW : d.toNat + 32 ≤ 2 ^ 64)
     (h : (let tail : SolanaM Unit := do
             storeU64 d AmmOff.quotesBase execPrice; storeU64 d (AmmOff.quotesBase + 8) fillQty
             storeU32 d AmmOff.magic MAGIC_MRET; storeU32 d AmmOff.status 0; storeU64 d AmmOff.seq reqSeq
           SolanaM.require (execPrice > 0 && execPrice <= MAX_PRICE) PErr.invalidParams >>= fun _ =>
-          if c then (A >>= fun _ => B >>= fun _ => C >>= fun _ => D >>= fun _ => E >>= fun _ => F >>= fun _ => tail) else tail) s0 = .ok () s') :
+          if c then (A >>= fun _ => B >>= fun _ => C >>= fun _ => D >>= fun _ => E >>= fun _ => F >>= fun _ => tail)
+          else if c2 then (G >>= fun _ => tail) else tail) s0 = .ok () s') :
     s'.readU64 (d + AmmOff.quotesBase) = execPrice ∧ s'.readU64 (d + (AmmOff.quotesBase + 8)) = fillQty ∧
     0 < execPrice.toNat ∧ execPrice.toNat ≤ MAX_PRICE.toNat := by
   rcases LeanSVM.Verify.bind_require_ok h with ⟨hPB, h⟩; simp only [Bool.and_eq_true, decide_eq_true_eq] at hPB
@@ -537,7 +538,10 @@ private theorem amm_jp_readback {c : Prop} [Decidable c] {A B C D E F : SolanaM 
     rcases (bind_ok_iff ..).mp h with ⟨_, _, _, h⟩; rcases (bind_ok_iff ..).mp h with ⟨_, _, _, h⟩
     rcases (bind_ok_iff ..).mp h with ⟨_, _, _, h⟩; rcases (bind_ok_iff ..).mp h with ⟨_, _, _, hT⟩
     have ⟨h1, h2⟩ := amm_trailing_stores_readback d execPrice fillQty reqSeq _ s' hdNW hT; exact ⟨h1, h2, hPB.1, hPB.2⟩
-  · have ⟨h1, h2⟩ := amm_trailing_stores_readback d execPrice fillQty reqSeq _ s' hdNW h; exact ⟨h1, h2, hPB.1, hPB.2⟩
+  · by_cases hc2 : c2 <;> simp only [hc2, ↓reduceIte] at h
+    · rcases (bind_ok_iff ..).mp h with ⟨_, _, _, hT⟩
+      have ⟨h1, h2⟩ := amm_trailing_stores_readback d execPrice fillQty reqSeq _ s' hdNW hT; exact ⟨h1, h2, hPB.1, hPB.2⟩
+    · have ⟨h1, h2⟩ := amm_trailing_stores_readback d execPrice fillQty reqSeq _ s' hdNW h; exact ⟨h1, h2, hPB.1, hPB.2⟩
 
 private theorem peel_if_req_jp {β : Type} {c p : Bool} {e : UInt64} {f : Unit → SolanaM β}
     {s s' : SvmState} {r : β}
