@@ -12,6 +12,7 @@ import Percolator.Verify.T2OutflowAuth
 import Percolator.Verify.ProofA_ExactRules
 import Percolator.Verify.ProofB_MarketIsolation
 import Percolator.Verify.T10Rounding
+import Percolator.Verify.Op12AntiSelective
 
 namespace Percolator.Verify.CoreAuditIndex
 
@@ -264,6 +265,12 @@ abbrev p5_op4_oracle_direction_chain_exact := @ProofA_ExactRules.proofA_op4_orac
 abbrev p6_liquidation_only_below_mm_with_capped_fee := @Promises.liquidation_only_below_mm_with_capped_fee
 /-- README #6 (`Program.lean` L1661): non-vacuous compiled `Op 12` trigger, flat fee, & post-state debits. -/
 abbrev p6_op12_chain_exact_trigger_and_flat_fee := @ProofA_ExactRules.proofA_op12_chain_exact_trigger_and_flat_fee
+/-- README #6 (`Program.lean` L341): compiled `checkAllLegsFreshLoop` active-leg freshness & market re-verification. -/
+abbrev p6_checkAllLegsFreshLoop_ok_all_active_legs_fresh := @Op12AntiSelective.checkAllLegsFreshLoop_ok_all_active_legs_fresh
+/-- README #6 (`Program.lean` L1661): compiled `Op 12` anti-selective-liquidation all-active-legs freshness export. -/
+abbrev p6_op12_anti_selective_liquidation_all_legs_fresh := @Op12AntiSelective.op12_anti_selective_liquidation_all_legs_fresh
+/-- README #6 (`Program.lean` L1661): contrapositive rejection whenever an active sibling leg is stale (`lastRefreshSlot ≠ curSlot`). -/
+abbrev p6_op12_rejects_stale_active_sibling_leg := @Op12AntiSelective.op12_rejects_stale_active_sibling_leg
 /-- README #7 (`Program.lean` L689, L800, L1159): from `Op 2`, honest keeper gives 0 shortfall/ADL/ins-loss. -/
 abbrev p7_realTrace_from_createMarket_honestKeeper_ins5000_noloss := @ProofB_MarketIsolation.realTrace_from_createMarket_honestKeeper_ins5000_noloss
 /-- README #7 (`Program.lean` L689): general `lockedMm`-firewall + ≤5 clamped moves → `shortfall = 0`. -/

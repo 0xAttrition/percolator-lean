@@ -60,5 +60,6 @@ import Percolator.Verify.WindDownReachabilityFinal
 import Percolator.Verify.ConstructiveOutageExit
 import Percolator.Verify.ProofD_CalleeLinkedModules
 import Percolator.Verify.ProofDChainTrace
+import Percolator.Verify.Op12AntiSelective
 import Percolator.Verify.CoreAuditIndex
 import Percolator.Verify.HygieneCheck
