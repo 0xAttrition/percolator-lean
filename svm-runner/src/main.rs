@@ -1649,6 +1649,21 @@ fn ix_ins_deposit_signed(
     ix
 }
 
+/// `InsuranceModule::Deposit` with the optional 17-byte `[1, amount:u64, minShares:u64]` slippage guard
+/// (fresh receipt signs, like `ix_ins_deposit_signed`).
+#[allow(clippy::too_many_arguments)]
+fn ix_ins_deposit_min(
+    ins_prog: Address, pool: Address, receipt: Address, owner: Address,
+    dex: Address, mkt: Address, src_tok: Address, mint: Address, vault_pda: Address,
+    tok_prog: Address, perc_prog: Address, amount: u64, min_shares: u64,
+) -> Instruction {
+    let mut ix = ix_ins_deposit_signed(
+        ins_prog, pool, receipt, owner, dex, mkt, src_tok, mint, vault_pda, tok_prog, perc_prog, amount,
+    );
+    ix.data.extend_from_slice(&min_shares.to_le_bytes());
+    ix
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ix_ins_withdraw(
     ins_prog: Address, pool: Address, receipt: Address, owner: Address,

@@ -1,6 +1,7 @@
 import Percolator.InsuranceModule
 import Percolator.Verify.TypedAdlSafety
 import Percolator.Verify.TypedKernelSpecs
+import Percolator.Verify.TypedInsuranceSpecs
 
 namespace Percolator.Verify.TypedInsSlippageAndNoSat
 
@@ -74,6 +75,53 @@ theorem ins_deposit_exact_truncation_floor {cash fronted total amount maxFrontBp
   change _ < (payout + 1) * ((k + 1) * 10_000) at hRound
   rw [Nat.add_mul payout, Nat.one_mul, ← Nat.mul_assoc payout, Nat.mul_right_comm k amount] at hRound
   exact Nat.sub_le_iff_le_add.mpr (Nat.le_of_lt hRound)
+
+open LeanSVM.Input TypedInsuranceSpecs in
+/-- **On-chain `minShares` floor (compiled `InsuranceModule.handleDeposit`).** A successful deposit
+    whose instruction carries the optional `minShares = k` (17+ bytes) into an initialized pool mints
+    at least `k` shares, so the depositor's immediately withdrawable cash is at least
+    `k / (k + 1)` of the `(10⁴ − maxFrontBps)/10⁴` cash floor minus one atom — enforced by the
+    program, not by an off-chain check against a state the transaction may not run against. -/
+theorem compiled_deposit_min_shares_floor {input : Ptr} {s s' : SvmState}
+    (hSp : MathSpecs.StackRoom s 16) (h : InsuranceModule.handleDeposit input s = .ok () s') :
+    ∃ (n : UInt64) (pool receipt owner dex mkt : AccountView)
+      (ix : LeanSVM.ByteSlice) (progId : Ptr),
+      parseIxOnly input s = .ok (n, pool, ix, progId) s ∧
+      AccountView.nextCursor pool s = .ok receipt s ∧ AccountView.nextCursor receipt s = .ok owner s ∧
+      AccountView.nextCursor owner s = .ok dex s ∧ AccountView.nextCursor dex s = .ok mkt s ∧
+      (inAccMem (AccountView.dataPtr receipt) InsRecOff.size.toNat →
+       inAccMem (AccountView.dataPtr pool + InsPoolOff.totalShares) 8 →
+       spansDisjoint (AccountView.dataPtr receipt) InsRecOff.size (AccountView.dataPtr pool + InsPoolOff.totalShares) 8 →
+       17 ≤ ix.len.toNat →
+       let amount := (s.readU64 (ix.ptr + 1)).toNat
+       let k := (s.readU64 (ix.ptr + 9)).toNat
+       let cash := (s.readU64 (AccountView.dataPtr mkt + MktOff.insurance)).toNat
+       let fronted := (s.readU64 (AccountView.dataPtr mkt + MktOff.insFronted)).toNat
+       let total := (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat
+       let cap := (s.readU16 (AccountView.dataPtr mkt + MktOff.maxFrontBps)).toNat
+       let minted := insDepositMintNat total (cash + fronted) amount
+       let payout := insWithdrawPayoutNat minted (cash + amount) (total + minted)
+       0 < total →
+       k ≤ minted ∧ k * (10_000 - cap) * amount - (k + 1) * 10_000 ≤ payout * (k + 1) * 10_000) := by
+  obtain ⟨n, pool, receipt, owner, dex, mkt, -, -, -, -, -, ix, progId,
+    h0, -, -, c1, c2, c3, c4, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hCap, hMintImp, -⟩ :=
+    TypedInsuranceSpecs.compiled_deposit_pricing_and_cpi hSp h
+  refine ⟨n, pool, receipt, owner, dex, mkt, ix, progId,
+    h0, c1, c2, c3, c4, fun hRec hTot hDisj h17 => ?_⟩
+  intro amount k cash fronted total cap minted payout hTotal
+  obtain ⟨m, _, hGuard, hCase⟩ := hMintImp hRec hTot hDisj
+  rcases hCase with ⟨hz, _⟩ | ⟨_, hNav, _, hmEq, _⟩
+  · exact absurd (show total = 0 by change (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)).toNat = 0; rw [hz]; rfl) (Nat.ne_of_gt hTotal)
+  · have hMintEq : minted = m.toNat := by
+      change insDepositMintNat total (cash + fronted) amount = m.toNat
+      rw [hmEq]
+      have h1 : ¬ total = 0 := Nat.ne_of_gt hTotal
+      have h2 : ¬ cash + fronted = 0 := Nat.ne_of_gt hNav
+      unfold insDepositMintNat
+      simp only [h1, h2, ↓reduceIte]
+      rfl
+    have hk : k ≤ minted := hMintEq ▸ hGuard h17
+    exact ⟨hk, ins_deposit_exact_truncation_floor hTotal hNav hCap hk⟩
 
 /-- Cash payout floors at 1,000 and 10,000 minted shares, for fronting caps of
     zero and 5,000 basis points. The mint factors are `1000 / 1001` and
@@ -188,6 +236,7 @@ theorem noSatLoss_concrete_bounds {oi markPrice : Nat} {rawB dK loss : UInt64} {
 
 #print axioms ins_deposit_exact_truncation_floor
 #print axioms ins_deposit_min_shares_bound
+#print axioms compiled_deposit_min_shares_floor
 #print axioms noSatLoss_of_maxRaw_and_priceDrift
 #print axioms noSatLoss_maxRaw_priceDrift_iff
 #print axioms noSatLoss_adl_oiDrift_iff

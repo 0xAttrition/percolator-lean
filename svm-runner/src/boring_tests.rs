@@ -11744,6 +11744,68 @@ pub fn test_63_overnight_audit_pdd_regressions(
     println!("       [t63] Overnight Audit PDD regressions PASSED (F-24 exact cooldown + F-16 zero feedId + F-21 PercolatorVault post-ADL live)!");
 }
 
+/// 67. `InsuranceModule::Deposit` `minShares` slippage guard (#44 Finding 2 / PROOFS §6.3 "no `minShares` guard").
+///     A 1-share pool plus a direct `Op 8` donation makes a later deposit mint only a few hundred shares.
+///     1. `minShares = expected + 1` rejects with `IErr.minSharesNotMet` (`Custom(510)`), no state change.
+///     2. `minShares = expected` succeeds and mints exactly `expected` shares.
+///     3. The legacy 9-byte `[1, amount]` instruction (no guard) still succeeds.
+pub fn test_67_ins_deposit_min_shares_guard(elf: &[u8], ins_mod_elf: &[u8]) {
+    let mut e = BoringEnv::new(elf);
+    let ins_prog = Keypair::new().pubkey();
+    e.svm.add_program(ins_prog, ins_mod_elf).expect("load insurance_module.so");
+
+    let (mkt, pool) = e.create_market_with_ins_module(ins_prog, 0, 100 * POS_SCALE, 10, 1000, 500, 100, 0, 400, None);
+    let lp1 = Keypair::new();
+    let dave = Keypair::new();
+    for kp in [&lp1, &dave] {
+        e.svm.airdrop(&kp.pubkey(), 10_000_000_000).unwrap();
+    }
+    let lp1_tok = create_tok_acc(&mut e.svm, &e.mint, &lp1.pubkey(), 50 * POS_SCALE);
+    let dave_tok = create_tok_acc(&mut e.svm, &e.mint, &dave.pubkey(), 50 * POS_SCALE);
+    let r1_kp = create_prog_acc_kp(&mut e.svm, &ins_prog, INS_REC_SIZE);
+    let r_dave_kp = create_prog_acc_kp(&mut e.svm, &ins_prog, INS_REC_SIZE);
+
+    // Thin pool: first deposit of DEAD_INS_SHARES + 1 mints 1 share, then a direct Op 8 donation raises NAV.
+    send_ok(&mut e.svm, ix_ins_deposit_signed(ins_prog, pool, r1_kp.pubkey(), lp1.pubkey(), e.dex, mkt, lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, DEAD_INS_SHARES + 1), &e.payer, &[&e.payer, &r1_kp, &lp1]);
+    assert_eq!(read_u64(&e.svm, &r1_kp.pubkey(), INS_REC_SHARES), 1);
+    send_ok(&mut e.svm, ix_deposit_insurance(e.prog_id, e.dex, mkt, lp1.pubkey(), lp1_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, 10 * POS_SCALE), &e.payer, &[&e.payer, &lp1]);
+
+    let amount = 5 * POS_SCALE;
+    let tot_sh = read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES);
+    let nav = read_u64(&e.svm, &mkt, MKT_INSURANCE) + read_u64(&e.svm, &mkt, MKT_INS_FRONTED);
+    let expected = ((amount as u128) * (tot_sh as u128) / (nav as u128)) as u64;
+    assert!(expected > 0 && expected < 1_000, "thin pool must mint few shares, got {}", expected);
+
+    // 1. Guard above the mint rejects atomically.
+    let dave_pre = token_amount(&e.svm, &dave_tok);
+    send_err_custom(
+        &mut e.svm,
+        ix_ins_deposit_min(ins_prog, pool, r_dave_kp.pubkey(), dave.pubkey(), e.dex, mkt, dave_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, amount, expected + 1),
+        &e.payer, &[&e.payer, &r_dave_kp, &dave], 510,
+        "minShares above the minted amount MUST reject (Custom 510)",
+    );
+    assert_eq!(token_amount(&e.svm, &dave_tok), dave_pre);
+    assert_eq!(read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES), tot_sh);
+
+    // 2. Guard equal to the mint succeeds with exactly `expected` shares.
+    send_ok(
+        &mut e.svm,
+        ix_ins_deposit_min(ins_prog, pool, r_dave_kp.pubkey(), dave.pubkey(), e.dex, mkt, dave_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, amount, expected),
+        &e.payer, &[&e.payer, &r_dave_kp, &dave],
+    );
+    assert_eq!(read_u64(&e.svm, &r_dave_kp.pubkey(), INS_REC_SHARES), expected);
+    assert_eq!(read_u64(&e.svm, &pool, INS_POOL_TOTAL_SHARES), tot_sh + expected);
+
+    // 3. Legacy 9-byte instruction (no guard) on the initialized receipt still succeeds.
+    send_ok(
+        &mut e.svm,
+        ix_ins_deposit(ins_prog, pool, r_dave_kp.pubkey(), dave.pubkey(), e.dex, mkt, dave_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, POS_SCALE),
+        &e.payer, &[&e.payer, &dave],
+    );
+    assert!(read_u64(&e.svm, &r_dave_kp.pubkey(), INS_REC_SHARES) > expected);
+    println!("       [t67] minShares guard PASSED: thin-pool deposit minting {} shares rejected at {} and accepted at {}; legacy 9-byte deposit unchanged!", expected, expected + 1, expected);
+}
+
 #[cfg(test)]
 fn test_matcher_notional_weighted_discount(elf: &[u8], matcher_elf: &[u8]) {
     let mut e = BoringEnv::new(elf);
@@ -12047,4 +12109,5 @@ mod tests {
     #[test] fn boring_63_overnight_audit_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, _, ins) = load_elfs(); test_63_overnight_audit_pdd_regressions(&e, &adp, &pv, &oamm, &ins); }
     #[test] fn boring_64_companion_pdd_regressions() { let (e, _, _, adp, pv, _, oamm, ewo, _) = load_elfs(); test_64_companion_pdd_regressions(&e, &adp, &pv, &oamm, &ewo); }
     #[test] fn boring_66_companion_grok_f3_f6_f7_f8_regressions() { let (e, _, lm, adp, pv, rew, oamm, _, _) = load_elfs(); test_66_companion_grok_f3_f6_f7_f8_regressions(&e, &lm, &adp, &pv, &rew, &oamm); }
+    #[test] fn boring_67_ins_deposit_min_shares_guard() { let (e, _, _, _, _, _, _, _, ins) = load_elfs(); test_67_ins_deposit_min_shares_guard(&e, &ins); }
 }

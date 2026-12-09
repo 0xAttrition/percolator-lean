@@ -433,6 +433,27 @@ private theorem peel_mint {amount total nav : UInt64} {s s' : SvmState}
     exact ⟨m, n, sm, hStep, (mulDiv64_preservesMeta _ _ _ _ _ _ hm).2.2.2.2.2.2.2, hFrame,
       Or.inr ⟨htPos, hn, UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hmPos), hmPrice, hnTotal⟩, hAddTail⟩
 
+/-- The optional `minShares` load reads ix bytes 9..17 when present and is `0` otherwise. -/
+private theorem peel_opt_min_shares {ixLen ixPtr : UInt64} {β : Type} {f : UInt64 → SolanaM β} {r : β}
+    {s s' : SvmState}
+    (h : (InsuranceModule.loadMinShares ixPtr ixLen >>= f) s = .ok r s') :
+    f (if 17 ≤ ixLen then s.readU64 (ixPtr + 9) else 0) s = .ok r s' := by
+  unfold InsuranceModule.loadMinShares at h
+  by_cases hl : 17 ≤ ixLen
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hl)] at h ⊢
+    exact SvmPeel.bind_loadU64_ok h
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false hl)] at h ⊢
+    exact h
+
+/-- The guard value as a `Nat` bound: with 17+ instruction bytes, `minted` covers `minShares`. -/
+private theorem min_shares_guard_nat {ixLen ixPtr minted : UInt64} {s : SvmState}
+    (hc : decide (minted ≥ (if 17 ≤ ixLen then s.readU64 (ixPtr + 9) else 0)) = true) :
+    17 ≤ ixLen.toNat → (s.readU64 (ixPtr + 9)).toNat ≤ minted.toNat := by
+  intro hl
+  have hl' : (17 : UInt64) ≤ ixLen := UInt64.le_iff_toNat_le.mpr hl
+  rw [ite_eq_left_of_eq_true _ _ (eq_true hl')] at hc
+  exact UInt64.le_iff_toNat_le.mp (of_decide_eq_true hc)
+
 /-- The outlined deposit CPI invokes Core without a PDA signer group. -/
 private theorem deposit_cpi_trace {core : AccountView} {accs amount : UInt64} {s s' : SvmState}
     (h : cpiDepositInsurance core accs amount s = .ok () s') :
@@ -477,6 +498,7 @@ local macro "peel_deposit_checks" : tactic =>
     have ⟨hPoolOwn, _, hPoolMag, h⟩ := peel_checkInsPool h
     rcases (do_bind_pure_ok_iff (PureM.checkTokenProg tokProg) _ _ s s').mp h with ⟨⟨⟩, _, h⟩
     have ⟨hAmtPosB, h⟩ := SvmPeel.bind_require_ok (SvmPeel.bind_loadU64_ok h)
+    replace h := peel_opt_min_shares h
     have ⟨hPP, h⟩ := peel_keyEq h
     have ⟨_, h⟩ := peel_keyEq h
     have ⟨hMk, h⟩ := peel_keyEq h
@@ -524,10 +546,11 @@ theorem compiled_deposit_pricing_and_cpi {input : Ptr} {s s' : SvmState} (hSp : 
          let totSh := s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)
          let nav := ins.toNat + fronted.toNat
          ∃ minted newTotSh : UInt64,
-           (totSh = 0 ∧ DEAD_INS_SHARES.toNat < amount.toNat ∧ minted.toNat = amount.toNat - DEAD_INS_SHARES.toNat ∧
+           (17 ≤ ix.len.toNat → (s.readU64 (ix.ptr + 9)).toNat ≤ minted.toNat) ∧
+           ((totSh = 0 ∧ DEAD_INS_SHARES.toNat < amount.toNat ∧ minted.toNat = amount.toNat - DEAD_INS_SHARES.toNat ∧
              newTotSh.toNat = nav + amount.toNat ∧ DEAD_INS_SHARES.toNat + minted.toNat ≤ newTotSh.toNat) ∨
            (0 < totSh.toNat ∧ 0 < nav ∧ 0 < minted.toNat ∧
-             minted.toNat = (amount.toNat * totSh.toNat) / nav ∧ newTotSh.toNat = totSh.toNat + minted.toNat)) ∧
+             minted.toNat = (amount.toNat * totSh.toNat) / nav ∧ newTotSh.toNat = totSh.toNat + minted.toNat))) ∧
         ∃ inv, s'.cpiTrace.getLast? = some inv ∧ inv.seedsLen = 0 ∧ inv.infos.length = 7) := by
   peel_deposit_checks
   rcases (do_bind_ok_iff ..).mp h with ⟨maxF, sCap, hMDCap, h⟩
@@ -558,6 +581,8 @@ theorem compiled_deposit_pricing_and_cpi {input : Ptr} {s s' : SvmState} (hSp : 
   replace h := SvmPeel.bind_loadU64_ok h
   have hs1 : StackRoom s1 8 := by simpa only [StackRoom, hStack] using hSpCap8
   obtain ⟨minted, newTotSh, _, _, _, _, hMRes, hTail⟩ := peel_mint hs1 h
+  obtain ⟨hGuardB, hTail⟩ := SvmPeel.bind_require_ok hTail
+  have hGuard := min_shares_guard_nat (minted := minted) hGuardB
   have hCpiTrace : ∃ inv, s'.cpiTrace.getLast? = some inv ∧ inv.seedsLen = 0 ∧ inv.infos.length = 7 := by
     replace hTail := SvmPeel.bind_loadU64_ok hTail
     obtain ⟨_, _, _, hTail⟩ := (do_bind_ok_iff ..).mp hTail
@@ -601,7 +626,7 @@ theorem compiled_deposit_pricing_and_cpi {input : Ptr} {s s' : SvmState} (hSp : 
         readU64_eq_of_mem_eq_outside (Nat.le_of_lt hPTotM.2) hCapFrame (fun x hx => by unfold inSpan at hx; have := hPTotM.1; omega)
       exact h1.trans h2
     rw [hTotS1] at hMRes
-    refine ⟨minted, newTotSh, ?_⟩
+    refine ⟨minted, newTotSh, hGuard, ?_⟩
     rcases hMRes with ⟨hz, ha, hm, hn, hd⟩ | hPos
     · exact Or.inl ⟨UInt64.toNat_inj.mp hz, ha, hm, hn, hd⟩
     · exact Or.inr hPos
@@ -1642,6 +1667,7 @@ theorem compiled_insDeposit_refines_insPoolStep {input : Ptr} {s s' : SvmState}
   have hSp2Lo : 656 < s2.stackSp.toNat := by have := hMintStack.1; omega
   have hSp2Hi : s2.stackSp.toNat ≤ STACK_MEM_HI.toNat := Nat.le_trans hMintStack.2 hSp1Hi
   have hCp2 := hCp2.trans hCp1
+  obtain ⟨_, h⟩ := SvmPeel.bind_require_ok h
   replace h := SvmPeel.bind_loadU64_ok h
   rcases (do_bind_ok_iff ..).mp h with ⟨newRecSh, sR, hAddRec, h⟩
   rcases MathSpecs.checkedAdd64_exact_spec _ _ _ _ _ hAddRec with ⟨_, _, hNewRecNat, hSR⟩; subst sR

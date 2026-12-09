@@ -62,6 +62,7 @@ namespace IErr
   def pdaMismatch    : UInt64 := 507
   def poolWipedOut   : UInt64 := 508
   def sharesNonzero  : UInt64 := 509
+  def minSharesNotMet : UInt64 := 510
 end IErr
 
 /-! ### Exact Byte Offsets: `InsPool` (152 B) & `InsReceipt` (88 B) -/
@@ -375,12 +376,17 @@ def handleInitPool (input : Ptr) : SolanaM Unit := do
   pubkeyCopy (pData + InsPoolOff.quoteMint)      (AccountView.keyPtr quoteMint)
   log64 EVT_INS_INIT cooldownSlots bump.toUInt64 0 0
 
+/-- Optional depositor slippage guard: `minShares` at ix bytes 9..17, `0` (no guard) when absent. -/
+def loadMinShares (ixPtr ixLen : UInt64) : SolanaM UInt64 :=
+  if ixLen >= 17 then loadU64 ixPtr 9 else pure 0
+
 /-- Op 1 (`Deposit`): Permissionless LP deposit at combined NAV `I + F`, working at ANY time
     (even when `mkt.insFronted > 0`!).
     Accounts (10):
       `0. pool (W)`, `1. receipt (W)`, `2. owner (S)`, `3. dex (W)`, `4. mkt (W)`,
       `5. srcTok (W)`, `6. mint`, `7. vaultPda (W)`, `8. tokProg`, `9. percProg`.
-    Ix data (9 bytes): `[1, amount:u64]`. -/
+    Ix data (9 or 17 bytes): `[1, amount:u64, minShares:u64?]`; when present, the deposit
+    rejects with `IErr.minSharesNotMet` unless it mints at least `minShares` shares. -/
 def handleDeposit (input : Ptr) : SolanaM Unit := do
   let (n, pool, ix, progId) ← parseIxOnly input
   SolanaM.require (n >= 10 && ix.len >= 9) Err.invalidInstructionData
@@ -408,6 +414,8 @@ def handleDeposit (input : Ptr) : SolanaM Unit := do
 
   let amount ← loadU64 ix.ptr 1
   SolanaM.require (amount > 0) PErr.invalidParams
+  -- Optional depositor slippage guard (ix bytes 9..17; omitted = 0 = no guard).
+  let minShares ← loadMinShares ix.ptr ix.len
 
   let pData := AccountView.dataPtr pool
   SolanaM.require (← pubkeyEq (AccountView.keyPtr percProg) (pData + InsPoolOff.percolatorProg)) IErr.progMismatch
@@ -460,6 +468,9 @@ def handleDeposit (input : Ptr) : SolanaM Unit := do
       SolanaM.require (m > 0) PErr.invalidParams
       let nTot ← checkedAdd64 totSh m
       pure (m, nTot)
+
+  -- Depositor slippage guard (`minShares`, read above): reject unless at least `minShares` are minted.
+  SolanaM.require (minted >= minShares) IErr.minSharesNotMet
 
   let newRecSh ← checkedAdd64 (← loadU64 rData InsRecOff.shares) minted
   let curSlot  ← getClockSlot
