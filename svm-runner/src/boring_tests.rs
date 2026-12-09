@@ -10970,7 +10970,8 @@ pub fn test_61_issue36_fresh_receipt_requires_signer(elf: &[u8], ins_mod_elf: &[
 ///   (B) On a heavily ADL-reduced side (`adl ~ 1%`, still >= `ADL_MIN`), a fresh max-leverage short is margined at the
 ///       exact ceil effective quantity, then survives 5 consecutive legal `+maxMoveBps` oracle moves (keeper-refreshed
 ///       every move) and a permissionless takeover liquidation with ZERO buffer / insurance / bad-debt drain.
-///   The D2 round-trip bleed bound itself is proved in `Percolator.Verify.TypedAdlSafety`.
+///   (C) D2: a flat +x%/-x% round trip on the reduced short side bleeds <= 1 k-unit per raw (proved in
+///       `Percolator.Verify.TypedAdlSafety`).
 pub fn test_62_post_adl_margin_accuracy_and_bleed_bound(elf: &[u8]) {
     const ADL_MIN_V: u64 = 1_000_000;
     let mut e = BoringEnv::new(elf);
@@ -11030,6 +11031,23 @@ pub fn test_62_post_adl_margin_accuracy_and_bleed_bound(elf: &[u8]) {
     let oi_s0 = read_u64(&e.svm, &m, MKT_OI_SHORT);
     let r_s0 = read_u64(&e.svm, &m, MKT_RAW_BASIS_SHORT);
     assert!(oi_s0 > 0 && r_s0 > oi_s0 && r_s0 <= 1000 * oi_s0, "reduced side invariant: 0 < oi < raw <= 1000*oi ({}, {})", oi_s0, r_s0);
+
+    // D2: flat-price round trip (+0.35% then back) on the heavily reduced short side bleeds <= 1 k-unit per raw
+    // (exact winner floor vs loser ceil), and NEVER creates money (`dK <= 0`).
+    {
+        let ks0 = read_u64(&e.svm, &m, MKT_K_SHORT) as i128;
+        let kl0 = read_u64(&e.svm, &m, MKT_K_LONG) as i128;
+        let p0 = read_u64(&e.svm, &m, MKT_MARK_PRICE);
+        let p_up = p0 + p0 / 300;
+        e.advance_slot(2);
+        send_ok(&mut e.svm, ix_update_oracle(e.prog_id, m, e.oracle.pubkey(), p_up, 0, 0), &e.payer, &[&e.payer, &e.oracle]);
+        e.advance_slot(2);
+        send_ok(&mut e.svm, ix_update_oracle(e.prog_id, m, e.oracle.pubkey(), p0, 0, 0), &e.payer, &[&e.payer, &e.oracle]);
+        let dks = read_u64(&e.svm, &m, MKT_K_SHORT) as i128 - ks0;
+        let dkl = read_u64(&e.svm, &m, MKT_K_LONG) as i128 - kl0;
+        assert!((-1..=0).contains(&dks), "D2: reduced short side round-trip bleed must be <= 1 k-unit/raw, got {}", dks);
+        assert!((-1..=0).contains(&dkl), "D2: long side round-trip bleed must be <= 1 k-unit/raw, got {}", dkl);
+    }
 
     // New max-leverage short N (1 BTC @ $86: true IM = $8.60) vs fresh long M.
     let n_qty = POS_SCALE;

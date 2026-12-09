@@ -264,10 +264,12 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
     let minMm  ← Market.get_minMm mData
     let mmBps  ← Market.get_mmBps mData
     let remEff ← Kernels.sideEffQty mData side remRaw
+    -- Floor closeability (`> 0`) keeps no unclosable 1-raw zombie remainder; margin uses the exact ceil `remEff`.
+    let remCap ← Kernels.sideCloseCap mData side remRaw
     let remMm  ← computeMarginWithFloor remEff markP mmBps minMm
     let postAvail := availCap - liqFee
     let postEq ← checkedAdd64 postAvail posPnl
-    SolanaM.require (remEff > 0 && postAvail > 0 && postEq >= remMm && remMm >= minMm) PErr.invalidParams
+    SolanaM.require (remCap > 0 && remEff > 0 && postAvail > 0 && postEq >= remMm && remMm >= minMm) PErr.invalidParams
 
   if liqFee > 0 then
     let feeFree := if liqFee < freeCap then liqFee else freeCap

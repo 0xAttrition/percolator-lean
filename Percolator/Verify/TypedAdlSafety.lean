@@ -18,11 +18,13 @@
   0 `bv_decide`, 0 `native_decide`, 0 heartbeat bumps, 0 warnings.
 -/
 import Percolator.Layout
+import Percolator.Core.SimpleOps
 import Percolator.Verify.PureKernels
+import LeanSVM.Verify.Specs
 
 namespace Percolator.Verify.TypedAdlSafety
 
-open Percolator
+open LeanSVM Percolator
 
 /-! ## Section 0: ceiling-division primitives -/
 
@@ -318,33 +320,42 @@ def sumTo (δ : Nat → Nat) : Nat → Nat
   | 0 => 0
   | k + 1 => sumTo δ k + δ k
 
-/-- Cumulative loser k-drop over `n` adverse steps with per-step debit `⌈oi · δᵢ · K_SCALE / r⌉` is bounded by the
-    exact proportional term plus at most one k-unit per step. -/
+/-- Cumulative loser k-drop over `n` steps. Each oracle update calls `applySidePay` TWICE on the loser side
+    (price `diff`, then funding `fundE6`), so the per-step debit is two ceilings
+    `⌈oi · a · K_SCALE / r⌉ + ⌈oi · f · K_SCALE / r⌉`; the total is the exact proportional term plus at most
+    TWO k-units per step. -/
 private theorem cumulative_drop_bound
-    (K : Nat → Nat) (δ : Nat → Nat) (oi r : Nat) (hr : 0 < r) :
-    ∀ n, (∀ i < n, K i - K (i + 1) ≤ ceilDivN (oi * (δ i * K_SCALE.toNat)) r) →
-      (K 0 - K n) * r ≤ oi * K_SCALE.toNat * sumTo δ n + n * r := by
+    (K : Nat → Nat) (a f : Nat → Nat) (oi r : Nat) (hr : 0 < r) :
+    ∀ n, (∀ i < n, K i - K (i + 1) ≤
+        ceilDivN (oi * (a i * K_SCALE.toNat)) r + ceilDivN (oi * (f i * K_SCALE.toNat)) r) →
+      (K 0 - K n) * r ≤ oi * K_SCALE.toNat * sumTo (fun i => a i + f i) n + 2 * n * r := by
   intro n
   induction n with
   | zero => intro _; simp
   | succ k ih =>
     intro hDrop
     have ih' := ih (fun i hi => hDrop i (Nat.lt_succ_of_lt hi))
-    have hstep : (K k - K (k + 1)) * r ≤ oi * (δ k * K_SCALE.toNat) + r := by
+    have hstep : (K k - K (k + 1)) * r ≤ oi * ((a k + f k) * K_SCALE.toNat) + 2 * r := by
       have h1 := Nat.mul_le_mul_right r (hDrop k (Nat.lt_succ_self k))
-      have h2 := ceilDivN_mul_lt (x := oi * (δ k * K_SCALE.toNat)) hr
+      have h2 := ceilDivN_mul_lt (x := oi * (a k * K_SCALE.toNat)) hr
+      have h3 := ceilDivN_mul_lt (x := oi * (f k * K_SCALE.toNat)) hr
+      rw [Nat.add_mul] at h1
+      have h4 : oi * ((a k + f k) * K_SCALE.toNat) = oi * (a k * K_SCALE.toNat) + oi * (f k * K_SCALE.toNat) := by
+        rw [Nat.add_mul, Nat.mul_add]
       omega
     have hsub : K 0 - K (k + 1) ≤ (K 0 - K k) + (K k - K (k + 1)) := by omega
     have h3 := Nat.mul_le_mul_right r hsub
-    show _ ≤ oi * K_SCALE.toNat * (sumTo δ k + δ k) + (k + 1) * r
+    show _ ≤ oi * K_SCALE.toNat * (sumTo (fun i => a i + f i) k + (a k + f k)) + 2 * (k + 1) * r
     calc (K 0 - K (k + 1)) * r ≤ ((K 0 - K k) + (K k - K (k + 1))) * r := h3
       _ = (K 0 - K k) * r + (K k - K (k + 1)) * r := Nat.add_mul _ _ _
-      _ ≤ (oi * K_SCALE.toNat * sumTo δ k + k * r) + (oi * (δ k * K_SCALE.toNat) + r) :=
+      _ ≤ (oi * K_SCALE.toNat * sumTo (fun i => a i + f i) k + 2 * k * r) + (oi * ((a k + f k) * K_SCALE.toNat) + 2 * r) :=
           Nat.add_le_add ih' hstep
-      _ = oi * K_SCALE.toNat * (sumTo δ k + δ k) + (k + 1) * r := by
-          rw [Nat.mul_add, Nat.add_mul, Nat.one_mul]
-          have : oi * (δ k * K_SCALE.toNat) = oi * K_SCALE.toNat * δ k := by ac_rfl
-          rw [this]; ac_rfl
+      _ = oi * K_SCALE.toNat * (sumTo (fun i => a i + f i) k + (a k + f k)) + 2 * (k + 1) * r := by
+          have e : 2 * (k + 1) * r = 2 * k * r + 2 * r := by rw [Nat.mul_add, Nat.mul_one, Nat.add_mul]
+          have h5 : oi * ((a k + f k) * K_SCALE.toNat) = oi * K_SCALE.toNat * (a k + f k) := by ac_rfl
+          rw [e, h5]
+          simp only [Nat.mul_add]
+          omega
 
 /-! ### Oracle-clamp compounding over 5 steps (`k5MoveBps`), self-contained -/
 
@@ -422,9 +433,9 @@ theorem five_step_cumulative_move_bound (P F : Nat → Nat) (m : Nat) (hm : m �
     NO `hCushion`-style hypothesis that mentions `eff`, `rawB`, the ADL index or `ADL_ONE`: every hypothesis is either
     a rule `handleCreateMarket` enforces (`hm`, `hRules`), the oracle clamp (`hStep`), the per-step debit of
     `applySidePay` (`hDrop`), the `ADL_MIN` snap (`hratio`), or the single position-size-independent config floor
-    `hHead : 5000 ≤ p0 · liqAtP5` (e.g. `liqFeeBps ≥ 1` and price `≥ 5000` = $0.005). `hHead` is not derivable
+    `hHead : 10000 ≤ p0 · liqAtP5` (e.g. `liqFeeBps ≥ 1` and price `≥ 10000` = $0.01). `hHead` is not derivable
     from the enforced rules alone: with `liqFeeBps = 0` (so `liqAtP5 = 0`) the ≤ 1 k-unit-per-step ceil slack
-    (`5 · rawB / (POS_SCALE · K_SCALE)` USD) has no reserved margin to land in.
+    (`10 · rawB / (POS_SCALE · K_SCALE)` USD: two ceilings per oracle update — price then funding) has no reserved margin to land in.
     The liquidation fee itself is capped by `freeCap + lockedMm` in `handleLiquidate`, so it can never create bad debt. -/
 theorem reduced_adl_five_move_keeper_firewall_unconditional
     (rawB oi raw p0 mmBps liqFeeBps maxMoveBps minMm : Nat) (P F K : Nat → Nat)
@@ -434,8 +445,8 @@ theorem reduced_adl_five_move_keeper_firewall_unconditional
     (hP0 : P 0 = p0)
     (hStep : ∀ i < 5, (absDiff (P (i + 1)) (P i) + F i) * BPS_DEN.toNat ≤ P i * maxMoveBps)
     (hDrop : ∀ i < 5, K i - K (i + 1) ≤
-      loserLossKNat oi raw ((absDiff (P (i + 1)) (P i) + F i) * K_SCALE.toNat))
-    (hHead : 5000 ≤ p0 * liqAtP5Nat liqFeeBps maxMoveBps) :
+      loserLossKNat oi raw (absDiff (P (i + 1)) (P i) * K_SCALE.toNat) + loserLossKNat oi raw (F i * K_SCALE.toNat))
+    (hHead : 10000 ≤ p0 * liqAtP5Nat liqFeeBps maxMoveBps) :
     let eff := effQtyCeilNat rawB oi raw
     let lockedMm := marginWithFloorN eff p0 mmBps minMm
     let loss := ceilDivN (rawB * (K 0 - K 5)) (POS_SCALE.toNat * K_SCALE.toNat)
@@ -467,38 +478,38 @@ theorem reduced_adl_five_move_keeper_firewall_unconditional
   have hS := five_step_cumulative_move_bound P F maxMoveBps hm (by rw [hBv] at hStep; exact hStep)
   rw [hP0] at hS
   have hDrop' : ∀ i < 5, K i - K (i + 1) ≤
-      ceilDivN (oi * ((absDiff (P (i + 1)) (P i) + F i) * K_SCALE.toNat)) raw := by
+      ceilDivN (oi * (absDiff (P (i + 1)) (P i) * K_SCALE.toNat)) raw +
+      ceilDivN (oi * (F i * K_SCALE.toNat)) raw := by
     intro i hi
     have h := hDrop i hi
     unfold loserLossKNat at h
     have hne : ¬ raw = 0 := by omega
     simpa [hne] using h
-  have hcum := cumulative_drop_bound K (fun i => absDiff (P (i + 1)) (P i) + F i)
-    oi raw hraw 5 hDrop'
+  have hcum := cumulative_drop_bound K (fun i => absDiff (P (i + 1)) (P i)) F oi raw hraw 5 hDrop'
   generalize sumTo (fun i => absDiff (P (i + 1)) (P i) + F i) 5 = S at hcum hS
   generalize hdk : K 0 - K 5 = dk at hcum
   -- `rawB · dk ≤ eff · K · S + 5 · rawB`
-  have hX1 : rawB * dk ≤ eff * K_SCALE.toNat * S + 5 * rawB := by
+  have hX1 : rawB * dk ≤ eff * K_SCALE.toNat * S + 10 * rawB := by
     apply Nat.le_of_mul_le_mul_right _ hraw
     calc rawB * dk * raw = rawB * (dk * raw) := Nat.mul_assoc _ _ _
-      _ ≤ rawB * (oi * K_SCALE.toNat * S + 5 * raw) := Nat.mul_le_mul_left _ hcum
-      _ = (rawB * oi) * K_SCALE.toNat * S + 5 * (rawB * raw) := by rw [Nat.mul_add]; ac_rfl
-      _ ≤ (eff * raw) * K_SCALE.toNat * S + 5 * (rawB * raw) :=
+      _ ≤ rawB * (oi * K_SCALE.toNat * S + 2 * 5 * raw) := Nat.mul_le_mul_left _ hcum
+      _ = (rawB * oi) * K_SCALE.toNat * S + 10 * (rawB * raw) := by rw [Nat.mul_add]; ac_rfl
+      _ ≤ (eff * raw) * K_SCALE.toNat * S + 10 * (rawB * raw) :=
           Nat.add_le_add (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ hEffCov)) (Nat.le_refl _)
-      _ = (eff * K_SCALE.toNat * S + 5 * rawB) * raw := by rw [Nat.add_mul]; ac_rfl
+      _ = (eff * K_SCALE.toNat * S + 10 * rawB) * raw := by rw [Nat.add_mul]; ac_rfl
   -- scale by BPS: `rawB · dk · BPS ≤ eff · K · (p0 · k5) + 5 · rawB · BPS`
   have hX2 : rawB * dk * BPS_DEN.toNat ≤
-      eff * K_SCALE.toNat * (p0 * k5MoveBpsNat maxMoveBps) + 5 * rawB * BPS_DEN.toNat := by
-    calc rawB * dk * BPS_DEN.toNat ≤ (eff * K_SCALE.toNat * S + 5 * rawB) * BPS_DEN.toNat :=
+      eff * K_SCALE.toNat * (p0 * k5MoveBpsNat maxMoveBps) + 10 * rawB * BPS_DEN.toNat := by
+    calc rawB * dk * BPS_DEN.toNat ≤ (eff * K_SCALE.toNat * S + 10 * rawB) * BPS_DEN.toNat :=
           Nat.mul_le_mul_right _ hX1
-      _ = eff * K_SCALE.toNat * (S * BPS_DEN.toNat) + 5 * rawB * BPS_DEN.toNat := by rw [Nat.add_mul]; ac_rfl
+      _ = eff * K_SCALE.toNat * (S * BPS_DEN.toNat) + 10 * rawB * BPS_DEN.toNat := by rw [Nat.add_mul]; ac_rfl
       _ ≤ _ := Nat.add_le_add_right (Nat.mul_le_mul_left _ hS) _
   -- rounding slack `5 · rawB · BPS` is absorbed by `eff · K · p0 · liqAtP5` (needs `rawB ≤ 1000 · eff`, `hHead`)
-  have hSlack : 5 * rawB * BPS_DEN.toNat ≤
+  have hSlack : 10 * rawB * BPS_DEN.toNat ≤
       eff * K_SCALE.toNat * (p0 * liqAtP5Nat liqFeeBps maxMoveBps) := by
     rw [hBv, hKv]
-    calc 5 * rawB * 10000 ≤ 5 * (1000 * eff) * 10000 := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hRawLe)
-      _ = eff * 10000 * 5000 := by omega
+    calc 10 * rawB * 10000 ≤ 10 * (1000 * eff) * 10000 := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hRawLe)
+      _ = eff * 10000 * 10000 := by omega
       _ ≤ eff * 10000 * (p0 * liqAtP5Nat liqFeeBps maxMoveBps) := Nat.mul_le_mul_left _ hHead
   -- locked margin: `eff · p0 · mmBps ≤ lockedMm · (POS · BPS)`
   have hReqLe : marginReqN eff p0 mmBps ≤ lockedMm := by
@@ -519,7 +530,7 @@ theorem reduced_adl_five_move_keeper_firewall_unconditional
       _ = lockedMm * (POS_SCALE.toNat * K_SCALE.toNat) * BPS_DEN.toNat := by ac_rfl
   have hFinal : rawB * dk * BPS_DEN.toNat ≤ lockedMm * (POS_SCALE.toNat * K_SCALE.toNat) * BPS_DEN.toNat := by
     calc rawB * dk * BPS_DEN.toNat
-        ≤ eff * K_SCALE.toNat * (p0 * k5MoveBpsNat maxMoveBps) + 5 * rawB * BPS_DEN.toNat := hX2
+        ≤ eff * K_SCALE.toNat * (p0 * k5MoveBpsNat maxMoveBps) + 10 * rawB * BPS_DEN.toNat := hX2
       _ ≤ eff * K_SCALE.toNat * (p0 * k5MoveBpsNat maxMoveBps) +
             eff * K_SCALE.toNat * (p0 * liqAtP5Nat liqFeeBps maxMoveBps) :=
           Nat.add_le_add_left hSlack _
@@ -533,14 +544,108 @@ theorem reduced_adl_five_move_keeper_firewall_unconditional
   rw [hdk]
   exact ceilDivN_le_of_le_mul (by decide) hMain
 
-/-- Corollary with the plain `hHead` witnesses: any market with `liqFeeBps ≥ 1` and oracle price `≥ 5000` (= $0.005). -/
-theorem liqAtP5_head_of_fee_and_price (liqFeeBps maxMoveBps p0 : Nat) (hf : 1 ≤ liqFeeBps) (hp : 5000 ≤ p0) :
-    5000 ≤ p0 * liqAtP5Nat liqFeeBps maxMoveBps := by
+/-- Corollary with the plain `hHead` witnesses: any market with `liqFeeBps ≥ 1` and oracle price `≥ 10000` (= $0.01). -/
+theorem liqAtP5_head_of_fee_and_price (liqFeeBps maxMoveBps p0 : Nat) (hf : 1 ≤ liqFeeBps) (hp : 10000 ≤ p0) :
+    10000 ≤ p0 * liqAtP5Nat liqFeeBps maxMoveBps := by
   have h1 : 1 ≤ liqAtP5Nat liqFeeBps maxMoveBps := by
     unfold liqAtP5Nat; omega
-  calc 5000 ≤ p0 := hp
+  calc 10000 ≤ p0 := hp
     _ = p0 * 1 := (Nat.mul_one _).symm
     _ ≤ p0 * liqAtP5Nat liqFeeBps maxMoveBps := Nat.mul_le_mul_left _ h1
+
+/-! ## Section 4: refinement of the compiled `SolanaM` kernels to the mirrors above -/
+
+private theorem pure_mulDiv64Ceil_some_iff (a b d r : UInt64) :
+    PureKernels.mulDiv64Ceil a b d = some r ↔
+      d ≠ 0 ∧ (a.toNat * b.toNat + d.toNat - 1) / d.toNat < 2 ^ 64 ∧
+      r.toNat = (a.toNat * b.toNat + d.toNat - 1) / d.toNat := by
+  unfold PureKernels.mulDiv64Ceil
+  by_cases hd : d = 0
+  · subst hd; simp
+  · have hdn : 0 < d.toNat := Nat.pos_of_ne_zero (fun h => hd (UInt64.toNat_inj.mp (by rw [h]; rfl)))
+    have hdf : (d == 0) = false := by simpa using hd
+    simp only [hdf, Bool.false_eq_true, ↓reduceIte]
+    by_cases hz : (a == 0 || b == 0) = true
+    · simp only [hz, ↓reduceIte]
+      have hab : a.toNat * b.toNat = 0 := by
+        rcases Bool.or_eq_true_iff.mp hz with h | h
+        · have : a = 0 := beq_iff_eq.mp h; subst this; simp [show (0 : UInt64).toNat = 0 from rfl]
+        · have : b = 0 := beq_iff_eq.mp h; subst this; simp [show (0 : UInt64).toNat = 0 from rfl]
+      rw [hab]
+      have hq : (0 + d.toNat - 1) / d.toNat = 0 := Nat.div_eq_of_lt (by omega)
+      rw [hq]
+      constructor
+      · intro h; cases h; exact ⟨hd, by decide, rfl⟩
+      · rintro ⟨_, _, h⟩; exact congrArg some (UInt64.toNat_inj.mp (by rw [h]; rfl)).symm
+    · simp only [hz, Bool.false_eq_true, ↓reduceIte]
+      by_cases hlt : (a.toNat * b.toNat + d.toNat - 1) / d.toNat < 2 ^ 64
+      · simp only [hlt, ↓reduceIte, Option.some.injEq]
+        constructor
+        · intro h; subst h
+          exact ⟨hd, trivial, by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt]⟩
+        · rintro ⟨_, _, h⟩
+          apply UInt64.toNat_inj.mp
+          rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt, h]
+      · simp only [hlt, ↓reduceIte]
+        constructor
+        · intro h; cases h
+        · rintro ⟨_, h, _⟩; exact h.elim
+
+private theorem pure_mulDiv64_some_iff (a b d r : UInt64) :
+    PureKernels.mulDiv64 a b d = some r ↔
+      d ≠ 0 ∧ a.toNat * b.toNat / d.toNat < 2 ^ 64 ∧ r.toNat = a.toNat * b.toNat / d.toNat := by
+  unfold PureKernels.mulDiv64
+  by_cases hd : d = 0
+  · subst hd; simp
+  · have hdf : (d == 0) = false := by simpa using hd
+    simp only [hdf, Bool.false_eq_true, ↓reduceIte]
+    by_cases hlt : a.toNat * b.toNat / d.toNat < 2 ^ 64
+    · simp only [hlt, ↓reduceIte, Option.some.injEq]
+      constructor
+      · intro h; subst h
+        exact ⟨hd, trivial, by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt]⟩
+      · rintro ⟨_, _, h⟩
+        apply UInt64.toNat_inj.mp
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt, h]
+    · simp only [hlt, ↓reduceIte]
+      constructor
+      · intro h; cases h
+      · rintro ⟨_, h, _⟩; exact h.elim
+
+/-- **Refinement (D1)**: the compiled `Core.Kernels.effQtyCeil` succeeds with `r` iff the mirror `effQtyCeil`
+    returns `some r` (via the `lean-svm` `mulDiv64Ceil_exists_ok_iff` spec). -/
+theorem effQtyCeil_core_refines (rawB oi raw r : UInt64) (s : SvmState) (hsp : 8 ≤ s.stackSp.toNat) :
+    (∃ s', Core.Kernels.effQtyCeil rawB oi raw s = .ok r s') ↔ effQtyCeil rawB oi raw = some r := by
+  unfold Core.Kernels.effQtyCeil effQtyCeil
+  by_cases h0 : raw == 0
+  · simp [h0]; exact ⟨fun h => h.symm, fun h => h.symm⟩
+  · simp only [h0, Bool.false_eq_true, ↓reduceIte]
+    by_cases hle : oi >= raw
+    · simp [hle]; exact ⟨fun h => h.symm, fun h => h.symm⟩
+    · simp [hle]
+      exact (Verify.mulDiv64Ceil_exists_ok_iff rawB oi raw r s hsp).trans (pure_mulDiv64Ceil_some_iff rawB oi raw r).symm
+
+/-- **Refinement (D2)**: the compiled `Core.SimpleOps.winnerGainK` succeeds with `r` iff the mirror returns `some r`. -/
+theorem winnerGainK_core_refines (oiW rW dK r : UInt64) (s : SvmState) (hsp : 8 ≤ s.stackSp.toNat) :
+    (∃ s', Core.SimpleOps.winnerGainK oiW rW dK s = .ok r s') ↔ winnerGainK oiW rW dK = some r := by
+  unfold Core.SimpleOps.winnerGainK winnerGainK
+  by_cases hc : (rW == 0 || oiW >= rW) = true
+  · simp [hc]; exact ⟨fun h => h.symm, fun h => h.symm⟩
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+    exact (Verify.mulDiv64_exists_ok_iff oiW dK rW r s hsp).trans (pure_mulDiv64_some_iff oiW dK rW r).symm
+
+/-- End-to-end D1: if the compiled `effQtyCeil` succeeds on `raw > 0`, `oi ≤ raw`, it returns exactly
+    `⌈rawB·oi/raw⌉` and covers the true notional. -/
+theorem effQtyCeil_core_covers_true_notional (rawB oi raw r : UInt64) (s s' : SvmState)
+    (hsp : 8 ≤ s.stackSp.toNat) (hraw : 0 < raw.toNat) (hoi : oi.toNat ≤ raw.toNat)
+    (h : Core.Kernels.effQtyCeil rawB oi raw s = .ok r s') :
+    r.toNat = effQtyCeilNat rawB.toNat oi.toNat raw.toNat ∧ rawB.toNat * oi.toNat ≤ r.toNat * raw.toNat := by
+  have hm := (effQtyCeil_core_refines rawB oi raw r s hsp).mp ⟨s', h⟩
+  obtain ⟨eff, hs, hNat⟩ := effQtyCeil_toNat rawB oi raw hraw hoi
+  obtain ⟨eff', hs', h1, _⟩ := effQtyCeil_covers_true_notional rawB oi raw hraw hoi
+  rw [hs] at hm
+  cases hm
+  exact ⟨hNat, by rw [hs] at hs'; cases hs'; exact h1⟩
 
 /-! ## Axiom audit -/
 #print axioms effQtyCeil_covers_true_notional
@@ -552,5 +657,8 @@ theorem liqAtP5_head_of_fee_and_price (liqFeeBps maxMoveBps p0 : Nat) (hf : 1 �
 #print axioms applySidePay_usd_roundtrip_bleed_bound
 #print axioms reduced_adl_five_move_keeper_firewall_unconditional
 #print axioms liqAtP5_head_of_fee_and_price
+#print axioms effQtyCeil_core_refines
+#print axioms winnerGainK_core_refines
+#print axioms effQtyCeil_core_covers_true_notional
 
 end Percolator.Verify.TypedAdlSafety

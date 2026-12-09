@@ -248,6 +248,13 @@ def mulDiv64CeilSat (a b denom : UInt64) : SolanaM UInt64 := do
   else if oi >= raw then return rawB
   else mulDiv64 rawB oi raw
 
+/-- `legCloseCap` for a leg of `side` with `rawB` against the live `Market` data `mData`. -/
+@[inline] def sideCloseCap (mData : Ptr) (side : UInt8) (rawB : UInt64) : SolanaM UInt64 := do
+  let isLong := side == SIDE_LONG
+  let oi  ← loadU64 mData (if isLong then Market.oiLongOff else Market.oiShortOff)
+  let raw ← loadU64 mData (if isLong then Market.rawBasisLongOff else Market.rawBasisShortOff)
+  legCloseCap rawB oi raw
+
 /-- `effQtyCeil` for a leg of `side` with `rawB` against the live `Market` data `mData`. -/
 @[inline] def sideEffQty (mData : Ptr) (side : UInt8) (rawB : UInt64) : SolanaM UInt64 := do
   let isLong := side == SIDE_LONG
