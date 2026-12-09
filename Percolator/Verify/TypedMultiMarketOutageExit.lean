@@ -1682,6 +1682,7 @@ theorem multiMarket_refresh_stage
       (matcherIxGuard := matcherIxGuard) c pid dexKey mktKey pflKey d m f hc dist3 hd hm hf owner
       size magic linked active stale idx0 idx0Lt first0 target0 settled0 ol os rbEq rbOther legsOne pnl
       mmFits0 imFits0 lockFits0 capFits0
+  change PortfolioHeader.readBytes f3.data = _ at rf3
   have hsb3 : c3.accts sibKey = some sb := by rw [fr3 sibKey (Ne.symm hds) (Ne.symm hms) hsf]; exact hsb
   have ne10 : idx1.toNat ≠ idx0.toNat := fun e => ne01 (UInt64.toNat_inj.mp e)
   have hL1 : portfolioLayout.readSlotBytes f3.data idx1.toNat =

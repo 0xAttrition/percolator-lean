@@ -1,3 +1,5 @@
+import LeanSVM.Verify.SymExec
+import LeanSVM.Verify.HandlerAuto
 import Percolator.Verify.TypedChainComposition
 import Percolator.Verify.TypedKernelSpecs
 import Percolator.Verify.TypedAdlSafety
@@ -14,8 +16,6 @@ abbrev D_PNL : Nat := POS_SCALE.toNat * K_SCALE.toNat
 
 private theorem denominator_pos : (0 : Int) < D_PNL := by decide
 
-/-- Enumerate the active slots on this market in the listed live DEX portfolios.
-The chain predicate below requires the portfolio keys to be a duplicate-free cover. -/
 noncomputable def marketLegs (prog dex key : Pubkey) (db : AccountDb) (keys : List Pubkey) :
     List Leg := by
   classical
@@ -31,7 +31,6 @@ noncomputable def marketLegs (prog dex key : Pubkey) (db : AccountDb) (keys : Li
 def sideRaw (side : UInt8) (legs : List Leg) : Nat :=
   PureChainInvariants.sumBy (fun l => l.rawBasis.toNat) (legs.filter (·.side == side))
 
-/-- Positive terms are unrealized losses and negative terms are unrealized gains. -/
 def legUnreal (k : Nat) (l : Leg) : Int :=
   (l.rawBasis.toNat : Int) * ((l.entryK.toNat : Int) - k)
 
@@ -52,7 +51,6 @@ structure MarketPnlSolvent (m : Market) (legs : List Leg) : Prop where
   solvent : (m.realizedPool.toNat : Int) * D_PNL + unrealLong m legs + unrealShort m legs ≥
     ((m.totalPosPnl.toNat : Int) + m.insFronted.toNat) * D_PNL
 
-/-- The market snapshot and all its leg totals use the typed account codecs. -/
 def TypedMktPnlSolventInv (prog dex : Pubkey) (db : AccountDb) (key : Pubkey)
     (keys : List Pubkey) : Prop :=
   keys.Nodup ∧
@@ -94,14 +92,27 @@ private theorem sideUnreal_settled (side : UInt8) (legs : List Leg) (k : Nat)
   obtain ⟨hm, hs⟩ := List.mem_filter.mp hl
   simp [legUnreal, h l hm (beq_iff_eq.mp hs)]
 
+private theorem settledSides {m : Market} {ls : List Leg}
+    (hl : ∀ l ∈ ls, l.side = SIDE_LONG → l.entryK = m.kLong)
+    (hs : ∀ l ∈ ls, l.side = SIDE_SHORT → l.entryK = m.kShort) :
+    unrealLong m ls = 0 ∧ unrealShort m ls = 0 :=
+  ⟨sideUnreal_settled _ _ _ (fun l h e => congrArg UInt64.toNat (hl l h e)),
+   sideUnreal_settled _ _ _ (fun l h e => congrArg UInt64.toNat (hs l h e))⟩
+
+private theorem settledDebt {m : Market} {ls : List Leg} (h : MarketPnlSolvent m ls)
+    (hl : ∀ l ∈ ls, l.side = SIDE_LONG → l.entryK = m.kLong)
+    (hs : ∀ l ∈ ls, l.side = SIDE_SHORT → l.entryK = m.kShort) :
+    (m.totalPosPnl.toNat : Int) + m.insFronted.toNat ≤ m.realizedPool.toNat := by
+  obtain ⟨l, r⟩ := settledSides hl hs
+  apply Int.le_of_mul_le_mul_right _ denominator_pos
+  simpa only [l, r, Int.add_zero] using h.solvent
+
 private theorem fronted_le_insurance {insurance fronted bps : Nat} (hbps : bps ≤ 5000)
     (hcap : fronted * 10000 ≤ (insurance + fronted) * bps) : fronted ≤ insurance := by
   have h := Nat.le_trans hcap (Nat.mul_le_mul_left (insurance + fronted) hbps)
   rw [Nat.add_mul] at h
   omega
 
-/-- The two-times insurance bound uses the preexisting combined-NAV bound.
-Once every directional leg is settled, claims are bounded by the realized pool. -/
 theorem typed_bounty_not_claimable_maxFront5000 {m : Market} {legs : List Leg} {I0 SN S0 : Nat}
     (h : MarketPnlSolvent m legs) (hg : MktGlobalInv m)
     (hbps : m.maxFrontBps.toNat ≤ 5000)
@@ -126,40 +137,28 @@ theorem typed_bounty_not_claimable_maxFront5000 {m : Market} {legs : List Leg} {
     rw [hz] at hs
     exact ⟨hz, by simpa using hs⟩
   · intro hl hr
-    have hs := h.solvent
-    have hL := sideUnreal_settled SIDE_LONG legs m.kLong.toNat
-      (fun l hm hd => congrArg UInt64.toNat (hl l hm hd))
-    have hR := sideUnreal_settled SIDE_SHORT legs m.kShort.toNat
-      (fun l hm hd => congrArg UInt64.toNat (hr l hm hd))
-    unfold unrealLong unrealShort at hs
-    rw [hL, hR, Int.add_zero, Int.add_zero] at hs
-    have hm := Int.le_of_mul_le_mul_right hs denominator_pos
+    have hm := settledDebt h hl hr
     have hf : m.insFronted = 0 := by
       rcases hmutex with hz | hz
       · simp [hz] at hm
-        exact UInt64.toNat_inj.mp (by change _ = (0 : Nat); omega)
+        exact UInt64.toNat_inj.mp (by
+          change _ = (0 : Nat)
+          omega)
       · exact hz
     exact ⟨hf, by omega⟩
 
-/-- With an empty realized pool, settling every directional leg also excludes positive claims. -/
 theorem settled_zero_of_empty_pool {m : Market} {legs : List Leg}
     (h : MarketPnlSolvent m legs) (hp : m.realizedPool = 0)
     (hl : ∀ l ∈ legs, l.side = SIDE_LONG → l.entryK = m.kLong)
     (hs : ∀ l ∈ legs, l.side = SIDE_SHORT → l.entryK = m.kShort) :
     m.insFronted = 0 ∧ m.totalPosPnl = 0 := by
-  have hc := h.solvent
-  unfold unrealLong unrealShort at hc
-  rw [sideUnreal_settled _ _ _ (fun l hm hd => congrArg UInt64.toNat (hl l hm hd)),
-    sideUnreal_settled _ _ _ (fun l hm hd => congrArg UInt64.toNat (hs l hm hd)),
-    Int.add_zero, Int.add_zero] at hc
-  have hb := Int.le_of_mul_le_mul_right hc denominator_pos
+  have hb := settledDebt h hl hs
   simp [hp] at hb
-  exact ⟨UInt64.toNat_inj.mp (by change _ = (0 : Nat); omega), UInt64.toNat_inj.mp (by change _ = (0 : Nat); omega)⟩
+  constructor <;> apply UInt64.toNat_inj.mp <;> change _ = (0 : Nat) <;> omega
 
 private def emptyMarket : Market := Market.readBytes ByteArray.empty
 private def emptyLeg : Leg := Leg.readBytes ByteArray.empty
 
-/-- A fully settled market can hold an outstanding claim backed by the realized pool. -/
 theorem settled_positive_pnl_counterexample :
     ∃ m legs, MarketPnlSolvent m legs ∧ MktGlobalInv m ∧
       m.maxFrontBps.toNat ≤ 5000 ∧
@@ -177,10 +176,6 @@ theorem settled_positive_pnl_counterexample :
     have e := List.mem_singleton.mp ha
     subst a
     rfl
-
-
-/-! Oracle economics. The two raw totals may differ after ADL, so the rounding
-bounds are compared after multiplying each leg-side index move by its own raw total. -/
 
 private theorem oracle_rounding (oi rawW rawL deltaK : Nat)
     (hw : oi ≤ rawW) (hl : oi ≤ rawL) :
@@ -242,8 +237,9 @@ local elab "unfoldSidePayAt " h:ident : tactic => withMainContext do
   replaceMainGoal [← Meta.unfoldLocalDecl g (← getFVarId h) sidePayName]
 
 private theorem read_after_math {s t : SvmState} {p : Ptr} (hp : SpanValid p Market.size)
-    (hs : StepOK s t 8) : Market.read t p = Market.read s p :=
-  Market.read_eq_of_memStackOr hp hs.2.1 (fun _ _ => id)
+    (hs : StepOK s t 8) : Market.read t p = Market.read s p := by
+  have frame := hs.2.1
+  svm_frame_close
 
 private theorem winnerStep {oi raw delta gain : UInt64} {s t : SvmState} (sp : StackRoom s 8)
     (h : Core.SimpleOps.winnerGainK oi raw delta s = .ok gain t) :
@@ -269,7 +265,6 @@ private theorem loserStep {oi raw delta loss : UInt64} {s t : SvmState} (sp : St
     refine ⟨?_, hstep⟩
     simpa [loserLossKNat, ceilDivN, Nat.ne_of_gt hpos] using hval
 
-
 local macro "peel " run:ident " into " val:rcasesPat ", " st:rcasesPat ", " eq:rcasesPat : tactic =>
   `(tactic| obtain ⟨$val:rcasesPat, $st:rcasesPat, $eq:rcasesPat, $run:ident⟩ :=
     (bind_ok_iff _ _ _ _ _).mp $run:ident)
@@ -284,6 +279,32 @@ private theorem bindIte {α β : Type} (c : Prop) [Decidable c]
     (a b : SolanaM α) (k : α → SolanaM β) :
     ((if c then a else b) >>= k) = (if c then a >>= k else b >>= k) := by
   by_cases h : c <;> simp [h]
+
+set_option hygiene false in
+local macro "finishSidePay " ih:ident rh:ident il:ident rl:ident add:ident sub:ident : tactic =>
+  `(tactic| (
+      readMarket $ih
+      readMarket $rh
+      readMarket $il
+      readMarket $rl
+      peel run into dK, _, hMul
+      obtain ⟨_, _, hD, rfl⟩ := (checkedMul64_ok_iff _ _ _ _ _).mp hMul
+      peel run into gain, _, hGain
+      obtain ⟨hg, gs⟩ := winnerStep (sp.mono (by decide)) hGain
+      peel run into _, _, hAdd
+      obtain ⟨ha, _, _, hbound, _⟩ := $add _ _ _ _ _ hp hAdd
+      have asp := ((addU64AtErr_ok_iff _ _ _ _ _ _ _).mp hAdd).2.2.2
+      rw [← bindIte] at run
+      peel run into loss, _, hLoss
+      obtain ⟨hl, ls⟩ := loserStep (by
+        rw [asp]
+        exact gs.1.room_after sp) hLoss
+      peel run into _, _, hSub
+      obtain ⟨_, rfl⟩ := (pure_ok_iff _ _ _ _).mp run
+      obtain ⟨hb, _, _, hle, _⟩ := $sub _ _ _ _ _ _ hp hSub
+      rw [read_after_math hp ls, ha, read_after_math hp gs] at hb hle
+      rw [read_after_math hp gs] at hbound
+      exact ⟨gain, loss, hb, hD ▸ hg, hD ▸ hl, hbound, hle⟩))
 
 private theorem sidePay_readback {p : Ptr} {s t : SvmState} {winLong : Bool} {delta : UInt64}
     (hp : SpanValid p Market.size) (sp : StackRoom s 16)
@@ -307,48 +328,13 @@ private theorem sidePay_readback {p : Ptr} {s t : SvmState} {winLong : Bool} {de
   · simp only [hz, Bool.false_eq_true, ↓reduceIte] at run
     right
     cases winLong <;> simp only [Bool.false_eq_true, ↓reduceIte] at run ⊢
-    · readMarket Market.get_oiShort_ok_iff
-      readMarket Market.get_rawBasisShort_ok_iff
-      readMarket Market.get_oiLong_ok_iff
-      readMarket Market.get_rawBasisLong_ok_iff
-      peel run into dK, _, hMul
-      obtain ⟨_, _, hD, rfl⟩ := (checkedMul64_ok_iff _ _ _ _ _).mp hMul
-      peel run into gain, _, hGain
-      obtain ⟨hg, gs⟩ := winnerStep (sp.mono (by decide)) hGain
-      peel run into _, _, hAdd
-      obtain ⟨ha, _, _, hbound, _⟩ := Market.read_after_add_kShort _ _ _ _ _ hp hAdd
-      have asp := ((addU64AtErr_ok_iff _ _ _ _ _ _ _).mp hAdd).2.2.2
-      rw [← bindIte] at run
-      peel run into loss, _, hLoss
-      obtain ⟨hl, ls⟩ := loserStep (by rw [asp]; exact gs.1.room_after sp) hLoss
-      peel run into _, _, hSub
-      obtain ⟨_, rfl⟩ := (pure_ok_iff _ _ _ _).mp run
-      obtain ⟨hb, _, _, hle, _⟩ := Market.read_after_sub_kLong _ _ _ _ _ _ hp hSub
-      rw [read_after_math hp ls, ha, read_after_math hp gs] at hb hle
-      rw [read_after_math hp gs] at hbound
-      exact ⟨gain, loss, hb, hD ▸ hg, hD ▸ hl, hbound, hle⟩
-    · readMarket Market.get_oiLong_ok_iff
-      readMarket Market.get_rawBasisLong_ok_iff
-      readMarket Market.get_oiShort_ok_iff
-      readMarket Market.get_rawBasisShort_ok_iff
-      peel run into dK, _, hMul
-      obtain ⟨_, _, hD, rfl⟩ := (checkedMul64_ok_iff _ _ _ _ _).mp hMul
-      peel run into gain, _, hGain
-      obtain ⟨hg, gs⟩ := winnerStep (sp.mono (by decide)) hGain
-      peel run into _, _, hAdd
-      obtain ⟨ha, _, _, hbound, _⟩ := Market.read_after_add_kLong _ _ _ _ _ hp hAdd
-      have asp := ((addU64AtErr_ok_iff _ _ _ _ _ _ _).mp hAdd).2.2.2
-      rw [← bindIte] at run
-      peel run into loss, _, hLoss
-      obtain ⟨hl, ls⟩ := loserStep (by rw [asp]; exact gs.1.room_after sp) hLoss
-      peel run into _, _, hSub
-      obtain ⟨_, rfl⟩ := (pure_ok_iff _ _ _ _).mp run
-      obtain ⟨hb, _, _, hle, _⟩ := Market.read_after_sub_kShort _ _ _ _ _ _ hp hSub
-      rw [read_after_math hp ls, ha, read_after_math hp gs] at hb hle
-      rw [read_after_math hp gs] at hbound
-      exact ⟨gain, loss, hb, hD ▸ hg, hD ▸ hl, hbound, hle⟩
+    · finishSidePay Market.get_oiShort_ok_iff Market.get_rawBasisShort_ok_iff
+        Market.get_oiLong_ok_iff Market.get_rawBasisLong_ok_iff
+        Market.read_after_add_kShort Market.read_after_sub_kLong
+    · finishSidePay Market.get_oiLong_ok_iff Market.get_rawBasisLong_ok_iff
+        Market.get_oiShort_ok_iff Market.get_rawBasisShort_ok_iff
+        Market.read_after_add_kLong Market.read_after_sub_kShort
 
-/-- Each price or funding payment in Op 4 preserves solvency against the framed legs. -/
 theorem op4_oracle_update_preserves_pnlSolvent {p : Ptr} {s t : SvmState}
     {winLong : Bool} {delta : UInt64} {legs : List Leg}
     (hp : SpanValid p Market.size) (sp : StackRoom s 16)
@@ -365,9 +351,6 @@ theorem op4_oracle_update_preserves_pnlSolvent {p : Ptr} {s t : SvmState}
   · rw [hg, hl, h.balanced]
     exact oracle_rounding _ _ _ _ (h.balanced ▸ h.long_le_raw) h.short_le_raw
 
-
-/-- Op 4's accounting suffix includes both payments and the final typed stores.
-A zero delta represents a skipped payment. -/
 theorem oracle_price_and_funding_preserve_pnlSolvent {p : Ptr} {s a b c t : SvmState}
     {priceLong fundingLong : Bool} {priceDelta fundingDelta price slot : UInt64} {legs : List Leg}
     (hp : SpanValid p Market.size) (sp : StackRoom s 16) (sa : StackRoom a 16)
@@ -425,7 +408,6 @@ private theorem settled_unreal {m : Market} {ls : List Leg}
     have hn : (SIDE_SHORT == SIDE_LONG) = false := rfl
     simpa [TypedChainComposition.kSideOf, he, hn] using hs l hm
 
-/-- Discharge the product bound for an active leg from the chain keeper invariant. -/
 theorem settle_noSatLoss {w : TypedWorld} {db : AccountDb} {mk pk : Pubkey}
     {m p : ChainAcct} {j : Nat}
     (noSat : TypedNoSatLoss w db)
@@ -440,7 +422,6 @@ theorem settle_noSatLoss {w : TypedWorld} {db : AccountDb} {mk pk : Pubkey}
       (UInt64.size - 1) * D_PNL :=
   noSat mk m hm ml md ma pk p j hp pl pd hj ha hk hs hr hl
 
-/-- The saturated loss call covers the exact loss under the keeper bound. -/
 theorem settle_loss_covers_exact {raw diff loss : UInt64} {s t : SvmState}
     (sp : StackRoom s 8)
     (noSat : raw.toNat * diff.toNat ≤ (UInt64.size - 1) * D_PNL)
@@ -455,7 +436,6 @@ theorem settle_loss_covers_exact {raw diff loss : UInt64} {s t : SvmState}
   rw [hv, Nat.min_eq_right hc]
   exact TypedAdlSafety.le_ceilDivN_mul hd
 
-/-- The saturated gain call credits at most the exact gain. -/
 theorem settle_gain_le_exact {raw diff gain : UInt64} {s t : SvmState}
     (sp : StackRoom s 8)
     (run : mulDiv64Sat raw diff (POS_SCALE * K_SCALE) s = .ok gain t) :
@@ -475,8 +455,6 @@ structure PositionFieldsUnchanged (m m' : Market) : Prop where
   kLong : m'.kLong = m.kLong
   kShort : m'.kShort = m.kShort
 
-/-- Accounting preservation for a settled row given the postings and loss coverage.
-Paid amounts include burned claims, capital debits, and any collected buffer charge. -/
 theorem kernel_settle_preserves_pnlSolvent {m m' : Market} {xs ys : List Leg} {l l' : Leg}
     (h : MarketPnlSolvent m (xs ++ [l] ++ ys)) (fields : PositionFieldsUnchanged m m')
     (side : l'.side = l.side) (raw : l'.rawBasis = l.rawBasis)
@@ -499,7 +477,6 @@ theorem kernel_settle_preserves_pnlSolvent {m m' : Market} {xs ys : List Leg} {l
   · apply replace_solvent h fields.kLong fields.kShort
     simpa [posting, settled.1, settled.2] using coverage
 
-/-- Deriving ADL preserves the raw-weighted ADL bound. -/
 theorem deriveAdl_respects_raw {oi raw adl : UInt64} {s t : SvmState}
     (sp : StackRoom s 8) (hoi : oi.toNat ≤ raw.toNat)
     (run : deriveAdlU64 oi raw s = .ok adl t) :
@@ -514,20 +491,14 @@ theorem deriveAdl_respects_raw {oi raw adl : UInt64} {s t : SvmState}
   · rw [Nat.mul_comm raw.toNat, Nat.mul_comm oi.toNat, c_adl_one]
     exact Nat.div_mul_le_self _ _
 
-/-- Opening's raw mint covers the effective quantity, including after ADL. -/
 theorem trade_open_raw_covers_qty {qty oi raw add : UInt64} {s t : SvmState}
     (sp : StackRoom s 8) (run : postAdlRawAddU64 qty oi raw s = .ok add t) :
     qty.toNat ≤ add.toNat := by
   rw [(postAdlRawAddU64_spec sp run).1]
   split
   · exact Nat.le_refl _
-  · split
-    · exact Nat.le_refl _
-    · exact Nat.le_max_left _ _
+  · split <;> first | exact Nat.le_refl _ | exact Nat.le_max_left _ _
 
-/-- Open, reduce and transfer edit legs at the current K. The typed post-state
-records supply the common OI, exact leg totals and the ADL bounds. Transfers
-can reuse the bounds from their unchanged market position fields. -/
 theorem kernel_trade_preserves_pnlSolvent {m m' : Market} {xs ys old new : List Leg}
     (h : MarketPnlSolvent m (xs ++ old ++ ys))
     (hkL : m'.kLong = m.kLong) (hkS : m'.kShort = m.kShort)
@@ -548,8 +519,6 @@ theorem kernel_trade_preserves_pnlSolvent {m m' : Market} {xs ys old new : List 
   apply replace_solvent h hkL hkS
   simp [sameNet, ol, os, nl, ns]
 
-/-- The paired active liquidation branch snaps both sides to zero OI when either
-post-reduction side falls below the ADL floor. -/
 theorem liquidation_dust_snap (remaining rawL rawS adlL adlS : UInt64) :
     let belowFloor := (rawL > 0 && adlL < ADL_MIN) || (rawS > 0 && adlS < ADL_MIN)
     let oi := if remaining > 0 && belowFloor then 0 else remaining
@@ -565,8 +534,6 @@ theorem liquidation_dust_snap (remaining rawL rawS adlL adlS : UInt64) :
       exact h
     · exact Or.inl (u64_eq_zero_of_not_pos hpos)
 
-/-- An active liquidation or clear removes a settled row. The common OI
-hypothesis includes a dead-side clear and the bilateral dust snap. -/
 theorem kernel_liq_and_clear_preserves_pnlSolvent {m m' : Market} {xs ys : List Leg} {l : Leg}
     (h : MarketPnlSolvent m (xs ++ [l] ++ ys))
     (hkL : m'.kLong = m.kLong) (hkS : m'.kShort = m.kShort)
@@ -583,11 +550,6 @@ theorem kernel_liq_and_clear_preserves_pnlSolvent {m m' : Market} {xs ys : List 
   simpa using kernel_trade_preserves_pnlSolvent (new := []) h hkL hkS sameNet
     (by simpa using settled) (by simp) balance (by simpa using rawL) (by simpa using rawS)
     oiL oiS (deriveAdl_respects_raw spL oiL adlL) (deriveAdl_respects_raw spS oiS adlS)
-
-
-/-! These executions use typed setters to build the input. The short leg has one
-unit of unrealized loss and no capital, margin, or buffer to pay it. The long
-leg carries a one-unit claim. -/
 
 private def witnessDex : Ptr := ACC_MEM_LO
 private def witnessMarket : Ptr := witnessDex + 1024
@@ -644,8 +606,6 @@ private theorem witness_settle_readback :
   decide
 
 set_option maxRecDepth 4096 in
-/-- A successful bankrupt settlement can consume unrealized loss backing and
-enter wind-down, even though the loss amount fits without saturation. -/
 theorem uncovered_settlement_counterexample :
     ∃ d m p s t long : UInt64, ∃ pre post : SvmState,
       MarketPnlSolvent (Market.read pre m)
@@ -678,7 +638,6 @@ private theorem witness_close_readback :
   change (0 : UInt64) ≠ POS_SCALE
   decide
 
-/-- A wind-down close can break OI equality through Core's single-side close. -/
 theorem winddown_close_counterexample :
     ∃ m : Ptr, ∃ s t : SvmState, ∃ ls : List Leg,
       MarketPnlSolvent (Market.read s m) ls ∧ (Market.read s m).status = STATUS_WINDDOWN ∧
@@ -696,38 +655,21 @@ theorem winddown_close_counterexample :
       ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
     exact ⟨witnessMarket, pre, t, witnessLegs pre, h, by decide, hrun, observed⟩
 
-
-/-- Repaying fronted insurance or crediting the realized pool has the same
-effect on the market's net settled position. -/
 theorem loser_payment_poolNet {d m p lp : Ptr} {s t : SvmState} {pay : UInt64}
     (f : Frame d m p lp) (run : creditMarketFromLoser d m pay s = .ok () t) :
     poolNet (Market.read t m) = poolNet (Market.read s m) + pay.toNat := by
   obtain ⟨_, mt, ctx, _, he, _, _⟩ :=
     creditMarketFromLoser_spec f pay s t rfl rfl rfl rfl run
   have bound := (creditMarketFromLoser_bounds f pay s t rfl rfl rfl rfl run).1
-  let pre := Market.read s m
-  let repay := minU pay pre.insFronted
-  have minEq : repay.toNat = min pay.toNat pre.insFronted.toNat := minU_toNat _ _
-  have hpay : repay.toNat ≤ pay.toNat := by omega
-  have hfront : repay.toNat ≤ pre.insFronted.toNat := by omega
-  change mt = { pre with
-    insFronted := pre.insFronted - repay
-    insurance := pre.insurance + repay
-    cumRepaid := pre.cumRepaid + repay
-    realizedPool := pre.realizedPool + (pay - repay) } at he
+  have hm := minU_toNat pay (Market.read s m).insFronted
+  have hpay : (minU pay (Market.read s m).insFronted).toNat ≤ pay.toNat := by omega
+  have hfront : (minU pay (Market.read s m).insFronted).toNat ≤
+      (Market.read s m).insFronted.toNat := by omega
   have hrem := u64_sub_toNat hpay
-  have hadd : pre.realizedPool.toNat + (pay - repay).toNat < 2 ^ 64 := by
-    rw [hrem]
-    exact bound
   rw [ctx.rm, he]
-  change ((pre.realizedPool + (pay - repay)).toNat : Int) - pre.totalPosPnl.toNat -
-      (pre.insFronted - repay).toNat = poolNet pre + pay.toNat
-  rw [u64_add_toNat hadd, hrem, u64_sub_toNat hfront]
-  unfold poolNet
+  simp only [poolNet, u64_sub_toNat hfront, u64_add_toNat (hrem ▸ bound), hrem]
   omega
 
-/-- The winner's realization preserves net settled PnL. The headroom premise
-is sufficient for the fronted amount, which is at most the realized claim. -/
 theorem winner_realization_poolNet {d m p lp : Ptr} {s t : SvmState} {pos ret : UInt64}
     (f : Frame d m p lp) (sp : StackRoom s 8)
     (room : (Market.read s m).insFronted.toNat + pos.toNat < 2 ^ 64)
@@ -737,36 +679,21 @@ theorem winner_realization_poolNet {d m p lp : Ptr} {s t : SvmState} {pos ret : 
     ⟨_, ctx⟩ | ⟨_, hpos, _, mt, _, ctx, _, _, _, _, paid⟩
   · rw [ctx.rm]
   rw [ctx.rm]
-  let pre := Market.read s m
-  change pos.toNat ≤ pre.totalPosPnl.toNat at hpos
-  change pre.insFronted.toNat + pos.toNat < 2 ^ 64 at room
   rcases paid with ⟨hpool, _, he, _⟩ | ⟨_, he, _⟩
-  · change pre.totalPosPnl.toNat ≤ pre.realizedPool.toNat at hpool
-    have hR : pos.toNat ≤ pre.realizedPool.toNat := by omega
-    rw [he]
-    change ((pre.realizedPool - pos).toNat : Int) - (pre.totalPosPnl - pos).toNat -
-      pre.insFronted.toNat = poolNet pre
-    rw [u64_sub_toNat hR, u64_sub_toNat hpos]
-    unfold poolNet
+  · have hR : pos.toNat ≤ (Market.read s m).realizedPool.toNat := Nat.le_trans hpos hpool
+    simp only [he, poolNet, u64_sub_toNat hR, u64_sub_toNat hpos]
     omega
-  · let fromPool := minU pos pre.realizedPool
-    have minEq : fromPool.toNat = min pos.toNat pre.realizedPool.toNat := minU_toNat _ _
-    have hR : fromPool.toNat ≤ pre.realizedPool.toNat := by omega
-    have hP : fromPool.toNat ≤ pos.toNat := by omega
-    have hrest := u64_sub_toNat hP
-    have hF : pre.insFronted.toNat + (pos - fromPool).toNat < 2 ^ 64 := by
+  · let fromPool := minU pos (Market.read s m).realizedPool
+    have hm : fromPool.toNat = min pos.toNat (Market.read s m).realizedPool.toNat := minU_toNat _ _
+    have hR : fromPool.toNat ≤ (Market.read s m).realizedPool.toNat := by omega
+    have hrest := u64_sub_toNat (show fromPool.toNat ≤ pos.toNat by omega)
+    have hF : (Market.read s m).insFronted.toNat + (pos - fromPool).toNat < 2 ^ 64 := by
       rw [hrest]
       omega
-    rw [he]
-    change ((pre.realizedPool - fromPool).toNat : Int) - (pre.totalPosPnl - pos).toNat -
-      (pre.insFronted + (pos - fromPool)).toNat = poolNet pre
-    rw [u64_sub_toNat hR, u64_sub_toNat hpos, u64_add_toNat hF, hrest]
-    unfold poolNet
+    dsimp only [fromPool] at hm hR hF hrest
+    simp only [he, poolNet, u64_sub_toNat hR, u64_sub_toNat hpos, u64_add_toNat hF, hrest]
     omega
 
-/-- Package the covered settlement result with the verified kernel frame.
-The posting and coverage premises describe the net paid and credited amounts
-for the selected row. -/
 theorem settleAndRefreshLeg_preserves_of_covered_posting {d m p : Ptr} {idx slot rr : UInt64}
     {s t : SvmState} {ab : Bool} {xs ys : List Leg} {paid credited : Nat}
     (pf : PFrame d m p) (hi : idx.toNat < 8) (sp : StackRoom s (40 + 8 + 8))
@@ -792,9 +719,6 @@ theorem settleAndRefreshLeg_preserves_of_covered_posting {d m p : Ptr} {idx slot
   exact ⟨kernel_settle_preserves_pnlSolvent h fields side raw entry posting coverage,
     ctx.rd ▸ buckets, other⟩
 
-
-/-- Core's active single-side clear changes the selected raw total and ADL only.
-The generated field names select the typed side in the Core API. -/
 theorem active_closeLong_readback {p rawClose : UInt64} {s t : SvmState}
     (hp : SpanValid p Market.size) (sp : StackRoom s 8)
     (run : closeSingleLegSide p Market.oiLongOff Market.rawBasisLongOff Market.adlLongOff
@@ -821,15 +745,14 @@ theorem active_closeLong_readback {p rawClose : UInt64} {s t : SvmState}
   peel run into adl, _, derive
   have step := (deriveAdlU64_spec hsp derive).2.2
   obtain ⟨hAdl, _⟩ := Market.read_after_set_adlLong _ _ _ _ hp run
-  have hbound := deriveAdl_respects_raw hsp (by rw [hoi]; exact Nat.zero_le _) derive
+  have hbound := deriveAdl_respects_raw hsp (by
+    rw [hoi]
+    exact Nat.zero_le _) derive
   refine ⟨hoi, hle, adl, ?_, ?_⟩
   · rw [hAdl, read_after_math hp step, hraw]
   · rw [hoi] at hbound
     exact Nat.eq_zero_of_le_zero hbound
 
-
-/-- A successful Core bilateral reduction checks both post-reduction bounds and
-executes both derived ADL calls before committing the reduced positions. -/
 theorem bilateralReduceCore_checked_sides {m p q : Ptr} {i j qty redL redS slot : UInt64}
     {s t : SvmState} {requirePosRemEff : Bool} (sp : StackRoom s 16)
     (run : bilateralReduceCore m p q i j qty redL redS slot requirePosRemEff s = .ok () t) :
@@ -844,21 +767,14 @@ theorem bilateralReduceCore_checked_sides {m p q : Ptr} {i j qty redL redS slot 
       deriveAdlU64 oiL rawL s = .ok a sa ∧ deriveAdlU64 oiS rawS sa = .ok b sb ∧
       rawL.toNat * a.toNat ≤ oiL.toNat * ADL_ONE.toNat ∧
       rawS.toNat * b.toNat ≤ oiS.toNat * ADL_ONE.toNat := by
-  unfold bilateralReduceCore at run
-  readMarket Market.get_oiLong_ok_iff
-  readMarket Market.get_oiShort_ok_iff
-  readMarket Market.get_rawBasisLong_ok_iff
-  readMarket Market.get_rawBasisShort_ok_iff
-  peel run into _, _, ensureInput
-  obtain ⟨_, rfl⟩ := (require_ok_iff _ _ _ _ _).mp ensureInput
-  readMarket Leg.get_rawBasis_ok_iff
-  readMarket Leg.get_rawBasis_ok_iff
-  peel run into _, _, ensureLegs
-  obtain ⟨_, rfl⟩ := (require_ok_iff _ _ _ _ _).mp ensureLegs
+  unfold bilateralReduceCore Market.get_oiLong Market.get_oiShort Market.get_rawBasisLong
+    Market.get_rawBasisShort Leg.get_rawBasis at run
   dsimp only at run
-  peel run into _, _, ensureBounds
-  obtain ⟨bounds, rfl⟩ := (require_ok_iff _ _ _ _ _).mp ensureBounds
-  simp only [Bool.and_eq_true, decide_eq_true_eq, UInt64.le_iff_toNat_le] at bounds
+  svm_peel_fast run
+  let pre := Market.read s m
+  have bounds : pre.oiLong - qty ≤ pre.rawBasisLong - redL ∧ pre.oiShort - qty ≤ pre.rawBasisShort - redS := by
+    assumption
+  simp only [UInt64.le_iff_toNat_le] at bounds
   peel run into a, sa, deriveL
   peel run into b, sb, deriveS
   have spL := sp.mono (by decide : 8 ≤ 16)
@@ -866,7 +782,6 @@ theorem bilateralReduceCore_checked_sides {m p q : Ptr} {i j qty redL redS slot 
   exact ⟨fun he => congrArg (· - qty) he, bounds.1, bounds.2, a, b, sa, sb, deriveL, deriveS,
     deriveAdl_respects_raw spL bounds.1 deriveL, deriveAdl_respects_raw spS bounds.2 deriveS⟩
 
-/-- The bounty bounds for a live active market in the typed account database. -/
 theorem typed_chain_bounty_not_claimable_maxFront5000
     {prog dex key : Pubkey} {db : AccountDb} {keys : List Pubkey} {a : ChainAcct}
     {I0 SN S0 : Nat} (h : TypedMktPnlSolventInv prog dex db key keys)
@@ -886,7 +801,6 @@ theorem typed_chain_bounty_not_claimable_maxFront5000
         m.insFronted = 0 ∧ m.totalPosPnl.toNat ≤ m.realizedPool.toNat) :=
   typed_bounty_not_claimable_maxFront5000 (h.2.2 a ha live sameDex active)
 
-/-- At equal side ratios the oracle's per-raw rounding gap is at most one K unit. -/
 theorem oracle_rounding_gap (oi raw deltaK : Nat) (hraw : 0 < raw) (hoi : oi ≤ raw) :
     winnerGainKNat oi raw deltaK ≤ loserLossKNat oi raw deltaK ∧
       loserLossKNat oi raw deltaK ≤ winnerGainKNat oi raw deltaK + 1 :=
