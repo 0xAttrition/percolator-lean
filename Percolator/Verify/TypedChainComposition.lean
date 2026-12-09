@@ -413,12 +413,12 @@ def DexBucketsConserved (d : Dex) : Prop :=
   d.totalCapital.toNat + d.totalInsurance.toNat + d.totalResidual.toNat +
     d.totalRewards.toNat + d.totalBuffer.toNat = d.vaultBalance.toNat
 
-/-- Per-market global invariant matching `Promises.ChainGlobalInv`:
-    ADL factors bounded by `ADL_ONE`, `maxFrontBps ≤ 5000`, `realizedPool`/`insFronted` mutex,
+/-- Per-market global invariant matching `Promises.ChainGlobalInv` (`Spec.ChainMktMaxFrontValid`):
+    ADL factors bounded by `ADL_ONE`, `maxFrontBps ≤ BPS_DEN` (`10_000`), `realizedPool`/`insFronted` mutex,
     zero fronting when `maxFrontBps = 0`, and bounded pro-rata resolution ratio. -/
 def MktGlobalInv (m : Market) : Prop :=
   m.adlLong ≤ ADL_ONE ∧ m.adlShort ≤ ADL_ONE ∧
-  m.maxFrontBps.toNat ≤ 5000 ∧
+  m.maxFrontBps.toNat ≤ BPS_DEN.toNat ∧
   (m.realizedPool = 0 ∨ m.insFronted = 0) ∧
   (m.maxFrontBps = 0 → m.insFronted = 0) ∧
   (m.status = STATUS_RESOLVED → m.resolvedNum.toNat ≤ m.resolvedDen.toNat)
