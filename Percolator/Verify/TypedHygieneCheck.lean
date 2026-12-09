@@ -20,6 +20,7 @@ import Percolator.Verify.TypedOutageExit
 import Percolator.Verify.TypedLiqPhases
 import Percolator.Verify.TypedLiqMode1
 import Percolator.Verify.TypedLiqId
+import Percolator.Verify.TypedLiqEnv4
 import Percolator.Verify.TypedSimpleWire
 import Percolator.Verify.TypedVaultWire
 import Percolator.Verify.TypedTradeWire1
@@ -94,6 +95,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedLiqPhases.",
     "Percolator.Verify.TypedLiqMode1.",
     "Percolator.Verify.TypedLiqId.",
+    "Percolator.Verify.TypedLiqEnv4.",
     "Percolator.Verify.TypedSimpleWire.",
     "Percolator.Verify.TypedVaultWire.",
     "Percolator.Verify.TypedTradeWire1.",
