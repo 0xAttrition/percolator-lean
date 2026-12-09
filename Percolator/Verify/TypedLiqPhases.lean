@@ -25,6 +25,7 @@ import Percolator.Verify.TypedKernelInvMkt
 import Percolator.Verify.TypedKernelInvPfl
 import Percolator.Verify.TypedCommitAndSplBridge
 import Percolator.Verify.TypedChainComposition
+import Percolator.Verify.TypedLiqMeta
 
 namespace Percolator.Verify.TypedLiqPhases
 
@@ -748,6 +749,7 @@ theorem liqPostFresh_split (dex mkt victim liqTok mint vault tokProg : AccountVi
     (h : liqPostFresh dex mkt victim liqTok mint vault tokProg lp posPnl rawClose remRaw freeCap legLock legMm
       shortfall mode side tail s0 = .ok () sPost) :
     ∃ (liqFee : UInt64) (sFeeIn sFee : SvmState), StepOK s0 sFeeIn 56 ∧
+      Percolator.Verify.TypedLiqMeta.MPq s0 sFeeIn ∧
       liqFee.toNat ≤ freeCap.toNat + legLock.toNat ∧ (mode = 1 ∨ 0 < shortfall.toNat) ∧
       liqFeeBlock (AccountView.dataPtr dex) (AccountView.dataPtr victim) lp freeCap legLock liqFee
         tokProg vault mint liqTok (AccountView.keyPtr dex) sFeeIn = .ok () sFee ∧
@@ -775,8 +777,10 @@ theorem liqPostFresh_split (dex mkt victim liqTok mint vault tokProg : AccountVi
   have hs5' := hs5.symm; subst hs5'
   obtain ⟨closeEff, s6, h11, h12⟩ := (bind_ok_iff _ _ _ _ _).mp h10
   have st6 := sideEffQty_stepOK _ _ _ _ (hSp.mono (by omega)) h11
+  have m6 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_sEff _ _ _) h11
   obtain ⟨notional, s7, h13, h14⟩ := (bind_ok_iff _ _ _ _ _).mp h12
   obtain ⟨-, -, st7⟩ := mulDiv64Ceil_step (StackStep.room_after (need := 8) (k := 8) (hSp.mono (by omega)) st6.1) h13
+  have m7 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.mdc _ _ _) h13
   obtain ⟨bps, s8, h15, h16⟩ := (bind_ok_iff _ _ _ _ _).mp h14
   obtain ⟨-, hs8⟩ := (Market.get_liqFeeBps_ok_iff _ _ _ _).mp h15
   have hs8' := hs8.symm; subst hs8'
@@ -784,6 +788,7 @@ theorem liqPostFresh_split (dex mkt victim liqTok mint vault tokProg : AccountVi
   have st67 := StepOK.trans st6 st7
   have hR9 : StackRoom s7 8 := StackStep.room_after (need := 8) (k := 16) (hSp.mono (by omega)) st67.1
   obtain ⟨-, -, st9⟩ := mulDiv64_step hR9 h17
+  have m9 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.md _ _ _) h17
   have st24 := StepOK.trans st67 st9
   have hR24 : StackRoom s9 40 := StackStep.room_after (need := 40) (k := 24) (hSp.mono (by omega)) st24.1
   have hFeeLe : (if maxFee < avail then maxFee else avail).toNat ≤ freeCap.toNat + legLock.toNat := by
@@ -791,17 +796,18 @@ theorem liqPostFresh_split (dex mkt victim liqTok mint vault tokProg : AccountVi
     · simp only [hl, ↓reduceIte]; have := UInt64.lt_iff_toNat_lt.mp hl; omega
     · simp only [hl, ↓reduceIte]; omega
   generalize (if maxFee < avail then maxFee else avail) = fee at h18 hFeeLe
-  have fin : ∀ {sB : SvmState}, StepOK s0 sB 56 →
+  have fin : ∀ {sB : SvmState}, StepOK s0 sB 56 → Percolator.Verify.TypedLiqMeta.MPq s0 sB →
       liqFeeThen dex victim liqTok mint vault tokProg lp freeCap legLock fee tail sB = .ok () sPost →
       ∃ (liqFee : UInt64) (sFeeIn sFee : SvmState), StepOK s0 sFeeIn 56 ∧
+        Percolator.Verify.TypedLiqMeta.MPq s0 sFeeIn ∧
         liqFee.toNat ≤ freeCap.toNat + legLock.toNat ∧ (mode = 1 ∨ 0 < shortfall.toNat) ∧
         liqFeeBlock (AccountView.dataPtr dex) (AccountView.dataPtr victim) lp freeCap legLock liqFee
           tokProg vault mint liqTok (AccountView.keyPtr dex) sFeeIn = .ok () sFee ∧
         tail sFee = .ok () sPost := by
-    intro sB hst hx
+    intro sB hst hmp hx
     rw [liqFeeThen_eq] at hx
     obtain ⟨u, sFee, hblk, htail⟩ := (bind_ok_iff _ _ _ _ _).mp hx
-    exact ⟨fee, sB, sFee, hst, hFeeLe, hModeP, hblk, htail⟩
+    exact ⟨fee, sB, sFee, hst, hmp, hFeeLe, hModeP, hblk, htail⟩
   by_cases hr : remRaw > 0
   · simp only [hr, ↓reduceIte] at h18
     obtain ⟨minMm, s10, h19, h20⟩ := (bind_ok_iff _ _ _ _ _).mp h18
@@ -812,12 +818,15 @@ theorem liqPostFresh_split (dex mkt victim liqTok mint vault tokProg : AccountVi
     have hs11' := hs11.symm; subst hs11'
     obtain ⟨remEff, s12, h23, h24⟩ := (bind_ok_iff _ _ _ _ _).mp h22
     have st12 := sideEffQty_stepOK _ _ _ _ (hR24.mono (by omega)) h23
+    have m12 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_sEff _ _ _) h23
     obtain ⟨remCap, s13, h25, h26⟩ := (bind_ok_iff _ _ _ _ _).mp h24
     have hR12 : StackRoom s12 32 := StackStep.room_after (need := 32) (k := 8) (hR24.mono (by omega)) st12.1
     have st13 := sideCloseCap_stepOK _ _ _ _ (hR12.mono (by omega)) h25
+    have m13 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_scc _ _ _) h25
     obtain ⟨remMm, s14, h27, h28⟩ := (bind_ok_iff _ _ _ _ _).mp h26
     have hR13 : StackRoom s13 16 := StackStep.room_after (need := 16) (k := 8) (hR12.mono (by omega)) st13.1
     obtain ⟨-, st14⟩ := computeMarginWithFloor_spec hR13 h27
+    have m14 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_cmf _ _ _ _) h27
     obtain ⟨postEq, s15, h29, h30⟩ := (bind_ok_iff _ _ _ _ _).mp h28
     obtain ⟨-, -, -, hs15⟩ := (checkedAdd64_ok_iff _ _ _ _ _).mp h29
     have hs15' := hs15.symm; subst hs15'
@@ -825,9 +834,10 @@ theorem liqPostFresh_split (dex mkt victim liqTok mint vault tokProg : AccountVi
     obtain ⟨-, hs16⟩ := (require_ok_iff _ _ _ _ _).mp h31
     have hs16' := hs16.symm; subst hs16'
     have stB := ((st24.trans st12).trans st13).trans st14
-    exact fin ⟨by have := stB.1.1; have := stB.1.2; exact ⟨by omega, this⟩, stB.2⟩ h32
+    exact fin ⟨by have := stB.1.1; have := stB.1.2; exact ⟨by omega, this⟩, stB.2⟩
+      ((((m6.trans m7).trans m9).trans m12).trans m13 |>.trans m14) h32
   · simp only [hr, ↓reduceIte] at h18
-    exact fin ⟨⟨by have := st24.1.1; omega, st24.1.2⟩, st24.2⟩ h18
+    exact fin ⟨⟨by have := st24.1.1; omega, st24.1.2⟩, st24.2⟩ ((m6.trans m7).trans m9) h18
 
 local macro "peel " h:ident " with " v:ident st:ident run:ident : tactic =>
   `(tactic| obtain ⟨$v, $st, $run, $h⟩ := (bind_ok_iff _ _ _ _ _).mp $h)
@@ -1013,8 +1023,10 @@ theorem liq_peel_phases {input : Ptr} {s sPost : SvmState}
       ⟨_, _, hn⟩, ⟨_, _, hmode⟩, ⟨_, _, hq⟩, ⟨_, _, hClock⟩, ⟨_, _, hMid⟩, ⟨_, _, hLocate⟩,
       of_decide_eq_true hIndex, ⟨_, _, hSide⟩, hOpen.1, ⟨_, _, hRaw⟩,
       UInt64.lt_iff_toNat_lt.mp hOpen.2, hSettle, ⟨_, _, hContext⟩, hFresh, fun hRoom => ?_⟩
-    exact liqPostFresh_split dex mkt victim liqTok mint vault tokProg _ _ _ _ _ _ _ _ _ _
-      (liqTail dex mkt victim tokProg pid n shortfall mode side _ curSlot mid context i) hRoom h
+    obtain ⟨lf, sFeeIn, sFee, hst, -, hrest⟩ :=
+      liqPostFresh_split dex mkt victim liqTok mint vault tokProg _ _ _ _ _ _ _ _ _ _
+        (liqTail dex mkt victim tokProg pid n shortfall mode side _ curSlot mid context i) hRoom h
+    exact ⟨lf, sFeeIn, sFee, hst, hrest⟩
 
 end Peel
 

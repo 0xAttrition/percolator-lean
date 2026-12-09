@@ -45,6 +45,7 @@ import Percolator.Verify.TypedKernelInvPfl
 import Percolator.Verify.TypedCommitAndSplBridge
 import Percolator.Verify.TypedChainComposition
 import Percolator.Verify.TypedLiqPhases
+import Percolator.Verify.TypedLiqMeta
 import Percolator.Verify.TypedTradeAndLiqSpecs
 
 namespace Percolator.Verify.TypedLiqMode1
@@ -604,6 +605,7 @@ def LiqPrefix (input : Ptr) (s sPost : SvmState)
     (mode side : UInt8) (n reqQty rawB slotIdx curSlot mid shortfall freshCtx : UInt64)
     (sIn sSettle sFresh : SvmState) : Prop :=
       LiquidateBaseAccs.unpack input s = .ok (dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid) s ∧
+      Input.numAccounts input s = .ok n s ∧
       checkDMP dex mkt victim pid s = .ok () s ∧
       Market.require_dex (AccountView.dataPtr mkt) (AccountView.keyPtr dex) PErr.dexMismatch s = .ok () s ∧
       PortfolioHeader.require_dex (AccountView.dataPtr victim) (AccountView.keyPtr dex) PErr.dexMismatch s = .ok () s ∧
@@ -611,11 +613,13 @@ def LiqPrefix (input : Ptr) (s sPost : SvmState)
       requireKeyNe (AccountView.keyPtr liqTok) (AccountView.keyPtr vault) PErr.aliasedAccounts s = .ok () s ∧
       mode ≤ 1 ∧ slotIdx.toNat < 8 ∧ side ≠ SIDE_FLAT ∧ 0 < rawB.toNat ∧ curSlot = s.slot ∧
       Stk s sIn 40 ∧
+      findLegLoop (AccountView.dataPtr victim) mid 0 sIn = .ok slotIdx sIn ∧
       settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt) (AccountView.dataPtr victim)
         slotIdx curSlot (mode == 0) sIn = .ok shortfall sSettle ∧
       Stk sSettle sFresh (48 + 192) ∧ StackStep s sFresh 336 ∧
       LiqKeeps (AccountView.dataPtr dex) (AccountView.dataPtr mkt) (AccountView.dataPtr victim) s sFresh ∧
       ∃ (liqFee : UInt64) (sFeeIn sFee : SvmState), StepOK sFresh sFeeIn 56 ∧
+        Percolator.Verify.TypedLiqMeta.MPq s sFeeIn ∧
         liqFee.toNat ≤ (PortfolioHeader.read sSettle (AccountView.dataPtr victim)).capital.toNat +
           (Leg.read sSettle (legPtrAt (AccountView.dataPtr victim) slotIdx)).lockedMm.toNat ∧
         (mode = 1 ∨ 0 < shortfall.toNat) ∧
@@ -663,6 +667,7 @@ theorem liq_prefix_state {input : Ptr} {s sPost : SvmState} (hSp : StackRoom s 2
   passCheck h with hActive
   peel h with curSlot sIn hClock
   obtain ⟨cm, cs, cr⟩ := getClockSlot_stk (hSp.mono (by omega)) hClock
+  have mClk := Percolator.Verify.TypedLiqMeta.MPq.of_pres Percolator.Verify.TypedLiqMeta.mp_clock hClock
   have hIn : Stk s sIn 40 := ⟨cm, cs⟩
   have hSpIn : StackRoom sIn 2008 := StackStep.room_after (need := 2008) (k := 40) hSp cs
   ppeel h with u5 hOr by (oracleFresh_pure _ _)
@@ -679,6 +684,7 @@ theorem liq_prefix_state {input : Ptr} {s sPost : SvmState} (hSp : StackRoom s 2
     omega
   peel h with shortfall sSettle hSettle
   obtain ⟨hKS, hStS⟩ := settle_keeps pf hi curSlot (mode == 0) (hSpIn.mono (by omega)) hSettle
+  have mSet := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_settle _ _ _ _ _ _) hSettle
   have hSpS : StackRoom sSettle 1952 := StackStep.room_after (need := 1952) (k := 56) hSpIn hStS
   peel h with freeCap s1 hCap
   obtain ⟨hFreeCap, hs1⟩ := (PortfolioHeader.get_capital_ok_iff _ _ _ _).mp hCap
@@ -696,8 +702,10 @@ theorem liq_prefix_state {input : Ptr} {s sPost : SvmState} (hSp : StackRoom s 2
   -- market pointer array: `stackAlloc 8` + one store
   peel h with mktArr sA hA
   obtain ⟨hAl1, hp1, hsp1⟩ := Stk.of_alloc (n := 8) (k := 8) (by decide) (hSpS.mono (by omega)) hA
+  have mA := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.stackAlloc _) hA
   peel h with u7 sB hB
   have hSt2 : Stk sA sB 0 := Stk.of_frameStore (k := 8) (by decide) (by have := hSpS.2; omega) hB
+  have mB := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.st64 _ _ _) hB
   have hStArr : Stk sSettle sB 8 := (Stk.trans hAl1 hSt2).mono (by omega)
   have hSpB : StackRoom sB 1944 := StackStep.room_after (need := 1944) (k := 8) hSpS hStArr.2
   rcases ifRun h with ⟨_, h⟩ | ⟨_, h⟩ <;>
@@ -713,23 +721,37 @@ theorem liq_prefix_state {input : Ptr} {s sPost : SvmState} (hSp : StackRoom s 2
     dsimp only at h
     peel h with context sC hCtx
     obtain ⟨hAl2, hp2, hsp2⟩ := Stk.of_alloc (n := 40) (k := 40) (by decide) (hSpB.mono (by omega)) hCtx
+    have mC := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.stackAlloc _) hCtx
     have hHi : STACK_MEM_HI.toNat = 0x300000000 := rfl
     have hc40 : context.toNat + 40 ≤ STACK_MEM_HI.toNat := by have := hSpB.2; omega
     peel h with u8 sD0 hD0
     have z0 := Stk.of_frameStore (k := 40) (by decide) hc40 hD0
+    have md0 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.st64 _ _ _) hD0
     peel h with u9 sD1 hD1
     have z1 := Stk.of_frameStore (k := 40) (by decide) hc40 hD1
+    have md1 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.st64 _ _ _) hD1
     peel h with u10 sD2 hD2
     have z2 := Stk.of_frameStore (k := 40) (by decide) hc40 hD2
+    have md2 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.st64 _ _ _) hD2
     peel h with u11 sD3 hD3
     have z3 := Stk.of_frameStore (k := 40) (by decide) hc40 hD3
+    have md3 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.st64 _ _ _) hD3
     peel h with u12 sD4 hD4
     have z4 := Stk.of_frameStore (k := 40) (by decide) hc40 hD4
+    have md4 := Percolator.Verify.TypedLiqMeta.MPq.of_pres (SvmMetaPres.st64 _ _ _) hD4
     have hSetup : Stk sB sD4 40 :=
       (((((hAl2.trans z0).trans z1).trans z2).trans z3).trans z4).mono (by omega)
     have hSpD : StackRoom sD4 1904 := StackStep.room_after (need := 1904) (k := 40) hSpB hSetup.2
     peel h with u13 sFresh hFresh
     obtain ⟨hlm, hls⟩ := checkAllLegsFreshLoop_stack _ _ _ 0 false (by simpa using hSpD.mono (by omega)) hFresh
+    have mF := Percolator.Verify.TypedLiqMeta.MPq.of_pres (Percolator.Verify.TypedLiqMeta.mp_cafl _ _ _ _ _ 0 rfl) hFresh
+    have hMPs : Percolator.Verify.TypedLiqMeta.MPq s sFresh :=
+      Percolator.Verify.TypedLiqMeta.MPq.trans
+        (Percolator.Verify.TypedLiqMeta.MPq.trans
+          (Percolator.Verify.TypedLiqMeta.MPq.trans
+            (Percolator.Verify.TypedLiqMeta.MPq.trans mClk mSet) (mA.trans mB))
+          (mC.trans (md0.trans (md1.trans (md2.trans (md3.trans md4))))))
+        mF
     have hLoop : Stk sD4 sFresh 192 := ⟨hlm, by simpa using hls⟩
     have hFr : Stk sSettle sFresh (48 + 192) :=
       ((hStArr.trans hSetup).trans hLoop).mono (by omega)
@@ -739,11 +761,13 @@ theorem liq_prefix_state {input : Ptr} {s sPost : SvmState} (hSp : StackRoom s 2
     refine ⟨dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid, mode, side, n, reqQty, rawB, slotIdx,
       curSlot, mid, shortfall, context, sIn, sSettle, sFresh, ?_⟩
     unfold LiqPrefix
-    refine ⟨hParse, hDMP', hMD, hPD, hVM, hKN,
-      of_decide_eq_true hMode, hi, hOpen.1, UInt64.lt_iff_toNat_lt.mp hOpen.2, cr, hIn, hSettle, hFr, hStAll,
+    refine ⟨hParse, hn, hDMP', hMD, hPD, hVM, hKN,
+      of_decide_eq_true hMode, hi, hOpen.1, UInt64.lt_iff_toNat_lt.mp hOpen.2, cr, hIn, hLoc, hSettle, hFr, hStAll,
       (LiqKeeps.of_stk pf hIn).trans (hKS.trans (LiqKeeps.of_stk pf hFr)), ?_⟩
-    exact liqPostFresh_split dex mkt victim liqTok mint vault tokProg _ _ _ _ _ _ _ _ _ _
-      (liqTail dex mkt victim tokProg pid n shortfall mode side _ curSlot mid context slotIdx) hSpF h
+    obtain ⟨lf, sFeeIn, sFee, hst, hmp, hrest⟩ :=
+      liqPostFresh_split dex mkt victim liqTok mint vault tokProg _ _ _ _ _ _ _ _ _ _
+        (liqTail dex mkt victim tokProg pid n shortfall mode side _ curSlot mid context slotIdx) hSpF h
+    exact ⟨lf, sFeeIn, sFee, hst, hMPs.trans hmp, hrest⟩
 
 /-! ### BEGIN MODE1 -/
 
@@ -1046,6 +1070,33 @@ def TakerGuards (dex pfl lq lo : AccountView) (progId : Ptr) (s : SvmState) : Pr
   PortfolioHeader.require_dex (AccountView.dataPtr lq) (AccountView.keyPtr dex) PErr.dexMismatch s = .ok () s ∧
   PortfolioHeader.require_owner (AccountView.dataPtr lq) (AccountView.keyPtr lo) PErr.ownerMismatch s = .ok () s
 
+/-- The guards of the mode-1 arm of `liqTail`, extracted from a successful run: `n ≥ 9`, the two cursor steps and the
+eight `TakerGuards` checks at `sFee`. -/
+theorem liqTail_mode1_guards (dex mkt pfl tokProg : AccountView) (progId : Ptr) (n shortfall : UInt64) (side : UInt8)
+    (rawClose curSlot mid freshCtx slotIdx : UInt64) {sFee sPost : SvmState}
+    (h : liqTail dex mkt pfl tokProg progId n shortfall 1 side rawClose curSlot mid freshCtx slotIdx sFee = .ok () sPost) :
+    n ≥ 9 ∧ ∃ lq lo : AccountView, AccountView.nextCursor tokProg sFee = .ok lq sFee ∧
+      AccountView.nextCursor lq sFee = .ok lo sFee ∧ TakerGuards dex pfl lq lo progId sFee := by
+  unfold liqTail at h
+  simp only [beq_self_eq_true, ↓reduceIte] at h
+  passCheck h with hSf
+  passCheck h with hN
+  obtain ⟨lq, s1, hlq, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  have e1 := (PureM.eq_state (PureM.nextCursor _) hlq).symm
+  subst e1
+  obtain ⟨lo, s2, hlo, h⟩ := (bind_ok_iff _ _ _ _ _).mp h
+  have e2 := (PureM.eq_state (PureM.nextCursor _) hlo).symm
+  subst e2
+  pstepN h as g1
+  pstepN h as g2
+  pstepN h as g3
+  pstepN h as g4
+  pstepN h as g5
+  pstepN h as g6
+  pstepN h as g7
+  pstepN h as g8
+  exact ⟨of_decide_eq_true hN, lq, lo, hlq, hlo, g1, g2, g3, g4, g5, g6, g7, g8⟩
+
 theorem liq_mode1_phase_preserves {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64} (hi : slotIdx.toNat < 8)
     (dex mkt pfl tokProg : AccountView) (progId : Ptr) (n shortfall : UInt64) (side : UInt8)
     (rawClose curSlot mid freshCtx : UInt64) {sFee sPost : SvmState}
@@ -1312,7 +1363,7 @@ theorem liq_prefix_settle_fresh_preserves (hB : AgaveTxBounds c metas signers ix
       (liq_bundle_frames hB hCpi hU hD).choose_spec.2.2.2.2.2.2.2.2.2.1) h
   have hP := hPre
   unfold LiqPrefix at hP
-  obtain ⟨hU, hD, hMD, hPD, hVM, hKN, -⟩ := hP
+  obtain ⟨hU, -, hD, hMD, hPD, hVM, hKN, -⟩ := hP
   obtain ⟨b, hnd, e0, e1, e2, e3, e4, e5, e6, e7, pf, W0, W1, W2, o0, o1, o2⟩ := liq_bundle_frames hB hCpi hU hD
   subst e0 e1 e2 e3 e4 e5 e6 e7
   obtain ⟨hm, hv, -⟩ := checkVault_keys hVM
