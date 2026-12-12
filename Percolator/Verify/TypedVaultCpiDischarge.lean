@@ -3672,6 +3672,8 @@ private theorem pv_fresh : FreshHyp pvAccs pvState := by
       decide +kernel
     k4 := by
       decide +kernel
+    flat := by
+      decide +kernel
     inact := by
       intro j hj
       have fin : ∀ k : Fin 8, pvState.readU8 (pvAccs.vaultPfl.dataPtr + PflOff.headerSize +
