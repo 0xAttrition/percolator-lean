@@ -67,7 +67,7 @@ in a state satisfying it. Matched deltas across all successful Core opcodes rema
 | # | Invariant | Backing theorem(s) | Tier | Not covered / caveat | Test |
 |---:|---|---|---|---|---|
 | 1 | **5-bucket custody:** `C + I + R + F + B = V ≤ SPL vault`; surplus never decreases. (`V ≤ T`, not `=`: unsolicited transfers only add.) | [`TypedComposition.vault_never_insolvent`](Percolator/Verify/TypedComposition.lean#L64), [`TypedComposition.programAgaveTrace_vault_never_insolvent`](Percolator/Verify/TypedComposition.lean#L97) | A | — | all LiteSVM suites |
-| 2 | **No unauthorized outflow:** vault balance falls only on `Op 7, 9, 12, 21, 25`; exact inflow/outflow telescoping, `unauthorisedOut = 0`. | [`TypedComposition.no_unauthorized_outflow`](Percolator/Verify/TypedComposition.lean#L72), [`TypedComposition.bounty_not_claimable`](Percolator/Verify/TypedComposition.lean#L86), [`TypedCompanionSuite.core_outflow_ops_exhaustive`](Percolator/Verify/TypedCompanionSuite.lean#L1055) | A | Per-account balance monotonicity and the exact "six events without your signature" list are not whole-trace theorems. | `boring_*` |
+| 2 | **No unauthorized outflow:** vault balance falls only on `Op 7, 9, 12, 21, 25`; exact inflow/outflow telescoping, `unauthorisedOut = 0`. | [`TypedComposition.no_unauthorized_outflow`](Percolator/Verify/TypedComposition.lean#L72), [`TypedComposition.bounty_not_claimable`](Percolator/Verify/TypedComposition.lean#L86), [`TypedCompanionSuite.core_outflow_ops_exhaustive`](Percolator/Verify/TypedCompanionSuite.lean#L1057) | A | Per-account balance monotonicity and the exact "six events without your signature" list are not whole-trace theorems. | `boring_*` |
 | 3 | **Per-market invariant** `MktGlobalInv`: ADL indices `≤ ADL_ONE`, `maxFrontBps ≤ 10_000`, **PotMutex** `realizedPool = 0 ∨ insFronted = 0`, `maxFrontBps = 0 → insFronted = 0`, resolved ratio ≤ 1; per-portfolio `PflMmExact`. | [`TypedComposition.programAgaveTrace_preserves_globalInv`](Percolator/Verify/TypedComposition.lean#L51), [`TypedComposition.waveHandlers`](Percolator/Verify/TypedComposition.lean#L44) (21/21 handlers, zero hypotheses) | A | The exact wrapping front-counter identity `insFronted + cumRepaid = cumFronted` is a kernel-level fact (`creditMarketFromLoser_spec`, `realizeFrontedPnl_spec`), not a separate whole-trace theorem here. | `boring_*` |
 | 4 | **Frozen authorities:** `Dex.quoteMint`, `vaultPda`; per-market `oracleAuth`, `insuranceAuth`, `bufferAuth`, `rewardRecipient` never change (or the market is retired). | `w.Frozen` (= `AuthFrozen`) in [`TypedComposition.programAgaveTrace_preserves_globalInv`](Percolator/Verify/TypedComposition.lean#L51) | A | Program bytecode immutability is not modeled. | — |
 | 5 | **Frozen market rules (F-03):** the 10 fields `imBps, mmBps, liqFeeBps, tradeFeeBps, maxMoveBps, maxOi, minMm, fundingCfg, maxStaleness, maxFrontBps` never change across all 21 live opcodes (or the market is retired). 21 live opcodes `0,2,4–14,16,17,19,21–25`; the rest rejected. | [`TypedFrozenAndGenesis.market_rules_frozen_trace_unconditional`](Percolator/Verify/TypedFrozenAndGenesis.lean#L151), [`TypedFrozenAndGenesis.live_code_iff_not_dead`](Percolator/Verify/TypedFrozenAndGenesis.lean#L23), [`TypedFrozenAndGenesis.all_opcodes_dispatched_and_covered`](Percolator/Verify/TypedFrozenAndGenesis.lean#L29) | A | — | — |
@@ -158,8 +158,8 @@ Each companion is a standalone zero-key sBPF program; the specs are compiled-han
 - The compiled withdrawal pays `floor(burn × (capital + lockedMm) / totalShares)`, where `lockedMm`
   is the portfolio's total locked maintenance margin. Core requires enough free `capital` for the payout
   and enough total capital after the payout to cover `totalIm`. The NAV theorem has untied witnesses.
-  [Withdrawal handler (`handleWithdrawVault`)](Percolator/PercolatorVault.lean#L1350),
-  [NAV bounds (`percolatorVault_deposit_withdraw_nav_bounds`)](Percolator/Verify/TypedCompanionSuite.lean#L946)
+  [Withdrawal handler (`handleWithdrawVault`)](Percolator/PercolatorVault.lean#L1358),
+  [NAV bounds (`percolatorVault_deposit_withdraw_nav_bounds`)](Percolator/Verify/TypedCompanionSuite.lean#L948)
 - **10% entry / 20% exit hysteresis band (#59).** New risk enters only at `totalIm ≤ equity/10`
   (post-takeover check in `VaultTakeoverLiquidate`, and `requireAmmImEntryCap` on risk-increasing AMM fills).
   A paying `WithdrawVault` must leave `totalIm ≤ equity/5` (#52 F14a, unchanged), and a zero-payout dust burn
@@ -180,7 +180,7 @@ Each companion is a standalone zero-key sBPF program; the specs are compiled-han
   owner lamports) leave `vaultPfl` untouched, and the NAV-load input state is an untied witness (as before).
   No LiteSVM test reaches the zero-payout dust path.
   [dust-burn gate lemma (`pv_dust_burn_exit_gate_passes`)](Percolator/Verify/TypedCompanionSuite.lean#L851),
-  [Withdraw exit-gate theorem (`percolatorVault_deposit_withdraw_nav_bounds`)](Percolator/Verify/TypedCompanionSuite.lean#L946),
+  [Withdraw exit-gate theorem (`percolatorVault_deposit_withdraw_nav_bounds`)](Percolator/Verify/TypedCompanionSuite.lean#L948),
   [Headroom theorem (`pv_hysteresis_half_equity_withdrawal_headroom`)](Percolator/PercolatorVault.lean#L379),
   [on-chain guard form (`pv_hysteresis_exit_gate_passes`)](Percolator/PercolatorVault.lean#L389),
   [AMM entry cap (`requireAmmImEntryCap`)](Percolator/OracleAmmMatcher.lean#L909)

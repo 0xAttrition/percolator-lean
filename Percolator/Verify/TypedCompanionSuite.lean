@@ -875,10 +875,11 @@ def WithdrawChecks (input : Ptr) (s t : SvmState) : Prop :=
     ∃ (n : UInt64) (vault : AccountView) (ix : LeanSVM.ByteSlice) (prog : Ptr),
       parseIxOnly input s = .ok (n, vault, ix, prog) s ∧
       ∃ (receipt owner destTok dex pfl percProg : AccountView) (mCtx : Ptr) (slot cap nav out payout : UInt64)
-          (navIn navOut queueIn queueOut afterPre afterBurn mid : SvmState),
+          (navIn freshOut navOut queueIn queueOut afterPre afterBurn mid : SvmState),
         vault.nextCursor s = .ok receipt s ∧ receipt.nextCursor s = .ok owner s ∧ owner.nextCursor s = .ok destTok s ∧
         destTok.nextCursor s = .ok dex s ∧ dex.nextCursor s = .ok pfl s ∧
-        loadFreshPvNav vault.dataPtr pfl percProg mCtx slot 0 navIn = .ok (cap, nav) navOut ∧
+        loadFreshPvNav vault.dataPtr pfl percProg mCtx slot 0 navIn = .ok (cap, nav) freshOut ∧
+        pvCheckDepositSpotAligned vault.dataPtr pfl percProg mCtx true freshOut = .ok () navOut ∧
         let burn := navOut.readU64 (ix.ptr + 1)
         let shares := navOut.readU64 (vault.dataPtr + PvOff.totalShares)
         0 < burn ∧ burn ≤ shares ∧ DEAD_PV_SHARES ≤ shares - burn ∧
@@ -907,11 +908,12 @@ private theorem withdrawChecks {input : Ptr} {s t : SvmState}
   obtain ⟨pfl, hPfl, h⟩ := bind_pureM_ok h
   (iterate 42 skipStep h)
   step h with slot _ _
-  (iterate 12 skipStep h)
+  (iterate 13 skipStep h)
   obtain ⟨_, _, h⟩ := rI rS rS h
   step h with mCtx _ _
-  (iterate 3 skipStep h)
-  obtain ⟨⟨cap, nav⟩, navOut, hNav, h⟩ := (bind_ok_iff ..).mp h
+  (iterate 6 skipStep h)
+  obtain ⟨⟨cap, nav⟩, freshOut, hNav, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨⟨⟩, navOut, hSpot, h⟩ := (bind_ok_iff ..).mp h
   (iterate 3 replace h := SvmPeel.bind_loadU64_ok h)
   obtain ⟨hb, h⟩ := SvmPeel.bind_require_ok h
   svm_norm_guard hb
@@ -926,8 +928,8 @@ private theorem withdrawChecks {input : Ptr} {s t : SvmState}
   have hBurnTotal :
       (navOut.readU64 (ix.ptr + 1)).toNat ≤ (navOut.readU64 (vault.dataPtr + PvOff.totalShares)).toNat :=
     Nat.le_trans (le_iff_toNat.mp hb.1.1.2) (le_iff_toNat.mp hb.1.2)
-  refine ⟨n, vault, ix, prog, hp, receipt, owner, destTok, dex, pfl, _, mCtx, slot, cap, nav, out, payout, _, navOut,
-    queueIn, queueOut, afterPre, afterBurn, mid, hReceipt, hOwner, hDest, hDex, hPfl, hNav, hb.1.1.1,
+  refine ⟨n, vault, ix, prog, hp, receipt, owner, destTok, dex, pfl, _, mCtx, slot, cap, nav, out, payout, _, freshOut,
+    navOut, queueIn, queueOut, afterPre, afterBurn, mid, hReceipt, hOwner, hDest, hDex, hPfl, hNav, hSpot, hb.1.1.1,
     le_iff_toNat.mpr hBurnTotal, hb.2, hPayout, fun room => ?_, hQueue, hAccrue, hBurn, hApply, ?_⟩
   · have he : payout.toNat = pvWithdrawPayoutNat (navOut.readU64 (ix.ptr + 1)).toNat
         (navOut.readU64 (vault.dataPtr + PvOff.totalShares)).toNat cap.toNat := by

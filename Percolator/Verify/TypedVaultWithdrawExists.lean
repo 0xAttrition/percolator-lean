@@ -74,15 +74,20 @@ def hwB1 (a : Accs) (ix : LeanSVM.ByteSlice) (curSlot cap mk nm : UInt64) : Sola
   let livePayout ← if cap == 0 then pure 0 else LeanSVM.Math.mulDiv64 burnSh cap totSh
   hwB1b a curSlot burnSh curSh totSh livePayout mk nm
 
-def hwN2 (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt64) : SolanaM Unit := do
+def hwN2 (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt64) (preIm : UInt64 := 0) : SolanaM Unit := do
   let vData := AccountView.dataPtr a.vault
-  let nMkts := n - 11
-  let mktStart ← if nMkts > 0 then AccountView.nextCursor a.percProg else pure 0
+  let nMkts ← pvDepositMktCount vData a.vaultPfl (n - 1)
+  let mktStart ← if n > 11 then AccountView.nextCursor a.percProg else pure 0
   let mCtx ← stackAlloc 24
   storeU64 mCtx 0  mktStart
   storeU64 mCtx 8  (AccountView.keyPtr a.percProg)
   storeU64 mCtx 16 nMkts
+  let loadedCount ← loadU64 mCtx 16
+  SolanaM.require (preIm == 0 || loadedCount <= MAX_LEGS) Err.invalidInstructionData
+  let nMkts := if preIm == 0 then n - 11 else loadedCount
+  SolanaM.require (n >= 11 + nMkts) Err.notEnoughAccountKeys
   let (cap, _) ← loadFreshPvNav vData a.vaultPfl a.percProg mCtx curSlot
+  pvCheckDepositSpotAligned vData a.vaultPfl a.percProg mCtx true
   hwB1 a ix curSlot cap mktStart nMkts
 
 def hwNav (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt64) : SolanaM Unit := do
@@ -98,7 +103,7 @@ def hwNav (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt64) : 
   let curPend ← loadU64 vData PvOff.totalPendingShares
   let newPend ← checkedSub64 curPend pendDec
   storeU64 vData PvOff.totalPendingShares newPend
-  hwN2 a n ix curSlot
+  hwN2 a n ix curSlot preIm
 
 def hwPre (input : Ptr) : SolanaM Unit := do
   let (n, vault, ix, progId) ← Input.parseIxOnly input
@@ -1034,13 +1039,14 @@ structure FreshHyp (a : Accs) (s : SvmState) : Prop where
   k2 : readPubkey s (AccountView.ownerPtr a.vaultPfl) = readPubkey s (AccountView.keyPtr a.percProg)
   k3 : s.readU64 (a.vaultPfl + ABI.accDataLenOffset) = PflOff.size
   k4 : s.readU32 (AccountView.dataPtr a.vaultPfl + PflOff.magic) = MAGIC_PORTFOLIO
+  flat : s.readU64 (AccountView.dataPtr a.vaultPfl + PflOff.totalIm) = 0
   inact : ∀ j : UInt64, j.toNat < 8 →
     s.readU8 (AccountView.dataPtr a.vaultPfl + PflOff.headerSize + j * PflOff.legStride + LegOff.active) = 0
 
 theorem FreshHyp.stk {a : Accs} {ix : LeanSVM.ByteSlice} {s t : SvmState} (lay : Lay a ix)
     (f : MemStackOr s t (fun _ => False)) (h : FreshHyp a s) : FreshHyp a t := by
   obtain ⟨-, mV, -, -, -, mP, mHp, mHg, -⟩ := lay
-  obtain ⟨k1, k2, k3, k4, inact⟩ := h
+  obtain ⟨k1, k2, k3, k4, flat, inact⟩ := h
   have rp : ∀ {p : Ptr}, CpiBufAuto.inAccMem p 32 → readPubkey t p = readPubkey s p :=
     fun m => CpiBufAuto.readPubkey_outside_writes f m fun x _ h => h
   have e1 := rp (CpiBufAuto.inAccMem_hdr_key mHp)
@@ -1053,7 +1059,7 @@ theorem FreshHyp.stk {a : Accs} {ix : LeanSVM.ByteSlice} {s t : SvmState} (lay :
       s.readU32 (AccountView.dataPtr a.vaultPfl + PflOff.magic) :=
     CpiBufAuto.readU32_outside_writes f (CpiBufAuto.inAccMem_sub mP (off := PflOff.magic) (w := 4) (by decide))
       fun x _ h => h
-  refine ⟨?_, ?_, ?_, ?_, fun j hj => ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, fun j hj => ?_⟩
   · rw [e1, e4]
     exact k1
   · rw [e2, e3]
@@ -1062,6 +1068,11 @@ theorem FreshHyp.stk {a : Accs} {ix : LeanSVM.ByteSlice} {s t : SvmState} (lay :
     exact k3
   · rw [e6]
     exact k4
+  · rw [CpiBufAuto.readU64_outside_writes f
+      (CpiBufAuto.inAccMem_sub mP (off := PflOff.totalIm) (w := 8) (by decide)) (by
+        intro x hx hw
+        exact hw)]
+    exact flat
   · rw [CpiBufAuto.readU8_outside_writes f (leg_mem mP hj) fun x _ h => h]
     exact inact j hj
 
@@ -1085,6 +1096,19 @@ theorem capOf_stk {a : Accs} {ix : LeanSVM.ByteSlice} {s t : SvmState} (lay : La
     CpiBufAuto.readU64_outside_writes f (CpiBufAuto.inAccMem_sub mP (off := PflOff.totalLockedMm) (w := 8)
       (by decide)) fun x _ h => h]
 
+theorem flat_count (a : Accs) (n : UInt64) (w : SvmState) (fh : FreshHyp a w) :
+    pvDepositMktCount (AccountView.dataPtr a.vault) a.vaultPfl (n - 1) w = .ok (n - 11) w := by
+  unfold pvDepositMktCount
+  have hk : pubkeyEq (AccountView.keyPtr a.vaultPfl)
+      (AccountView.dataPtr a.vault + PvOff.vaultPortfolio) w = .ok true w := by
+    apply (pubkeyEq_ok_iff _ _ true w w).mpr
+    constructor
+    · simp only [fh.k1, decide_true]
+    · rfl
+  have sub : n - 1 - 10 = n - 11 := by bv_decide
+  simp [Bind.bind, SolanaM.bind, loadU64, rawLoadU64, AccountView.dataLen,
+    SolanaM.pure, Pure.pure, hk, fh.k3, fh.flat, SolanaM.require, sub]
+
 theorem n2_gen (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt64) (w : SvmState)
     {P : SvmState → Prop} (hn : ¬ (n - 11 > 0)) (room : StackRoom w 132) (lay : Lay a ix) (fh : FreshHyp a w)
     (h : B1Hyp a ix (capOf a w) w)
@@ -1093,9 +1117,17 @@ theorem n2_gen (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt6
       PreCpi a (w.readU64 (ix.ptr + 1)) (w.readU64 (AccountView.dataPtr a.receipt + PvRecOff.shares))
         (w.readU64 (AccountView.dataPtr a.vault + PvOff.totalShares)) (Wb1 a) 40 w u →
       ∃ v, hwCpi a r 0 (n - 11) u = .ok () v ∧ P v) :
-    ∃ v, hwN2 a n ix curSlot w = .ok () v ∧ P v := by
+    ∃ v, hwN2 a n ix curSlot 0 w = .ok () v ∧ P v := by
   unfold hwN2
-  simp only [hn, ↓reduceIte]
+  refine seq_ld (flat_count a n w fh) ?_
+  have n11 : n = 11 := by
+    have hz : n - 11 = 0 := by
+      apply UInt64.le_antisymm (UInt64.not_lt.mp hn)
+      exact UInt64.zero_le
+    have add := congrArg (fun x : UInt64 => x + 11) hz
+    simpa only [UInt64.sub_add_cancel, UInt64.zero_add] using add
+  subst n
+  simp only [show ¬ ((11 : UInt64) > 11) from by decide, ↓reduceIte]
   refine seq_pure ?_
   have hh := UInt64.toNat_lt STACK_MEM_HI
   have al : ∃ t0, stackAlloc 24 w = .ok (w.stackSp - 24) t0 ∧ MemStackOr w t0 (fun _ => False) ∧
@@ -1130,7 +1162,17 @@ theorem n2_gen (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt6
   have fl := fresh_flat (AccountView.dataPtr a.vault) (w.stackSp - 24) curSlot a.vaultPfl a.percProg 0 t3
     (fh.stk lay fr3).k1 (fh.stk lay fr3).k2 (fh.stk lay fr3).k3 (fh.stk lay fr3).k4 (fh.stk lay fr3).inact
     (h.stk lay fr3).fit
+  refine seq_ld rfl (seq_req rfl (seq_req (by
+    simp only [BEq.rfl, ↓reduceIte, UInt64.reduceSub, UInt64.reduceAdd]
+    decide) ?_))
   refine seq_ld fl ?_
+  have hspot : pvCheckDepositSpotAligned (AccountView.dataPtr a.vault) a.vaultPfl a.percProg
+      (w.stackSp - 24) true t3 = .ok () t3 := by
+    unfold pvCheckDepositSpotAligned
+    simp only [loadU64, rawLoadU64, (fh.stk lay fr3).flat, Bind.bind, SolanaM.bind,
+      bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Pure.pure, SolanaM.pure]
+  refine seq_u ⟨t3, hspot, rfl⟩ fun t ht => ?_
+  subst t
   have h3 : B1Hyp a ix (capOf a t3) t3 := by
     rw [capOf_stk lay fr3]
     exact h.stk lay fr3
@@ -1149,7 +1191,7 @@ theorem n2_gen (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt6
   have g3 := rd (CpiBufAuto.inAccMem_sub lay.mR (off := PvRecOff.shares) (w := 8) (by decide))
   have g4 := rd (CpiBufAuto.inAccMem_hdr_lamports lay.mHo)
   have g5 := rd (CpiBufAuto.inAccMem_hdr_lamports lay.mHr)
-  refine b1_gen a ix curSlot (capOf a t3) 0 (n - 11) t3 rm3 lay h3 fun r u hr pc => ?_
+  refine b1_gen a ix curSlot (capOf a t3) 0 (11 - 11) t3 rm3 lay h3 fun r u hr pc => ?_
   refine T r u ?_ ⟨(fr3.trans pc.frame).weaken fun x hx => hx.elim False.elim id, q3.2.2.trans pc.plain,
     ?_, ?_, ?_⟩
   · rw [hr, g2, g1, capOf_stk lay fr3]
@@ -1203,7 +1245,7 @@ theorem FreshHyp.heap {a : Accs} {ix : LeanSVM.ByteSlice} {s t : SvmState} (lay 
     (f : MemStackOr s t (fun x => inSpan (AccountView.dataPtr a.vault + PvOff.totalPendingShares) 8 x))
     (h : FreshHyp a s) : FreshHyp a t := by
   obtain ⟨-, mV, -, -, -, mP, mHp, mHg, -, -, -, -, -, dVP, -, dVHp, dVHg⟩ := lay
-  obtain ⟨k1, k2, k3, k4, inact⟩ := h
+  obtain ⟨k1, k2, k3, k4, flat, inact⟩ := h
   obtain ⟨n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12⟩ := vnums
   have rp : ∀ {p : Ptr}, CpiBufAuto.inAccMem p 32 →
       CpiBufAuto.Avoids p 32 (fun x => inSpan (AccountView.dataPtr a.vault + PvOff.totalPendingShares) 8 x) →
@@ -1218,7 +1260,7 @@ theorem FreshHyp.heap {a : Accs} {ix : LeanSVM.ByteSlice} {s t : SvmState} (lay 
       s.readU32 (AccountView.dataPtr a.vaultPfl + PflOff.magic) :=
     CpiBufAuto.readU32_outside_writes f (CpiBufAuto.inAccMem_sub mP (off := PflOff.magic) (w := 4) (by decide))
       (by avo)
-  refine ⟨?_, ?_, ?_, ?_, fun j hj => ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, fun j hj => ?_⟩
   · rw [e1, e4]
     exact k1
   · rw [e2, e3]
@@ -1227,6 +1269,19 @@ theorem FreshHyp.heap {a : Accs} {ix : LeanSVM.ByteSlice} {s t : SvmState} (lay 
     exact k3
   · rw [e6]
     exact k4
+  · rw [CpiBufAuto.readU64_outside_writes f
+      (CpiBufAuto.inAccMem_sub mP (off := PflOff.totalIm) (w := 8) (by decide)) (by
+        intro x hx hw
+        have hp := mP.add_toNat (off := PflOff.totalIm) (by decide)
+        have hv := mV.add_toNat (off := PvOff.totalPendingShares) (by decide)
+        have p1 := mP.1
+        have p2 := mP.2
+        have v1 := mV.1
+        have v2 := mV.2
+        simp only [spansDisjoint, inSpan, hp, hv, PflOff.totalIm, PortfolioHeader.totalImOff,
+          UInt64.reduceToNat] at dVP hx hw
+        omega)]
+    exact flat
   · rw [CpiBufAuto.readU8_outside_writes f (leg_mem mP hj) (by
       intro x hx hw
       have lt := leg_toNat mP hj
@@ -1271,8 +1326,10 @@ theorem nav_gen (a : Accs) (n : UInt64) (ix : LeanSVM.ByteSlice) (curSlot : UInt
       ∃ v, hwCpi a r 0 (n - 11) u = .ok () v ∧ P v) :
     ∃ v, hwNav a n ix curSlot w = .ok () v ∧ P v := by
   unfold hwNav
-  refine seq_ld rfl (seq_ld rfl (seq_add nh.fitU (seq_req nh.lock (seq_ld rfl (seq_ld rfl
-    (seq_req nh.pre (seq_ld rfl (seq_ld rfl ?_))))))))
+  refine seq_ld rfl (seq_ld rfl (seq_add nh.fitU (seq_req nh.lock (seq_ld (show
+    loadU64 (AccountView.dataPtr a.vaultPfl) PflOff.totalIm w = .ok 0 w from by
+      simp [loadU64, rawLoadU64, fh.flat]) (seq_ld rfl
+    (seq_req (by simpa only [fh.flat] using nh.pre) (seq_ld rfl (seq_ld rfl ?_))))))))
   refine seq_ld rfl (seq_sub nh.pend ?_)
   have mt := CpiBufAuto.inAccMem_sub lay.mV (off := PvOff.totalPendingShares) (w := 8) (by decide)
   refine seq_u (Q := fun t => MemStackOr w t (fun x => inSpan (AccountView.dataPtr a.vault +

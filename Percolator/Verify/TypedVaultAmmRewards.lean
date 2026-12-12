@@ -163,7 +163,7 @@ def PvDepositConcl (input : Ptr) (s : SvmState) : Prop := ∃ (n : UInt64) (vaul
   pvNavCtx nMkts percProg sM = .ok mCtx pre ∧
   loadFreshPvNav vault.dataPtr vaultPfl percProg mCtx curSlot 1 pre =
   .ok (totCap, totCap) navOut ∧ pvCheckDepositSpotAligned vault.dataPtr vaultPfl percProg
-  mCtx navOut = .ok () aligned ∧
+  mCtx false navOut = .ok () aligned ∧
   (8 ≤ aligned.stackSp.toNat → ∃ (mintSh
   newTotSh : UInt64) (sPre sPost : SvmState), (aligned.readU64 (vault.dataPtr + PvOff.totalShares) = 0 →
   sPre = aligned) ∧
@@ -260,13 +260,20 @@ def PvWithdrawConcl (input : Ptr) (s : SvmState) : Prop := ∃ (n : UInt64) (vau
   (sC.readU64 (vault.dataPtr + PvOff.lockupSlots)).toNat ≤ curSlot.toNat ∧ ∃ (vaultPfl percProg : AccountView) (mCtx :
   Ptr) (pre navOut : SvmState) (cap nav : UInt64),
   loadFreshPvNav vault.dataPtr vaultPfl percProg mCtx curSlot 0 pre = .ok
-  (cap, nav) navOut ∧ (8 ≤ navOut.stackSp.toNat → ∃ (burnSh curSh totSh livePayout delay payout : UInt64) (sA sB sPre
+  (cap, nav) navOut ∧ (∃ aligned,
+  pvCheckDepositSpotAligned vault.dataPtr vaultPfl percProg mCtx true navOut = .ok () aligned ∧
+  (8 ≤ aligned.stackSp.toNat → ∃ (burnSh curSh totSh livePayout delay payout : UInt64) (sA sB sPre
   sPost : SvmState), delay = sA.readU64 (vault.dataPtr + PvOff.withdrawDelaySlots) ∧ 0 < burnSh.toNat ∧ burnSh ≤ curSh ∧
   curSh ≤ totSh ∧ DEAD_PV_SHARES ≤ totSh - burnSh ∧ (cap = 0 → livePayout = 0) ∧ (cap ≠ 0 → livePayout.toNat =
   burnSh.toNat * cap.toNat / totSh.toNat) ∧ pvQueuedPayout (dataPtr receipt) delay burnSh livePayout curSlot sA = .ok
   payout sB ∧ PvQueuedEffects (dataPtr receipt) delay burnSh livePayout curSlot payout sA ∧ pvApplyWithdrawReceipt
   receipt owner (curSh - burnSh) burnSh sPre = .ok () sPost ∧ (curSh - burnSh ≠ 0 → SpanValid (dataPtr receipt)
-  PvRecOff.size → MathSpecs.StackRoom sPre 8 → PvWithdrawReceiptEffects receipt (curSh - burnSh) sPre sPost)))
+  PvRecOff.size → MathSpecs.StackRoom sPre 8 → PvWithdrawReceiptEffects receipt (curSh - burnSh) sPre sPost))))
+private instance (vData : Ptr) (vaultPfl : AccountView) (n : UInt64) :
+    SvmPeel.PureOp (pvDepositMktCount vData vaultPfl n) := by
+  unfold pvDepositMktCount
+  infer_instance
+
 theorem compiled_pv_withdraw_caps_reward_at_request {input : Ptr} {s s' : SvmState} (h : handleWithdrawVault input s =
   .ok () s') : PvWithdrawConcl input s := by
   unfold handleWithdrawVault at h
@@ -274,10 +281,16 @@ theorem compiled_pv_withdraw_caps_reward_at_request {input : Ptr} {s s' : SvmSta
   all_goals
     obtain ⟨curSlot, sC, hClk, h⟩ := (bind_ok_iff ..).mp h
     refine ⟨n, vault, ix, progId, receipt, owner, curSlot, sC, hparse, hcursor, hcursor_1, hClk, fun hroom1 => ?_⟩
+    svm_symexec h 4
+    have hLock : (sC.readU64 (dataPtr receipt + PvRecOff.lastDepositSlot)).toNat +
+        (sC.readU64 (vault.dataPtr + PvOff.lockupSlots)).toNat ≤ curSlot.toNat := by
+      svm_u64_arith
     svm_symexec +split h
   all_goals
     obtain ⟨⟨cap, nav⟩, navOut, hNav, h⟩ := (bind_ok_iff ..).mp h
-    refine ⟨by svm_u64_arith, vaultPfl, percProg, mCtx, _, navOut, cap, nav, hNav, fun hroom2 => ?_⟩
+    refine ⟨hLock, vaultPfl, percProg, mCtx, _, navOut, cap, nav, hNav, ?_⟩
+    obtain ⟨⟨⟩, aligned, hSpot, h⟩ := (bind_ok_iff ..).mp h
+    refine ⟨aligned, hSpot, fun hroom2 => ?_⟩
     svm_symexec +split h
   all_goals
     obtain ⟨payout, sB, hQ, h⟩ := (bind_ok_iff ..).mp h
@@ -464,9 +477,10 @@ def PvPairAlignedSpec (ammData : Ptr) (mkt feed : AccountView) (curSlot curTs : 
 
 theorem compiled_pvDepositPairAligned_spec {vData ammData : Ptr} {percProg mkt feed : AccountView}
     {curSlot curTs : UInt64} {s t : SvmState}
-    (h : pvDepositPairAligned vData ammData percProg mkt feed curSlot curTs s = .ok () t) :
+    (h : pvDepositPairAligned vData ammData percProg mkt feed curSlot curTs false s = .ok () t) :
     PvPairAlignedSpec ammData mkt feed curSlot curTs s := by
   unfold pvDepositPairAligned at h
+  simp only [Bool.not_false, Bool.false_eq_true, ↓reduceIte] at h
   svm_symexec h using [PercolatorVault.requireNonDup]
   obtain ⟨mSlot, s1, hLoop, h⟩ := step_bind h
   svm_symexec h
@@ -481,13 +495,13 @@ def PvPairsAligned (vData ammData : Ptr) (percProg : AccountView) (curSlot curTs
   | 0, _, _, _ => True
   | k + 1, mc, fc, s => ∃ (mn fn : UInt64) (s1 s2 s3 : SvmState),
     PvPairAlignedSpec ammData mc fc curSlot curTs s ∧
-    pvDepositPairAligned vData ammData percProg mc fc curSlot curTs s = .ok () s1 ∧
+    pvDepositPairAligned vData ammData percProg mc fc curSlot curTs false s = .ok () s1 ∧
     AccountView.nextCursor mc s1 = .ok mn s2 ∧ AccountView.nextCursor fc s2 = .ok fn s3 ∧
     PvPairsAligned vData ammData percProg curSlot curTs k mn fn s3
 
 theorem compiled_pvDepositPairsLoop_spec {vData ammData : Ptr} {percProg : AccountView} {curSlot curTs : UInt64} :
     ∀ (k : Nat) (rem mc fc : UInt64) (s t : SvmState), rem.toNat = k →
-      pvDepositPairsLoop vData ammData percProg mc fc rem curSlot curTs s = .ok () t →
+      pvDepositPairsLoop vData ammData percProg mc fc rem curSlot curTs false s = .ok () t →
       PvPairsAligned vData ammData percProg curSlot curTs k mc fc s := by
   intro k
   induction k with
@@ -539,7 +553,7 @@ def PvOpenSpotAlignedConcl (vData : Ptr) (vaultPfl percProg : AccountView) (mCtx
         (s.readU64 (mCtx + 0)) feedStart sB
 
 theorem compiled_pvCheckDepositSpotAligned_spec {vData : Ptr} {vaultPfl percProg : AccountView} {mCtx : Ptr}
-    {s t : SvmState} (h : pvCheckDepositSpotAligned vData vaultPfl percProg mCtx s = .ok () t) :
+    {s t : SvmState} (h : pvCheckDepositSpotAligned vData vaultPfl percProg mCtx false s = .ok () t) :
     PvOpenSpotAlignedConcl vData vaultPfl percProg mCtx s := by
   unfold PvOpenSpotAlignedConcl
   intro hc
@@ -572,7 +586,7 @@ theorem handleDepositVault_open_requires_spot_aligned {input : Ptr} {s s' : SvmS
         pvDepositMktCount vault.dataPtr vaultPfl n sC = .ok nMkts sM ∧ PvMktCountSpec vaultPfl n nMkts sC ∧
         pvNavCtx nMkts percProg sM = .ok mCtx pre ∧
         loadFreshPvNav vault.dataPtr vaultPfl percProg mCtx curSlot 1 pre = .ok (totCap, totCap) navOut ∧
-        pvCheckDepositSpotAligned vault.dataPtr vaultPfl percProg mCtx navOut = .ok () aligned ∧
+        pvCheckDepositSpotAligned vault.dataPtr vaultPfl percProg mCtx false navOut = .ok () aligned ∧
         PvOpenSpotAlignedConcl vault.dataPtr vaultPfl percProg mCtx navOut := by
   obtain ⟨n, vault, ix, progId, _, _, _, curSlot, sI, sC, hparse, _, _, _, _, _, hClk, hroom⟩ :=
     compiled_pv_deposit_updates_minShares_and_startSlot h

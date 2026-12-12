@@ -502,6 +502,16 @@ fn send_err(svm: &mut LiteSVM, ix: Instruction, payer: &Keypair, signers: &[&Key
     assert!(res.is_err(), "Expected rejection for '{}', but tx succeeded!", label);
 }
 
+fn send_err_account_keys(
+    svm: &mut LiteSVM, ix: Instruction, payer: &Keypair, signers: &[&Keypair], label: &str,
+) {
+    svm.expire_blockhash();
+    let msg = Message::new(&[ix], Some(&payer.pubkey()));
+    let tx = Transaction::new(signers, msg, svm.latest_blockhash());
+    let err = svm.send_transaction(tx).expect_err(label);
+    assert_eq!(format!("{:?}", err.err), "InstructionError(0, NotEnoughAccountKeys)", "{label}");
+}
+
 fn send_err_custom(
     svm: &mut LiteSVM,
     ix: Instruction,
@@ -1221,6 +1231,23 @@ fn ix_withdraw_pv_mkts(
         accounts.push(AccountMeta::new_readonly(m, false));
     }
     Instruction { program_id: pv_prog, accounts, data }
+}
+
+/// Open withdrawal: markets, immutable matcher context, then corresponding live feeds.
+#[allow(clippy::too_many_arguments)]
+fn ix_withdraw_pv_open(
+    pv_prog: Address, vault: Address, receipt: Address, owner: Address,
+    dest_tok: Address, dex: Address, pv_pfl: Address, pv_auth_pda: Address,
+    mint: Address, dex_vault: Address, tok_prog: Address, perc_prog: Address, burn_shares: u64,
+    mkts: &[Address], amm_ctx: Address, feeds: &[Address],
+) -> Instruction {
+    let mut ix = ix_withdraw_pv_mkts(pv_prog, vault, receipt, owner, dest_tok, dex, pv_pfl, pv_auth_pda,
+        mint, dex_vault, tok_prog, perc_prog, burn_shares, mkts);
+    ix.accounts.push(AccountMeta::new_readonly(amm_ctx, false));
+    for &feed in feeds {
+        ix.accounts.push(AccountMeta::new_readonly(feed, false));
+    }
+    ix
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5987,7 +6014,10 @@ fn main() {
                         let cur_sh = read_u64(&svm, &f_pv_recs[li], 72);
                         if cur_sh > 10 * POS_SCALE {
                             let burn = (cur_sh / 10).max(1);
-                            if send_ixs_try(&mut svm, &[ix_withdraw_pv_mkts(pv_prog, f_pv_vault, f_pv_recs[li], f_pv_lps[li].pubkey(), f_pv_toks[li], f_dex, f_pv_pfl, f_pv_pda, mint, f_vault, TOKEN_PROGRAM_ID, prog_id, burn, &[f_btc_mkt, f_eth_mkt])], &payer, &[&payer, &f_pv_lps[li]]).is_ok() {
+                            if send_ixs_try(&mut svm, &[ix_withdraw_pv_open(pv_prog, f_pv_vault, f_pv_recs[li],
+                                f_pv_lps[li].pubkey(), f_pv_toks[li], f_dex, f_pv_pfl, f_pv_pda, mint, f_vault,
+                                TOKEN_PROGRAM_ID, prog_id, burn, &[f_btc_mkt, f_eth_mkt], f_amm_ctx, &[f_btc_feed,
+                                f_eth_feed])], &payer, &[&payer, &f_pv_lps[li]]).is_ok() {
                                 f_ok += 1; f_pv_ops += 1;
                             }
                         }

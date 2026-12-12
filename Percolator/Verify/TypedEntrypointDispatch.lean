@@ -304,13 +304,14 @@ theorem vault_request_delayed_exists (input : Ptr) (r : ReqAccs) (mkts : List Ac
 
 open PercolatorVault TypedVaultWithdrawFull TypedVaultWithdrawFinal TypedVaultWithdrawExists
   TypedVaultWithdrawCpi TypedReduceOnlyForward TypedReduceOnlyForwardStep LeanSVM.Verify.MathSpecs in
-theorem vault_withdraw_delayed_exists (input : Ptr) (a : Accs) (mkts : List AccountView)
+theorem vault_withdraw_delayed_exists {nAccounts : UInt64} (input : Ptr) (a : Accs) (mkts : List AccountView)
     (ix : LeanSVM.ByteSlice) (progId : Ptr) (s : SvmState)
     (hDelay : s.readU64 (AccountView.dataPtr a.vault + PvOff.withdrawDelaySlots) > 0)
     (hPendPos : s.readU64 (AccountView.dataPtr a.receipt + PvRecOff.pendingWithdrawShares) > 0)
     (hBurnLe : s.readU64 (ix.ptr + 1) ≤ s.readU64 (AccountView.dataPtr a.receipt + PvRecOff.pendingWithdrawShares))
     (hMatured : s.readU64 (AccountView.dataPtr a.receipt + PvRecOff.withdrawUnlockSlot) ≤ s.slot)
-    (hdr : HdrN (11 + UInt64.ofNat mkts.length) input a ix progId s)
+    (safe : WithdrawSafety a mkts nAccounts s)
+    (hdr : HdrN nAccounts input a ix progId s)
     (room : StackRoom s 2000) (align : s.stackSp.toNat % 8 = 0)
     (layT : LayTrail a ix mkts) (nh : NavHyp a ix s.slot s)
     (fh : FreshHypN a.vault a.vaultPfl a.percProg a.percProg mkts s.slot 0 s)
@@ -336,7 +337,7 @@ theorem vault_withdraw_delayed_exists (input : Ptr) (a : Accs) (mkts : List Acco
         v.readU64 (AccountView.dataPtr a.receipt + PvRecOff.withdrawUnlockSlot) = 0 ∧
         v.readU64 (AccountView.dataPtr a.receipt + PvRecOff.exitCapPayout) = 0) := by
   obtain ⟨t, run, post⟩ := TypedVaultWithdrawFull.handleWithdrawVault_delayed_exists
-    input a mkts ix progId s hDelay hPendPos hBurnLe hMatured hdr room align layT nh fh h BH PH C
+    input a mkts ix progId s hDelay hPendPos hBurnLe hMatured safe hdr room align layT nh fh h BH PH C
   exact ⟨t, (entry_opcode_iff .percolator_vault opcode (by rfl)).mpr run, post⟩
 
 open TypedRewardClaimTail TypedRewardClaimExists RewardModule LeanSVM.Verify.MathSpecs LeanSVM.Verify.SplTransport in

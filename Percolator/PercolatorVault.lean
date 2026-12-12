@@ -794,15 +794,21 @@ decreasing_by
 /-- One `(market, feed)` pair of the deposit live-spot alignment: same-slot crank and the `ammCtx`-pinned
     feed accepted within `maxConfBps` with `feedP == markP` exactly (zero mid-ramp catch-up lag). -/
 @[noinline] def pvDepositPairAligned (vData ammData : Ptr) (percProg mkt feed : AccountView)
-    (curSlot curTs : UInt64) : SolanaM Unit := do
+    (curSlot curTs : UInt64) (isWithdraw : Bool := false) : SolanaM Unit := do
   requireNonDup mkt
-  requireNonDup feed
+  if !isWithdraw then requireNonDup feed
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr mkt) (AccountView.keyPtr percProg)) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen mkt) == MktOff.size) Err.invalidAccountData
   let mData := AccountView.dataPtr mkt
   SolanaM.require ((← loadU32 mData MktOff.magic) == MAGIC_MARKET) PErr.invalidMagic
   SolanaM.require (← pubkeyEq (mData + MktOff.dex) (vData + PvOff.dex)) PErr.dexMismatch
-  SolanaM.require ((← loadU64 mData MktOff.lastOracleSlot) == curSlot) PErr.oracleStale
+  if isWithdraw then
+    let status ← loadU8 mData MktOff.status
+    if status == STATUS_WINDDOWN || status == STATUS_RESOLVED then return ()
+    SolanaM.require (status == STATUS_ACTIVE) PErr.invalidStatus
+    requireNonDup feed
+  else
+    SolanaM.require ((← loadU64 mData MktOff.lastOracleSlot) == curSlot) PErr.oracleStale
   let mid ← loadU64 mData MktOff.marketId
   let nAllowed := (← loadU8 ammData OracleAmmMatcher.AmmOff.allowedCount).toUInt64
   SolanaM.require (nAllowed >= 1 && nAllowed <= MAX_LEGS) VErr.marketNotAllowed
@@ -824,13 +830,14 @@ decreasing_by
   SolanaM.require ((← loadU64 mData MktOff.markPrice) == feedP) VErr.spotDiverged
 
 /-- Walk the `k` `(market, feed)` pairs of an open-vault deposit. -/
-def pvDepositPairsLoop (vData ammData : Ptr) (percProg : AccountView) (mc fc rem curSlot curTs : UInt64) :
+def pvDepositPairsLoop (vData ammData : Ptr) (percProg : AccountView)
+    (mc fc rem curSlot curTs : UInt64) (isWithdraw : Bool := false) :
     SolanaM Unit := do
   if h : rem > 0 then
-    pvDepositPairAligned vData ammData percProg mc fc curSlot curTs
+    pvDepositPairAligned vData ammData percProg mc fc curSlot curTs isWithdraw
     let mn ← AccountView.nextCursor mc
     let fn ← AccountView.nextCursor fc
-    pvDepositPairsLoop vData ammData percProg mn fn (rem - 1) curSlot curTs
+    pvDepositPairsLoop vData ammData percProg mn fn (rem - 1) curSlot curTs isWithdraw
   else
     return ()
 termination_by rem.toNat
@@ -845,7 +852,7 @@ decreasing_by
     follows the `k` markets (`mCtx = [mktStart, percKey, k]`) and is bound to `vaultPfl.matcherCtx`, and each market
     must match its live feed exactly. -/
 @[noinline] def pvCheckDepositSpotAligned (vData : Ptr) (vaultPfl percProg : AccountView)
-    (mCtx : Ptr) : SolanaM Unit := do
+    (mCtx : Ptr) (isWithdraw : Bool := false) : SolanaM Unit := do
   if (← loadU64 (AccountView.dataPtr vaultPfl) PflOff.totalIm) != 0 then
     let fData := AccountView.dataPtr vaultPfl
     let mktStart ← loadU64 mCtx 0
@@ -860,7 +867,7 @@ decreasing_by
     SolanaM.require ((← loadU32 ammData 0) == MAGIC_MRET) VErr.matcherNotAllowed
     let feedStart ← AccountView.nextCursor ammCtx
     let (curSlot, curTs) ← OracleAdapter.getClockSlotAndTs
-    pvDepositPairsLoop vData ammData percProg mktStart feedStart nMkts curSlot curTs
+    pvDepositPairsLoop vData ammData percProg mktStart feedStart nMkts curSlot curTs isWithdraw
 
 /-- Saturating `UInt64` addition (monotonic counters never wrap). -/
 @[inline] def satAdd64 (a b : UInt64) : UInt64 :=
@@ -1397,13 +1404,18 @@ def handleWithdrawVault (input : Ptr) : SolanaM Unit := do
   let newPend ← checkedSub64 curPend pendDec
   storeU64 vData PvOff.totalPendingShares newPend
 
-  let nMkts := n - 11
-  let mktStart ← if nMkts > 0 then AccountView.nextCursor percProg else pure 0
+  let nMkts ← pvDepositMktCount vData vaultPfl (n - 1)
+  let mktStart ← if n > 11 then AccountView.nextCursor percProg else pure 0
   let mCtx ← stackAlloc 24
   storeU64 mCtx 0  mktStart
   storeU64 mCtx 8  (AccountView.keyPtr percProg)
   storeU64 mCtx 16 nMkts
+  let loadedCount ← loadU64 mCtx 16
+  SolanaM.require (preIm == 0 || loadedCount <= MAX_LEGS) Err.invalidInstructionData
+  let nMkts := if preIm == 0 then n - 11 else loadedCount
+  SolanaM.require (n >= 11 + nMkts) Err.notEnoughAccountKeys
   let (cap, _) ← loadFreshPvNav vData vaultPfl percProg mCtx curSlot
+  pvCheckDepositSpotAligned vData vaultPfl percProg mCtx true
   let burnSh ← loadU64 ix.ptr 1
   let curSh  ← loadU64 rData PvRecOff.shares
   let totSh  ← loadU64 vData PvOff.totalShares

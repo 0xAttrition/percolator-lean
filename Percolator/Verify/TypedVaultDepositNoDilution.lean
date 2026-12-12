@@ -220,7 +220,7 @@ private theorem oracle_pure (feed : AccountView) (a b c : Ptr) (ft : UInt8) (p q
 
 private theorem pair_frame {vData ammData : Ptr} {perc mkt feed : AccountView}
     {slot ts : UInt64} {s t : SvmState} (room : 8 ≤ s.stackSp.toNat)
-    (h : pvDepositPairAligned vData ammData perc mkt feed slot ts s = .ok () t) :
+    (h : pvDepositPairAligned vData ammData perc mkt feed slot ts false s = .ok () t) :
     SymFrame (fun _ => False) s t ∧ MathSpecs.StackStep s t 8 := by
   haveI : ∀ feed key owner fid kind pin stale age slot ts,
       SvmPeel.PureOp (OracleAdapter.parseOracleFeed feed key owner fid kind pin stale age slot ts) :=
@@ -235,7 +235,7 @@ private theorem pair_frame {vData ammData : Ptr} {perc mkt feed : AccountView}
 private theorem pairs_frame {vData ammData : Ptr} {perc : AccountView}
     {mc fc rem slot ts : UInt64} {s t : SvmState}
     (room : 8 * rem.toNat ≤ s.stackSp.toNat)
-    (h : pvDepositPairsLoop vData ammData perc mc fc rem slot ts s = .ok () t) :
+    (h : pvDepositPairsLoop vData ammData perc mc fc rem slot ts false s = .ok () t) :
     SymFrame (fun _ => False) s t ∧ MathSpecs.StackStep s t (8 * rem.toNat) := by
   generalize hn : rem.toNat = n at *
   induction n using Nat.strongRecOn generalizing rem mc fc s t with
@@ -270,7 +270,7 @@ private theorem skip_pure (cur rem : UInt64) : PureM (pvSkipAccounts cur rem) :=
 
 private theorem spot_frame {vData mCtx : Ptr} {pfl perc : AccountView} {s t : SvmState}
     (room : 40 + 8 * (s.readU64 (mCtx + 16)).toNat ≤ s.stackSp.toNat)
-    (h : pvCheckDepositSpotAligned vData pfl perc mCtx s = .ok () t) :
+    (h : pvCheckDepositSpotAligned vData pfl perc mCtx false s = .ok () t) :
     SymFrame (fun _ => False) s t ∧
       MathSpecs.StackStep s t (40 + 8 * (s.readU64 (mCtx + 16)).toNat) := by
   haveI : ∀ cur rem, SvmPeel.PureOp (pvSkipAccounts cur rem) :=
@@ -693,7 +693,7 @@ theorem deposit_prefix_preservation
     (hCount : pvDepositMktCount vault.dataPtr pfl n sC = .ok nMkts sM)
     (hCtx : Percolator.Verify.TypedVaultAmmRewards.pvNavCtx nMkts perc sM = .ok mCtx pre)
     (hNav : loadFreshPvNav vault.dataPtr pfl perc mCtx slot 1 pre = .ok (nav, nav) navOut)
-    (hSpot : pvCheckDepositSpotAligned vault.dataPtr pfl perc mCtx navOut = .ok () aligned) :
+    (hSpot : pvCheckDepositSpotAligned vault.dataPtr pfl perc mCtx false navOut = .ok () aligned) :
     DepositInitialReads s sC pre navOut aligned vault pfl perc mCtx nMkts := by
   obtain ⟨rF, rS⟩ := receipt_frame layout.receiptValid hReceipt
   obtain ⟨cF, cS⟩ := clock_frame (by
@@ -1081,7 +1081,7 @@ theorem handleDepositVault_spot_no_dilution
       Percolator.Verify.TypedVaultAmmRewards.pvNavCtx nMkts percProg sM = .ok mCtx pre ∧
       loadFreshPvNav vault.dataPtr vaultPfl percProg mCtx curSlot 1 pre =
         .ok (navDep, navDep) navOut ∧
-      pvCheckDepositSpotAligned vault.dataPtr vaultPfl percProg mCtx navOut =
+      pvCheckDepositSpotAligned vault.dataPtr vaultPfl percProg mCtx false navOut =
         .ok () aligned ∧
       Percolator.Verify.TypedVaultAmmRewards.PvOpenSpotAlignedConcl
         vault.dataPtr vaultPfl percProg mCtx navOut ∧
@@ -1245,7 +1245,7 @@ theorem dispatch_spot_no_dilution
         Percolator.Verify.TypedVaultAmmRewards.pvNavCtx nMkts percProg sM = .ok mCtx pre ∧
         loadFreshPvNav vault'.dataPtr vaultPfl percProg mCtx curSlot 1 pre =
           .ok (navDep, navDep) navOut ∧
-        pvCheckDepositSpotAligned vault'.dataPtr vaultPfl percProg mCtx navOut =
+        pvCheckDepositSpotAligned vault'.dataPtr vaultPfl percProg mCtx false navOut =
           .ok () aligned ∧
         Percolator.Verify.TypedVaultAmmRewards.PvOpenSpotAlignedConcl
           vault'.dataPtr vaultPfl percProg mCtx navOut ∧
