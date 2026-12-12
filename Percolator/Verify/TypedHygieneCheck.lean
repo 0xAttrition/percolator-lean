@@ -107,6 +107,7 @@ import Percolator.Verify.TypedWindDownLosingLeg
 import Percolator.Verify.TypedLiqMultiLegMode1
 import Percolator.Verify.TypedWindDownLosingComplete
 import Percolator.Verify.TypedCloseAccountExists
+import Percolator.Verify.TypedWithdrawOpenMultiLeg
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -244,6 +245,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedWindDownLosingLeg.",
     "Percolator.Verify.TypedLiqMultiLegMode1.",
     "Percolator.Verify.TypedCloseAccountExists.",
+    "Percolator.Verify.TypedWithdrawOpenMultiLeg.",
     "Percolator.Verify.TypedAuditIndex.",
     "Percolator.Verify.TypedWindDownLosingComplete.",
     "Percolator.Verify.TypedReduceOnlyOffMark."

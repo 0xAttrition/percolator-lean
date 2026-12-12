@@ -67,3 +67,4 @@ import Percolator.Verify.TypedCoreCpiDischarge
 import Percolator.Verify.TypedInsRequestCloseExists
 import Percolator.Verify.TypedVaultCpiDischarge
 import Percolator.Verify.TypedBufferNavAndBounty
+import Percolator.Verify.TypedWithdrawOpenMultiLeg
