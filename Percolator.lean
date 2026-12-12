@@ -75,3 +75,4 @@ import Percolator.Verify.TypedCoreLiveOpsDischarge
 import Percolator.Verify.TypedVaultDepositNoDilution
 import Percolator.Verify.TypedVaultDepositNavPost
 import Percolator.Verify.TypedLiqMultiLegComplete
+import Percolator.Verify.TypedRewardSettleAndTrace

@@ -108,6 +108,7 @@ import Percolator.Verify.TypedLiqMultiLegMode1
 import Percolator.Verify.TypedWindDownLosingComplete
 import Percolator.Verify.TypedCloseAccountExists
 import Percolator.Verify.TypedWithdrawOpenMultiLeg
+import Percolator.Verify.TypedRewardSettleAndTrace
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -256,6 +257,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
   , "Percolator.Verify.TypedVaultDepositNoDilution."
   , "Percolator.Verify.TypedVaultDepositNavPost."
   , "Percolator.Verify.TypedLiqMultiLegComplete."
+  , "Percolator.Verify.TypedRewardSettleAndTrace."
 ] do
     try
       LeanSVM.Verify.Hygiene.auditNamespace nsPrefix
