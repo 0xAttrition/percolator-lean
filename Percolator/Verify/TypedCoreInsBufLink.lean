@@ -391,7 +391,7 @@ theorem compiled_writeOffShortfall_laws {pid : Pubkey} {sg : List Pubkey} {d m p
   exact ⟨mktInsStepLaw_of_insSettleShape hIns, mktBufStepLaw_of_settleChargeRecord hIns hBuf⟩
 
 /-- A compositional projection of the actual settlement stages. -/
-private def SettleEffect (M N : Market) : Prop :=
+def SettleEffect (M N : Market) : Prop :=
   (∃ R A : Nat,
     N.insurance.toNat + A = M.insurance.toNat + R ∧
     N.insFronted.toNat + R = M.insFronted.toNat + A ∧
@@ -456,7 +456,7 @@ private theorem effect_trans {M1 M2 M3 : Market}
       rw [hb] at hcap2
       exact hcap2
 
-private theorem effect_shapes {M N : Market} {m1 m2 : ChainAcct}
+theorem effect_shapes {M N : Market} {m1 m2 : ChainAcct}
     (h : SettleEffect M N) (hm1 : mktOf m1 = M) (hm2 : mktOf m2 = N) :
     InsSettleShape m1 m2 ∧ BufChargeShape m1 m2 := by
   obtain ⟨hIns, hB⟩ := h
@@ -605,7 +605,7 @@ private theorem fin_effect {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : 
     (StackRoom.of_sp_eq room (storeU64_sp hk)) hRW h
 
 open Percolator.Core.Kernels.Specs in
-private theorem settle_effect {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : i.toNat < 8)
+theorem settle_effect {d m p : Ptr} (pf : PFrame d m p) {i : UInt64} (hi : i.toNat < 8)
     (cur : UInt64) (ab : Bool) {s t : SvmState} {ret : UInt64}
     {D : Dex} {M : Market} {H : PortfolioHeader} {L : Leg}
     (hD : Dex.read s d = D) (hM : Market.read s m = M) (hH : PortfolioHeader.read s p = H)

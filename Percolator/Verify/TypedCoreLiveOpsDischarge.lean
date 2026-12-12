@@ -345,7 +345,7 @@ private theorem depositBuffer_prefix
     (vaultSpec% transfer_effect_user) b nd auth.tokenProgram policy transfer, run⟩
 
 /-- Recover the checked buffer-add bound that the public vault record omits. -/
-private theorem depositBuffer_checked
+theorem depositBuffer_checked
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {hCpi : VerifyCpiHandler} {post : SvmState}
     (bounds : AgaveTxBounds c metas sg ix) (policy : CpiPolicyAgave pid hCpi)
@@ -724,7 +724,7 @@ private theorem settle_shapes_of_market_eq {m1 m2 : ChainAcct}
     bufChargeShape_of_eq (congrArg UInt64.toNat buffer) status bps⟩
 
 /-- Both compiled refresh branches: the probe frames market bytes and settlement supplies the shapes. -/
-private theorem refreshLeg_shapes
+theorem refreshLeg_shapes
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {hCpi : VerifyCpiHandler} {sPost : SvmState} (hB : AgaveTxBounds c metas signers ix)
     (hRun : Core.TradeAndLiqOps.handleRefreshLeg ACC_MEM_LO
@@ -786,7 +786,7 @@ private theorem refreshLeg_shapes
         pf hi slot false rfl rfl rfl rfl hSp settle before (hm2.trans after)
       exact ⟨shape.1, shape.2.1⟩
 
-private theorem refreshLeg_cert
+theorem refreshLeg_cert
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
     {pid : Pubkey} {hCpi : VerifyCpiHandler} {sPost : SvmState} (hB : AgaveTxBounds c metas signers ix)
     (hRun : Core.TradeAndLiqOps.handleRefreshLeg ACC_MEM_LO
@@ -1030,20 +1030,20 @@ local elab "insBufLink% " id:ident : term =>
     (`Percolator.Verify.TypedCoreInsBufLink ++ id.getId)))
 
 private theorem settle_effect_transport {M N P : Market}
-    (effect : (insBufLink% SettleEffect) M N) (fields : MarketInsBufEq N P) :
-    (insBufLink% SettleEffect) M P := by
+    (effect : SettleEffect M N) (fields : MarketInsBufEq N P) :
+    SettleEffect M P := by
   obtain ⟨cash, front, buffer, status, bps⟩ := fields
   constructor
   · simpa only [cash, front, status, bps] using effect.1
   · simpa only [buffer] using effect.2
 
-private theorem clearDeadLeg_effect
+theorem clearDeadLeg_effect
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {hCpi : VerifyCpiHandler} {post : SvmState} (bounds : AgaveTxBounds c metas sg ix)
     (run : Core.TradeAndLiqOps.handleClearDeadLeg ACC_MEM_LO
       (serializeTxWithCpi c metas sg ix pid hCpi) = .ok () post) :
     ∃ u : DMPCtx c metas sg ix pid, c.accts (u.b.key 1) = some u.oM ∧
-      (insBufLink% SettleEffect) (Market.read u.b.sPre (u.b.dataPtr 1))
+      SettleEffect (Market.read u.b.sPre (u.b.dataPtr 1))
         (Market.read post (u.b.dataPtr 1)) := by
   unfold Core.TradeAndLiqOps.handleClearDeadLeg at run
   obtain ⟨⟨dex, mkt, pfl, slice, prog⟩, sP, parse, h⟩ := (bind_ok_iff ..).mp run
@@ -1067,7 +1067,7 @@ private theorem clearDeadLeg_effect
   have hi : idx.toNat < 8 := UInt64.lt_iff_toNat_lt.mp hg
   iterate 2 svm_peel_step h
   obtain ⟨rr, settled, settle, h⟩ := (bind_ok_iff ..).mp h
-  have shape := (insBufLink% settle_effect) (s := sc) (t := settled) (ret := rr) pf hi slot true rfl rfl rfl rfl
+  have shape := settle_effect (s := sc) (t := settled) (ret := rr) pf hi slot true rfl rfl rfl rfl
     (o13_room room clockS (by omega)) settle
   have cert := o13_settle_cert pf hi (o13_room room clockS (by omega)) (o10_first first hi) settle
   obtain ⟨fresh, mem, stack, rest⟩ := o13_fresh_branch pf (input := ACC_MEM_LO) (mkt := u.b.slotPtr 1)
@@ -1106,7 +1106,7 @@ theorem compiled_clearDeadLeg_ins_buf_laws (w : TypedWorld)
     writes.weaken fun _ hx => dmp_foot_dirty u hx
   obtain ⟨m2, hm2, -, -, -, read⟩ := Market.readBytes_commitTx u.b rfl frame
     (u.hnd 1) u.hM (u.szM ▸ Nat.le_refl _) u.wM
-  obtain ⟨ins, buf⟩ := (insBufLink% effect_shapes) effect u.rdM read
+  obtain ⟨ins, buf⟩ := effect_shapes effect u.rdM read
   exact ⟨u.b.key 1, u.oM, m2, u.hM, hm2, ins, ⟨ins, buf⟩,
     mktInsStepLaw_of_insSettleShape ins, mktBufStepLaw_of_settleChargeRecord ins buf,
     resolvedFrontedZero_of_settleShape ins⟩
@@ -1159,7 +1159,7 @@ private theorem sweepResolvedDust_market_eq {d m p : Ptr} (pf : PFrame d m p)
     · obtain ⟨_, rfl⟩ := (pure_ok_iff ..).mp run
       rfl
 
-private theorem resolution_sweep_records {d m p : Ptr} (pf : PFrame d m p)
+theorem resolution_sweep_records {d m p : Ptr} (pf : PFrame d m p)
     {s t : SvmState} {m1 m2 : ChainAcct}
     (status : (mktOf m1).status = STATUS_WINDDOWN)
     (read : Market.read s m = {mktOf m1 with
@@ -1373,7 +1373,7 @@ private def claimResolvedBody (d m p idx : Ptr) : SolanaM Unit := do
   freeLegIfEmpty p idx
   sweepResolvedDust d m
 
-private theorem claimResolved_body_records {d m p idx : Ptr} (pf : PFrame d m p)
+theorem claimResolved_body_records {d m p idx : Ptr} (pf : PFrame d m p)
     (hi : idx.toNat < 8) {s post : SvmState} {m1 m2 : ChainAcct} (room : StackRoom s 8)
     (before : mktOf m1 = Market.read s m) (after : mktOf m2 = Market.read post m)
     (status : (mktOf m1).status = STATUS_RESOLVED) (zero : ResolvedFrontedZero m1)
@@ -1425,7 +1425,7 @@ private theorem claimResolved_body_records {d m p idx : Ptr} (pf : PFrame d m p)
       (by simpa only [before, paidRead] using read) after sweep
     exact ⟨ins, status, buf⟩
 
-private theorem claimResolved_prefix
+theorem claimResolved_prefix
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {hCpi : VerifyCpiHandler} {post : SvmState} (bounds : AgaveTxBounds c metas sg ix)
     (run : Core.TradeAndLiqOps.handleClaimResolved ACC_MEM_LO
@@ -1494,10 +1494,10 @@ open TypedTradeWire3 Core.TradeAndLiqOps
 open LeanSVM.Verify.TxCommitAuto LeanSVM.Verify.MathSpecs
 open TypedKernelInvPfl (closeCap_frame)
 
-private def FinancialEffect (s t : SvmState) (_d m : Ptr) : Prop :=
-  (insBufLink% SettleEffect) (Market.read s m) (Market.read t m)
+def FinancialEffect (s t : SvmState) (_d m : Ptr) : Prop :=
+  SettleEffect (Market.read s m) (Market.read t m)
 
-private theorem FinancialEffect.of_fields {s t : SvmState} {d m : Ptr}
+theorem FinancialEffect.of_fields {s t : SvmState} {d m : Ptr}
     (fields : MarketInsBufEq (Market.read s m) (Market.read t m)) : FinancialEffect s t d m := by
   obtain ⟨cash, front, buffer, status, bps⟩ := fields
   exact (insBufLink% effect_keep) cash front status buffer bps
@@ -1509,11 +1509,11 @@ private theorem FinancialEffect.of_reads {s t : SvmState} {d m : Ptr}
   rw [market]
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-private theorem FinancialEffect.trans {s t u : SvmState} {d m : Ptr}
+theorem FinancialEffect.trans {s t u : SvmState} {d m : Ptr}
     (a : FinancialEffect s t d m) (b : FinancialEffect t u d m) : FinancialEffect s u d m :=
   (insBufLink% effect_trans) a b
 
-private theorem financial_stack {d m p : Ptr} (pf : PFrame d m p) {s t : SvmState}
+theorem financial_stack {d m p : Ptr} (pf : PFrame d m p) {s t : SvmState}
     (mem : MemStackOr s t (fun _ => False)) : FinancialEffect s t d m :=
   FinancialEffect.of_reads
     (Dex.read_eq_of_memStackOr pf.vd mem fun _ _ h => h.elim)
@@ -1580,7 +1580,7 @@ private theorem settle_rule {i cur rr : UInt64} (pf : PFrame d m p) (hi : i.toNa
     (h : settleAndRefreshLeg d m p i cur false s = .ok rr s') :
     MathSpecs.StackStep s s' 56 ∧ Md s s' d m := by
   refine Md.of_pair ⟨(settleAndRefreshLeg_frame pf hi ⟨lo, hHi⟩ h).stack, ?_⟩
-  exact (insBufLink% settle_effect) pf hi cur false rfl rfl rfl rfl ⟨lo, hHi⟩ h
+  exact settle_effect pf hi cur false rfl rfl rfl rfl ⟨lo, hHi⟩ h
 private theorem md_wall (pf : PFrame d m p) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) {W : Ptr → Prop}
     (hW : ∀ x, W x → ¬ inSpan d Dex.size x ∧ ¬ inSpan m Market.size x) (f : SymExec.SymFrame W s s') :
     FinancialEffect s s' d m :=
@@ -1991,7 +1991,7 @@ theorem netted_top {d m pL pS args : Ptr} (qf : QuadFrame d m pL pS) (hlo : 3368
     (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (h : tradeNettedCore d m pL pS args s = .ok () s') :
     MathSpecs.StackStep s s' 3368 ∧ Md s s' d m :=
   netted_md (Q := ⟨d, m, fun b => cond b pL pS⟩) qf ⟨hlo, hHi⟩ h
-private theorem trade_md (w : TypedWorld)
+theorem trade_md (w : TypedWorld)
     {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
     {hCpi : VerifyCpiHandler} {sPost : SvmState} (hB : AgaveTxBounds c metas signers ix)
     (hRun : handleTrade ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost)
@@ -2127,7 +2127,7 @@ theorem settleDelta {c : AccountDb} {metas : List TxAccMeta} {signers : List Pub
         by_cases eq : j = i.toNat
         · subst j
           have first := md.1
-          change (insBufLink% SettleEffect) _ _ at first ⊢
+          change SettleEffect _ _ at first ⊢
           rw [hQuad16.2.1] at first
           exact first
         · exact FinancialEffect.of_fields (by
@@ -2360,9 +2360,9 @@ private theorem matcher_effect (w : TypedWorld)
   have after := rb.readStruct (svm_codec Market) market.fits
   have before := TxBuilderAuto.readStruct b market.nd (svm_codec Market) market.fits
   have effect := loop j hj
-  change (insBufLink% SettleEffect) _ _ at effect
+  change SettleEffect _ _ at effect
   rw [sameM j hj] at effect
-  obtain ⟨ins, buf⟩ := (insBufLink% effect_shapes) effect before.symm after
+  obtain ⟨ins, buf⟩ := effect_shapes effect before.symm after
   exact ⟨b.acct ⟨6 + j, by omega⟩, _, market.old, rb.lookup, ins, buf⟩
 
 end FinancialTrade
@@ -2374,7 +2374,7 @@ open Core.TradeAndLiqOps LeanSVM.Math LeanSVM.CPI LeanSVM.Verify.TxCommitAuto
 open LeanSVM.Verify.SplTokenSpecs
 open TypedTradeWire2 (DirtyData size_le slot_avoid)
 
-private theorem fee_market_eq {w : TypedWorld} {c : Chain} {metas : List TxAccMeta}
+theorem fee_market_eq {w : TypedWorld} {c : Chain} {metas : List TxAccMeta}
     {signers : List Pubkey} {ix : ByteArray} {b : TxSlotBundle c metas signers ix w.progId 7}
     {hCpi : VerifyCpiHandler} {sFeeIn sFee : SvmState} {cap lock liqFee slotIdx : UInt64}
     (accounts : DMPCtx c metas signers ix w.progId)
@@ -2477,7 +2477,7 @@ private theorem adl_effect {d m p i : Ptr} (pf : PFrame d m p) (hi : i.toNat < 8
   · setM Market.read_after_set_status
     have next := close_effect pf (side == SIDE_LONG) raw (sr.of_sp_eq (storeU8_sp hk)) h
     refine FinancialEffect.trans ?_ next
-    change (insBufLink% SettleEffect) _ _
+    change SettleEffect _ _
     rw [c.rm]
     exact (insBufLink% effect_flip) _ active
   · obtain ⟨_, h⟩ := SvmPeel.bind_require_ok h
@@ -2502,7 +2502,7 @@ private theorem adl_effect {d m p i : Ptr} (pf : PFrame d m p) (hi : i.toNat < 8
     apply FinancialEffect.of_fields
     rw [c.rm]
     exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-private theorem mode0_effect {d m p i : Ptr} (pf : PFrame d m p) (hi : i.toNat < 8)
+theorem mode0_effect {d m p i : Ptr} (pf : PFrame d m p) (hi : i.toNat < 8)
     {s t : SvmState} (side : UInt8) (raw cur : UInt64) (room : MathSpecs.StackRoom s 128)
     (live : (Market.read s m).status = STATUS_ACTIVE ∨ (Market.read s m).status = STATUS_WINDDOWN)
     (h : mode0Phase m p i side raw cur s = .ok () t) : FinancialEffect s t d m := by
@@ -2527,7 +2527,7 @@ private theorem mode0_effect {d m p i : Ptr} (pf : PFrame d m p) (hi : i.toNat <
   bdn ret v debit
   exact balance.trans ((raw_effect (side := none) pf hi (step.room_after (room.mono (by omega))) debit).trans
     (free_effect pf hi h))
-private theorem mode1_effect {dex mkt victim takeover : AccountView}
+theorem mode1_effect {dex mkt victim takeover : AccountView}
     (pf : PFrame dex.dataPtr mkt.dataPtr victim.dataPtr) {i : UInt64} (hi : i.toNat < 8)
     (tf : TakerFrameU dex.dataPtr mkt.dataPtr victim.dataPtr takeover.dataPtr mkt.keyPtr)
     {side : UInt8} {raw cur mid fresh oi : UInt64} {s t : SvmState} (room : MathSpecs.StackRoom s 456)
@@ -2540,7 +2540,7 @@ private theorem mode1_effect {dex mkt victim takeover : AccountView}
   have room4 := room.of_sp_eq sp4
   obtain ⟨_, s6, settle, h⟩ := (bind_ok_iff ..).mp (SvmPeel.bind_require_ok (SvmPeel.bind_loadU8_ok h)).2
   have b6 := (show FinancialEffect s4 s6 dex.dataPtr mkt.dataPtr from
-    (insBufLink% settle_effect) tf.pf hj cur false rfl rfl rfl rfl (room4.mono (by omega)) settle)
+    settle_effect tf.pf hj cur false rfl rfl rfl rfl (room4.mono (by omega)) settle)
   obtain ⟨_, step6, _⟩ := o13_settle_cert tf.pf hj (room4.mono (by omega)) active settle
   have room6 := step6.room_after (need := 400) room4
   obtain ⟨_, s7, raw7, h⟩ := (bind_ok_iff ..).mp h
@@ -2556,7 +2556,7 @@ private theorem mode1_effect {dex mkt victim takeover : AccountView}
     ((raw_effect (side := none) pf hi (step8.room_after (room7.mono (by omega))) debit).trans
       (free_effect pf hi free)))))
 
-private theorem liquidate_active {input : Ptr} {s post : SvmState}
+theorem liquidate_active {input : Ptr} {s post : SvmState}
     {dex mkt victim liqTok mint vault tokProg : AccountView} {slice : LeanSVM.ByteSlice} {pid : Ptr}
     (unpack : Core.TradeAndLiqOps.LiquidateBaseAccs.unpack input s =
       .ok (dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid) s)
@@ -2621,7 +2621,7 @@ private theorem liquidation_effect (w : TypedWorld)
     rw [feeEq]
     exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   have settlement : FinancialEffect sIn sSettle (b.dataPtr 0) (b.dataPtr 1) :=
-    (insBufLink% settle_effect) pf hi cur (mode == 0) rfl rfl rfl rfl roomIn settle
+    settle_effect pf hi cur (mode == 0) rfl rfl rfl rfl roomIn settle
   have balance := ((financial_stack pf input.1).trans settlement).trans
     ((financial_stack pf mem).trans feeEffect)
   have finish (ex : List Nat) (exSlots : ∀ j ∈ ex, j = 7)
@@ -2642,10 +2642,10 @@ private theorem liquidation_effect (w : TypedWorld)
     have rb := (TxCommitFrame.readback_of_header (b := b) ⟨hnd 1, P.wM⟩ hdr).1
     have read := rb.readStruct (svm_codec Market) (size_le P.hM P.szM)
     have total := balance.trans effect
-    change (insBufLink% SettleEffect) (Market.read (b.sPreCpi hCpi) (b.dataPtr 1))
+    change SettleEffect (Market.read (b.sPreCpi hCpi) (b.dataPtr 1))
       (Market.read post (b.dataPtr 1)) at total
     rw [dmp_mkt_mem (b.sPreCpi_mem hCpi) (b.dataPtr 1)] at total
-    obtain ⟨ins, buf⟩ := (insBufLink% effect_shapes) total P.rdM read
+    obtain ⟨ins, buf⟩ := effect_shapes total P.rdM read
     exact ⟨b.key 1, P.oM, _, P.hM, rb.lookup, ins, buf⟩
   by_cases mode1 : mode = 1
   · subst mode
@@ -2707,9 +2707,9 @@ theorem compiled_trade_ins_buf_laws (w : TypedWorld)
   obtain ⟨m2, hm2, -, -, -, read⟩ := Market.readBytes_commitTx b rfl memory
     market.nd market.old market.fits market.wr
   have before := TxBuilderAuto.readStruct b market.nd (svm_codec Market) market.fits
-  change (insBufLink% SettleEffect) _ _ at effect
+  change SettleEffect _ _ at effect
   rw [dmp_mkt_mem (b.sPreCpi_mem hCpi) (b.dataPtr 1)] at effect
-  obtain ⟨ins, buf⟩ := (insBufLink% effect_shapes) effect before.symm read
+  obtain ⟨ins, buf⟩ := effect_shapes effect before.symm read
   exact ⟨b.key ⟨1, by omega⟩, b.acct ⟨1, by omega⟩, m2, market.old, hm2, ins, ⟨ins, buf⟩,
     mktInsStepLaw_of_insSettleShape ins, mktBufStepLaw_of_settleChargeRecord ins buf,
     resolvedFrontedZero_of_settleShape ins⟩

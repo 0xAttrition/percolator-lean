@@ -13,7 +13,7 @@ open LeanSVM.Verify.WireAuto.CpiBufAuto (inAccMem_sub stackOnly_preserves_hdr st
 namespace Percolator.Verify.TypedInsuranceSpecs
 
 /-! ### Handler execution lemmas -/
-private theorem runOfPoolKind {input : Ptr} {k : UInt8} {g : UInt8 → Ptr → SolanaM Unit} {s s' : SvmState}
+theorem runOfPoolKind {input : Ptr} {k : UInt8} {g : UInt8 → Ptr → SolanaM Unit} {s s' : SvmState}
     (hK : peekPoolKind input s = .ok k s) (h : (peekPoolKind input >>= fun k' => g k' input) s = .ok () s') :
     g k input s = .ok () s' :=
   let ⟨_, _, p, tail⟩ := (do_bind_ok_iff ..).mp h
@@ -37,15 +37,15 @@ private theorem ins_getClockSlot_eq (r : UInt64) (s s' : SvmState)
   unfold InsuranceModule.getClockSlot at h
   unfold LeanSVM.getClockSlot LeanSVM.getClock
   simpa only [bind_ok_iff, require_ok_iff, loadU64_ok_iff, rawLoadU64_ok_iff, u64_add_0] using h
-private theorem pubkeyCopy_meta {dst src : Ptr} {s s' : SvmState} (h : pubkeyCopy dst src s = .ok () s') :
+theorem pubkeyCopy_meta {dst src : Ptr} {s s' : SvmState} (h : pubkeyCopy dst src s = .ok () s') :
     s'.cpiHandler = s.cpiHandler ∧ s'.slot = s.slot := by
   cases h
   exact ⟨rfl, rfl⟩
-private theorem writeU64_cpi {s : SvmState} {p v : UInt64} : (s.writeU64 p v).cpiHandler = s.cpiHandler := rfl
-private theorem writeU32_cpi {s : SvmState} {p : UInt64} {v : UInt32} :
+theorem writeU64_cpi {s : SvmState} {p v : UInt64} : (s.writeU64 p v).cpiHandler = s.cpiHandler := rfl
+theorem writeU32_cpi {s : SvmState} {p : UInt64} {v : UInt32} :
     (s.writeU32 p v).cpiHandler = s.cpiHandler := rfl
 /-- The CPI handler and linked-callee registry survive a scratch-only computation. -/
-private def CfgEq (s u : SvmState) : Prop :=
+def CfgEq (s u : SvmState) : Prop :=
   u.cpiHandler = s.cpiHandler ∧ u.linkedCalleeProgs = s.linkedCalleeProgs
 private theorem CfgEq.refl (s : SvmState) : CfgEq s s := ⟨rfl, rfl⟩
 private theorem CfgEq.trans {s u t : SvmState} (h : CfgEq u t) (g : CfgEq s u) : CfgEq s t :=
@@ -85,12 +85,12 @@ private theorem LinkPres.getClock (outPtr : UInt64) : LinkPres (LeanSVM.getClock
 private theorem LinkPres.getClockSlot : LinkPres LeanSVM.getClockSlot :=
   (LinkPres.stackAlloc 40).bind fun _ => (LinkPres.getClock _).bind fun _ =>
     (LinkPres.of_pureM (PureM.require _ _)).bind fun _ => LinkPres.of_pureM (PureM.rawLoadU64 _)
-private theorem LinkPres.mulDiv (a b d : UInt64) : LinkPres (LeanSVM.Math.mulDiv64 a b d) := by
+theorem LinkPres.mulDiv (a b d : UInt64) : LinkPres (LeanSVM.Math.mulDiv64 a b d) := by
   intro s q s' h
   rcases mulDiv64_state_eq a b d q s s' h with rfl | rfl
   · rfl
   · rfl
-private theorem LinkPres.zeroWords (base off nWords : UInt64) : LinkPres (CPI.zeroWords base off nWords) := by
+theorem LinkPres.zeroWords (base off nWords : UInt64) : LinkPres (CPI.zeroWords base off nWords) := by
   suffices ∀ (n : Nat) (o nw : UInt64), nw.toNat = n → LinkPres (CPI.zeroWords base o nw) from
     this nWords.toNat off nWords rfl
   intro n
@@ -120,15 +120,15 @@ private theorem LinkPres.zeroWords (base off nWords : UInt64) : LinkPres (CPI.ze
       rw [u64_sub_toNat_noWrap (by omega), h1, hn]
       omega
     exact (ih (o + 8) (nw - 1) hSub s1 r s' hRec).trans (LinkPres.storeU64 base o 0 s u s1 hSt)
-private theorem pubkeyCopy_link {dst src : Ptr} {s s' : SvmState} (h : pubkeyCopy dst src s = .ok () s') :
+theorem pubkeyCopy_link {dst src : Ptr} {s s' : SvmState} (h : pubkeyCopy dst src s = .ok () s') :
     s'.linkedCalleeProgs = s.linkedCalleeProgs := by
   cases h
   rfl
-private theorem writeU64_link {s : SvmState} {p v : UInt64} :
+theorem writeU64_link {s : SvmState} {p v : UInt64} :
     (s.writeU64 p v).linkedCalleeProgs = s.linkedCalleeProgs := rfl
-private theorem writeU32_link {s : SvmState} {p : UInt64} {v : UInt32} :
+theorem writeU32_link {s : SvmState} {p : UInt64} {v : UInt32} :
     (s.writeU32 p v).linkedCalleeProgs = s.linkedCalleeProgs := rfl
-private theorem readsOfMemEq {s t : SvmState} (h : t.mem = s.mem) (p : Ptr) :
+theorem readsOfMemEq {s t : SvmState} (h : t.mem = s.mem) (p : Ptr) :
     t.readU64 p = s.readU64 p ∧ t.readU8 p = s.readU8 p := by
   simp only [SvmState.readU64, SvmState.readU32, SvmState.readU8, h, and_self]
 theorem requireMarketId_ok {p m : Ptr} {s t : SvmState} (h : requireMarketId p m s = .ok () t) :
@@ -398,7 +398,7 @@ local macro "poolChecks% " rest:term : term =>
     s.readU32 (AccountView.dataPtr pool + InsPoolOff.magic) = MAGIC_INS_POOL ∧
     accKey s percProg = readPubkey s (AccountView.dataPtr pool + InsPoolOff.percolatorProg) ∧
     accKey s mkt = readPubkey s (AccountView.dataPtr pool + InsPoolOff.market) ∧ $rest)
-private theorem LiquidityLayout.spans {s pool rec dex mkt perc ps rs}
+theorem LiquidityLayout.spans {s pool rec dex mkt perc ps rs}
     (hL : LiquidityLayout s pool rec dex mkt perc ps rs) :
     SpanValid (AccountView.dataPtr pool) InsPoolOff.size ∧ SpanValid (AccountView.dataPtr rec) InsRecOff.size ∧
       SpanValid (AccountView.dataPtr mkt) MktOff.size :=
@@ -406,7 +406,7 @@ private theorem LiquidityLayout.spans {s pool rec dex mkt perc ps rs}
 private def CoreAccountTable (s : SvmState) (p : Ptr) (dex mkt auth token mint vault program : AccountView) :=
   s.readU64 (p + 0) = dex ∧ s.readU64 (p + 8) = mkt ∧ s.readU64 (p + 16) = auth ∧ s.readU64 (p + 24) = token ∧
   s.readU64 (p + 32) = mint ∧ s.readU64 (p + 40) = vault ∧ s.readU64 (p + 48) = program
-private theorem peel_accs7_alloc {β : Type} {a0 a1 a2 a3 a4 a5 a6 : AccountView} {f : Ptr → SolanaM β}
+theorem peel_accs7_alloc {β : Type} {a0 a1 a2 a3 a4 a5 a6 : AccountView} {f : Ptr → SolanaM β}
     {r : β} {s s' : SvmState} (hSpLo : 56 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (h : (stackAlloc 56 >>= fun accs7 => storeU64 accs7 0 a0 >>= fun _ => storeU64 accs7 8 a1 >>= fun _ =>
       storeU64 accs7 16 a2 >>= fun _ => storeU64 accs7 24 a3 >>= fun _ => storeU64 accs7 32 a4 >>= fun _ =>
@@ -695,7 +695,7 @@ private theorem minShares_deposit_nat (oRS oMin newRec : UInt64) :
     (if oRS == 0 then newRec else if oMin <= newRec then oMin else newRec).toNat =
       if oRS.toNat = 0 then newRec.toNat else min oMin.toNat newRec.toNat := by
   split <;> split <;> svm_u64_arith
-private theorem ins_clock {β : Type} {f : UInt64 → SolanaM β} {r : β} {s t : SvmState}
+theorem ins_clock {β : Type} {f : UInt64 → SolanaM β} {r : β} {s t : SvmState}
     (room : 41 ≤ s.stackSp.toNat) (run : (InsuranceModule.getClockSlot >>= f) s = .ok r t) :
     ∃ u, CfgEq s u ∧ SymExec.SymFrame (fun _ => False) s u ∧ StackStep s u 40 ∧
       f s.slot u = .ok r t :=
@@ -708,9 +708,9 @@ private theorem disjointSlotHeader {s : SvmState} {a q w : UInt64} (h : accSlotD
   obtain ⟨h1, -, h3, h4⟩ := h
   simp only [SpanValid, spansDisjoint, UInt64.reduceToNat] at *
   exact ⟨⟨h1, by omega⟩, by omega⟩
-private abbrev moduleWrites (pool receipt : AccountView) (x : Ptr) :=
+abbrev moduleWrites (pool receipt : AccountView) (x : Ptr) :=
   inSpan (AccountView.dataPtr receipt) InsRecOff.size x ∨ inSpan (AccountView.dataPtr pool + InsPoolOff.totalShares) 8 x
-private theorem LiquidityLayout.transport {s t : SvmState} {pool receipt dex mkt core : AccountView} {ps rs}
+theorem LiquidityLayout.transport {s t : SvmState} {pool receipt dex mkt core : AccountView} {ps rs}
     (hL : LiquidityLayout s pool receipt dex mkt core ps rs) (frame : MemStackOr s t (moduleWrites pool receipt))
     (incl : ps ⊆ rs) (cover : ∀ a ∈ rs, a = pool ∨ a ∈ ps) (dexIn : dex ∈ rs) (mktIn : mkt ∈ rs) :
     LiquidityLayout t pool receipt dex mkt core ps rs ∧ accKey t core = accKey s core ∧
@@ -2073,7 +2073,7 @@ theorem insuranceModule_requestWithdraw_mismatched_marketId_zero_cap {input : Pt
 def CoreBufDepositCpiContract (percProgId : Pubkey) (hCpi : VerifyCpiHandler) : Prop :=
   credit.contract percProgId hCpi IxOp.depositBuffer MktOff.buffer
 
-private theorem cpiDepositBuffer_ok
+theorem cpiDepositBuffer_ok
     {pool receipt owner dex mkt srcTok mint vaultPda tokProg percProg : AccountView} {accs7 : Ptr} {amount : UInt64}
     {s s' : SvmState} (hSpLo : 560 < s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hLink : s.linkedCalleeProgs = [])
