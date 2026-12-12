@@ -251,6 +251,8 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedReduceOnlyOffMark."
     , "Percolator.Verify.TypedLiqMultiLegCover."
   , "Percolator.Verify.TypedLiqMultiLegFinal."
+  , "Percolator.Verify.TypedCoreInsBufLink."
+  , "Percolator.Verify.TypedCoreLiveOpsDischarge."
 ] do
     try
       LeanSVM.Verify.Hygiene.auditNamespace nsPrefix
