@@ -74,3 +74,4 @@ import Percolator.Verify.TypedCoreInsBufLink
 import Percolator.Verify.TypedCoreLiveOpsDischarge
 import Percolator.Verify.TypedVaultDepositNoDilution
 import Percolator.Verify.TypedVaultDepositNavPost
+import Percolator.Verify.TypedLiqMultiLegComplete
