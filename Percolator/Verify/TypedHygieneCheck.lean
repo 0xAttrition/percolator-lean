@@ -93,6 +93,7 @@ import Percolator.Verify.TypedInsWithdrawExists
 import Percolator.Verify.TypedInsRequestCloseExists
 import Percolator.Verify.TypedInsWithdrawPayment
 import Percolator.Verify.TypedCoreCpiDischarge
+import Percolator.Verify.TypedVaultCpiDischarge
 import Percolator.Verify.TypedInsCoreLiveOpsLaw
 import Percolator.Verify.TypedVaultWithdrawExists
 import Percolator.Verify.TypedVaultWithdrawCpi
@@ -231,6 +232,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedInsRequestCloseExists.",
     "Percolator.Verify.TypedInsWithdrawPayment.",
     "Percolator.Verify.TypedCoreCpiDischarge.",
+    "Percolator.Verify.TypedVaultCpiDischarge.",
     "Percolator.Verify.TypedVaultWithdrawExists.",
     "Percolator.Verify.TypedVaultWithdrawCpi.",
     "Percolator.Verify.TypedVaultWithdrawFinal.",

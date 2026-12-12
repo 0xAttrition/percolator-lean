@@ -17,7 +17,8 @@ Part 1 constructively discharges #82-A Insurance/Buffer pool withdraw CPIs (Ref 
 (`VaultOps.handleWithdrawInsurance` and `VaultOps.handleWithdrawBuffer`) under
 `calleeLinkedProgramCpiHandler` and `defaultCpiHandler` SPL Token `TransferChecked`, composing with
 `TypedInsWithdrawPayment` to obtain end-to-end module-to-Core-to-SPL pool withdrawal theorems.
-Part 2 reserves #82-B Vault withdraw CPI discharge (`CoreVaultWithdrawPaymentContract`).
+Part 2 (`TypedVaultCpiDischarge`) discharges #82-B (`CoreVaultWithdrawPaymentContract`)
+and adds concrete positive-payout insurance, buffer, and vault regression witnesses.
 -/
 
 namespace Percolator.Verify.TypedCoreCpiDischarge
@@ -315,7 +316,7 @@ private theorem commitCpiCalleeWritableGo_at {origMem : UInt64 → UInt8} {inv :
         have hx' := hRec x (by simpa [Nat.add_assoc, Nat.add_comm 1 t'] using hxSelf)
         simpa [Nat.add_assoc, Nat.add_comm 1 t'] using hx'
 
-private theorem memReadU64_eq_of_8bytes_ptrs {m1 m2 : UInt64 → UInt8} {p1 p2 : UInt64}
+theorem memReadU64_eq_of_8bytes_ptrs {m1 m2 : UInt64 → UInt8} {p1 p2 : UInt64}
     (hb : ∀ k : Nat, k < 8 → m1 (p1 + UInt64.ofNat k) = m2 (p2 + UInt64.ofNat k)) :
     memReadU64 m1 p1 = memReadU64 m2 p2 := by
   have h0 : m1 p1 = m2 p2 := by simpa [u64_add_0] using hb 0 (by decide)
@@ -2568,7 +2569,8 @@ theorem core_dispatch_withdrawCollateral {s : SvmState} {input : Ptr}
 
 /-! ### Section 4: Part 1 #82-A Insurance/Buffer CPI Discharge (Ref #101): `CalleeOk` and `PayContract`
 
-Part 2 reserves #82-B Vault withdraw CPI discharge (`CoreVaultWithdrawPaymentContract`). -/
+Part 2 (`TypedVaultCpiDischarge`) discharges #82-B (`CoreVaultWithdrawPaymentContract`)
+and adds concrete positive-payout insurance, buffer, and vault regression witnesses. -/
 
 /-- Exact 7-slot CPI geometry & Core/SPL invariants for compiled Core withdrawal discharge. -/
 private theorem cpi7_expectedInfo_key_eq {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
@@ -2607,7 +2609,7 @@ private theorem cpi7_expectedMeta_key_eq {s u : SvmState} {call : CpiCallArgs} {
     unfold inSpan at hx
     exact wire.above x (by omega)
 
-private theorem cpi7_resolve_positional {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_resolve_positional {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     (wire : CpiInvokeSpec s u call program ix
       [(dex, 1, 0), (subj, 1, 0), (auth, 0, 1), (destTok, 1, 0), (mint, 0, 0), (vaultPda, 1, 0), (tokProg, 0, 0)]
@@ -2694,7 +2696,7 @@ private theorem totalAccsBytes_map_le {mem : UInt64 → UInt8} {inv : CpiInvocat
       · exact hDsz
       · exact hRec.2 x htl
 
-private theorem cpi7_marshal_some {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_marshal_some {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     (wire : CpiInvokeSpec s u call program ix
       [(dex, 1, 0), (subj, 1, 0), (auth, 0, 1), (destTok, 1, 0), (mint, 0, 0), (vaultPda, 1, 0), (tokProg, 0, 0)]
@@ -2735,7 +2737,7 @@ private theorem cpi7_marshal_some {s u : SvmState} {call : CpiCallArgs} {program
   rw [(cpiCalleeMarshalBoundsBool_eq_true_iff u.mem (call.inv u)).mpr hBnd]
   exact ⟨_, rfl⟩
 
-private theorem expectedInfos_get {s : SvmState} {p : Ptr}
+theorem expectedInfos_get {s : SvmState} {p : Ptr}
     {dex subj auth destTok mint vaultPda tokProg : AccountView} :
     let infos := expectedCpiInfosList s p [dex, subj, auth, destTok, mint, vaultPda, tokProg]
     infos[0]? = some (expectedCpiInfo s p dex) ∧
@@ -2797,7 +2799,7 @@ private theorem cpi7_readU64_of_u64Byte (cs : SvmState) (p v : UInt64)
   have h7 : cs.mem (p + 7) = u64Byte v 7 := hb 7 (by decide)
   simp [memReadBytes, u64ToLeBytes, u64_add_assoc, u64Byte, h0, h1, h2, h3, h4, h5, h6, h7]
 
-private theorem cpi7_readU64_data {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_readU64_data {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     {cs : SvmState}
     (wire : CpiInvokeSpec s u call program ix
@@ -2855,7 +2857,7 @@ private theorem cpi7_readU64_data {calleeId : Pubkey} {s u : SvmState} {call : C
       exact wire.above x (by omega)
   exact h1.trans hRdU
 
-private theorem cpi7_data_byte {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_data_byte {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     {cs : SvmState}
     (wire : CpiInvokeSpec s u call program ix
@@ -2904,7 +2906,7 @@ private theorem cpi7_data_byte {calleeId : Pubkey} {s u : SvmState} {call : CpiC
   have hOffNW : (v.dataPtr + off).toNat = v.dataPtr.toNat + off.toNat := u64_add_toNat_noWrap (by omega)
   exact h1.trans (wire.above (v.dataPtr + off) (by omega))
 
-private theorem cpi7_readPubkey_data {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_readPubkey_data {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     {cs : SvmState}
     (wire : CpiInvokeSpec s u call program ix
@@ -2982,7 +2984,7 @@ private theorem cpi7_readPubkey_data {calleeId : Pubkey} {s u : SvmState} {call 
   unfold readPubkey
   rw [hw0, hw8, hw16, hw24, ← u64_add_assoc v.dataPtr, ← u64_add_assoc v.dataPtr, ← u64_add_assoc v.dataPtr]
 
-private theorem cpi7_readU32_data {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_readU32_data {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     {cs : SvmState}
     (wire : CpiInvokeSpec s u call program ix
@@ -3041,7 +3043,7 @@ private theorem cpi7_readU32_data {calleeId : Pubkey} {s u : SvmState} {call : C
   rw [b0, b1, b2, b3,
     ← u64_add_assoc v.dataPtr, ← u64_add_assoc v.dataPtr, ← u64_add_assoc v.dataPtr]
 
-private theorem cpi7_valid_slot_meta {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_valid_slot_meta {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     {cs : SvmState}
     (wire : CpiInvokeSpec s u call program ix
@@ -3522,7 +3524,7 @@ private theorem cpi7_valid_slot_meta {calleeId : Pubkey} {s u : SvmState} {call 
     ⟨f0.2.1, f1.2.1, f3.2.1, f4.2.1, f5.2.1⟩, ⟨f0.2.2, f1.2.2, f3.2.2, f4.2.2, f5.2.2⟩,
     w0.1, w1.1, w3.1, w5.1, hSg2, w3.2, w5.2, hSlotCaller⟩
 
-private theorem valid7_parse_and_unpack {cs : SvmState} {specs : List SerializedAccSpec} {ixLen : UInt64}
+theorem valid7_parse_and_unpack {cs : SvmState} {specs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput cs ACC_MEM_LO specs ixLen) (hLen : specs.length = 7)
     (hNonDup : ∀ k : Fin 7, (specs[k.1]'(by omega)).isDup = false) :
     let c0 := accPtr ACC_MEM_LO specs 0
@@ -3620,7 +3622,7 @@ private theorem valid7_parse_and_unpack {cs : SvmState} {specs : List Serialized
     rfl
   exact ⟨hPix, hUnp, hTrl⟩
 
-private theorem cpi7_ix_read {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_ix_read {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     {cs : SvmState} {op : UInt8} {amount : UInt64}
     (_wire : CpiInvokeSpec s u call program ix
@@ -3683,7 +3685,7 @@ private theorem cpi7_ix_read {calleeId : Pubkey} {s u : SvmState} {call : CpiCal
     exact hB.trans (hAmtB i hi)
   exact ⟨hB0, cpi7_readU64_of_u64Byte cs (cIxPtr + 1) amount hByteAmt⟩
 
-private theorem cpi7_baseline_ok {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_baseline_ok {calleeId : Pubkey} {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     {cs : SvmState} {subjLen : UInt64}
     (wire : CpiInvokeSpec s u call program ix
@@ -4016,7 +4018,7 @@ private theorem pairwise_ne_of_symm {α : Type} {R : α → α → Prop} (hSymm 
   · exact (List.pairwise_iff_getElem.mp hP) i j hi hj hlt
   · exact hSymm _ _ ((List.pairwise_iff_getElem.mp hP) j i hj hi hgt)
 
-private theorem cpi7_slot_allows_write {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
+theorem cpi7_slot_allows_write {s u : SvmState} {call : CpiCallArgs} {program : AccountView}
     {ix : LeanSVM.ByteSlice} {dex subj auth destTok mint vaultPda tokProg : AccountView}
     (wire : CpiInvokeSpec s u call program ix
       [(dex, 1, 0), (subj, 1, 0), (auth, 0, 1), (destTok, 1, 0), (mint, 0, 0), (vaultPda, 1, 0), (tokProg, 0, 0)]
@@ -4403,7 +4405,7 @@ private theorem cpi7_byte_at : ∀ (n : Nat) (_hn : n ≤ 32) {m : Nat} {m1 m2 :
     rw [← hStep p1, ← hStep p2]
     exact ih
 
-private theorem cpi7_diff_ok {calleeId : Pubkey} {u : SvmState} {inv : CpiInvocation} {cs cs' : SvmState}
+theorem cpi7_diff_ok {calleeId : Pubkey} {u : SvmState} {inv : CpiInvocation} {cs cs' : SvmState}
     (hM : marshalCpiCalleeState calleeId u.mem inv = some cs)
     (hRes : resolveCpiInfos u.mem inv = some inv.infos)
     (hLenI : inv.infos.length = 7)
@@ -4467,7 +4469,7 @@ private theorem cpi7_diff_ok {calleeId : Pubkey} {u : SvmState} {inv : CpiInvoca
     rw [memReadU64_eq_readU64 cs', ← hLen80, hCs'Len, hCsLen]
     omega
 
-private theorem cpi7_unch_adapt {calleeId : Pubkey} {u : SvmState} {inv : CpiInvocation} {cs cs' : SvmState}
+theorem cpi7_unch_adapt {calleeId : Pubkey} {u : SvmState} {inv : CpiInvocation} {cs cs' : SvmState}
     (hM : marshalCpiCalleeState calleeId u.mem inv = some cs)
     (hRes : resolveCpiInfos u.mem inv = some inv.infos)
     (hLenI : inv.infos.length = 7)
@@ -4528,7 +4530,7 @@ private theorem cpi7_unch_adapt {calleeId : Pubkey} {u : SvmState} {inv : CpiInv
     exact (cpi7_byte_at 32 (by decide) hm hOwBytes).symm
   exact ⟨u1.trans hCsLam, u2.trans hCsLen, fun m hm => (u3 m hm).trans (hCsOwn m hm)⟩
 
-private theorem cpi7_callee_succeeds {s u : SvmState} {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
+theorem cpi7_callee_succeeds {s u : SvmState} {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
     {percProg dex mkt pool destTok mint vault tokProg : AccountView} {fallback : VerifyCpiHandler}
     {cs cs' : SvmState}
     (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -4563,7 +4565,7 @@ private theorem cpi7_callee_succeeds {s u : SvmState} {call : CpiCallArgs} {ix :
     (calleeEntryOfProgram Core.dispatch) fallback u.mem (call.inv u) cs cs' hProg hPriv hM
     ((calleeEntryOfProgram_ok0_iff Core.dispatch cs cs').mpr hDisp) hDiff
 
-private theorem cpi7_views_geom {s u : SvmState} {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
+theorem cpi7_views_geom {s u : SvmState} {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
     {percProg dex mkt pool destTok mint vault tokProg : AccountView}
     (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hMems : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg], inAccMem a 88)
@@ -4851,7 +4853,7 @@ private theorem cpi7_agave_commit_tail {s u : SvmState} {call : CpiCallArgs} {ix
 
 /-- **Direct Discharge (`CalleeOk`, #82-A)**: compiled `Percolator.Core.dispatch` linked via
     `calleeLinkedProgramCpiHandler` satisfies `TypedInsWithdrawExists.CalleeOk` constructively! -/
-private theorem cpi7_slot_str_disj {s u : SvmState} {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
+theorem cpi7_slot_str_disj {s u : SvmState} {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
     {percProg dex mkt pool destTok mint vault tokProg : AccountView} {cs : SvmState} {calleeId : Pubkey}
     (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hWins : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg], AccWindow a)
@@ -7736,6 +7738,43 @@ theorem handleWithdrawBuffer_end_to_end {s : SvmState} {input : Ptr} {n : UInt64
     (H : EndToEndPoolHyps 1 s input n pool receipt owner dex mkt destTok mint vault tokProg percProg progId ix ins) :
     WdPayConcl 1 s input pool receipt mkt destTok vault ix ins :=
   handleWithdrawK_end_to_end H
+
+
+/-- The module's pool-kind selector composes with the discharged generic withdrawal. -/
+theorem handleWithdraw_end_to_end {kind : UInt8} {s : SvmState} {input : Ptr} {n : UInt64}
+    {pool receipt owner dex mkt destTok mint vault tokProg percProg : AccountView}
+    {progId : Ptr} {ix : LeanSVM.ByteSlice} {ins : UInt64}
+    (H : EndToEndPoolHyps kind s input n pool receipt owner dex mkt destTok mint vault tokProg percProg progId ix ins)
+    (kindByte : s.readU8 (pool.dataPtr + InsPoolOff.poolKind) = kind) :
+  ∃ sPost, handleWithdraw input s = .ok () sPost ∧
+    sPost.readU64 (pool.dataPtr + InsPoolOff.totalShares) =
+      s.readU64 (pool.dataPtr + InsPoolOff.totalShares) - s.readU64 (ix.ptr + 1) ∧
+    sPost.readU64 (receipt.dataPtr + InsRecOff.shares) =
+      s.readU64 (receipt.dataPtr + InsRecOff.shares) - s.readU64 (ix.ptr + 1) ∧
+    (0 < wdPayNat s ix pool.dataPtr receipt.dataPtr ins → ∃ payout : UInt64,
+      payout.toNat = wdPayNat s ix pool.dataPtr receipt.dataPtr ins ∧
+      splBalance sPost destTok = splBalance s destTok + payout ∧
+      splBalance sPost vault = splBalance s vault - payout ∧
+      sPost.readU64 (mkt.dataPtr + poolCashOff kind) = s.readU64 (mkt.dataPtr + poolCashOff kind) - payout) := by
+  obtain ⟨t, run, post⟩ := handleWithdrawK_end_to_end H
+  have hn : n ≥ 1 := by
+    have h := H.parsed.ok
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact UInt64.le_trans (by decide : (1 : UInt64) ≤ 10) h.1
+  have hl : s.readU64 (pool + ABI.accDataLenOffset) > InsPoolOff.poolKind := by
+    have := UInt64.le_iff_toNat_le.mp H.guards.poolLen
+    apply UInt64.lt_iff_toNat_lt.mpr
+    have e1 : InsPoolOff.size.toNat = 168 := rfl
+    have e2 : InsPoolOff.poolKind.toNat = 5 := rfl
+    omega
+  have peek : peekPoolKind input s = .ok kind s := by
+    unfold peekPoolKind
+    rw [bind_run H.parsed.parse]
+    simp only [AccountView.dataLen, rawLoadU64, bind, SolanaM.bind, hn, hl, decide_true,
+      Bool.true_and, ↓reduceIte, loadU8, rawLoadU8, kindByte]
+  refine ⟨t, ?_, post⟩
+  unfold handleWithdraw
+  exact bind_step peek run
 
 end Percolator.Verify.TypedCoreCpiDischarge
 
