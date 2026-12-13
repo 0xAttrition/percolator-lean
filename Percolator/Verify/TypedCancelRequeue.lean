@@ -283,6 +283,118 @@ theorem requeue_cap_growth {shares total nav1 nav2 : Nat} (hle : nav1 ≤ nav2) 
   have h2 := Nat.div_le_div_right (c := total) hstep
   omega
 
+/-- End-to-end Insurance/Buffer cancel (Op 5) → re-request (Op 4) stored cap growth:
+    connects the original stored `exitCapPayout` on `rec1` in `s0` directly to the
+    requeued `exitCapPayout` on `rec2` in post-state `s3` under NAV growth without u64 wrap. -/
+theorem ins_cancel_requeue_cap_growth {s0 s2 : SvmState} {kind : UInt8} {inputC inputR : Ptr}
+    {rec1 own1 pool rec2 own2 mkt : AccountView}
+    {ixC ixR : LeanSVM.ByteSlice} {pidC pidR : Ptr} {nC nR : UInt64} {nav1 : Nat}
+    (Hc : InsCancelHyps s0 inputC rec1 own1 ixC pidC)
+    (hIxC : Input.parseIxOnly inputC s0 = .ok (nC, rec1, ixC, pidC) s0)
+    (hLenC : decide (ixC.len ≥ 1) = true) (hopC : s0.readU8 (ixC.ptr + 0) = 5)
+    (hSync : ∀ s1, InsuranceModule.dispatch inputC s0 = .ok () s1 →
+      InsCancelPost s0 s1 rec1.dataPtr → InsRequeueSync rec1 own1 rec2 own2 s1 s2)
+    (Hr : InsReqPrep s2 kind inputR pool rec2 own2 mkt ixR pidR)
+    (hpeek : InsuranceModule.peekPoolKind inputR s2 = .ok kind s2)
+    (hIxR : Input.parseIxOnly inputR s2 = .ok (nR, pool, ixR, pidR) s2)
+    (hLenR : decide (ixR.len ≥ 1) = true) (hopR : s2.readU8 (ixR.ptr + 0) = 4)
+    (hOldCap : (s0.readU64 (rec1.dataPtr + InsRecOff.exitCapPayout)).toNat =
+      (s2.readU64 (ixR.ptr + 1)).toNat * nav1 /
+        (s2.readU64 (pool.dataPtr + InsPoolOff.totalShares)).toNat)
+    (hNavLe : nav1 ≤ (reqNav s2 kind pool mkt).toNat)
+    (hNoWrap : (s2.readU64 (ixR.ptr + 1)).toNat * (reqNav s2 kind pool mkt).toNat /
+        (s2.readU64 (pool.dataPtr + InsPoolOff.totalShares)).toNat < 2 ^ 64) :
+    ∃ s1 s3,
+      InsuranceModule.dispatch inputC s0 = .ok () s1 ∧
+      InsuranceModule.dispatch inputR s2 = .ok () s3 ∧
+      (s0.readU64 (rec1.dataPtr + InsRecOff.exitCapPayout)).toNat ≤
+        (s3.readU64 (rec2.dataPtr + InsRecOff.exitCapPayout)).toNat ∧
+      (0 < (s2.readU64 (pool.dataPtr + InsPoolOff.totalShares)).toNat →
+        (s2.readU64 (ixR.ptr + 1)).toNat * nav1 +
+          (s2.readU64 (pool.dataPtr + InsPoolOff.totalShares)).toNat ≤
+          (s2.readU64 (ixR.ptr + 1)).toNat * (reqNav s2 kind pool mkt).toNat →
+        (s0.readU64 (rec1.dataPtr + InsRecOff.exitCapPayout)).toNat <
+          (s3.readU64 (rec2.dataPtr + InsRecOff.exitCapPayout)).toNat) := by
+  obtain ⟨s1, s3, hC, _, _, hR, rp⟩ :=
+    ins_cancel_request_exists Hc hIxC hLenC hopC hSync Hr hpeek hIxR hLenR hopR
+  have hCap := (requeue_cap_exact rp).1
+  have hNewToNat : (s3.readU64 (rec2.dataPtr + InsRecOff.exitCapPayout)).toNat =
+      (s2.readU64 (ixR.ptr + 1)).toNat * (reqNav s2 kind pool mkt).toNat /
+        (s2.readU64 (pool.dataPtr + InsPoolOff.totalShares)).toNat := by
+    rw [hCap]
+    unfold reqCap
+    exact UInt64.toNat_ofNat_of_lt hNoWrap
+  have hg := requeue_cap_growth
+    (shares := (s2.readU64 (ixR.ptr + 1)).toNat)
+    (total := (s2.readU64 (pool.dataPtr + InsPoolOff.totalShares)).toNat) hNavLe
+  refine ⟨s1, s3, hC, hR, ?_, ?_⟩
+  · rw [hOldCap, hNewToNat]
+    exact hg.1
+  · intro ht hstep
+    rw [hOldCap, hNewToNat]
+    exact hg.2.2 ht hstep
+
+/-- End-to-end Vault cancel (Op 6) → re-request (Op 5) stored cap growth:
+    connects the original stored `exitCapPayout` on `rec1` in `s0` directly to the
+    requeued `exitCapPayout` on `r.receipt` in post-state `s3` under NAV growth without u64 wrap. -/
+theorem vault_cancel_requeue_cap_growth {s0 s2 : SvmState} {inputC inputR : Ptr}
+    {v1 rec1 own1 : AccountView} {r : ReqAccs} {mkts : List AccountView}
+    {ixC ixR : LeanSVM.ByteSlice} {pidC pidR : Ptr} {nC : UInt64} {nav1 : Nat}
+    (Hc : VaultCancelHyps s0 inputC v1 rec1 own1 ixC pidC)
+    (hIxC : Input.parseIxOnly inputC s0 = .ok (nC, v1, ixC, pidC) s0)
+    (hLenC : decide (ixC.len ≥ 1) = true) (hopC : s0.readU8 (ixC.ptr + 0) = 6)
+    (hSync : ∀ s1, PercolatorVault.dispatch inputC s0 = .ok () s1 →
+      VaultCancelPost s0 s1 v1 rec1 →
+      VaultRequeueSync v1 rec1 own1 r.vault r.receipt r.owner s1 s2)
+    (Hr : VaultReqPrep (11 - 6 + UInt64.ofNat mkts.length) inputR r ixR pidR s2)
+    (roomR : StackRoom s2 400) (alignR : s2.stackSp.toNat % 8 = 0)
+    (layR : ReqLay r ixR mkts) (rhR : ReqHyp r ixR s2)
+    (fhR : FreshHypN r.vault r.vaultPfl r.percProg r.percProg mkts s2.slot 2 s2)
+    (hopR : s2.readU8 (ixR.ptr + 0) = 5)
+    (hOldCap : (s0.readU64 (rec1.dataPtr + PvRecOff.exitCapPayout)).toNat =
+      (s2.readU64 (ixR.ptr + 1)).toNat * nav1 /
+        (s2.readU64 (r.vault.dataPtr + PvOff.totalShares)).toNat)
+    (hNavLe : nav1 ≤
+      (s2.readU64 (r.vaultPfl.dataPtr + PflOff.capital) +
+        s2.readU64 (r.vaultPfl.dataPtr + PflOff.totalLockedMm)).toNat)
+    (hNoWrap : (s2.readU64 (ixR.ptr + 1)).toNat *
+        (s2.readU64 (r.vaultPfl.dataPtr + PflOff.capital) +
+          s2.readU64 (r.vaultPfl.dataPtr + PflOff.totalLockedMm)).toNat /
+        (s2.readU64 (r.vault.dataPtr + PvOff.totalShares)).toNat < 2 ^ 64) :
+    ∃ s1 s3,
+      PercolatorVault.dispatch inputC s0 = .ok () s1 ∧
+      PercolatorVault.dispatch inputR s2 = .ok () s3 ∧
+      (s0.readU64 (rec1.dataPtr + PvRecOff.exitCapPayout)).toNat ≤
+        (s3.readU64 (r.receipt.dataPtr + PvRecOff.exitCapPayout)).toNat ∧
+      (0 < (s2.readU64 (r.vault.dataPtr + PvOff.totalShares)).toNat →
+        (s2.readU64 (ixR.ptr + 1)).toNat * nav1 +
+          (s2.readU64 (r.vault.dataPtr + PvOff.totalShares)).toNat ≤
+          (s2.readU64 (ixR.ptr + 1)).toNat *
+            (s2.readU64 (r.vaultPfl.dataPtr + PflOff.capital) +
+              s2.readU64 (r.vaultPfl.dataPtr + PflOff.totalLockedMm)).toNat →
+        (s0.readU64 (rec1.dataPtr + PvRecOff.exitCapPayout)).toNat <
+          (s3.readU64 (r.receipt.dataPtr + PvRecOff.exitCapPayout)).toNat) := by
+  obtain ⟨s1, s3, hC, _, _, hR, rp, _⟩ :=
+    vault_cancel_request_exists Hc hIxC hLenC hopC hSync Hr roomR alignR layR rhR fhR hopR
+  have hCap := (vault_requeue_cap_exact rp).1
+  have hNewToNat : (s3.readU64 (r.receipt.dataPtr + PvRecOff.exitCapPayout)).toNat =
+      (s2.readU64 (ixR.ptr + 1)).toNat *
+        (s2.readU64 (r.vaultPfl.dataPtr + PflOff.capital) +
+          s2.readU64 (r.vaultPfl.dataPtr + PflOff.totalLockedMm)).toNat /
+        (s2.readU64 (r.vault.dataPtr + PvOff.totalShares)).toNat := by
+    rw [hCap]
+    unfold floorMulDiv
+    exact UInt64.toNat_ofNat_of_lt hNoWrap
+  have hg := requeue_cap_growth
+    (shares := (s2.readU64 (ixR.ptr + 1)).toNat)
+    (total := (s2.readU64 (r.vault.dataPtr + PvOff.totalShares)).toNat) hNavLe
+  refine ⟨s1, s3, hC, hR, ?_, ?_⟩
+  · rw [hOldCap, hNewToNat]
+    exact hg.1
+  · intro ht hstep
+    rw [hOldCap, hNewToNat]
+    exact hg.2.2 ht hstep
+
 end Percolator.Verify.TypedCancelRequeue
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "Percolator.Verify.TypedCancelRequeue."
@@ -290,3 +402,5 @@ end Percolator.Verify.TypedCancelRequeue
 #print axioms Percolator.Verify.TypedCancelRequeue.vault_cancel_request_exists
 #print axioms Percolator.Verify.TypedCancelRequeue.requeue_cap_exact
 #print axioms Percolator.Verify.TypedCancelRequeue.requeue_cap_growth
+#print axioms Percolator.Verify.TypedCancelRequeue.ins_cancel_requeue_cap_growth
+#print axioms Percolator.Verify.TypedCancelRequeue.vault_cancel_requeue_cap_growth
