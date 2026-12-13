@@ -81,6 +81,11 @@ import Percolator.Verify.TypedRewardSettleAndTrace
 import Percolator.Verify.TypedCorePoolNavComplete
 import Percolator.Verify.TypedVaultWithdrawSpotSafety
 import Percolator.Verify.TypedVaultSpotAlignedSufficiency
+import Percolator.Verify.TypedVaultOpenDelayedDischarge
+import Percolator.Verify.TypedVaultOpenDelayedWitness
+import Percolator.Verify.TypedVaultOpenDelayedWitnessRun
+import Percolator.Verify.TypedVaultOpenDelayedClosure
+import Percolator.Verify.TypedVaultOpenDelayedFinal
 import Percolator.Verify.TypedShareLedgerTrace
 import Percolator.Verify.TypedShareLedgerOps
 import Percolator.Verify.TypedShareLedgerIns

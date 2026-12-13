@@ -103,6 +103,7 @@ import Percolator.Verify.TypedDustRouting
 import Percolator.Verify.TypedVaultWithdrawFull
 import Percolator.Verify.TypedVaultWithdrawSpotSafety
 import Percolator.Verify.TypedVaultSpotAlignedSufficiency
+import Percolator.Verify.TypedVaultOpenDelayedFinal
 import Percolator.Verify.TypedLiqMultiLegExists
 import Percolator.Verify.TypedReduceOnlyOffMark
 import Percolator.Verify.TypedWindDownLosingLeg
@@ -254,6 +255,11 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedVaultWithdrawFull.",
     "Percolator.Verify.TypedVaultWithdrawSpotSafety.",
     "Percolator.Verify.TypedVaultSpotAlignedSufficiency.",
+    "Percolator.Verify.TypedVaultOpenDelayedDischarge.",
+    "Percolator.Verify.TypedVaultOpenDelayedWitness.",
+    "Percolator.Verify.TypedVaultOpenDelayedWitnessRun.",
+    "Percolator.Verify.TypedVaultOpenDelayedClosure.",
+    "Percolator.Verify.TypedVaultOpenDelayedFinal.",
     "Percolator.Verify.TypedShareLedgerTrace.",
     "Percolator.Verify.TypedShareLedgerOps.",
     "Percolator.Verify.TypedShareLedgerIns.",

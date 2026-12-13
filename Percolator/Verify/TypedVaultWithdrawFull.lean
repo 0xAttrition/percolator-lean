@@ -2955,7 +2955,14 @@ theorem cpiVaultTransfer7_trail_committed_exists {s : SvmState}
       (splBalance s destTok).toNat + amount.toNat < 2 ^ 64 ∧
       amount.toNat ≤ (splBalance s dexVault).toNat ∧
       GateWords sPost.readU64 (AccountView.dataPtr vaultPfl) ∧
-      MemStackOr s sPost (CpiFoot s (vtViewsTrail dex vaultPfl pda destTok mint dexVault tokProg mkts)) := by
+      MemStackOr s sPost (CpiFoot s (vtViewsTrail dex vaultPfl pda destTok mint dexVault tokProg mkts)) ∧
+      ∃ u, u.txDataAllocated = s.txDataAllocated ∧
+        memReadBytes u.mem ((VLTrail s dex vaultPfl pda destTok mint dexVault tokProg mkts).call.inv u).dataPtr 9 =
+          [IxOp.withdrawCollateral] ++ u64ToLeBytes amount ∧
+        CpiForwardSpec s u sPost (VLTrail s dex vaultPfl pda destTok mint dexVault tokProg mkts).call
+          percProg ⟨s.stackSp - 1208 + 1120, 9⟩
+          (VLTrail s dex vaultPfl pda destTok mint dexVault tokProg mkts).entries
+          (VLTrail s dex vaultPfl pda destTok mint dexVault tokProg mkts).views 1208 := by
   unfold CoreVaultWithdrawTrailPaymentContract VLTrail at C
   generalize hbuf : s.stackSp - 1208 = buf at C
   have bg : CpiScratchBudget s 1208 buf := hbuf ▸ CpiScratchBudget.of_room room bufNz
@@ -3183,7 +3190,7 @@ theorem cpiVaultTransfer7_trail_committed_exists {s : SvmState}
   have gF : ∀ off : UInt64, off.toNat + 8 ≤ PflOff.size.toNat →
       t.readU64 (AccountView.dataPtr vaultPfl + off) = memReadU64 prop (AccountView.dataPtr vaultPfl + off) :=
     fun off fit => cv vaultPfl off 1 1 0 (by simp) hIdx1 (by decide) (Nat.le_trans fit G.pFit)
-  refine ⟨t, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨t, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · unfold cpiVaultTransfer7
     have hmax : MAX_LEGS.toNat = 8 := rfl
     have hle : decide (UInt64.ofNat mkts.length ≤ MAX_LEGS) = true := by
@@ -3306,6 +3313,9 @@ theorem cpiVaultTransfer7_trail_committed_exists {s : SvmState}
     by_cases h1 : a.toNat ≤ x.toNat
     · exact Or.inr (Nat.le_of_not_lt fun h2 => nf ⟨a, ha, h1, h2⟩)
     · exact Or.inl (by omega)
+  · refine ⟨sS, scS.txAlloc, ?_, ?_⟩
+    · simpa only [VLTrail, hbuf] using wireS.bytes_of_ready_len bytesS hlen9
+    · simpa only [VLTrail, hbuf] using spec
 
 /-! ### 5. Full `PercolatorVault.handleWithdrawVault`: Delayed Queue + `0 ≤ k ≤ 8` Open LP Legs -/
 
@@ -4949,7 +4959,7 @@ structure CpiMemHTrail (a : Accs) (mkts : List AccountView) (bump : UInt8) (s : 
   link : s.linkedCalleeProgs.contains (pubkeyToBytes (accKey s a.percProg)) = true
   geom : VtGeomTrail s a.dex a.vaultPfl a.vaultAuthPda a.destTok a.mint a.dexVault a.tokProg mkts
 
-private theorem CpiMemHTrail.frame {a : Accs} {mkts : List AccountView} {bump : UInt8}
+theorem CpiMemHTrail.frame {a : Accs} {mkts : List AccountView} {bump : UInt8}
     {s P : SvmState} {W : Ptr → Prop} (h : CpiMemHTrail a mkts bump s)
     (f : MemStackOr s P W) (pl : Plain s P) (mem : ∀ x ∈ WHdrs a mkts, inAccMem x 88)
     (av : ∀ x ∈ WHdrs a mkts, CpiBufAuto.Avoids x 88 W) : CpiMemHTrail a mkts bump P := by
@@ -5126,7 +5136,7 @@ private theorem hwCpi_trail_eq (a : Accs) (pay : UInt64) (mkts : List AccountVie
   simp only [hp, ↓reduceIte]
   rfl
 
-private theorem hwCpi_trail_run (a : Accs) (mkts : List AccountView) (pay : UInt64) (u : SvmState)
+theorem hwCpi_trail_run (a : Accs) (mkts : List AccountView) (pay : UInt64) (u : SvmState)
     (hp : pay > 0) (hlen : mkts.length ≤ 8) (room : StackRoom u 1300)
     (mem : ∀ x ∈ WHdrs a mkts, inAccMem x 88) (mV : inAccMem (AccountView.dataPtr a.vault) PvOff.size.toNat)
     (callerSlots : ∀ x ∈ WViews a mkts, CallerAccount u x)
@@ -5142,7 +5152,15 @@ private theorem hwCpi_trail_run (a : Accs) (mkts : List AccountView) (pay : UInt
       pay.toNat ≤ (splBalance u a.dexVault).toNat ∧
       GateWords v.readU64 (AccountView.dataPtr a.vaultPfl) ∧
       FiveImGateWords v.readU64 (AccountView.dataPtr a.vaultPfl) ∧
-      MemStackOr u v (CpiFoot u (WViews a mkts)) := by
+      MemStackOr u v (CpiFoot u (WViews a mkts)) ∧
+      ∃ P t, MemStackOr u P (fun _ => False) ∧ Plain u P ∧ P.stackSp = u.stackSp - 56 ∧
+        t.txDataAllocated = P.txDataAllocated ∧
+        memReadBytes t.mem ((VLTrail P a.dex a.vaultPfl a.vaultAuthPda a.destTok a.mint
+          a.dexVault a.tokProg mkts).call.inv t).dataPtr 9 = [IxOp.withdrawCollateral] ++ u64ToLeBytes pay ∧
+        CpiForwardSpec P t v (VLTrail P a.dex a.vaultPfl a.vaultAuthPda a.destTok a.mint
+          a.dexVault a.tokProg mkts).call a.percProg ⟨P.stackSp - 1208 + 1120, 9⟩
+          (VLTrail P a.dex a.vaultPfl a.vaultAuthPda a.destTok a.mint a.dexVault a.tokProg mkts).entries
+          (VLTrail P a.dex a.vaultPfl a.vaultAuthPda a.destTok a.mint a.dexVault a.tokProg mkts).views 1208 := by
   have r56 : StackRoom u 56 := room.mono (by omega)
   have fr := stk7_frame a u r56
   have hm : ∀ x ∈ WHdrs a mkts, CpiBufAuto.Avoids x 88 (fun _ => False) := fun _ _ _ _ h => h
@@ -5167,7 +5185,7 @@ private theorem hwCpi_trail_run (a : Accs) (mkts : List AccountView) (pay : UInt
     unfold CallerAccount at hsx ⊢
     rw [hsp]
     exact hsx
-  obtain ⟨sPost, hrun, b1, b2, b1nw, b2nw, gw, fp⟩ :=
+  obtain ⟨sPost, hrun, b1, b2, b1nw, b2nw, gw, fp, trace⟩ :=
     cpiVaultTransfer7_trail_committed_exists (s := stk7 a u) (accs7 := u.stackSp - 56)
       (vk := AccountView.keyPtr a.vault) (amount := pay) (mkts := mkts)
       (stk7_table a u r56) hlen ⟨by
@@ -5197,7 +5215,8 @@ private theorem hwCpi_trail_run (a : Accs) (mkts : List AccountView) (pay : UInt
   have sv : splBalance (stk7 a u) a.dexVault = splBalance u a.dexVault :=
     CpiBufAuto.readU64_outside_writes fr (bal_mem (mem _ (List.mem_append_left _ (inW _ (by simp))))
       (H.geom.span a.dexVault (inW _ (by simp))) H.geom.vFit) fun _ _ h => h
-  refine ⟨sPost, ?_, by rw [b1, sd], by rw [b2, sv], sd ▸ b1nw, sv ▸ b2nw, gw, FiveImGateWords.iff_gateWords.mpr gw, ?_⟩
+  refine ⟨sPost, ?_, by rw [b1, sd], by rw [b2, sv], sd ▸ b1nw, sv ▸ b2nw, gw,
+    FiveImGateWords.iff_gateWords.mpr gw, ?_, ?_⟩
   · rw [hwCpi_trail_eq a pay mkts u hp]
     exact (bind_ok_iff ..).mpr ⟨(), sPost, hrun, hwGate_pos a pay sPost gw⟩
   · refine (fr.trans fp).weaken fun x hx => ?_
@@ -5206,6 +5225,9 @@ private theorem hwCpi_trail_run (a : Accs) (mkts : List AccountView) (pay : UInt
     · refine ⟨y, hy, h1, ?_⟩
       rw [← dl y hy]
       exact h2
+
+  · obtain ⟨t, allocated, bytes, spec⟩ := trace
+    exact ⟨stk7 a u, t, fr, stk7_plain a u, rfl, allocated, bytes, spec⟩
 
 /-- Post-state of generalized `PercolatorVault.handleWithdrawVault` covering queued receipt updates,
     `totalPendingShares` decrement, non-wrapping token transfers, and positive-payout `5 × IM` exit gate. -/
@@ -5252,7 +5274,7 @@ theorem payoutOfFull_le_live (a : Accs) (ix : LeanSVM.ByteSlice) (s : SvmState) 
     · rename_i _ hnot
       exact Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp (UInt64.not_le.mp hnot))
 
-private theorem avBump_wall {a : Accs} {ix : LeanSVM.ByteSlice} (lay : Lay a ix) :
+theorem avBump_wall {a : Accs} {ix : LeanSVM.ByteSlice} (lay : Lay a ix) :
     CpiBufAuto.Avoids (AccountView.dataPtr a.vault + PvOff.pdaBump) 1 (Wall a) := by
   obtain ⟨-, mV, mR, mHr, mHo, -, -, -, -, -, -, dVR, dVO, -⟩ := lay
   obtain ⟨n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12⟩ := vnums
@@ -5342,7 +5364,7 @@ theorem handleWithdrawVault_full_pos_exists {nAccounts : UInt64} (input : Ptr) (
   have avO : CpiBufAuto.Avoids a.owner 88 (CpiFoot u (WViews a mkts)) := fun x hx hw => (avFu x hw).2.1 hx
   have avV : CpiBufAuto.Avoids (AccountView.dataPtr a.vault) PvOff.size (CpiFoot u (WViews a mkts)) :=
     fun x hx hw => (avFu x hw).2.2 hx
-  obtain ⟨v, hv, b1, b2, b1nw, b2nw, gw, f5, ft⟩ := hwCpi_trail_run a mkts (payoutOfFull a ix s) u rpos PH.hlen
+  obtain ⟨v, hv, b1, b2, b1nw, b2nw, gw, f5, ft, _⟩ := hwCpi_trail_run a mkts (payoutOfFull a ix s) u rpos PH.hlen
     roomU PH.mem lay.mV slotsU HU (by
       rw [c1]
       exact PH.callerLen) (by
