@@ -1,0 +1,247 @@
+import Percolator.Verify.TypedSameSlotPoolTypes
+
+/-!
+Flow extraction, compiled same-slot step and trace relations (`PoolFlowStep`,
+`PoolSlotTrace`), slot equality, zero-burn payout lemma, and erasure to
+`InsCompiledTraceNoSelf` and `VaultCompiledTraceNoSelf` for Issue #138.
+-/
+
+namespace Percolator.Verify.TypedSameSlotPoolTrace
+
+open LeanSVM LeanSVM.Verify Percolator
+open Percolator.InsuranceModule Percolator.PercolatorVault
+open Percolator.Verify.TypedShareLedgerTrace
+open Percolator.Verify.TypedShareLedgerOps
+open Percolator.Verify.TypedShareLedgerVaultOps
+open Percolator.Verify.TypedShareLedgerVaultTakeoverCommit
+open Percolator.Verify.TypedShareLedgerVaultWithdrawFinal
+open Percolator.Verify.TypedSameSlotPoolTypes
+
+def insWithdrawPayout (c : Chain) (kind : PoolKind) (metas : List TxAccMeta) (ix : ByteArray) : Nat :=
+  let poolKey := ((metas[0]?).map TxAccMeta.key).getD Pubkey.zero
+  let recKey := ((metas[1]?).map TxAccMeta.key).getD Pubkey.zero
+  let mktKey := ((metas[4]?).map TxAccMeta.key).getD Pubkey.zero
+  let pData := (c.acctOrEmpty poolKey).data
+  let rData := (c.acctOrEmpty recKey).data
+  let mData := (c.acctOrEmpty mktKey).data
+  let burn := (byteArrayReadU64 ix 1).toNat
+  let totSh := (byteArrayReadU64 pData InsPoolOff.totalShares.toNat).toNat
+  let delay := (byteArrayReadU64 pData InsPoolOff.withdrawDelaySlots.toNat).toNat
+  let cashOff := match kind with | .insurance => MktOff.insurance.toNat | _ => MktOff.buffer.toNat
+  let cash := (byteArrayReadU64 mData cashOff).toNat
+  let livePayout := if totSh = 0 then 0 else burn * cash / totSh
+  if delay = 0 then livePayout
+  else
+    let pend := (byteArrayReadU64 rData InsRecOff.pendingWithdrawShares.toNat).toNat
+    let cap := (byteArrayReadU64 rData InsRecOff.exitCapPayout.toNat).toNat
+    min livePayout (if pend = 0 then 0 else burn * cap / pend)
+
+def vaultWithdrawPayout (c : Chain) (metas : List TxAccMeta) (ix : ByteArray) : Nat :=
+  let vaultKey := ((metas[0]?).map TxAccMeta.key).getD Pubkey.zero
+  let recKey := ((metas[1]?).map TxAccMeta.key).getD Pubkey.zero
+  let pflKey := ((metas[5]?).map TxAccMeta.key).getD Pubkey.zero
+  let vData := (c.acctOrEmpty vaultKey).data
+  let rData := (c.acctOrEmpty recKey).data
+  let fData := (c.acctOrEmpty pflKey).data
+  let burn := (byteArrayReadU64 ix 1).toNat
+  let totSh := (byteArrayReadU64 vData PvOff.totalShares.toNat).toNat
+  let delay := (byteArrayReadU64 vData PvOff.withdrawDelaySlots.toNat).toNat
+  let cap := (byteArrayReadU64 fData PflOff.capital.toNat).toNat +
+    (byteArrayReadU64 fData PflOff.totalLockedMm.toNat).toNat
+  let livePayout := if totSh = 0 then 0 else burn * cap / totSh
+  if delay = 0 then livePayout
+  else
+    let pend := (byteArrayReadU64 rData PvRecOff.pendingWithdrawShares.toNat).toNat
+    let ecap := (byteArrayReadU64 rData PvRecOff.exitCapPayout.toNat).toNat
+    min livePayout (if pend = 0 then 0 else burn * ecap / pend)
+
+def insStepFlow (p : Pool) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (hCpi : VerifyCpiHandler) : Flow :=
+  match InsuranceModule.dispatch ACC_MEM_LO (serializeTxWithCpi c metas signers ix p.program hCpi) with
+  | .err _ _ => ⟨Pubkey.zero, 0, 0, 0⟩
+  | .ok _ _ =>
+      if 0 < ix.size ∧ (metas[0]?).map TxAccMeta.key = some p.key ∧
+          (metas[2]?).map TxAccMeta.key = some p.owner then
+        let rk := ((metas[1]?).map TxAccMeta.key).getD Pubkey.zero
+        let op := byteArrayRead ix 0
+        if op = 1 then ⟨rk, (byteArrayReadU64 ix 1).toNat, 0, 0⟩
+        else if op = 2 then
+          ⟨rk, 0, (byteArrayReadU64 ix 1).toNat, insWithdrawPayout c p.kind metas ix⟩
+        else ⟨Pubkey.zero, 0, 0, 0⟩
+      else ⟨Pubkey.zero, 0, 0, 0⟩
+
+def vaultStepFlow (p : Pool) (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (hCpi : VerifyCpiHandler) : Flow :=
+  match PercolatorVault.dispatch ACC_MEM_LO (serializeTxWithCpi c metas signers ix p.program hCpi) with
+  | .err _ _ => ⟨Pubkey.zero, 0, 0, 0⟩
+  | .ok _ _ =>
+      if 0 < ix.size ∧ (metas[0]?).map TxAccMeta.key = some p.key ∧
+          (metas[2]?).map TxAccMeta.key = some p.owner then
+        let rk := ((metas[1]?).map TxAccMeta.key).getD Pubkey.zero
+        let op := byteArrayRead ix 0
+        if op = 2 then ⟨rk, (byteArrayReadU64 ix 1).toNat, 0, 0⟩
+        else if op = 3 then
+          ⟨rk, 0, (byteArrayReadU64 ix 1).toNat, vaultWithdrawPayout c metas ix⟩
+        else ⟨Pubkey.zero, 0, 0, 0⟩
+      else ⟨Pubkey.zero, 0, 0, 0⟩
+
+theorem insWithdrawPayout_burn_zero {c : Chain} {kind : PoolKind} {metas : List TxAccMeta}
+    {ix : ByteArray} (h : (byteArrayReadU64 ix 1).toNat = 0) :
+    insWithdrawPayout c kind metas ix = 0 := by
+  unfold insWithdrawPayout
+  simp [h]
+
+theorem vaultWithdrawPayout_burn_zero {c : Chain} {metas : List TxAccMeta}
+    {ix : ByteArray} (h : (byteArrayReadU64 ix 1).toNat = 0) :
+    vaultWithdrawPayout c metas ix = 0 := by
+  unfold vaultWithdrawPayout
+  simp [h]
+
+inductive PoolFlowStep (p : Pool) : Chain → Chain → Flow → Prop where
+  | insExecute (kindOk : p.kind = .insurance ∨ p.kind = .buffer)
+      (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+      (ix : ByteArray) (hCpi : VerifyCpiHandler)
+      (bounds : AgaveTxBounds c metas signers ix)
+      (env : CpiAgaveStrict p.program hCpi) (tokenDistinct : p.program ≠ splTokenProgId) :
+      PoolFlowStep p c
+        (executeChainTxnWithCpi c p.program InsuranceModule.dispatch metas signers ix hCpi)
+        (insStepFlow p c metas signers ix hCpi)
+  | vaultExecute (kindOk : p.kind = .vault)
+      (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+      (ix : ByteArray) (hCpi : VerifyCpiHandler)
+      (bounds : AgaveTxBounds c metas signers ix)
+      (env : CpiAgaveTxStrict p.program
+        (txSlotLayout c metas signers ix p.program hCpi bounds) hCpi) :
+      PoolFlowStep p c
+        (executeChainTxnWithCpi c p.program PercolatorVault.dispatch metas signers ix hCpi)
+        (vaultStepFlow p c metas signers ix hCpi)
+  | external {c c' : Chain} (ext : Pubkey) (different : ext ≠ p.program)
+      (isOffCurve : IsOffCurvePda) (isProgPda allowedSigners : Pubkey → Prop)
+      (run : AgaveExternalIxStep ext isOffCurve isProgPda allowedSigners c c')
+      (sameSlot : c.slot = c'.slot) :
+      PoolFlowStep p c c' ⟨Pubkey.zero, 0, 0, 0⟩
+  | frame {c c' : Chain} (accounts : c'.accts = c.accts) (sameSlot : c.slot = c'.slot) :
+      PoolFlowStep p c c' ⟨Pubkey.zero, 0, 0, 0⟩
+
+inductive PoolSlotTrace (p : Pool) : Chain → Chain → List Flow → Prop where
+  | refl (c : Chain) : PoolSlotTrace p c c []
+  | snoc {c0 c1 c2 : Chain} {fs : List Flow} {f : Flow} :
+      PoolSlotTrace p c0 c1 fs → PoolFlowStep p c1 c2 f →
+      PoolSlotTrace p c0 c2 (fs ++ [f])
+
+theorem PoolFlowStep.slot_eq {p : Pool} {c d : Chain} {f : Flow}
+    (step : PoolFlowStep p c d f) : c.slot = d.slot := by
+  cases step with
+  | insExecute _ c metas signers ix hCpi _ _ _ =>
+      unfold executeChainTxnWithCpi
+      dsimp only
+      cases InsuranceModule.dispatch ACC_MEM_LO (serializeTxWithCpi c metas signers ix p.program hCpi) with
+      | err _ _ => rfl
+      | ok _ _ => rfl
+  | vaultExecute _ c metas signers ix hCpi _ _ =>
+      unfold executeChainTxnWithCpi
+      dsimp only
+      cases PercolatorVault.dispatch ACC_MEM_LO (serializeTxWithCpi c metas signers ix p.program hCpi) with
+      | err _ _ => rfl
+      | ok _ _ => rfl
+  | external _ _ _ _ _ _ sameSlot => exact sameSlot
+  | frame _ sameSlot => exact sameSlot
+
+theorem PoolFlowStep.burn_zero_payout_zero {p : Pool} {c d : Chain} {f : Flow}
+    (step : PoolFlowStep p c d f) (hb : f.burn = 0) : f.payout = 0 := by
+  cases step with
+  | insExecute _ c metas signers ix hCpi _ _ _ =>
+      unfold insStepFlow at hb ⊢
+      cases h : InsuranceModule.dispatch ACC_MEM_LO
+          (serializeTxWithCpi c metas signers ix p.program hCpi) with
+      | err _ _ => rfl
+      | ok _ _ =>
+          rw [h] at hb
+          dsimp only at hb ⊢
+          by_cases h1 : 0 < ix.size ∧ (metas[0]?).map TxAccMeta.key = some p.key ∧
+              (metas[2]?).map TxAccMeta.key = some p.owner
+          · simp only [h1, and_self, ite_true] at hb ⊢
+            by_cases h2 : byteArrayRead ix 0 = 1
+            · simp only [h2, ite_true]
+            · simp only [h2, ite_false] at hb ⊢
+              by_cases h3 : byteArrayRead ix 0 = 2
+              · simp only [h3, ite_true] at hb ⊢
+                exact insWithdrawPayout_burn_zero hb
+              · simp only [h3, ite_false]
+          · simp only [h1, ite_false]
+  | vaultExecute _ c metas signers ix hCpi _ _ =>
+      unfold vaultStepFlow at hb ⊢
+      cases h : PercolatorVault.dispatch ACC_MEM_LO
+          (serializeTxWithCpi c metas signers ix p.program hCpi) with
+      | err _ _ => rfl
+      | ok _ _ =>
+          rw [h] at hb
+          dsimp only at hb ⊢
+          by_cases h1 : 0 < ix.size ∧ (metas[0]?).map TxAccMeta.key = some p.key ∧
+              (metas[2]?).map TxAccMeta.key = some p.owner
+          · simp only [h1, and_self, ite_true] at hb ⊢
+            by_cases h2 : byteArrayRead ix 0 = 2
+            · simp only [h2, ite_true]
+            · simp only [h2, ite_false] at hb ⊢
+              by_cases h3 : byteArrayRead ix 0 = 3
+              · simp only [h3, ite_true] at hb ⊢
+                exact vaultWithdrawPayout_burn_zero hb
+              · simp only [h3, ite_false]
+          · simp only [h1, ite_false]
+  | external _ _ _ _ _ _ _ => rfl
+  | frame _ _ => rfl
+
+theorem PoolFlowStep.toInsStep {p : Pool} {c d : Chain} {f : Flow}
+    (hk : p.kind = .insurance ∨ p.kind = .buffer) (step : PoolFlowStep p c d f) :
+    InsCompiledStepNoSelf p.program c d := by
+  cases step with
+  | insExecute _ c metas signers ix hCpi bounds env td =>
+      exact .execute c metas signers ix hCpi bounds env td
+  | vaultExecute hvk _ _ _ _ _ _ _ =>
+      rcases hk with h | h
+      · rw [h] at hvk
+        cases hvk
+      · rw [h] at hvk
+        cases hvk
+  | external ext diff io ip as' run _ => exact .external ext diff io ip as' run
+  | frame accounts _ => exact .frame accounts
+
+theorem PoolFlowStep.toVaultStep {p : Pool} {c d : Chain} {f : Flow}
+    (hk : p.kind = .vault) (step : PoolFlowStep p c d f) :
+    TypedShareLedgerVaultWithdrawFinal.VaultCompiledStepNoSelf p.program c d := by
+  cases step with
+  | insExecute hik _ _ _ _ _ _ _ _ =>
+      rcases hik with h | h
+      · rw [h] at hk
+        cases hk
+      · rw [h] at hk
+        cases hk
+  | vaultExecute _ c metas signers ix hCpi bounds env =>
+      exact .execute c metas signers ix hCpi bounds env
+  | external ext diff io ip as' run _ => exact .external ext diff io ip as' run
+  | frame accounts _ => exact .frame accounts
+
+theorem PoolSlotTrace.toInsTrace {p : Pool} {c d : Chain} {fs : List Flow}
+    (hk : p.kind = .insurance ∨ p.kind = .buffer) (tr : PoolSlotTrace p c d fs) :
+    InsCompiledTraceNoSelf p.program c d := by
+  induction tr with
+  | refl => exact .refl _
+  | snoc _ step ih => exact .snoc ih (step.toInsStep hk)
+
+theorem PoolSlotTrace.toVaultTrace {p : Pool} {c d : Chain} {fs : List Flow}
+    (hk : p.kind = .vault) (tr : PoolSlotTrace p c d fs) :
+    TypedShareLedgerVaultWithdrawFinal.VaultCompiledTraceNoSelf p.program c d := by
+  induction tr with
+  | refl => exact .refl _
+  | snoc _ step ih => exact .snoc ih (step.toVaultStep hk)
+
+end Percolator.Verify.TypedSameSlotPoolTrace
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from liftTermElabM do
+  LeanSVM.Verify.Hygiene.auditNamespace "Percolator.Verify.TypedSameSlotPoolTrace."
+
+#print axioms Percolator.Verify.TypedSameSlotPoolTrace.PoolFlowStep.slot_eq
+#print axioms Percolator.Verify.TypedSameSlotPoolTrace.PoolFlowStep.burn_zero_payout_zero
+#print axioms Percolator.Verify.TypedSameSlotPoolTrace.PoolSlotTrace.toInsTrace
+#print axioms Percolator.Verify.TypedSameSlotPoolTrace.PoolSlotTrace.toVaultTrace
