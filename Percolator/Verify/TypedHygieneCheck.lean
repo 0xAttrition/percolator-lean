@@ -153,6 +153,7 @@ import Percolator.Verify.TypedLiqSolventPnl
 import Percolator.Verify.TypedLiqSelected
 import Percolator.Verify.TypedLiqPositiveFixture
 import Percolator.Verify.TypedLiqPositiveWitness
+import Percolator.Verify.TypedVaultDelayedFlat
 
 /-!
 # Typed Core proof hygiene
@@ -357,6 +358,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
   , "Percolator.Verify.TypedLiqSelected."
   , "Percolator.Verify.TypedLiqPositiveFixture."
   , "Percolator.Verify.TypedLiqPositiveWitness."
+  , "Percolator.Verify.TypedVaultDelayedFlat."
 ] do
     try
       LeanSVM.Verify.Hygiene.auditNamespace nsPrefix

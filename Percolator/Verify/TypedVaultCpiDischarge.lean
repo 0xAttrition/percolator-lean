@@ -1176,7 +1176,7 @@ theorem core_discharges_CoreVaultWithdrawPaymentContract {s : SvmState}
 def CoreClear (a : Accs) : Prop :=
   ∀ x ∈ Seven a ++ [a.percProg], Clear (Wall a) x 1064
 
-private theorem corePremises_frame {a : Accs} {s t : SvmState} {pay : UInt64}
+theorem corePremises_frame {a : Accs} {s t : SvmState} {pay : UInt64}
     (H : CoreVaultCpiPremises s a.percProg a.dex a.vaultPfl a.vaultAuthPda a.destTok a.mint
       a.dexVault a.tokProg pay) (clear : CoreClear a) (fr : MemStackOr s t (Wall a)) (pl : Plain s t) :
     CoreVaultCpiPremises t a.percProg a.dex a.vaultPfl a.vaultAuthPda a.destTok a.mint a.dexVault a.tokProg pay := by
