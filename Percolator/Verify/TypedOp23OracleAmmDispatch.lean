@@ -26,10 +26,21 @@ open Percolator.Verify.TypedMatcherBatchLoop Percolator.Verify.TypedOp23BatchTyp
 open Percolator.Verify.TypedOp23BatchDispatch Percolator.Verify.TypedOp23OracleAmmQuote
 open Percolator.Verify.TypedOp23OracleAmmHyps Percolator.Verify.TypedOp23OracleAmmBridge
 
+/-- Exact serialized `mktFlags` byte written by `prepMatcherOffersLoop` into offer byte `2`
+    (bit 0: non-active or stale oracle, bit 1: ADL active, bit 2: same-slot oracle). -/
+def marketRampingFlags (M : Market) (curSlot : UInt64) : UInt8 :=
+  (if M.status != STATUS_ACTIVE ||
+      (curSlot >= M.lastOracleSlot && curSlot - M.lastOracleSlot > M.maxStaleness)
+    then 1 else 0) |||
+  (if M.adlLong < ADL_ONE || M.adlShort < ADL_ONE then 2 else 0) |||
+  (if M.lastOracleSlot == curSlot then 4 else 0)
+
 /-- **Issue #140 Headline B (Compiled Oracle AMM + Op 23 / `Core.dispatch` / `Core.entrypoint`)**:
     For ANY reducing `AdlReducingMatcher` (`mode = 1` OR `mode = 4`, taker-buys closing short OR
     taker-sells closing long, ANY `limitPrice` satisfied by the quote, post-ADL `oi ≤ rawBasis`,
-    including active ADL `(q.ramping &&& 2) ≠ 0` on `mode = 1`), compiled `OracleAmmMatcher`, real
+    including active ADL `(q.ramping &&& 2) ≠ 0` on `mode = 1`), linked to the actual LP portfolio
+    (`q.pfl = f.lpData`), market id (`pre.M.marketId = q.mid`), and serialized market flags byte
+    (`q.ramping = marketRampingFlags pre.M sM.slot`), compiled `OracleAmmMatcher`, real
     `sysInvokeSignedC` writeback, `handleTradeWithMatcher`, `Core.dispatch`, and `Core.entrypoint`
     all succeed and commit the exact post-ADL reduced market and leg states. -/
 theorem dispatch_oracleAmm_reducing_adl_exists {input : Ptr} {s sM sQuote : SvmState}
@@ -55,6 +66,8 @@ theorem dispatch_oracleAmm_reducing_adl_exists {input : Ptr} {s sM sQuote : SvmS
       (offerLongPfl f.takerData f.lpData q.mode q.takerIsLong)
       (offerShortPfl f.takerData f.lpData q.mode q.takerIsLong)
       (AccountView.keyPtr market) freshCtx q.ctx q.maxQty q.limitPrice q.mode q.takerIsLong f sM)
+    (link : q.pfl = f.lpData ∧ pre.M.marketId = q.mid ∧
+      q.ramping = marketRampingFlags pre.M sM.slot)
     (mark : pre.M.markPrice = q.mark) (im : pre.M.imBps = q.imBps) (mm : pre.M.mmBps = q.mmBps)
     (stackRoom : StackRoom sM 80) (freshPtr : freshCtx = sM.stackSp - 40)
     (prepare : ∀ tM sC, q.quote sQuote = .ok () tM →
@@ -69,7 +82,7 @@ theorem dispatch_oracleAmm_reducing_adl_exists {input : Ptr} {s sM sQuote : SvmS
     (len : 1 ≤ ix.len.toNat) (opcode : s.readU8 ix.ptr = 23) :
     ∃ tM sC t, q.quote sQuote = .ok () tM ∧
       sysInvokeSignedC f.wire.1 f.wire.2.1 f.wire.2.2 0 0 sM = .ok 0 sC ∧
-      MatcherCoreAgree q.ctx q.ctx q.pfl mCore tM sC ∧
+      MatcherCoreAgree q.ctx q.ctx f.lpData mCore tM sC ∧
       handleTradeWithMatcher input s = .ok () t ∧
       Core.dispatch input s = .ok () t ∧
       Core.entrypoint input s = (0, t) ∧
@@ -174,7 +187,7 @@ theorem dispatch_oracleAmm_reducing_adl_exists {input : Ptr} {s sM sQuote : SvmS
   rw [hModeEq, hSideEq] at hL0 hL1
   rw [hMEq, hSEq, hSlS, hQEq] at hS0 hS1
   rw [hModeEq, hSideEq] at hS0 hS1
-  exact ⟨tM, sC, t, quote, syscall, agree, hHandler, hDisp, hEntry,
+  exact ⟨tM, sC, t, quote, syscall, link.1 ▸ agree, hHandler, hDisp, hEntry,
     tail, hCore, hPostM, hL0, hL1, hS0, hS1⟩
 
 /-- Transport `AdlMatcherPreCoreHyps` across equal `(pL, pS, mode, takerIsLong)` preserving fields. -/

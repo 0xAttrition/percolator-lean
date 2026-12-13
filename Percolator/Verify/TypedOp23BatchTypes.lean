@@ -125,7 +125,7 @@ structure BatchStepReady (f : MatcherFront) (i : UInt64) (sI : SvmState) where
   fqRange : 0 < (sI.readU64 (f.mcData + 16 + i * 16 + 8)).toNat ∧
     (sI.readU64 (f.mcData + 16 + i * 16 + 8)).toNat ≤ o.maxQty.toNat
   limitOk : offerLimitOk (sI.readU64 (f.mcData + 16 + i * 16)) o.limitPrice o.mode o.takerIsLong
-  argsBound : o.argsBuf.toNat + 40 ≤ sI.stackSp.toNat
+  argsBound : o.argsBuf.toNat + 40 ≤ f.ctxBuf.toNat
   stackHi : sI.stackSp.toNat ≤ STACK_MEM_HI.toNat
   quad : QuadFrame f.dData (AccountView.dataPtr o.mkt)
     (offerLongPfl f.takerData f.lpData o.mode o.takerIsLong)
@@ -136,6 +136,21 @@ structure BatchStepReady (f : MatcherFront) (i : UInt64) (sI : SvmState) where
     (writeOfferState o (sI.readU64 (f.mcData + 16 + i * 16))
       (sI.readU64 (f.mcData + 16 + i * 16 + 8)) sI)
   hypsQty : coreHyps.qty = sI.readU64 (f.mcData + 16 + i * 16 + 8)
+
+/-- Exact deterministic reachability along iterations `0..j-1` of the Op 23 batch loop from
+    `sLoop`. At `j = 0` only `sLoop` is reachable, and at `j + 1` only the exact post-state of
+    iteration `j` is reachable. Prevents vacuous quantification over unreachable states. -/
+inductive BatchReachable (f : MatcherFront) (sLoop : SvmState) : Nat → SvmState → Prop where
+  | base : BatchReachable f sLoop 0 sLoop
+  | step {j : Nat} {sI u sN : SvmState} {o : MatcherOffer} {px fq : UInt64} :
+      BatchReachable f sLoop j sI →
+      matcherOfferRead f.ctxBuf (UInt64.ofNat j) sI = .ok o sI →
+      validateMatcherLeg (o.mcData + 16 + UInt64.ofNat j * 16) o.maxQty o.limitPrice
+        (if offerTakerBuys o.mode o.takerIsLong then 1 else 0) sI = .ok (px, fq) sI →
+      matcherOfferWrite o px fq sI = .ok () u →
+      dispatchOfferCore f.dData (AccountView.dataPtr o.mkt) f.takerData f.lpData
+        o.argsBuf o.mode o.takerIsLong u = .ok () sN →
+      BatchReachable f sLoop (j + 1) sN
 
 end Percolator.Verify.TypedOp23BatchTypes
 

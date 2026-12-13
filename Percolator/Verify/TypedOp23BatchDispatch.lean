@@ -52,7 +52,7 @@ theorem batch_settle_adl_exists {f : MatcherFront} {sLoop : SvmState}
     (hCtxAbove : sLoop.stackSp.toNat ≤ f.ctxBuf.toNat)
     (hCtxHi : f.ctxBuf.toNat + 40 ≤ STACK_MEM_HI.toNat)
     (hReady : ∀ (j : Nat), j < f.k.toNat → ∀ (sJ : SvmState),
-      sJ.stackSp.toNat ≤ sLoop.stackSp.toNat → sJ.readU64 (f.ctxBuf + 24) = f.k →
+      BatchReachable f sLoop j sJ →
       Nonempty (BatchStepReady f (UInt64.ofNat j) sJ)) :
     ∃ (st : Fin (f.k.toNat + 1) → SvmState),
       st ⟨0, Nat.zero_lt_succ _⟩ = sLoop ∧
@@ -69,6 +69,7 @@ theorem batch_settle_adl_exists {f : MatcherFront} {sLoop : SvmState}
   have hBuild : ∀ (n : Nat) (hn : n ≤ f.k.toNat),
       ∃ (st : Fin (n + 1) → SvmState),
         st ⟨0, Nat.zero_lt_succ _⟩ = sLoop ∧
+        BatchReachable f sLoop n (st ⟨n, Nat.lt_succ_self _⟩) ∧
         (st ⟨n, Nat.lt_succ_self _⟩).stackSp.toNat ≤ sLoop.stackSp.toNat ∧
         (st ⟨n, Nat.lt_succ_self _⟩).readU64 (f.ctxBuf + 24) = f.k ∧
         ∀ (i : Fin n),
@@ -89,12 +90,12 @@ theorem batch_settle_adl_exists {f : MatcherFront} {sLoop : SvmState}
     induction n with
     | zero =>
       intro _
-      exact ⟨fun _ => sLoop, rfl, Nat.le_refl _, hKInit, fun i => Fin.elim0 i⟩
+      exact ⟨fun _ => sLoop, rfl, .base, Nat.le_refl _, hKInit, fun i => Fin.elim0 i⟩
     | succ m ih =>
       intro hm
-      obtain ⟨stPrev, h0, hSpM, hKM, hSteps⟩ := ih (Nat.le_of_succ_le hm)
+      obtain ⟨stPrev, h0, hReachM, hSpM, hKM, hSteps⟩ := ih (Nat.le_of_succ_le hm)
       let sM := stPrev ⟨m, Nat.lt_succ_self _⟩
-      obtain ⟨R⟩ := hReady m hm sM hSpM hKM
+      obtain ⟨R⟩ := hReady m hm sM hReachM
       let px := sM.readU64 (f.mcData + 16 + UInt64.ofNat m * 16)
       let fq := sM.readU64 (f.mcData + 16 + UInt64.ofNat m * 16 + 8)
       have hLeg : validateMatcherLeg (R.o.mcData + 16 + UInt64.ofNat m * 16) R.o.maxQty
@@ -104,13 +105,15 @@ theorem batch_settle_adl_exists {f : MatcherFront} {sLoop : SvmState}
         exact validateMatcherLeg_general R.pxRange R.fqRange R.limitOk
       let u := writeOfferState R.o px fq sM
       have hWr : matcherOfferWrite R.o px fq sM = .ok () u := rfl
-      have hWrF := matcherOfferWrite_facts_general R.argsBound R.stackHi hWr
+      have hCtxLeHi : f.ctxBuf.toNat ≤ STACK_MEM_HI.toNat :=
+        Nat.le_trans (Nat.le_add_right _ 40) hCtxHi
+      have hWrF := matcherOfferWrite_facts_general R.argsBound hCtxLeHi hWr
       let H := R.coreHyps
       have hQtyEq : H.qty = fq := R.hypsQty
       obtain ⟨sNext, hCore, _, hBel, _, hMPost, hL0, hL1, hS0, hS1⟩ :=
         dispatchOfferCore_adl_exists R.modeOk R.quad H
       have hFrameU : MemStackOr sM u (fun _ => False) := fun x hx =>
-        hWrF.1 x fun h => hx (h.elim (fun hlt => Or.inl (Nat.lt_of_lt_of_le hlt R.stackHi)) Or.inr)
+        hWrF.1 x fun h => hx (h.elim (fun hlt => Or.inl (Nat.lt_of_lt_of_le hlt hCtxLeHi)) Or.inr)
       have hMPre : Market.read sM (AccountView.dataPtr R.o.mkt) = H.M :=
         (Market.read_eq_of_memStackOr R.quad.pfL.vm hFrameU fun _ _ h => h).symm.trans H.cL.rm
       have hLPre : Leg.read sM (legPtrAt (offerLongPfl f.takerData f.lpData R.o.mode R.o.takerIsLong)
@@ -129,12 +132,16 @@ theorem batch_settle_adl_exists {f : MatcherFront} {sLoop : SvmState}
                                 exact hSpM)
       have hKNext : sNext.readU64 (f.ctxBuf + 24) = f.k :=
         (read_ctx_k_preserved R.quad (Nat.le_trans hSpM hCtxAbove) hCtxHi
-          (Nat.le_trans R.argsBound (Nat.le_trans hSpM hCtxAbove)) hWr hBel).trans hKM
+          R.argsBound hWr hBel).trans hKM
+      have hReachNext : BatchReachable f sLoop (m + 1) sNext :=
+        .step hReachM R.read hLeg hWr hCore
       let stNew : Fin (m + 2) → SvmState := fun idx =>
         if h : idx.val ≤ m then stPrev ⟨idx.val, Nat.lt_succ_of_le h⟩ else sNext
-      refine ⟨stNew, ?_, ?_, ?_, ?_⟩
+      refine ⟨stNew, ?_, ?_, ?_, ?_, ?_⟩
       · simp only [stNew, Nat.zero_le, ↓reduceDIte]
         exact h0
+      · simp only [stNew, Nat.not_succ_le_self, ↓reduceDIte]
+        exact hReachNext
       · simp only [stNew, Nat.not_succ_le_self, ↓reduceDIte]
         exact hSpNext
       · simp only [stNew, Nat.not_succ_le_self, ↓reduceDIte]
@@ -155,7 +162,7 @@ theorem batch_settle_adl_exists {f : MatcherFront} {sLoop : SvmState}
             simp only [stNew, heq, Nat.not_succ_le_self, ↓reduceDIte]
           rw [h1, h2, heq]
           exact ⟨R.o, px, fq, u, R.read, R.count, R.modeOk, rfl, rfl, hLeg, hWr, hCore, hOut⟩
-  obtain ⟨st, h0, _, hKF, hSteps⟩ := hBuild f.k.toNat (Nat.le_refl _)
+  obtain ⟨st, h0, _, _, hKF, hSteps⟩ := hBuild f.k.toNat (Nat.le_refl _)
   have hLoop := settleMatcherOffersLoop_batch hkMax st
     (fun i => by
       obtain ⟨o, px, fq, u, hRd, hOk, hMd, _, _, hLeg, hWr, hCore, _⟩ := hSteps i
@@ -186,7 +193,7 @@ theorem dispatch_op23_reducing_batch_exists {input : Ptr} {s sM : SvmState} {f :
         sLoop.stackSp.toNat ≤ f.ctxBuf.toNat ∧
         f.ctxBuf.toNat + 40 ≤ STACK_MEM_HI.toNat ∧
         ∀ (j : Nat), j < f.k.toNat → ∀ (sJ : SvmState),
-          sJ.stackSp.toNat ≤ sLoop.stackSp.toNat → sJ.readU64 (f.ctxBuf + 24) = f.k →
+          BatchReachable f sLoop j sJ →
           Nonempty (BatchStepReady f (UInt64.ofNat j) sJ))
     {n : UInt64} {acc : AccountView} {ix : LeanSVM.ByteSlice} {pid : Ptr}
     (parse : parseIxOnly input s = .ok (n, acc, ix, pid) s)

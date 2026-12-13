@@ -44,6 +44,8 @@ theorem dispatch_oracleAmm_close_long_mode4_exists {input : Ptr} {s sM sQuote : 
     (market : AccountView) (freshCtx : Ptr)
     (pre : AdlMatcherPreCoreHyps f.dData mCore f.takerData f.lpData
       (AccountView.keyPtr market) freshCtx q.ctx q.maxQty q.limitPrice 4 0 f sM)
+    (link : q.pfl = f.lpData ∧ pre.M.marketId = q.mid ∧
+      q.ramping = marketRampingFlags pre.M sM.slot)
     (mark : pre.M.markPrice = q.mark) (im : pre.M.imBps = q.imBps) (mm : pre.M.mmBps = q.mmBps)
     (stackRoom : StackRoom sM 80) (freshPtr : freshCtx = sM.stackSp - 40)
     (prepare : ∀ tM sC, q.quote sQuote = .ok () tM →
@@ -58,7 +60,7 @@ theorem dispatch_oracleAmm_close_long_mode4_exists {input : Ptr} {s sM sQuote : 
     (len : 1 ≤ ix.len.toNat) (opcode : s.readU8 ix.ptr = 23) :
     ∃ tM sC t, q.quote sQuote = .ok () tM ∧
       sysInvokeSignedC f.wire.1 f.wire.2.1 f.wire.2.2 0 0 sM = .ok 0 sC ∧
-      MatcherCoreAgree q.ctx q.ctx q.pfl mCore tM sC ∧
+      MatcherCoreAgree q.ctx q.ctx f.lpData mCore tM sC ∧
       handleTradeWithMatcher input s = .ok () t ∧ Core.dispatch input s = .ok () t ∧
       Core.entrypoint input s = (0, t) ∧
       let px := tM.readU64 (q.ctx + AmmOff.quotesBase)
@@ -80,7 +82,8 @@ theorem dispatch_oracleAmm_close_long_mode4_exists {input : Ptr} {s sM sQuote : 
       rfl) hMode hDir pre
   obtain ⟨tM, sC, t, hq, hsys, hAg, hH, hD, hE, tail, hCore, hM, hL0, hL1, _, _⟩ :=
     dispatch_oracleAmm_reducing_adl_exists front q entryMem context sequence ctxSpan handler ready
-      mCore outside window arrayWindow market freshCtx hPre (hMk ▸ mark) (hMk ▸ im) (hMk ▸ mm)
+      mCore outside window arrayWindow market freshCtx hPre
+      ⟨link.1, hMk ▸ link.2.1, hMk ▸ link.2.2⟩ (hMk ▸ mark) (hMk ▸ im) (hMk ▸ mm)
       stackRoom freshPtr
       (fun tM sC h1 h2 => by
         obtain ⟨tl, hm, hs, hmx, hlm, hmk, hdm⟩ := prepare tM sC h1 h2
@@ -116,6 +119,8 @@ theorem dispatch_oracleAmm_close_long_mode1_adl_exists {input : Ptr} {s sM sQuot
     (market : AccountView) (freshCtx : Ptr)
     (pre : AdlMatcherPreCoreHyps f.dData mCore f.takerData f.lpData
       (AccountView.keyPtr market) freshCtx q.ctx q.maxQty q.limitPrice 1 1 f sM)
+    (link : q.pfl = f.lpData ∧ pre.M.marketId = q.mid ∧
+      q.ramping = marketRampingFlags pre.M sM.slot)
     (mark : pre.M.markPrice = q.mark) (im : pre.M.imBps = q.imBps) (mm : pre.M.mmBps = q.mmBps)
     (stackRoom : StackRoom sM 80) (freshPtr : freshCtx = sM.stackSp - 40)
     (prepare : ∀ tM sC, q.quote sQuote = .ok () tM →
@@ -130,7 +135,7 @@ theorem dispatch_oracleAmm_close_long_mode1_adl_exists {input : Ptr} {s sM sQuot
     (len : 1 ≤ ix.len.toNat) (opcode : s.readU8 ix.ptr = 23) :
     ∃ tM sC t, q.quote sQuote = .ok () tM ∧
       sysInvokeSignedC f.wire.1 f.wire.2.1 f.wire.2.2 0 0 sM = .ok 0 sC ∧
-      MatcherCoreAgree q.ctx q.ctx q.pfl mCore tM sC ∧
+      MatcherCoreAgree q.ctx q.ctx f.lpData mCore tM sC ∧
       handleTradeWithMatcher input s = .ok () t ∧ Core.dispatch input s = .ok () t ∧
       Core.entrypoint input s = (0, t) ∧
       let px := tM.readU64 (q.ctx + AmmOff.quotesBase)
@@ -152,7 +157,8 @@ theorem dispatch_oracleAmm_close_long_mode1_adl_exists {input : Ptr} {s sM sQuot
       rfl) hMode hDir pre
   obtain ⟨tM, sC, t, hq, hsys, hAg, hH, hD, hE, tail, hCore, hM, hL0, hL1, _, _⟩ :=
     dispatch_oracleAmm_reducing_adl_exists front q entryMem context sequence ctxSpan handler ready
-      mCore outside window arrayWindow market freshCtx hPre (hMk ▸ mark) (hMk ▸ im) (hMk ▸ mm)
+      mCore outside window arrayWindow market freshCtx hPre
+      ⟨link.1, hMk ▸ link.2.1, hMk ▸ link.2.2⟩ (hMk ▸ mark) (hMk ▸ im) (hMk ▸ mm)
       stackRoom freshPtr
       (fun tM sC h1 h2 => by
         obtain ⟨tl, hm, hs, hmx, hlm, hmk, hdm⟩ := prepare tM sC h1 h2
