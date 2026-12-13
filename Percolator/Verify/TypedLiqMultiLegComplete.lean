@@ -181,8 +181,9 @@ private theorem multiLeg_mode0_setup {mkt : AccountView} {pid : Ptr} {tp : Accou
     simp only [st, Bind.bind, SolanaM.bind, pure, SolanaM.pure, freshSetupState, u64_add_0,
       writeU64_stackSp]
 
-/-- Multi-leg Mode 0 liquidation preconditions directly tied to Core's `equity < mm`
-(`portfolioEquityNat < portfolioMmNat` across all 8 leg slots) under `PortfolioMarginCoherent`.
+/-- Multi-leg Mode 0 liquidation preconditions keyed to positive live settlement shortfall
+(`0 < legShortfallNat H L M`) and positive target `cachedMm` under `PortfolioMarginCoherent`,
+without requiring stored `equity < cachedMm` or stored `portfolioEquityNat < portfolioMmNat`.
 Supports arbitrary active legs (`1 ≤ activeLegCount ≤ 8`), trailing markets (`nAcc ≥ 7`),
 pending PnL, capital, locked margin, market buffer, and liquidation fee bps. -/
 structure MultiLegMode0Conditions (input : Ptr) (s : SvmState) where
@@ -250,9 +251,7 @@ structure MultiLegMode0Conditions (input : Ptr) (s : SvmState) where
   risk : 0 < L.rawBasis.toNat
   liveOi : 0 < (if L.side = SIDE_LONG then M.oiLong else M.oiShort).toNat
   coherent : PortfolioMarginCoherent sIn (AccountView.dataPtr victim)
-  equityBreach : portfolioEquityNat sIn (AccountView.dataPtr victim) <
-    portfolioMmNat sIn (AccountView.dataPtr victim)
-  eligible : H.capital.toNat + L.lockedMm.toNat + L.posPnl.toNat < L.cachedMm.toNat
+  cachedPositive : 0 < L.cachedMm.toNat
   shortfall : 0 < legShortfallNat H L M
   fits : SyncFits L M H
   totPnl : L.posPnl.toNat ≤ M.totalPosPnl.toNat
@@ -381,8 +380,7 @@ theorem multiLeg_mode0_constructive_framed {input : Ptr} {s : SvmState}
   have hLockLe : h.L.lockedMm.toNat ≤ h.H.totalLockedMm.toNat := h.reads.rl ▸ h.reads.rh ▸ hSingleLe.1
   have hMmLe : h.L.cachedMm.toNat ≤ h.H.totalMm.toNat := h.reads.rl ▸ h.reads.rh ▸ hSingleLe.2.1
   have hImLe : h.L.cachedIm.toNat ≤ h.H.totalIm.toNat := h.reads.rl ▸ h.reads.rh ▸ hSingleLe.2.2
-  have hUnderMm := h.eligible
-  have hPosCachedMm : 0 < h.L.cachedMm.toNat := by omega
+  have hPosCachedMm := h.cachedPositive
   have hShortfallPos : h.L.posPnl.toNat + h.H.capital.toNat + h.L.lockedMm.toNat <
       legLossNat h.L h.M := by
     have positive := h.shortfall
@@ -1007,7 +1005,8 @@ structure TargetBreach (s : SvmState) (p : Ptr) (i : UInt64)
   header : PortfolioHeader.read s p = H
   leg : Leg.read s (legPtrAt p i) = L
   cachedPositive : 0 < L.cachedMm.toNat
-  target : H.capital.toNat + L.lockedMm.toNat + L.posPnl.toNat + legGainNat L M < newMarginNat L M M.mmBps
+  target : H.capital.toNat + L.lockedMm.toNat + L.posPnl.toNat + legGainNat L M <
+    newMarginNat L M M.mmBps + legLossNat L M
 
 /-- Settlement accounting transports target eligibility to the refreshed maintenance guard. -/
 theorem target_settle_guard {s : SvmState} {p : Ptr} {i : UInt64} {L : Leg} {M : Market}
@@ -1528,7 +1527,7 @@ def mode0ConditionsOfCovered {input : Ptr} {s : SvmState}
     risk := h.risk
     liveOi := h.liveOi
     coherent := h.coherent
-    equityBreach := h.equityBreach
+    cachedPositive := by omega
     fits := h.fits
     totPnl := h.totPnl
     capDex := h.capDex
@@ -1549,7 +1548,6 @@ def mode0ConditionsOfCovered {input : Ptr} {s : SvmState}
     parse := h.parse
     ixLen := h.ixLen
     opcode := h.opcode
-    eligible := eligible
     shortfall := shortfall }
 
 /-- Wire, arithmetic, freshness, SPL and keeper data for the selected target and branch.
@@ -1606,7 +1604,7 @@ theorem multiLeg_equity_below_mm_liquidation_complete {p : Ptr} {sIn : SvmState}
     obtain ⟨⟨h, hs, hp, idx, hm, hh, hl⟩⟩ := r.mode1 zero
     have bundle : TargetBreach h.wire.sIn h.wire.p h.wire.i h.wire.M h.wire.H h.wire.L := by
       rw [hs, hp, idx, hm, hh, hl]
-      exact ⟨coherent, rfl, rfl, by omega, r.targetMtm zero⟩
+      exact ⟨coherent, rfl, rfl, by omega, Nat.lt_of_lt_of_le (r.targetMtm zero) (Nat.le_add_right _ _)⟩
     obtain ⟨t, run, raw, mm, count⟩ := multiLeg_mode1_mtm_constructive h bundle (by
       simpa only [hh, hl, hm] using zero)
     refine ⟨i, 1, input, s, t, hi, Or.inr ⟨rfl, zero⟩, run, ?_⟩

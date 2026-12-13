@@ -315,7 +315,7 @@ theorem liquidate_selected {x p : Ptr} {s u : SvmState} {i : UInt64} {M : Market
     have cachedPos : 0 < (Leg.read u (legPtrAt p i)).cachedMm.toNat := by omega
     have bundle : TargetBreach h.wire.sIn h.wire.p h.wire.i h.wire.M h.wire.H h.wire.L := by
       rw [hs, hp, idx, hm, hh, hl]
-      exact ⟨coh, rfl, rfl, cachedPos, r.targetMtm zero⟩
+      exact ⟨coh, rfl, rfl, cachedPos, Nat.lt_of_lt_of_le (r.targetMtm zero) (Nat.le_add_right _ _)⟩
     have hz : legShortfallNat h.wire.H h.wire.L h.wire.M = 0 := by
       simpa only [hh, hl, hm] using zero
     obtain ⟨t, run, raw, mm, count⟩ :=

@@ -153,6 +153,8 @@ import Percolator.Verify.TypedLiqSolventPnl
 import Percolator.Verify.TypedLiqSelected
 import Percolator.Verify.TypedLiqPositiveFixture
 import Percolator.Verify.TypedLiqPositiveWitness
+import Percolator.Verify.TypedLiqLiveSelected
+import Percolator.Verify.TypedLiqLiveWitness
 import Percolator.Verify.TypedVaultDelayedFlat
 
 /-!
@@ -358,6 +360,8 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
   , "Percolator.Verify.TypedLiqSelected."
   , "Percolator.Verify.TypedLiqPositiveFixture."
   , "Percolator.Verify.TypedLiqPositiveWitness."
+  , "Percolator.Verify.TypedLiqLiveSelected."
+  , "Percolator.Verify.TypedLiqLiveWitness."
   , "Percolator.Verify.TypedVaultDelayedFlat."
 ] do
     try

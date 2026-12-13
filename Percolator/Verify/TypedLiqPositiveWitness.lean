@@ -216,8 +216,7 @@ def positiveCapTwo_mode0 : TypedLiqMultiLegComplete.MultiLegMode0Conditions ACC_
     · intro j hj
       rcases u64_cases8 hj with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
       all_goals decide +kernel
-  equityBreach := by decide +kernel
-  eligible := by decide +kernel
+  cachedPositive := by decide +kernel
   shortfall := by decide +kernel
   fits := by decide +kernel
   totPnl := by decide +kernel
