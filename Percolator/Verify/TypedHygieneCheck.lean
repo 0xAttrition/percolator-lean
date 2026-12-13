@@ -149,6 +149,10 @@ import Percolator.Verify.TypedShareLedgerVaultDeposit
 import Percolator.Verify.TypedShareLedgerVaultTakeoverCommit
 import Percolator.Verify.TypedShareLedgerVaultTrace
 import LeanSVM.Verify.Hygiene
+import Percolator.Verify.TypedLiqSolventPnl
+import Percolator.Verify.TypedLiqSelected
+import Percolator.Verify.TypedLiqPositiveFixture
+import Percolator.Verify.TypedLiqPositiveWitness
 
 /-!
 # Typed Core proof hygiene
@@ -349,6 +353,10 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
   , "Percolator.Verify.TypedLiqBankruptcyFee."
   , "Percolator.Verify.TypedOpenOwnerScopedNi."
   , "Percolator.Verify.TypedOpenOwnerScopedHistory."
+  , "Percolator.Verify.TypedLiqSolventPnl."
+  , "Percolator.Verify.TypedLiqSelected."
+  , "Percolator.Verify.TypedLiqPositiveFixture."
+  , "Percolator.Verify.TypedLiqPositiveWitness."
 ] do
     try
       LeanSVM.Verify.Hygiene.auditNamespace nsPrefix
