@@ -131,6 +131,7 @@ import Percolator.Verify.TypedWindDownClearClaim
 import Percolator.Verify.TypedLiveRefresh
 import Percolator.Verify.TypedResolveFrontedDebt
 import Percolator.Verify.TypedReduceOnlyMultiLegDispatch
+import Percolator.Verify.TypedCorePoolHistoryProjection
 import Percolator.Verify.TypedCloseAccountExists
 import Percolator.Verify.TypedWithdrawOpenMultiLeg
 import Percolator.Verify.TypedRewardSettleAndTrace
@@ -337,6 +338,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
   , "Percolator.Verify.TypedLiveRefresh."
   , "Percolator.Verify.TypedResolveFrontedDebt."
   , "Percolator.Verify.TypedReduceOnlyMultiLegDispatch."
+  , "Percolator.Verify.TypedCorePoolHistoryProjection."
 ] do
     try
       LeanSVM.Verify.Hygiene.auditNamespace nsPrefix
