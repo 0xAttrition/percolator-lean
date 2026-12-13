@@ -299,7 +299,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedToken2022Ops.",
     "Percolator.Verify.TypedToken2022Vault.",
     "Percolator.Verify.TypedToken2022Chain.",
-    "Percolator.Verify.TypedToken2022InitFixture.",
+    "Percolator.Verify.Token2022InitFixture.",
     "Percolator.Verify.TypedEntrypointDispatch.",
     "Percolator.Verify.TypedShareLedgerTrace.",
     "Percolator.Verify.TypedShareLedgerOps.",
