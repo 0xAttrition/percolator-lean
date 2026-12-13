@@ -28,6 +28,7 @@ import Percolator.Verify.TypedRewardTraceInv
 import Percolator.Verify.TypedRewardCompiledTrace
 import Percolator.Verify.TypedRewardFullTrace
 import Percolator.Verify.TypedRewardAccountDbTrace
+import Percolator.Verify.TypedTokenOwnerPin
 import Percolator.Verify.TypedRewardAccountDbClosure
 import Percolator.Verify.TypedRewardAccountDbComplete
 import Percolator.Verify.TypedRewardAccountDbFinal

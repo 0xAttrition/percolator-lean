@@ -118,6 +118,8 @@ structure ClaimGuards (s : SvmState) (n : UInt64) (cfg ep rc bd au qv dt qm tp :
   vault : decide (readPubkey s qv.keyPtr = readPubkey s (cfg.dataPtr + RewOff.quoteVault)) = true
   mint : decide (readPubkey s qm.keyPtr = readPubkey s (cfg.dataPtr + RewOff.quoteMint)) = true
   vaultNeDest : (!decide (readPubkey s qv.keyPtr = readPubkey s dt.keyPtr)) = true
+  mintOwner : decide (readPubkey s qm.ownerPtr = readPubkey s tp.keyPtr) = true
+  vaultOwner : decide (readPubkey s qv.ownerPtr = readPubkey s tp.keyPtr) = true
   tokProg : readPubkey s tp.keyPtr =
     { w0 := CPI.TOKEN_PROG_W0, w1 := CPI.TOKEN_PROG_W1, w2 := CPI.TOKEN_PROG_W2, w3 := CPI.TOKEN_PROG_W3 }
 
@@ -152,15 +154,19 @@ theorem handleClaimQuote_reduces_to_tail {input : Ptr} {s : SvmState} {n : UInt6
             P u) :
     ∃ u, handleClaimQuote input s = .ok () u ∧ P u := by
   obtain ⟨n0, n1, n2, n3, n4, n5, n6, n7, n8, hn, sg, w0, w1, w2, w3, h0, h1, h2, h3, h4, h5, h6, h7, h8, h9,
-    h10, i0, i1, i2, i3, i4, i5, i6, i7, i8⟩ := G
+    h10, i0, i1, i2, i3, i4, i5, i6, i7, mintOwner, vaultOwner, i8⟩ := G
   have tokFwd : LeanSVM.Token2022.checkTokenOr2022ProgWithErr tp PErr.invalidTokenProg s = .ok () s := by
     have hSpl : accKey s tp = splTokenProgId := i8
     exact (Token2022Specs.checkTokenOr2022ProgWithErr_ok_iff tp PErr.invalidTokenProg s s).mpr
       ⟨rfl, Or.inl hSpl⟩
+  have mintFwd : requireKeyEq qm.ownerPtr tp.keyPtr PErr.invalidTokenProg s = .ok () s :=
+    (requireKeyEq_ok_iff ..).mpr ⟨of_decide_eq_true mintOwner, rfl⟩
+  have vaultFwd : requireKeyEq qv.ownerPtr tp.keyPtr PErr.invalidTokenProg s = .ok () s :=
+    (requireKeyEq_ok_iff ..).mpr ⟨of_decide_eq_true vaultOwner, rfl⟩
   unfold handleClaimQuote
   show ∃ u, _ ∧ _
-  iterate 61 svm_fwd_step using [fwd_of_eq hParse, fwd_of_eq c1, fwd_of_eq c2, fwd_of_eq c3, fwd_of_eq c4,
-    fwd_of_eq c5, fwd_of_eq c6, fwd_of_eq c7, fwd_of_eq c8, fwd_of_eq tokFwd]
+  iterate 63 svm_fwd_step using [fwd_of_eq hParse, fwd_of_eq c1, fwd_of_eq c2, fwd_of_eq c3, fwd_of_eq c4,
+    fwd_of_eq c5, fwd_of_eq c6, fwd_of_eq c7, fwd_of_eq c8, fwd_of_eq tokFwd, fwd_of_eq mintFwd, fwd_of_eq vaultFwd]
   refine good_have _ _ _ _ ?_
   intro jp hjp
   by_cases hc : (decide (s.readU64 (rc.dataPtr + BidOff.amount) > 0) &&

@@ -866,6 +866,8 @@ def handleStartEpoch (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint)  (cData + RewOff.quoteMint))  RErr.mintMismatch
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteVault) (cData + RewOff.quoteVault)) RErr.vaultMismatch
   LeanSVM.Token2022.checkTokenOr2022ProgWithErr quoteTokProg PErr.invalidTokenProg
+  requireKeyEq (AccountView.ownerPtr quoteMint) (AccountView.keyPtr quoteTokProg) PErr.invalidTokenProg
+  requireKeyEq (AccountView.ownerPtr quoteVault) (AccountView.keyPtr quoteTokProg) PErr.invalidTokenProg
 
   -- Pull all newly accrued rewards from `percolator` into `quoteVault` (measuring exact balance delta!).
   -- Guard against a tombstoned & closed `Market` (0-byte System account) so leftover `rolloverQuote`
@@ -1131,6 +1133,8 @@ def handleClaimQuote (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (cData + RewOff.quoteMint)) RErr.mintMismatch
   SolanaM.require (!(← pubkeyEq (AccountView.keyPtr quoteVault) (AccountView.keyPtr bidderQuoteTok))) PErr.aliasedAccounts
   LeanSVM.Token2022.checkTokenOr2022ProgWithErr quoteTokProg PErr.invalidTokenProg
+  requireKeyEq (AccountView.ownerPtr quoteMint) (AccountView.keyPtr quoteTokProg) PErr.invalidTokenProg
+  requireKeyEq (AccountView.ownerPtr quoteVault) (AccountView.keyPtr quoteTokProg) PErr.invalidTokenProg
 
   let qPot     ← loadU64 eData EpochOff.quotePot
   let virtBids ← loadU64 eData EpochOff.virtBids

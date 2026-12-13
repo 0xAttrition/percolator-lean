@@ -973,7 +973,8 @@ private def witnessCfg : ByteArray :=
 private def witnessDb : AccountDb :=
   { accts := fun key => some
       { key := key
-        owner := if key = witnessKey 8 ∨ key = witnessKey 4 then splTokenProgId else Pubkey.zero
+        owner := if key = witnessKey 8 ∨ key = witnessKey 4 ∨ key = witnessKey 11
+          then splTokenProgId else Pubkey.zero
         lamports := 0
         data := if key = witnessKey 1 then witnessCfg
           else if key = witnessKey 2 then
