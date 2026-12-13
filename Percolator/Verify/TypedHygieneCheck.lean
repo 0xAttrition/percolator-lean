@@ -88,6 +88,16 @@ import Percolator.Verify.TypedLiqAdlExports
 import Percolator.Verify.TypedSequentialShortfall
 import Percolator.Verify.TypedRewardClaimExists
 import Percolator.Verify.TypedRewardClaimTail
+import Percolator.Verify.TypedRewardTraceInv
+import Percolator.Verify.TypedRewardCompiledTrace
+import Percolator.Verify.TypedRewardFullTrace
+import Percolator.Verify.TypedRewardAccountDbTrace
+import Percolator.Verify.TypedRewardAccountDbClosure
+import Percolator.Verify.TypedRewardAccountDbComplete
+import Percolator.Verify.TypedRewardAccountDbFinal
+import Percolator.Verify.TypedRewardAccountDbLiveness
+import Percolator.Verify.TypedRewardAccountDbClosureFinal
+import Percolator.Verify.TypedRewardAccountDbOpPres
 import Percolator.Verify.TypedInsCpiForward
 import Percolator.Verify.TypedInsWithdrawExists
 import Percolator.Verify.TypedInsRequestCloseExists
@@ -240,6 +250,16 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedLiqMode1Chain.",
     "Percolator.Verify.TypedRewardClaimExists.",
     "Percolator.Verify.TypedRewardClaimTail.",
+    "Percolator.Verify.TypedRewardTraceInv.",
+    "Percolator.Verify.TypedRewardCompiledTrace.",
+    "Percolator.Verify.TypedRewardFullTrace.",
+    "Percolator.Verify.TypedRewardAccountDbTrace.",
+    "Percolator.Verify.TypedRewardAccountDbClosure.",
+    "Percolator.Verify.TypedRewardAccountDbComplete.",
+    "Percolator.Verify.TypedRewardAccountDbFinal.",
+    "Percolator.Verify.TypedRewardAccountDbLiveness.",
+    "Percolator.Verify.TypedRewardAccountDbClosureFinal.",
+    "Percolator.Verify.TypedRewardAccountDbOpPres.",
     "Percolator.Verify.TypedInsCpiForward.",
     "Percolator.Verify.TypedInsCoreLiveOpsLaw.",
     "Percolator.Verify.TypedBufferNavAndBounty.",
