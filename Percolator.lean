@@ -310,3 +310,15 @@ import Percolator.Verify.TypedVaultQueueNiWithdraw
 import Percolator.Verify.TypedVaultQueueNiCommit
 import Percolator.Verify.TypedVaultQueueNiTrace
 import Percolator.Verify.TypedVaultQueueNiWitness
+import Percolator.Verify.TypedVaultLpNavMath
+import Percolator.Verify.TypedVaultLpVaultGates
+import Percolator.Verify.TypedVaultLpCoreFrame
+import Percolator.Verify.TypedVaultLpCoreCpi
+import Percolator.Verify.TypedVaultLpOracleAmmBound
+import Percolator.Verify.TypedVaultLpMode1Pres
+import Percolator.Verify.TypedVaultLpTakeoverCert
+import Percolator.Verify.TypedVaultLpTakeoverCore
+import Percolator.Verify.TypedVaultLpReceiptNi
+import Percolator.Verify.TypedVaultLpStep
+import Percolator.Verify.TypedVaultLpHistory
+import Percolator.Verify.TypedVaultLpNonVacuity
