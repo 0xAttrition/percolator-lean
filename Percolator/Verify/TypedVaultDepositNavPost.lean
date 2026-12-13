@@ -1577,7 +1577,7 @@ structure DepositNavGeometry {input : Ptr} {s : SvmState} (T : DepositPricingTra
   forwarded : ∀ x, NavExternalByte T.vault.dataPtr T.pfl T.perc mkts x →
     ¬ CpiCommitted.CpiFoot post [T.dex, T.pfl, T.depositor, T.token, T.mint, T.dexVault, T.tokProg] x
 
-private theorem before_transfer_frame {input : Ptr} {s pre post : SvmState}
+theorem before_transfer_frame {input : Ptr} {s pre post : SvmState}
     (T : DepositPricingTrace input s) (layout : DepositReadLayout s T.vault T.receipt T.pfl)
     (count : T.nMkts.toNat ≤ 8) (room : 8 ≤ T.aligned.stackSp.toNat)
     {amount shares minted total : UInt64}
@@ -1737,6 +1737,7 @@ theorem dispatch_spot_no_dilution_final_nav
       memReadBytes u.mem (L.call.inv u).dataPtr 9 =
         [IxOp.depositCollateral] ++ u64ToLeBytes (s.readU64 (T.ix.ptr + 1)) →
       CpiInvokeSpec table u L.call T.perc ⟨table.stackSp - 1208 + 1120, 9⟩ L.entries L.views →
+      cpiPrivilegesValid u.mem (L.call.inv u) = true →
       ∃ _I : LinkedCoreDepositInputs table u L T.perc T.pfl (s.readU64 (T.ix.ptr + 1)),
         Nonempty (PortfolioCommitGeometry u.mem (L.call.inv u) T.pfl) ∧
         PortfolioHeaderGeometry u.mem (L.call.inv u) T.pfl (accKey table T.perc))
@@ -1797,7 +1798,8 @@ theorem dispatch_spot_no_dilution_final_nav
     exact read.trans scan.len
   obtain ⟨table, u, spec, frame, step, tailMeta, cfg, staged, bytes, effects⟩ :=
     deposit_tail_portfolio_credit supplyLayout layout.portfolioValid postLen transferred
-  obtain ⟨core, ⟨commit⟩, headerGeometry⟩ := linked table u frame step tailMeta cfg staged bytes spec.wire
+  obtain ⟨core, ⟨commit⟩, headerGeometry⟩ :=
+    linked table u frame step tailMeta cfg staged bytes spec.wire spec.ok.privileges
   obtain ⟨creditWord, creditNat, portfolio⟩ := effects core commit
   have credit := And.intro creditWord creditNat
   rw [kept] at credit

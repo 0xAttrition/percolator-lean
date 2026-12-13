@@ -112,6 +112,12 @@ import Percolator.Verify.TypedCloseAccountExists
 import Percolator.Verify.TypedWithdrawOpenMultiLeg
 import Percolator.Verify.TypedRewardSettleAndTrace
 import Percolator.Verify.TypedCorePoolNavComplete
+import Percolator.Verify.TypedLiqMultiLegComplete
+import Percolator.Verify.TypedCoreLiveOpsDischarge
+import Percolator.Verify.TypedVaultDepositWitnessFinal
+import Percolator.Verify.TypedShareLedgerInsWithdraw
+import Percolator.Verify.TypedShareLedgerVaultDeposit
+import Percolator.Verify.TypedShareLedgerVaultTakeoverCommit
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -271,6 +277,8 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
   , "Percolator.Verify.TypedCoreLiveOpsDischarge."
   , "Percolator.Verify.TypedVaultDepositNoDilution."
   , "Percolator.Verify.TypedVaultDepositNavPost."
+  , "Percolator.Verify.TypedVaultDepositWitness."
+  , "Percolator.Verify.TypedVaultDepositWitnessFinal."
   , "Percolator.Verify.TypedLiqMultiLegComplete."
   , "Percolator.Verify.TypedRewardSettleAndTrace."
   , "Percolator.Verify.TypedCorePoolNavComplete."
