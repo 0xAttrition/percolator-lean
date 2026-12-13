@@ -118,6 +118,7 @@ import Percolator.Verify.TypedVaultDepositWitnessFinal
 import Percolator.Verify.TypedShareLedgerInsWithdraw
 import Percolator.Verify.TypedShareLedgerVaultDeposit
 import Percolator.Verify.TypedShareLedgerVaultTakeoverCommit
+import Percolator.Verify.TypedShareLedgerVaultTrace
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -263,6 +264,10 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedShareLedgerVaultTakeover.",
     "Percolator.Verify.TypedShareLedgerVaultTakeoverCommit.",
     "Percolator.Verify.TypedShareLedgerVaultDeposit.",
+    "Percolator.Verify.TypedShareLedgerVaultWithdraw.",
+    "Percolator.Verify.TypedShareLedgerVaultWithdrawCommit.",
+    "Percolator.Verify.TypedShareLedgerVaultWithdrawFinal.",
+    "Percolator.Verify.TypedShareLedgerVaultTrace.",
     "Percolator.Verify.TypedLiqMultiLegExists.",
     "Percolator.Verify.TypedWindDownLosingLeg.",
     "Percolator.Verify.TypedLiqMultiLegMode1.",

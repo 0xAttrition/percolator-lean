@@ -655,9 +655,9 @@ private theorem deposit_parse_feed_pure (feed : AccountView) (a b c : Ptr) (ft :
 
 /-- One live market/feed validation uses only arithmetic scratch on the stack. -/
 theorem deposit_pair_stack {vData ammData : Ptr} {perc market feed : AccountView}
-    {slot ts : UInt64} {s t : SvmState}
+    {slot ts : UInt64} {s t : SvmState} {isWithdraw : Bool}
     (room : 8 ≤ s.stackSp.toNat) (_hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (run : pvDepositPairAligned vData ammData perc market feed slot ts false s = .ok () t) :
+    (run : pvDepositPairAligned vData ammData perc market feed slot ts isWithdraw s = .ok () t) :
     SymExec.SymFrame (fun _ => False) s t ∧ MathSpecs.StackStep s t 8 := by
   haveI : ∀ d mid i n, SvmPeel.PureOp (OracleAmmMatcher.findAmmMarketSlotLoop d mid i n) :=
     fun d mid i n => ⟨Percolator.Verify.TypedOracleAmmSpecs.pure_findAmmMarketSlotLoop d mid i n⟩
@@ -665,14 +665,18 @@ theorem deposit_pair_stack {vData ammData : Ptr} {perc market feed : AccountView
       SvmPeel.PureOp (OracleAdapter.parseOracleFeed feed a b c ft p q m cs ct) :=
     fun feed a b c ft p q m cs ct => ⟨deposit_parse_feed_pure feed a b c ft p q m cs ct⟩
   unfold pvDepositPairAligned at run
-  svm_symexec run using [PercolatorVault.requireNonDup]
-  exact ⟨hframe, hstack⟩
+  svm_symexec +split run using [PercolatorVault.requireNonDup]
+  all_goals
+    first
+    | exact ⟨hframe, hstack⟩
+    | subst t
+      exact ⟨.refl _ _, .refl _ _⟩
 
 private theorem deposit_pair_step {β : Type} {f : Unit → SolanaM β} {r : β}
-    {vData ammData : Ptr} {perc market feed : AccountView} {slot ts : UInt64} {s t : SvmState}
+    {vData ammData : Ptr} {perc market feed : AccountView} {slot ts : UInt64} {s t : SvmState} {isWithdraw : Bool}
     (room : 8 ≤ s.stackSp.toNat) (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (run : (pvDepositPairAligned vData ammData perc market feed slot ts false >>= f) s = .ok r t) :
-    ∃ u, pvDepositPairAligned vData ammData perc market feed slot ts false s = .ok () u ∧
+    (run : (pvDepositPairAligned vData ammData perc market feed slot ts isWithdraw >>= f) s = .ok r t) :
+    ∃ u, pvDepositPairAligned vData ammData perc market feed slot ts isWithdraw s = .ok () u ∧
       SymExec.SymFrame (fun _ => False) s u ∧ MathSpecs.StackStep s u 8 ∧ f () u = .ok r t := by
   obtain ⟨⟨⟩, u, head, tail⟩ := (bind_ok_iff ..).mp run
   have effect := deposit_pair_stack room hi head
@@ -680,9 +684,9 @@ private theorem deposit_pair_step {β : Type} {f : Unit → SolanaM β} {r : β}
 
 /-- Every market/feed pair frames all account memory, including vault and receipt queues. -/
 theorem deposit_pairs_stack {vData ammData : Ptr} {perc : AccountView}
-    {mc fc rem slot ts : UInt64} {s t : SvmState}
+    {mc fc rem slot ts : UInt64} {s t : SvmState} {isWithdraw : Bool}
     (room : rem.toNat * 8 ≤ s.stackSp.toNat) (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (run : pvDepositPairsLoop vData ammData perc mc fc rem slot ts false s = .ok () t) :
+    (run : pvDepositPairsLoop vData ammData perc mc fc rem slot ts isWithdraw s = .ok () t) :
     SymExec.SymFrame (fun _ => False) s t ∧ MathSpecs.StackStep s t (rem.toNat * 8) := by
   by_cases active : rem > 0
   · have pos : 0 < rem.toNat := UInt64.lt_iff_toNat_lt.mp active
@@ -792,10 +796,10 @@ decreasing_by
   omega
 
 /-- The open-vault spot gate frames all account bytes, for the serialized account-count bound. -/
-theorem deposit_spot_stack {vData mCtx : Ptr} {pfl perc : AccountView} {s t : SvmState}
+theorem deposit_spot_stack {vData mCtx : Ptr} {pfl perc : AccountView} {s t : SvmState} {isWithdraw : Bool}
     (room : 2080 ≤ s.stackSp.toNat) (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (count : (s.readU64 (mCtx + 16)).toNat ≤ 255)
-    (run : pvCheckDepositSpotAligned vData pfl perc mCtx false s = .ok () t) :
+    (run : pvCheckDepositSpotAligned vData pfl perc mCtx isWithdraw s = .ok () t) :
     SymExec.SymFrame (fun _ => False) s t ∧ MathSpecs.StackStep s t 2080 := by
   haveI : ∀ cur rem, SvmPeel.PureOp (pvSkipAccounts cur rem) :=
     fun cur rem => ⟨deposit_skip_pure cur rem⟩
@@ -1826,7 +1830,7 @@ private theorem deposit_spot_full_step {β : Type} {f : Unit → SolanaM β} {r 
   have effect := deposit_spot_stack room hi count head
   exact ⟨u, head, effect.1, effect.2, deposit_spot_config (by omega) head, tail⟩
 
-private theorem deposit_count_bound {data : Ptr} {pfl : AccountView} {n count : UInt64} {s t : SvmState}
+theorem deposit_count_bound {data : Ptr} {pfl : AccountView} {n count : UInt64} {s t : SvmState}
     (bound : n.toNat ≤ 255) (enough : 10 ≤ n.toNat)
     (run : pvDepositMktCount data pfl n s = .ok count t) : count.toNat ≤ 255 := by
   unfold pvDepositMktCount at run

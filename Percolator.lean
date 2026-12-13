@@ -91,3 +91,7 @@ import Percolator.Verify.TypedShareLedgerVaultOps
 import Percolator.Verify.TypedShareLedgerVaultTakeover
 import Percolator.Verify.TypedShareLedgerVaultTakeoverCommit
 import Percolator.Verify.TypedShareLedgerVaultDeposit
+import Percolator.Verify.TypedShareLedgerVaultWithdraw
+import Percolator.Verify.TypedShareLedgerVaultWithdrawCommit
+import Percolator.Verify.TypedShareLedgerVaultWithdrawFinal
+import Percolator.Verify.TypedShareLedgerVaultTrace
