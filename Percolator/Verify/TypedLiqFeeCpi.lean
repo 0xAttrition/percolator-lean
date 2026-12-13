@@ -2,12 +2,14 @@
   Reusable SPL / Token-2022 CPI framing for `liqFeeBlock` (Issue #137):
   proves that under `AgaveTxBounds` and `CpiPolicyAgave`, `liqFeeBlock` preserves the market
   account, victim leg identity, and other legs byte-for-byte, debits `liqFee` exactly from
-  `capital + lockedMm` and `capital + totalLockedMm`, and provides `agree6_of_feeFoot`.
+  `capital + lockedMm` and `capital + totalLockedMm`, preserves program-owned accounts in slots
+  3 and 5 (`cpiOwnKeep`), and provides `agree6_of_feeFoot`.
 -/
 import Percolator.Verify.TypedToken2022Vault
 import Percolator.Verify.TypedLiqEnv4
 import Percolator.Verify.TypedVaultWire
 import Percolator.Verify.TypedTradeWire2
+import Percolator.Verify.TypedLiqFeePrefix
 import LeanSVM.Verify.Hygiene
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.MathSpecs Percolator Percolator.TypedAccounts
@@ -15,7 +17,7 @@ open Percolator.Core Percolator.Core.Kernels Percolator.Core.Kernels.Specs
 open Percolator.Verify Percolator.Verify.TypedLiqPhases Percolator.Verify.TypedLiqMode1
 open Percolator.Verify.TypedLiqId Percolator.Verify.TypedKernelInvPfl
 open Percolator.Verify.TypedTradeWire1 Percolator.Verify.TypedTradeWire2
-open Percolator.Verify.TypedChainComposition
+open Percolator.Verify.TypedChainComposition Percolator.Verify.TypedLiqFeePrefix
 
 namespace Percolator.Verify.TypedLiqFeeCpi
 
@@ -23,30 +25,80 @@ namespace Percolator.Verify.TypedLiqFeeCpi
 structure LiqFeeOut {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
     {pid : Pubkey} (b : TxSlotBundle c metas sg ix pid 7) (hCpi : VerifyCpiHandler)
     (slotIdx freeCap legLock liqFee : UInt64) (sFeeIn sFee : SvmState) : Prop where
-  mktEq     : Market.read sFee (b.dataPtr 1) = Market.read sFeeIn (b.dataPtr 1)
-  capLeg    : (PortfolioHeader.read sFee (b.dataPtr 2)).capital.toNat +
+  mktEq      : Market.read sFee (b.dataPtr 1) = Market.read sFeeIn (b.dataPtr 1)
+  hdrMag     : (PortfolioHeader.read sFee (b.dataPtr 2)).magic =
+      (PortfolioHeader.read sFeeIn (b.dataPtr 2)).magic
+  capLeg     : (PortfolioHeader.read sFee (b.dataPtr 2)).capital.toNat +
       (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).lockedMm.toNat + liqFee.toNat =
       freeCap.toNat + legLock.toNat
-  capTot    : (PortfolioHeader.read sFee (b.dataPtr 2)).capital.toNat +
+  capTot     : (PortfolioHeader.read sFee (b.dataPtr 2)).capital.toNat +
       (PortfolioHeader.read sFee (b.dataPtr 2)).totalLockedMm.toNat + liqFee.toNat =
       freeCap.toNat + (PortfolioHeader.read sFeeIn (b.dataPtr 2)).totalLockedMm.toNat
-  sideEq    : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).side =
+  sideEq     : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).side =
       (Leg.read sFeeIn (legPtrAt (b.dataPtr 2) slotIdx)).side
-  rawEq     : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).rawBasis =
+  rawEq      : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).rawBasis =
       (Leg.read sFeeIn (legPtrAt (b.dataPtr 2) slotIdx)).rawBasis
-  ekEq      : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).entryK =
+  ekEq       : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).entryK =
       (Leg.read sFeeIn (legPtrAt (b.dataPtr 2) slotIdx)).entryK
-  pnlEq     : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).posPnl =
+  pnlEq      : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).posPnl =
       (Leg.read sFeeIn (legPtrAt (b.dataPtr 2) slotIdx)).posPnl
-  actEq     : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).active =
+  actEq      : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).active =
       (Leg.read sFeeIn (legPtrAt (b.dataPtr 2) slotIdx)).active
-  midEq     : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).marketId =
+  midEq      : (Leg.read sFee (legPtrAt (b.dataPtr 2) slotIdx)).marketId =
       (Leg.read sFeeIn (legPtrAt (b.dataPtr 2) slotIdx)).marketId
-  otherLegs : ∀ j : UInt64, j.toNat < 8 → j ≠ slotIdx →
+  otherLegs  : ∀ j : UInt64, j.toNat < 8 → j ≠ slotIdx →
       Leg.read sFee (legPtrAt (b.dataPtr 2) j) = Leg.read sFeeIn (legPtrAt (b.dataPtr 2) j)
-  roomFee   : StackRoom sFee 456
-  feeFoot   : MemStackOr (b.sPreCpi hCpi) sFee
+  roomFee    : StackRoom sFee 456
+  feeFoot    : MemStackOr (b.sPreCpi hCpi) sFee
       (fun x => (DirtyData b [0, 1, 2] x ∨ b.inDirtySlots [5, 3] x) ∨ x.toNat < ACC_MEM_LO.toNat)
+  cpiOwnKeep : ∀ j : Fin 7, (j = 3 ∨ j = 5) → (b.acct j).owner = pid → pid ≠ splTokenProgId →
+      ∀ x, (inSpan (AccountView.ownerPtr (b.slotPtr j.val)) 32 x ∨
+        inSpanNat (b.slotPtr j.val + ABI.accDataLenOffset) (8 + (b.acct j).data.size) x) →
+        sFee.mem x = (b.sPreCpi hCpi).mem x
+
+private theorem cpi_room_456 {sD sFee : SvmState} (hRoom : StackRoom sD (448 + 456))
+    (hstk : sFee.stackSp = sD.stackSp - 448) : StackRoom sFee 456 := by
+  have h448 : (448 : UInt64).toNat = 448 := rfl
+  have h1 := hRoom.1
+  have h2 := hRoom.2
+  have hSub := MathAuto.toNat_sub_eq (a := sD.stackSp) (b := 448) (by omega)
+  have hEq : sFee.stackSp.toNat = sD.stackSp.toNat - 448 :=
+    (congrArg UInt64.toNat hstk).trans (hSub.trans (by omega))
+  exact ⟨by omega, by omega⟩
+
+private theorem pre_keep_of_dirty3 {c metas sg ix pid} {hCpi : VerifyCpiHandler}
+    (b : TxSlotBundle c metas sg ix pid 7) (hnd : ∀ i, b.nonDup i = true) {s : SvmState}
+    (fr : MemStackOr b.sPre s (b.inDirtyDataSlots [0, 1, 2]))
+    (j : Fin 7) (hj : j = 3 ∨ j = 5) (x : Ptr)
+    (hx : inSpan (AccountView.ownerPtr (b.slotPtr j.val)) 32 x ∨
+      inSpanNat (b.slotPtr j.val + ABI.accDataLenOffset) (8 + (b.acct j).data.size) x) :
+    s.mem x = (b.sPreCpi hCpi).mem x := by
+  have hI := b.slot_info (hnd j)
+  have hW := hI.2.1
+  have hOOff : ABI.accOwnerOffset.toNat = 40 := rfl
+  have hDOff : ABI.accDataLenOffset.toNat = 80 := rfl
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  have h40 : (AccountView.ownerPtr (b.slotPtr j.val)).toNat = (b.slotPtr j.val).toNat + 40 := by
+    unfold AccountView.ownerPtr
+    exact (u64_add_toNat_noWrap (by omega)).trans (by omega)
+  have h80 : (b.slotPtr j.val + ABI.accDataLenOffset).toNat = (b.slotPtr j.val).toNat + 80 :=
+    (u64_add_toNat_noWrap (by omega)).trans (by omega)
+  have hF : inSlotFull (b.slotPtr j.val) (b.acct j).data.size x := by
+    rcases hx with hO | hD
+    · unfold inSpan at hO
+      rw [h40, h32] at hO
+      exact ⟨by omega, by omega⟩
+    · unfold inSpanNat at hD
+      rw [h80] at hD
+      exact ⟨by omega, by omega⟩
+  have hNotIn : j.val ∉ ([0, 1, 2] : List Nat) :=
+    hj.elim (fun h => h ▸ by decide) (fun h => h ▸ by decide)
+  have hSt : STACK_MEM_HI.toNat ≤ x.toNat :=
+    Nat.le_trans (by decide : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat) (Nat.le_trans hI.1 hF.1)
+  exact (fr x (fun h => h.elim (Nat.not_lt_of_ge hSt) fun hd =>
+    slot_avoid b (ds0 := [0, 1, 2]) (ds1 := []) (Nat.lt_of_lt_of_le j.isLt b.hLen)
+      (b.hNonDup j (hnd j)) nofun hF (Or.inl hNotIn) (Or.inl (Or.inl (dirty_lift hd))))).trans
+    (congrFun (serializeTxWithCpi_mem c metas sg ix pid hCpi).symm x)
 
 private theorem clear_data_from_53 {c metas sg ix pid}
     (b : TxSlotBundle c metas sg ix pid 7) (hnd : ∀ i, b.nonDup i = true)
@@ -76,84 +128,7 @@ private theorem cpi_preserves_mkt_pfl {c metas sg ix pid}
   obtain ⟨hH, hL⟩ := pfl_read_frame pf cpiMem hClr2
   exact ⟨Market.read_eq_of_memStackOr pf.vm cpiMem hClr1, hH, hL⟩
 
-private theorem liqFeeBlock_prefix_exact {d m p : Ptr} (pf : PFrame d m p) {slotIdx : UInt64}
-    (hi : slotIdx.toNat < 8) (freeCap legLock liqFee t1 t2 t3 t4 t5 : UInt64) {s sF : SvmState}
-    (hH : (PortfolioHeader.read s p).capital = freeCap)
-    (hL : (Leg.read s (legPtrAt p slotIdx)).lockedMm = legLock)
-    (hLe : liqFee.toNat ≤ freeCap.toNat + legLock.toNat) (hp : liqFee > 0)
-    (h : liqFeeBlock d p (legPtrAt p slotIdx) freeCap legLock liqFee t1 t2 t3 t4 t5 s = .ok () sF) :
-    ∃ (sD : SvmState) (H' : PortfolioHeader) (L' : Leg),
-      Ctx s sD d m p (legPtrAt p slotIdx) (feeDex (Dex.read s d) liqFee) (Market.read s m) H' L' ∧
-      L' = { Leg.read s (legPtrAt p slotIdx) with
-        lockedMm := legLock - (liqFee - feeFreeOf liqFee freeCap) } ∧
-      H'.capital.toNat + (feeFreeOf liqFee freeCap).toNat = freeCap.toNat ∧
-      H'.totalLockedMm.toNat + (liqFee - feeFreeOf liqFee freeCap).toNat =
-        (PortfolioHeader.read s p).totalLockedMm.toNat ∧
-      L'.lockedMm.toNat + (liqFee - feeFreeOf liqFee freeCap).toNat = legLock.toNat ∧
-      TypedLiqMeta.MPq s sD ∧ sD.stackSp = s.stackSp ∧
-      LeanSVM.CPI.tokenTransferCheckedSigned t1 t2 t3 t4 t2 liqFee (Dex.read s d).decimals
-        TAG_DEX_VAULT t5 (Dex.read s d).vaultBump sD = .ok () sF := by
-  have f := pf.leg hi
-  have c : Ctx s s d m p (legPtrAt p slotIdx) _ _ _ _ := Ctx.init
-  unfold liqFeeBlock at h
-  unfold feeFreeOf
-  have hff := minU_toNat liqFee freeCap
-  unfold minU at hff
-  have md : TypedLiqMeta.MPq s s ∧ s.stackSp = s.stackSp := ⟨⟨rfl, rfl, rfl⟩, rfl⟩
-  have stepMeta : ∀ {α : Type} {op : SolanaM α} {u v : SvmState} {a : α},
-      TypedLiqMeta.MPq s u ∧ u.stackSp = s.stackSp → SvmMetaPres op → TypedLiqMeta.PrivPres op →
-      op u = .ok a v → v.stackSp = u.stackSp → TypedLiqMeta.MPq s v ∧ v.stackSp = s.stackSp :=
-    fun m p1 p2 r hsp => ⟨m.1.trans (.of_pres p1 p2 r), hsp.trans m.2⟩
-  by_cases hf : (if liqFee < freeCap then liqFee else freeCap) > 0
-  all_goals by_cases hl : liqFee - (if liqFee < freeCap then liqFee else freeCap) > 0
-  all_goals simp only [hp, hf, hl, ↓reduceIte] at h
-  iterate 2
-    obtain ⟨_, _, hk, h⟩ := (bind_ok_iff ..).mp h
-    obtain ⟨r, w⟩ := PortfolioHeader.read_after_set_capital p _ _ _ f.vp hk
-    rw [c.rh] at r
-    have c := c.wH f (by decide) (by decide) r w
-    have md := stepMeta md (SvmMetaPres.st64 _ _ _) (TypedLiqMeta.PrivPres.st64 _ _ _) hk (storeU64_sp hk)
-    rotate_left
-  iterate 2
-    obtain ⟨_, _, hk, h⟩ := (bind_ok_iff ..).mp h
-    obtain ⟨r, w⟩ := Leg.read_after_set_lockedMm _ _ _ _ f.vl hk
-    rw [c.rl] at r
-    have c := c.wL f (by decide) (by decide) r w
-    have md := stepMeta md (SvmMetaPres.st64 _ _ _) (TypedLiqMeta.PrivPres.st64 _ _ _) hk (storeU64_sp hk)
-    obtain ⟨_, _, hk, h⟩ := (bind_ok_iff ..).mp h
-    obtain ⟨r, _, _, hSubLe, w⟩ := PortfolioHeader.read_after_sub_totalLockedMm p _ _ _ _ _ f.vp hk
-    rw [c.rh] at r hSubLe
-    have c := c.wH f (by decide) (by decide) r w
-    have md := stepMeta md (SvmMetaPres.sub64 _ _ _ _) (TypedLiqMeta.PrivPres.sub64 _ _ _ _) hk (subU64At_sp hk)
-    rotate_left 2
-  all_goals
-    obtain ⟨_, _, hk, h⟩ := (bind_ok_iff ..).mp h
-    obtain ⟨r, _, _, _, w⟩ := Dex.read_after_sub_totalCapital d _ _ _ _ _ f.vd hk
-    rw [c.rd] at r
-    have c := c.wD f (by decide) (by decide) r w
-    have md := stepMeta md (SvmMetaPres.sub64 _ _ _ _) (TypedLiqMeta.PrivPres.sub64 _ _ _ _) hk (subU64At_sp hk)
-    obtain ⟨_, _, hk, h⟩ := (bind_ok_iff ..).mp h
-    obtain ⟨r, _, _, _, w⟩ := Dex.read_after_sub_vaultBalance d _ _ _ _ _ f.vd hk
-    rw [c.rd] at r
-    have c := c.wD f (by decide) (by decide) r w
-    have md := stepMeta md (SvmMetaPres.sub64 _ _ _ _) (TypedLiqMeta.PrivPres.sub64 _ _ _ _) hk (subU64At_sp hk)
-    obtain ⟨_, _, hk, h⟩ := (bind_ok_iff ..).mp h
-    obtain ⟨r1, r2⟩ := (Dex.get_decimals_ok_iff ..).mp hk
-    rw [r2] at h
-    rw [r1, c.rd] at h
-    obtain ⟨_, _, hk, h⟩ := (bind_ok_iff ..).mp h
-    obtain ⟨r1, r2⟩ := (Dex.get_vaultBump_ok_iff ..).mp hk
-    rw [r2] at h
-    rw [r1, c.rd] at h
-    refine ⟨_, _, _, c, ?_, ?_, ?_, ?_, md.1, md.2, h⟩
-    · first
-      | rfl
-      | have hz := u64_eq_zero_of_not_pos hl
-        rw [hz, UInt64.sub_zero, ← hL]
-    all_goals u64_arith
-
-/-- Proves exact victim accounting and market/portfolio preservation across `liqFeeBlock`,
-    handling both classic SPL Token and Token-2022 CPIs under `CpiPolicyAgave`. -/
+/-- Full `liqFeeBlock` post-state characterization across BOTH classic SPL Token and Token-2022. -/
 theorem liqFeeBlock_dmp_preserve {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {hCpi : VerifyCpiHandler}
     (b : TxSlotBundle c metas sg ix pid 7) (accounts : DMPCtx c metas sg ix pid)
@@ -161,20 +136,18 @@ theorem liqFeeBlock_dmp_preserve {c : Chain} {metas : List TxAccMeta} {sg : List
     (hPol : CpiPolicyAgave pid hCpi) (hNe22 : pid ≠ splToken2022ProgId)
     (hVM : checkDexVaultAndMint (b.dataPtr 0) (b.slotPtr 4) (b.slotPtr 5) (b.slotPtr 6)
       (b.sPreCpi hCpi) = .ok () (b.sPreCpi hCpi))
-    {slotIdx freeCap legLock liqFee : UInt64} (hi : slotIdx.toNat < 8)
-    {sFeeIn sFee : SvmState}
+    {slotIdx freeCap legLock liqFee : UInt64} {sFeeIn sFee : SvmState} (hi : slotIdx.toNat < 8)
     (hCap : (PortfolioHeader.read sFeeIn (b.dataPtr 2)).capital = freeCap)
     (hLk : (Leg.read sFeeIn (legPtrAt (b.dataPtr 2) slotIdx)).lockedMm = legLock)
     (hLe : liqFee.toNat ≤ freeCap.toNat + legLock.toNat)
     (prefixFrame : MemStackOr b.sPre sFeeIn (b.inDirtyDataSlots [0, 1, 2]))
-    (hMP : TypedLiqMeta.MPq (b.sPreCpi hCpi) sFeeIn)
-    (room : StackRoom sFeeIn (448 + 456))
+    (hMP : TypedLiqMeta.MPq (b.sPreCpi hCpi) sFeeIn) (room : StackRoom sFeeIn (448 + 456))
     (hFeeBlk : liqFeeBlock (b.dataPtr 0) (b.dataPtr 2) (legPtrAt (b.dataPtr 2) slotIdx)
       freeCap legLock liqFee (b.slotPtr 6) (b.slotPtr 5) (b.slotPtr 4) (b.slotPtr 3)
       (AccountView.keyPtr (b.slotPtr 0)) sFeeIn = .ok () sFee) :
     LiqFeeOut b hCpi slotIdx freeCap legLock liqFee sFeeIn sFee := by
   by_cases hp : liqFee > 0
-  · obtain ⟨sD, H, L, ctxD, hLShape, hCapD, hTlmD, hLkD, runtime, hspD, hCPI⟩ :=
+  · obtain ⟨sD, H', L', ctxD, hLShape, hMagD, hCapD, hTlmD, hLkD, runtime, hspD, hCPI⟩ :=
       liqFeeBlock_prefix_exact pf hi freeCap legLock liqFee _ _ _ _ _ hCap hLk hLe hp hFeeBlk
     have hFfLe : (feeFreeOf liqFee freeCap).toNat ≤ liqFee.toNat := by
       unfold feeFreeOf
@@ -202,7 +175,11 @@ theorem liqFeeBlock_dmp_preserve {c : Chain} {metas : List TxAccMeta} {sg : List
     have hdr (i : Fin 7) := b.slot_hdr_info_of_unchanged (hnd i) (hdrU i)
     have hPrivD : sD.callerSlotPrivileges = b.sPre.callerSlotPrivileges := runtime.3.trans hMP.3
     have hCpiOut : MemStackOr sD sFee (fun x => b.inDirtySlots [5, 3] x ∨ x.toNat < ACC_MEM_LO.toNat) ∧
-        StackRoom sFee 456 := by
+        StackRoom sFee 456 ∧
+        (∀ j : Fin 7, (j = 3 ∨ j = 5) → (b.acct j).owner = pid → pid ≠ splTokenProgId →
+          ∀ x, (inSpan (AccountView.ownerPtr (b.slotPtr j.val)) 32 x ∨
+            inSpanNat (b.slotPtr j.val + ABI.accDataLenOffset) (8 + (b.acct j).data.size) x) →
+            sFee.mem x = (b.sPreCpi hCpi).mem x) := by
       rcases hTok with hTok | hTok22
       · let slots : TxCommitFrame.TransferSlots b :=
           ⟨6, 5, 4, 3, 5, hnd 6, hnd 5, hnd 4, hnd 3, hnd 5, by decide, hTok⟩
@@ -211,39 +188,30 @@ theorem liqFeeBlock_dmp_preserve {c : Chain} {metas : List TxAccMeta} {sg : List
           policy hb (SplTransferAuto.TransferGeometry.of_context ctx).1
           (Nat.le_trans (b.slot_info (hnd 0)).1 seed.1) (FrameAuto.slot_spanValid seed (hnd 0)).2
           (fun _ => ctx.disjoint) hCPI
-        have cpiMem : MemStackOr sD sFee (fun x => b.inDirtySlots [5, 3] x ∨ x.toNat < ACC_MEM_LO.toNat) :=
-          fun x hx => TxCommitFrame.transfer_slotFrame (hnd 5) (hnd 3) post.frame x
-            (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h))
-        have hRoom : StackRoom sFee 456 :=
-          StackStep.room_after (need := 456) (k := 448) ((room.of_sp_eq hspD).mono (by omega))
-            ⟨Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
-              (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1))).symm,
-              Nat.le_trans (Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
-                (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1)))) (Nat.sub_le _ _)⟩
-        exact ⟨cpiMem, hRoom⟩
-      · obtain ⟨hstk, _, _, hFr22, _, _, _⟩ :=
+        refine ⟨fun x hx => TxCommitFrame.transfer_slotFrame (hnd 5) (hnd 3) post.frame x
+            (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h)),
+          cpi_room_456 (room.of_sp_eq hspD) hstk, fun j hj hOwn hNeSpl _ _ => ?_⟩
+        rcases hj with rfl | rfl
+        · exact absurd (hOwn.symm.trans ((hdr 3).2.1.symm.trans post.pre.2.2.2.1)) hNeSpl
+        · exact absurd (hOwn.symm.trans ((hdr 5).2.1.symm.trans post.pre.2.2.1)) hNeSpl
+      · obtain ⟨hstk, _, _, hFr22, hOwn22, _, _⟩ :=
           TypedToken2022Vault.tokenTransferCheckedSigned_tok22_frame b hnd (src := 5) (dst := 3)
             (mint := 4) (auth := 5) (by decide) (by decide) (by decide) (Or.inl rfl) hPol hNe22
             frameD (runtime.1.trans hMP.1) hCallerD hPrivD hb.1 hb.2
             (Nat.le_trans (b.slot_info (hnd 0)).1 seed.1) (FrameAuto.slot_spanValid seed (hnd 0)).2
             ((hdr 6).1.trans hTok22) hCPI
-        have cpiMem : MemStackOr sD sFee (fun x => b.inDirtySlots [5, 3] x ∨ x.toNat < ACC_MEM_LO.toNat) :=
-          fun x hx => hFr22 x (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h))
-        have hRoom : StackRoom sFee 456 :=
-          StackStep.room_after (need := 456) (k := 448) ((room.of_sp_eq hspD).mono (by omega))
-            ⟨Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
-              (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1))).symm,
-              Nat.le_trans (Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
-                (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1)))) (Nat.sub_le _ _)⟩
-        exact ⟨cpiMem, hRoom⟩
+        exact ⟨fun x hx => hFr22 x (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h)),
+          cpi_room_456 (room.of_sp_eq hspD) hstk, fun j hj hOwn _ x hx =>
+            (hOwn22 j ((hdr j).2.1.symm ▸ hOwn.symm ▸ hNe22) x hx).trans
+              (pre_keep_of_dirty3 b hnd frame j hj x hx)⟩
     obtain ⟨hM2, hH2, hL2⟩ := cpi_preserves_mkt_pfl b accounts pf hnd hCpiOut.1
-    refine ⟨hM2.trans ctxD.rm, ?_, ?_, by rw [hL2 slotIdx hi, ctxD.rl, hLShape],
+    refine ⟨hM2.trans ctxD.rm, by rw [hH2, ctxD.rh, hMagD], ?_, ?_,
       by rw [hL2 slotIdx hi, ctxD.rl, hLShape], by rw [hL2 slotIdx hi, ctxD.rl, hLShape],
       by rw [hL2 slotIdx hi, ctxD.rl, hLShape], by rw [hL2 slotIdx hi, ctxD.rl, hLShape],
-      by rw [hL2 slotIdx hi, ctxD.rl, hLShape],
-      fun j hj hne => (hL2 j hj).trans (hD_other j hj hne), hCpiOut.2,
+      by rw [hL2 slotIdx hi, ctxD.rl, hLShape], by rw [hL2 slotIdx hi, ctxD.rl, hLShape],
+      fun j hj hne => (hL2 j hj).trans (hD_other j hj hne), hCpiOut.2.1,
       (frame.trans hCpiOut.1).weaken fun _ h =>
-        h.elim (Or.inl ∘ Or.inl ∘ dirty_lift) (Or.imp_left Or.inr)⟩
+        h.elim (Or.inl ∘ Or.inl ∘ dirty_lift) (Or.imp_left Or.inr), hCpiOut.2.2⟩
     · rw [hH2, hL2 slotIdx hi, ctxD.rh, ctxD.rl]
       omega
     · rw [hH2, ctxD.rh]
@@ -254,10 +222,11 @@ theorem liqFeeBlock_dmp_preserve {c : Chain} {metas : List TxAccMeta} {sg : List
       simpa only [hp, ↓reduceIte] using hFeeBlk
     have hEq : sFee = sFeeIn := ((pure_ok_iff ..).mp hPure).2
     subst hEq hZ
-    exact ⟨rfl, by rw [hCap, hLk, UInt64.toNat_zero, Nat.add_zero],
+    exact ⟨rfl, rfl, by rw [hCap, hLk, UInt64.toNat_zero, Nat.add_zero],
       by rw [hCap, UInt64.toNat_zero, Nat.add_zero], rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ _ => rfl,
       room.mono (by omega),
-      prefixFrame.weaken fun _ => Or.inl ∘ Or.inl ∘ dirty_lift⟩
+      prefixFrame.weaken fun _ => Or.inl ∘ Or.inl ∘ dirty_lift,
+      fun j hj _ _ x hx => pre_keep_of_dirty3 b hnd prefixFrame j hj x hx⟩
 
 /-- Bytes at or above slot 6 are untouched by `feeFoot` (enabling `takeover_accounts` at slot 7). -/
 theorem agree6_of_feeFoot {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}

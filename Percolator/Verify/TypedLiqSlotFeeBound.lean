@@ -14,13 +14,14 @@ open Percolator.Core Percolator.Core.Kernels Percolator.Core.Kernels.Specs Perco
 open Percolator.Verify Percolator.Verify.TypedCoreExactRules Percolator.Verify.TypedLiqPhases
 open Percolator.Verify.TypedLiqMode1 Percolator.Verify.TypedLiqId Percolator.Verify.TypedKernelInvPfl
 open Percolator.Verify.TypedTradeWire1 Percolator.Verify.TypedTradeWire2 Percolator.Verify.TypedChainComposition
-open Percolator.Verify.TypedLiqPartialBase Percolator.Verify.TypedLiqPrefix
-open Percolator.Verify.TypedLiqFeeStep Percolator.Verify.TypedLiqCallFee
+open Percolator.Verify.TypedLiqPartialBase Percolator.Verify.TypedLiqSettleSpec
+open Percolator.Verify.TypedLiqPrefix Percolator.Verify.TypedLiqFeeStep Percolator.Verify.TypedLiqCallFee
 
 namespace Percolator.Verify.TypedLiqSlotFeeBound
 
-/-- One compiled `handleLiquidate` + `commitTx` call on victim `victimKey` in slot `slot` with
-    no favorable oracle move on the liquidated leg (`sideK ≤ entryK`). -/
+/-- One compiled `handleLiquidate` + `commitTx` call on victim `victimKey` in slot `slot`
+    (unrestricted: covers both mode 0 and mode 1, partial and full, and favorable or adverse
+    settlements). -/
 structure SlotLiqStep (pid victimKey : Pubkey) (slot : UInt64) (c c' : Chain) where
   metas : List TxAccMeta
   sg : List Pubkey
@@ -47,12 +48,9 @@ structure SlotLiqStep (pid victimKey : Pubkey) (slot : UInt64) (c c' : Chain) wh
   sSettle : SvmState
   hBound : LiqCallBound hCpi b slice mode side reqQty rawB slotIdx curSlot mid shortfall sIn sSettle
   hVictim : b.key 2 = victimKey
-  hNoGain : (sideK side (mktOf (b.acct 1))).toNat ≤ (legOf (b.acct 2) slotIdx.toNat).entryK.toNat
 
 namespace SlotLiqStep
-
 variable {pid victimKey : Pubkey} {slot : UInt64} {c c' : Chain}
-
 def mkt0 (st : SlotLiqStep pid victimKey slot c c') : Market := mktOf (st.b.acct 1)
 def rawClose (st : SlotLiqStep pid victimKey slot c c') : UInt64 :=
   liqRawClose st.shortfall (PortfolioHeader.read st.sSettle (st.b.dataPtr 2)).capital
@@ -75,47 +73,32 @@ def adlSlack (st : SlotLiqStep pid victimKey slot c c') : Nat :=
 /-- Explicit notional-ceiling rounding slack per call (scaled by `rawSide`). -/
 def notionalSlack (st : SlotLiqStep pid victimKey slot c c') : Nat :=
   (POS_SCALE.toNat - 1) * st.rawSide
-
+/-- Upper bound on realized settlement gain for this call (`0` whenever `sideK ≤ entryK`). -/
+def settleGain (st : SlotLiqStep pid victimKey slot c c') : Nat :=
+  settleGainNat (legOf (st.b.acct 2) st.slotIdx.toNat) st.mkt0
 theorem accounting (st : SlotLiqStep pid victimKey slot c c') :
     CallFeeAccounting st.b st.sSettle st.sPost st.slotIdx st.rawClose st.side := by
-  obtain ⟨b', slice', mode', side', reqQty', rawB', slotIdx', curSlot', mid', shortfall',
-      sIn', sSettle', hB', hAcc⟩ :=
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, hB', hAcc⟩ :=
     handleLiquidate_call_fee_and_capital st.hB st.hPol st.hNe22 st.hRun
-  obtain ⟨hU1, hM1, hQ1, hC1, hMid1, hLoc1, hS1, hR1, hSet1⟩ := st.hBound
-  obtain ⟨hU2, hM2, hQ2, hC2, hMid2, hLoc2, hS2, hR2, hSet2⟩ := hB'
-  have hSlice : slice' = st.slice := by
-    have hEq := hU2.symm.trans hU1
-    injection hEq with hProd _
-    cases hProd
-    rfl
-  subst hSlice
-  cases hM2.symm.trans hM1
-  cases hQ2.symm.trans hQ1
-  cases hC2.symm.trans hC1
-  cases hMid2.symm.trans hMid1
-  cases hLoc2.symm.trans hLoc1
-  cases hS2.symm.trans hS1
-  cases hR2.symm.trans hR1
-  cases hSet2.symm.trans hSet1
-  exact ⟨hAcc.hi, hAcc.feeNotBps, hAcc.feeEffSlk, hAcc.feeRawSlk, hAcc.noGainCap⟩
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := liqCallBound_det hB' st.hBound
+  exact ⟨hAcc.hi, hAcc.feeNotBps, hAcc.feeEffSlk, hAcc.feeRawSlk, hAcc.uncondCap, hAcc.sideInEq⟩
 theorem victim_cap_step (st : SlotLiqStep pid victimKey slot c c') :
     (pflOf (c'.acctOrEmpty victimKey)).capital.toNat +
       (pflOf (c'.acctOrEmpty victimKey)).totalLockedMm.toNat +
       sumPosPnlAcct (c'.acctOrEmpty victimKey) + st.liqFee ≤
       (pflOf (c.acctOrEmpty victimKey)).capital.toNat +
       (pflOf (c.acctOrEmpty victimKey)).totalLockedMm.toNat +
-      sumPosPnlAcct (c.acctOrEmpty victimKey) ∧
-    (sumPosPnlAcct (c.acctOrEmpty victimKey) = 0 →
-      sumPosPnlAcct (c'.acctOrEmpty victimKey) = 0 ∧
-      (pflOf (c'.acctOrEmpty victimKey)).capital.toNat +
-        (pflOf (c'.acctOrEmpty victimKey)).totalLockedMm.toNat + st.liqFee ≤
-        (pflOf (c.acctOrEmpty victimKey)).capital.toNat +
-        (pflOf (c.acctOrEmpty victimKey)).totalLockedMm.toNat) := by
-  have hA := st.accounting.noGainCap st.hNoGain
+      sumPosPnlAcct (c.acctOrEmpty victimKey) + st.settleGain := by
+  have hA := st.accounting.uncondCap
   have hKey : st.b.acct 2 = c.acctOrEmpty victimKey := congrArg c.acctOrEmpty st.hVictim
   have hKey' : (commitTx c st.metas st.sg st.sPost).acctOrEmpty (st.b.key 2) =
       c'.acctOrEmpty victimKey := by
     rw [← st.hCommit, st.hVictim]
+  change (pflOf ((commitTx c st.metas st.sg st.sPost).acctOrEmpty (st.b.key 2))).capital.toNat +
+      (pflOf ((commitTx c st.metas st.sg st.sPost).acctOrEmpty (st.b.key 2))).totalLockedMm.toNat +
+      sumPosPnlAcct ((commitTx c st.metas st.sg st.sPost).acctOrEmpty (st.b.key 2)) + st.liqFee ≤
+      (pflOf (st.b.acct 2)).capital.toNat + (pflOf (st.b.acct 2)).totalLockedMm.toNat +
+      sumPosPnlAcct (st.b.acct 2) + st.settleGain at hA
   rw [hKey, hKey'] at hA
   exact hA
 end SlotLiqStep
@@ -150,6 +133,8 @@ abbrev totalRawNotionalSlackBps {c0 c1 : Chain} (seq : SlotLiqSeq pid victimKey 
   seq.sumOf (fun s => s.feeBps * s.notionalSlack)
 abbrev totalRawClosed {c0 c1 : Chain} (seq : SlotLiqSeq pid victimKey slot c0 c1) : Nat :=
   seq.sumOf (fun s => s.rawClose.toNat)
+abbrev totalSettleGain {c0 c1 : Chain} (seq : SlotLiqSeq pid victimKey slot c0 c1) : Nat :=
+  seq.sumOf (fun s => s.settleGain)
 def AllSteps (P : ∀ {c0 c1 : Chain}, SlotLiqStep pid victimKey slot c0 c1 → Prop) :
     {c0 c1 : Chain} → SlotLiqSeq pid victimKey slot c0 c1 → Prop
   | _, _, .nil _ => True
@@ -236,37 +221,68 @@ theorem totalFee_unhaircutted_uniform {c0 c1 : Chain} (seq : SlotLiqSeq pid vict
     rw [hDist]
     exact Nat.add_le_add (Nat.le_trans hStep h1) hRec
 
-/-- **Issue #137 Part 3 (unconditional victim equity bound over any op-12 slot sequence):**
-    `Σ liqFee ≤ freeCap_0 + totalLockedMm_0 + Σ posPnl_0`. -/
-theorem totalFee_le_equity {c0 c1 : Chain} (seq : SlotLiqSeq pid victimKey slot c0 c1) :
+/-- **Issue #137 Part 3 (unconditional victim equity bound including realized settlement gains):**
+    holds for ALL compiled op-12 sequences (even with favorable settlements `entryK < sideK`):
+    `Σ liqFee + equity_end ≤ equity_0 + Σ settleGain`. -/
+theorem totalFee_le_equity_plus_gain {c0 c1 : Chain} (seq : SlotLiqSeq pid victimKey slot c0 c1) :
+    seq.totalFee + (pflOf (c1.acctOrEmpty victimKey)).capital.toNat +
+      (pflOf (c1.acctOrEmpty victimKey)).totalLockedMm.toNat +
+      sumPosPnlAcct (c1.acctOrEmpty victimKey) ≤
+      (pflOf (c0.acctOrEmpty victimKey)).capital.toNat +
+      (pflOf (c0.acctOrEmpty victimKey)).totalLockedMm.toNat +
+      sumPosPnlAcct (c0.acctOrEmpty victimKey) + seq.totalSettleGain := by
+  induction seq with
+  | nil _ => simp [sumOf]
+  | cons st rest ih =>
+    simp only [totalFee, totalSettleGain, sumOf] at ih ⊢
+    have hStep := st.victim_cap_step
+    omega
+
+/-- When no step realizes positive settlement gain (`sideK ≤ entryK`), `totalSettleGain = 0`. -/
+theorem totalSettleGain_eq_zero {c0 c1 : Chain} (seq : SlotLiqSeq pid victimKey slot c0 c1)
+    (hNoGain : seq.AllSteps (fun st =>
+      (sideK st.side st.mkt0).toNat ≤ (legOf (st.b.acct 2) st.slotIdx.toNat).entryK.toNat)) :
+    seq.totalSettleGain = 0 := by
+  induction seq with
+  | nil _ => rfl
+  | cons st rest ih =>
+    simp only [totalSettleGain, sumOf] at ih ⊢
+    have hZ : st.settleGain = 0 := by
+      unfold SlotLiqStep.settleGain
+      exact settleGainNat_eq_zero (st.accounting.sideInEq.symm ▸ hNoGain.1)
+    rw [hZ, ih hNoGain.2]
+
+/-- **Issue #137 Part 3 (no-realized-gain equity bound):**
+    under `sideK ≤ entryK` per step, `Σ liqFee + equity_end ≤ equity_0`. -/
+theorem totalFee_le_equity_no_gain {c0 c1 : Chain} (seq : SlotLiqSeq pid victimKey slot c0 c1)
+    (hNoGain : seq.AllSteps (fun st =>
+      (sideK st.side st.mkt0).toNat ≤ (legOf (st.b.acct 2) st.slotIdx.toNat).entryK.toNat)) :
     seq.totalFee + (pflOf (c1.acctOrEmpty victimKey)).capital.toNat +
       (pflOf (c1.acctOrEmpty victimKey)).totalLockedMm.toNat +
       sumPosPnlAcct (c1.acctOrEmpty victimKey) ≤
       (pflOf (c0.acctOrEmpty victimKey)).capital.toNat +
       (pflOf (c0.acctOrEmpty victimKey)).totalLockedMm.toNat +
       sumPosPnlAcct (c0.acctOrEmpty victimKey) := by
-  induction seq with
-  | nil _ => simp [sumOf]
-  | cons st rest ih =>
-    simp only [totalFee, sumOf] at ih ⊢
-    have hStep := (st.victim_cap_step).1
-    omega
+  have hEq := seq.totalFee_le_equity_plus_gain
+  rw [seq.totalSettleGain_eq_zero hNoGain, Nat.add_zero] at hEq
+  exact hEq
 
 /-- **Issue #137 Part 3 (`totalFee ≤ freeCap + Σ lockedMm`):**
-    over any sequence of compiled op-12 calls on `victimKey` in one slot (across legs and splits)
-    starting with `PflMmExact` and zero unrealized `posPnl`, total liquidation fees satisfy
+    over any sequence of compiled op-12 calls on `victimKey` in one slot with no positive
+    settlement gain (`sideK ≤ entryK`), `PflMmExact`, and zero initial `posPnl`:
     `Σ liqFee ≤ freeCap_0 + Σ_{i < 8} lockedMm_0`. -/
 theorem totalFee_le_freeCap_plus_lockedMm {c0 c1 : Chain}
     (seq : SlotLiqSeq pid victimKey slot c0 c1)
+    (hNoGain : seq.AllSteps (fun st =>
+      (sideK st.side st.mkt0).toNat ≤ (legOf (st.b.acct 2) st.slotIdx.toNat).entryK.toNat))
     (hMm : PflMmExact (c0.acctOrEmpty victimKey))
     (hNoPnl : sumPosPnlAcct (c0.acctOrEmpty victimKey) = 0) :
     seq.totalFee ≤
       (pflOf (c0.acctOrEmpty victimKey)).capital.toNat +
       legSum Leg.lockedMm (c0.acctOrEmpty victimKey) := by
-  have hEq := seq.totalFee_le_equity
+  have hEq := seq.totalFee_le_equity_no_gain hNoGain
   rw [hMm, hNoPnl, Nat.add_zero] at hEq
   omega
-
 end SlotLiqSeq
 end Percolator.Verify.TypedLiqSlotFeeBound
 
@@ -274,6 +290,7 @@ end Percolator.Verify.TypedLiqSlotFeeBound
 #print axioms Percolator.Verify.TypedLiqSlotFeeBound.SlotLiqSeq.totalFee_le_eff_slack
 #print axioms Percolator.Verify.TypedLiqSlotFeeBound.SlotLiqSeq.totalFee_le_raw_slack
 #print axioms Percolator.Verify.TypedLiqSlotFeeBound.SlotLiqSeq.totalFee_unhaircutted_uniform
-#print axioms Percolator.Verify.TypedLiqSlotFeeBound.SlotLiqSeq.totalFee_le_equity
+#print axioms Percolator.Verify.TypedLiqSlotFeeBound.SlotLiqSeq.totalFee_le_equity_plus_gain
+#print axioms Percolator.Verify.TypedLiqSlotFeeBound.SlotLiqSeq.totalFee_le_equity_no_gain
 #print axioms Percolator.Verify.TypedLiqSlotFeeBound.SlotLiqSeq.totalFee_le_freeCap_plus_lockedMm
 #eval LeanSVM.Verify.Hygiene.auditNamespace "Percolator.Verify.TypedLiqSlotFeeBound."

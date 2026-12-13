@@ -52,29 +52,24 @@ structure CallFeeAccounting {c : Chain} {metas : List TxAccMeta} {sg : List Pubk
         M0.liqFeeBps.toNat * (rawClose.toNat * min oi rawS * M0.markPrice.toNat +
           (if oi < rawS then (rawS - 1) * M0.markPrice.toNat else 0) +
           (POS_SCALE.toNat - 1) * rawS)
-  noGainCap  :
+  uncondCap  :
     let M0 := mktOf (b.acct 1)
     let closeEff := effQtyCeilNat rawClose.toNat (sideOi side M0).toNat (sideRaw side M0).toNat
     let liqFee := liqFeeExact closeEff M0.markPrice.toNat M0.liqFeeBps.toNat
       ((PortfolioHeader.read sSettle (b.dataPtr 2)).capital.toNat +
         (Leg.read sSettle (legPtrAt (b.dataPtr 2) slotIdx)).lockedMm.toNat)
     let c' := commitTx c metas sg sPost
-    (sideK side M0).toNat ≤ (legOf (b.acct 2) slotIdx.toNat).entryK.toNat →
-      (pflOf (c'.acctOrEmpty (b.key 2))).capital.toNat +
-        (pflOf (c'.acctOrEmpty (b.key 2))).totalLockedMm.toNat +
-        sumPosPnlAcct (c'.acctOrEmpty (b.key 2)) + liqFee ≤
-        (pflOf (b.acct 2)).capital.toNat + (pflOf (b.acct 2)).totalLockedMm.toNat +
-        sumPosPnlAcct (b.acct 2) ∧
-      (sumPosPnlAcct (b.acct 2) = 0 →
-        sumPosPnlAcct (c'.acctOrEmpty (b.key 2)) = 0 ∧
-        (pflOf (c'.acctOrEmpty (b.key 2))).capital.toNat +
-          (pflOf (c'.acctOrEmpty (b.key 2))).totalLockedMm.toNat + liqFee ≤
-          (pflOf (b.acct 2)).capital.toNat + (pflOf (b.acct 2)).totalLockedMm.toNat)
+    (pflOf (c'.acctOrEmpty (b.key 2))).capital.toNat +
+      (pflOf (c'.acctOrEmpty (b.key 2))).totalLockedMm.toNat +
+      sumPosPnlAcct (c'.acctOrEmpty (b.key 2)) + liqFee ≤
+      (pflOf (b.acct 2)).capital.toNat + (pflOf (b.acct 2)).totalLockedMm.toNat +
+      sumPosPnlAcct (b.acct 2) + settleGainNat (legOf (b.acct 2) slotIdx.toNat) M0
+  sideInEq   : (legOf (b.acct 2) slotIdx.toNat).side = side
 
 /-- **Issue #137 Part 3 (single-call compiled `handleLiquidate`, both mode 0 and mode 1):**
     For every successful compiled `handleLiquidate` (classic SPL and Token-2022, mode 0 and mode 1,
     partial and full), proves the exact `effQtyCeil` and notional-ceiling fee rounding bounds and
-    exact committed victim capital/margin accounting under no favorable oracle step. -/
+    unconditional committed victim capital/margin accounting (tracking realized settlement gain). -/
 theorem handleLiquidate_call_fee_and_capital {c : Chain} {metas : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {hCpi : VerifyCpiHandler}
     {sPost : SvmState} (hB : AgaveTxBounds c metas sg ix) (hPol : CpiPolicyAgave pid hCpi)
@@ -218,8 +213,6 @@ theorem handleLiquidate_call_fee_and_capital {c : Chain} {metas : List TxAccMeta
         (Leg.read sSettle (legPtrAt (b.dataPtr 2) slotIdx)).lockedMm.toNat) := by
     dsimp only [TxSlotBundle.dataPtr] at hMfeFr ⊢
     rw [hFeeEq, hEffNat, hMfeFr.markPrice, hMfeFr.liqFeeBps]
-  refine ⟨hi, liqFeeExact_le_notional_bps .., liqFeeExact_le_eff_slack ..,
-    fun hRawS => liqFeeExact_le_raw_slack hRawS, fun hNoGain => ?_⟩
   have hCapSettle : (pflOf ((commitTx c metas sg sPost).acctOrEmpty (b.key 2))).capital.toNat +
       (pflOf ((commitTx c metas sg sPost).acctOrEmpty (b.key 2))).totalLockedMm.toNat +
       liqFee.toNat =
@@ -250,27 +243,44 @@ theorem handleLiquidate_call_fee_and_capital {c : Chain} {metas : List TxAccMeta
   have hLInTgt : Leg.read sIn (legPtrAt (b.dataPtr 2) slotIdx) = legOf (b.acct 2) slotIdx.toNat := by
     have h1 := hLIn slotIdx.toNat hi
     rwa [UInt64.ofNat_toNat] at h1
-  dsimp only [TxSlotBundle.dataPtr] at hMIn hHIn hLInTgt hSideInEq
-  obtain ⟨hSetLe, hSetZero⟩ := hSetProps.2.2.2.2.2.1 fun _ _ => by
-    rw [hSideInEq, hMIn, hLInTgt]
-    exact hNoGain
-  rw [hHIn] at hSetLe
-  rw [hLInTgt] at hSetLe hSetZero
-  dsimp only [TxSlotBundle.dataPtr] at hCapSettle hTgtPnl hFeeNat ⊢
+  have hGainLe := settleAndRefreshLeg_equity_plus_gain pf hi (hSpIn.mono (by omega)) hSettle
+  dsimp only [TxSlotBundle.dataPtr] at hMIn hHIn hLInTgt hSideInEq hCapSettle hTgtPnl
   dsimp only [rc, TxSlotBundle.dataPtr] at hFeeNat
-  rw [← hFeeNat]
+  rw [hHIn, hLInTgt, hMIn] at hGainLe
   rw [hTgtPnl] at hSumEq
-  refine ⟨by omega, fun hZ0 => ?_⟩
-  have hLz : (legOf (b.acct 2) slotIdx.toNat).posPnl = 0 := (sumPosPnlAcct_eq_zero_iff _).mp hZ0 _ hi
-  have hSetZ : (Leg.read sSettle (legPtrAt (AccountView.dataPtr (b.slotPtr 2)) slotIdx)).posPnl = 0 :=
-    hSetZero hLz
-  have hPostZ : sumPosPnlAcct ((commitTx c metas sg sPost).acctOrEmpty (b.key 2)) = 0 := by
-    rw [hSetZ, hLz, hZ0, UInt64.toNat_zero, Nat.add_zero] at hSumEq
-    omega
-  refine ⟨hPostZ, ?_⟩
-  rw [hZ0, hPostZ] at *
-  rw [hSetZ, hLz, UInt64.toNat_zero] at hSumEq hSetLe
+  refine ⟨hi, liqFeeExact_le_notional_bps .., liqFeeExact_le_eff_slack ..,
+    fun hRawS => liqFeeExact_le_raw_slack hRawS, ?_, (congrArg Leg.side hLInTgt).symm.trans hSideInEq⟩
+  dsimp only [TxSlotBundle.dataPtr]
+  rw [← hFeeNat]
   omega
+
+/-- `LiqCallBound` uniquely determines all execution witnesses on a given transaction state. -/
+theorem liqCallBound_det {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {hCpi : VerifyCpiHandler}
+    {b1 b2 : TxSlotBundle c metas sg ix pid 7} {sl1 sl2 : LeanSVM.ByteSlice}
+    {m1 m2 sd1 sd2 : UInt8} {rq1 rq2 rb1 rb2 si1 si2 cs1 cs2 md1 md2 sf1 sf2 : UInt64}
+    {in1 in2 st1 st2 : SvmState}
+    (h1 : LiqCallBound hCpi b1 sl1 m1 sd1 rq1 rb1 si1 cs1 md1 sf1 in1 st1)
+    (h2 : LiqCallBound hCpi b2 sl2 m2 sd2 rq2 rb2 si2 cs2 md2 sf2 in2 st2) :
+    sl1 = sl2 ∧ m1 = m2 ∧ sd1 = sd2 ∧ rq1 = rq2 ∧ rb1 = rb2 ∧ si1 = si2 ∧
+      cs1 = cs2 ∧ md1 = md2 ∧ sf1 = sf2 ∧ in1 = in2 ∧ st1 = st2 := by
+  obtain ⟨hU1, hM1, hQ1, hC1, hMid1, hLoc1, hS1, hR1, hSet1⟩ := h1
+  obtain ⟨hU2, hM2, hQ2, hC2, hMid2, hLoc2, hS2, hR2, hSet2⟩ := h2
+  have hSl : sl1 = sl2 := by
+    have hEq := hU1.symm.trans hU2
+    injection hEq with hProd _
+    cases hProd
+    rfl
+  subst hSl
+  cases hM1.symm.trans hM2
+  cases hQ1.symm.trans hQ2
+  cases hC1.symm.trans hC2
+  cases hMid1.symm.trans hMid2
+  cases hLoc1.symm.trans hLoc2
+  cases hS1.symm.trans hS2
+  cases hR1.symm.trans hR2
+  cases hSet1.symm.trans hSet2
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Percolator.Verify.TypedLiqCallFee
 
