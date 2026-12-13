@@ -78,3 +78,4 @@ import Percolator.Verify.TypedLiqMultiLegComplete
 import Percolator.Verify.TypedRewardSettleAndTrace
 import Percolator.Verify.TypedCorePoolNavComplete
 import Percolator.Verify.TypedVaultWithdrawSpotSafety
+import Percolator.Verify.TypedVaultSpotAlignedSufficiency
