@@ -125,3 +125,5 @@ import Percolator.Verify.TypedToken2022Vault
 import Percolator.Verify.TypedToken2022Chain
 import Percolator.Verify.TypedToken2022InitFixture
 import Percolator.Verify.TypedLiqBankruptcyFee
+import Percolator.Verify.TypedOpenOwnerScopedNi
+import Percolator.Verify.TypedOpenOwnerScopedHistory
