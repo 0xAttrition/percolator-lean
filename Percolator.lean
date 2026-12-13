@@ -322,3 +322,8 @@ import Percolator.Verify.TypedVaultLpReceiptNi
 import Percolator.Verify.TypedVaultLpStep
 import Percolator.Verify.TypedVaultLpHistory
 import Percolator.Verify.TypedVaultLpNonVacuity
+import Percolator.Verify.TypedWindDownZeroPnlSweep
+import Percolator.Verify.TypedWindDownZeroPnlResolve
+import Percolator.Verify.TypedWindDownDrainPnlMath
+import Percolator.Verify.TypedWindDownDrainStepPnl
+import Percolator.Verify.TypedWindDownDrainClaimants
