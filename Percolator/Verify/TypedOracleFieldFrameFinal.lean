@@ -2,9 +2,10 @@ import Percolator.Verify.TypedOracleFieldFrameTrade
 
 /-!
 Op 23 (`tradeWithMatcher`) and complete dispatcher-level oracle-field frame for Issue #139:
-across all 19 dispatched operations of `Core.dispatch`, only op 2 (`createMarket`) and op 3
-(`updateOracle`) can modify a market's `markPrice`, `kLong`, `kShort`, or `lastOracleSlot`,
-and op 3 requires the `oracleAuth` signer and strict slot progression (`lastOracleSlot < c.slot`).
+across all 21 live operations of `Core.dispatch`, only op 2 (`createMarket`) and op 4
+(`updateOracle`, op 3 retired) can modify a surviving market's `markPrice`, `kLong`, `kShort`,
+or `lastOracleSlot`, and op 4 requires the `oracleAuth` signer and strict slot progression
+(`lastOracleSlot < c.slot`).
 -/
 
 namespace Percolator.Verify.TypedOracleFieldFrameFinal

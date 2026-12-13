@@ -5,9 +5,9 @@ import Percolator.Verify.TypedTradeWire3
 /-!
 Trade, liquidation, matcher-trade, and full dispatcher-level oracle-field frame for Issue #139.
 Together with `TypedOracleFieldFrame` and `TypedLiqMarginTrigger`, this proves that across
-every dispatched op of `Core.dispatch`, only op 2 (`createMarket`) and op 3 (`updateOracle`)
-can move a market's `markPrice`, `kLong`, `kShort`, or `lastOracleSlot`, and op 3 requires
-the `oracleAuth` signer and strict slot progression (`lastOracleSlot < c.slot`).
+all 21 live ops of `Core.dispatch`, only op 2 (`createMarket`) and op 4 (`updateOracle`, op 3
+retired) can move a surviving market's `markPrice`, `kLong`, `kShort`, or `lastOracleSlot`, and
+op 4 requires the `oracleAuth` signer and strict slot progression (`lastOracleSlot < c.slot`).
 -/
 
 namespace Percolator.Verify.TypedOracleFieldFrameTrade

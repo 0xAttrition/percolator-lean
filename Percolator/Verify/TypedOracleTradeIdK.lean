@@ -24,7 +24,7 @@ def Frozen (w : TypedWorld) (c c' : Chain) : Prop :=
     MarketOracleFieldsEq (mktOf a) (mktOf b)
 
 def Keeps (w : TypedWorld) (o : LiveOp) : Prop :=
-  ∀ c c', w.Inv c → TypedChainStep w (.live o) c c' → Frozen w c c'
+  ∀ c c', TypedChainStep w (.live o) c c' → Frozen w c c'
 
 theorem QOracle.of_memStackOr {m : Ptr} (vm : SpanValid m Market.size) {W : Ptr → Prop}
     {s t : SvmState} (f : MemStackOr s t W) (avoid : ∀ x, ROracle m x → ¬ W x) :
