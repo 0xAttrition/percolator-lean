@@ -457,6 +457,7 @@ theorem core_entrypoint_protocol (w : TypedWorld) {c : AccountDb} {metas : List 
     {signers : List Pubkey} {ix : ByteArray} {cpi : VerifyCpiHandler} {t : SvmState}
     (bounds : AgaveTxBounds c metas signers ix) (inv : w.Inv c)
     (policy : CpiPolicyAgave w.progId cpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId cpi)
     (signed : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
     (scope : w.TxVaultScope c metas signers ix cpi)
     (success : Core.entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId cpi) = (0, t)) :
@@ -466,13 +467,47 @@ theorem core_entrypoint_protocol (w : TypedWorld) {c : AccountDb} {metas : List 
   have run : Core.dispatch ACC_MEM_LO
       (serializeTxWithCpi c metas signers ix w.progId cpi) = .ok () t :=
     (entry_ok_iff .percolator).mp success
-  obtain ⟨k, step⟩ := typed_of_exec w bounds policy signed scope
+  obtain ⟨k, step⟩ := typed_of_exec w bounds policy h22 signed scope
   have committed : executeChainTxnWithCpi c w.progId Core.dispatch metas signers ix cpi =
       commitTx c metas signers t := by
     simp only [executeChainTxnWithCpi, run]
   rw [committed] at step
   have facts := step.facts (TypedComposition.waveHandlers w) inv
   exact ⟨facts.1, facts.2.1, facts.2.2.1⟩
+
+open TypedChainComposition in
+/-- Under the unified Agave + Token-2022 CPI policy, `Token2022NoOwnerEscalation` is discharged
+automatically with no separate Token-2022 frame hypothesis. -/
+theorem core_entrypoint_protocol_token2022Policy (w : TypedWorld) {c : AccountDb}
+    {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
+    {cpi : VerifyCpiHandler} {t : SvmState}
+    (bounds : AgaveTxBounds c metas signers ix) (inv : w.Inv c)
+    (policy : CpiPolicyAgaveToken2022 w.progId cpi)
+    (signed : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
+    (scope : w.TxVaultScope c metas signers ix cpi)
+    (success : Core.entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId cpi) = (0, t)) :
+    w.Inv (commitTx c metas signers t) ∧ w.Frozen c (commitTx c metas signers t) ∧
+      w.splBal c + w.vaultBal (commitTx c metas signers t) ≤
+        w.splBal (commitTx c metas signers t) + w.vaultBal c :=
+  core_entrypoint_protocol w bounds inv policy.toAgave
+    (TypedToken2022Guard.token2022NoOwnerEscalation_of_policy policy) signed scope success
+
+open TypedChainComposition in
+/-- Under the classic SPL-Token `defaultCpiHandler`, both CPI policy and Token-2022 non-escalation
+are discharged unconditionally, so classic SPL-Token market safety is unchanged. -/
+theorem core_entrypoint_protocol_defaultCpi (w : TypedWorld) {c : AccountDb}
+    {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {t : SvmState}
+    (bounds : AgaveTxBounds c metas signers ix) (inv : w.Inv c)
+    (signed : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
+    (scope : w.TxVaultScope c metas signers ix defaultCpiHandler)
+    (success : Core.entrypoint ACC_MEM_LO (serializeTx c metas signers ix w.progId) = (0, t)) :
+    w.Inv (commitTx c metas signers t) ∧ w.Frozen c (commitTx c metas signers t) ∧
+      w.splBal c + w.vaultBal (commitTx c metas signers t) ≤
+        w.splBal (commitTx c metas signers t) + w.vaultBal c :=
+  core_entrypoint_protocol w bounds inv
+    (defaultCpiHandler_satisfies_cpiPolicyAgave w.progId)
+    (TypedToken2022Guard.defaultCpiHandler_token2022NoOwnerEscalation w.progId)
+    signed scope success
 
 open TypedChainComposition TypedCoreNoninterference in
 /-- Successful Core entry preserves another owner's flat, nondelegated portfolio and capital floor. -/
@@ -481,13 +516,63 @@ theorem core_entrypoint_noninterference {w : TypedWorld} {c metas signers ix cpi
     (flat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap)
     (absent : ownerKey ∉ signers) (bounds : AgaveTxBounds c metas signers ix)
     (policy : CpiPolicyAgave w.progId cpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId cpi)
     (success : Core.entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId cpi) = (0, t)) :
     FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey (commitTx c metas signers t) pflKey minCap := by
   have run : Core.dispatch ACC_MEM_LO
       (serializeTxWithCpi c metas signers ix w.progId cpi) = .ok () t :=
     (entry_ok_iff .percolator).mp success
   simpa only [executeChainTxnWithCpi, run] using
-    TypedCoreUnconditionalExit.core_dispatch_preserves_flat_nondelegated flat absent bounds policy
+    TypedCoreUnconditionalExit.core_dispatch_preserves_flat_nondelegated flat absent bounds policy h22
+
+open TypedChainComposition TypedCoreNoninterference in
+/-- Under the unified Agave + Token-2022 CPI policy, another owner's flat nondelegated portfolio
+is preserved with no separate Token-2022 frame hypothesis. -/
+theorem core_entrypoint_noninterference_token2022Policy {w : TypedWorld} {c metas signers ix cpi}
+    {ownerKey pflKey : Pubkey} {minCap : Nat} {t : SvmState}
+    (flat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap)
+    (absent : ownerKey ∉ signers) (bounds : AgaveTxBounds c metas signers ix)
+    (policy : CpiPolicyAgaveToken2022 w.progId cpi)
+    (success : Core.entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId cpi) = (0, t)) :
+    FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey (commitTx c metas signers t) pflKey minCap :=
+  core_entrypoint_noninterference flat absent bounds policy.toAgave
+    (TypedToken2022Guard.token2022NoOwnerEscalation_of_policy policy) success
+
+open TypedChainComposition TypedCoreNoninterference in
+/-- Under the classic SPL-Token `defaultCpiHandler`, flat-portfolio noninterference holds with no
+extra CPI or Token-2022 hypotheses. -/
+theorem core_entrypoint_noninterference_defaultCpi {w : TypedWorld} {c metas signers ix}
+    {ownerKey pflKey : Pubkey} {minCap : Nat} {t : SvmState}
+    (flat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap)
+    (absent : ownerKey ∉ signers) (bounds : AgaveTxBounds c metas signers ix)
+    (success : Core.entrypoint ACC_MEM_LO (serializeTx c metas signers ix w.progId) = (0, t)) :
+    FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey (commitTx c metas signers t) pflKey minCap :=
+  core_entrypoint_noninterference flat absent bounds
+    (defaultCpiHandler_satisfies_cpiPolicyAgave w.progId)
+    (TypedToken2022Guard.defaultCpiHandler_token2022NoOwnerEscalation w.progId) success
+
+open TypedChainComposition TypedCoreNoninterference in
+/-- Classic SPL-Token collateral isolation: under `CpiPolicyAgaveToken2022`, any successful Core
+entrypoint execution (including transactions passing Token-2022 accounts) preserves an SPL-Token
+DEX's invariant, frozen authorities, vault backing inequality, and non-signing flat portfolios. -/
+theorem core_entrypoint_spl_collateral_safety_unchanged (w : TypedWorld) {c : AccountDb}
+    {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
+    {cpi : VerifyCpiHandler} {ownerKey pflKey : Pubkey} {minCap : Nat} {t : SvmState}
+    (bounds : AgaveTxBounds c metas signers ix) (inv : w.Inv c)
+    (policy : CpiPolicyAgaveToken2022 w.progId cpi)
+    (signed : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
+    (scope : w.TxVaultScope c metas signers ix cpi)
+    (flat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap)
+    (absent : ownerKey ∉ signers)
+    (success : Core.entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId cpi) = (0, t)) :
+    w.Inv (commitTx c metas signers t) ∧ w.Frozen c (commitTx c metas signers t) ∧
+      w.splBal c + w.vaultBal (commitTx c metas signers t) ≤
+        w.splBal (commitTx c metas signers t) + w.vaultBal c ∧
+      FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey
+        (commitTx c metas signers t) pflKey minCap := by
+  have proto := core_entrypoint_protocol_token2022Policy w bounds inv policy signed scope success
+  have ni := core_entrypoint_noninterference_token2022Policy flat absent bounds policy success
+  exact ⟨proto.1, proto.2.1, proto.2.2, ni⟩
 
 open TypedOutageExit TypedWindDownTrace TypedChainComposition LeanSVM.Verify.ChainLiveness in
 theorem core_entrypoint_exit_exists (c : Chain) (pid dexKey pflKey ownerKey destKey mintKey vaultKey tokKey : Pubkey)

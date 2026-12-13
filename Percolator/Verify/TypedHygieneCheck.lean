@@ -119,6 +119,7 @@ import Percolator.Verify.TypedToken2022Ops
 import Percolator.Verify.TypedToken2022Vault
 import Percolator.Verify.TypedToken2022Chain
 import Percolator.Verify.TypedToken2022InitFixture
+import Percolator.Verify.TypedEntrypointDispatch
 import Percolator.Verify.TypedLiqMultiLegExists
 import Percolator.Verify.TypedReduceOnlyOffMark
 import Percolator.Verify.TypedWindDownLosingLeg
@@ -290,6 +291,7 @@ private def locateFindings (nsPrefix report : String) : MetaM String := do
     "Percolator.Verify.TypedToken2022Vault.",
     "Percolator.Verify.TypedToken2022Chain.",
     "Percolator.Verify.TypedToken2022InitFixture.",
+    "Percolator.Verify.TypedEntrypointDispatch.",
     "Percolator.Verify.TypedShareLedgerTrace.",
     "Percolator.Verify.TypedShareLedgerOps.",
     "Percolator.Verify.TypedShareLedgerIns.",
