@@ -79,3 +79,8 @@ import Percolator.Verify.TypedRewardSettleAndTrace
 import Percolator.Verify.TypedCorePoolNavComplete
 import Percolator.Verify.TypedVaultWithdrawSpotSafety
 import Percolator.Verify.TypedVaultSpotAlignedSufficiency
+import Percolator.Verify.TypedShareLedgerTrace
+import Percolator.Verify.TypedShareLedgerOps
+import Percolator.Verify.TypedShareLedgerIns
+import Percolator.Verify.TypedShareLedgerInsDeposit
+import Percolator.Verify.TypedShareLedgerInsWithdraw
