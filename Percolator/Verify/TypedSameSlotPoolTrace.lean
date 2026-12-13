@@ -21,14 +21,22 @@ def insWithdrawPayout (c : Chain) (kind : PoolKind) (metas : List TxAccMeta) (ix
   let poolKey := ((metas[0]?).map TxAccMeta.key).getD Pubkey.zero
   let recKey := ((metas[1]?).map TxAccMeta.key).getD Pubkey.zero
   let mktKey := ((metas[4]?).map TxAccMeta.key).getD Pubkey.zero
+  let percKey := ((metas[9]?).map TxAccMeta.key).getD Pubkey.zero
   let pData := (c.acctOrEmpty poolKey).data
   let rData := (c.acctOrEmpty recKey).data
-  let mData := (c.acctOrEmpty mktKey).data
+  let mktAcc := c.acctOrEmpty mktKey
+  let mData := mktAcc.data
   let burn := (byteArrayReadU64 ix 1).toNat
   let totSh := (byteArrayReadU64 pData InsPoolOff.totalShares.toNat).toNat
   let delay := (byteArrayReadU64 pData InsPoolOff.withdrawDelaySlots.toNat).toNat
   let cashOff := match kind with | .insurance => MktOff.insurance.toNat | _ => MktOff.buffer.toNat
-  let cash := (byteArrayReadU64 mData cashOff).toNat
+  let cash :=
+    if mktAcc.owner = percKey ∧ MktOff.size.toNat ≤ mData.size ∧
+        byteArrayReadU32 mData MktOff.magic.toNat = MAGIC_MARKET ∧
+        byteArrayReadU64 mData MktOff.marketId.toNat =
+          byteArrayReadU64 pData InsPoolOff.marketId.toNat then
+      (byteArrayReadU64 mData cashOff).toNat
+    else 0
   let livePayout := if totSh = 0 then 0 else burn * cash / totSh
   if delay = 0 then livePayout
   else
