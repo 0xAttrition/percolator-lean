@@ -176,7 +176,7 @@ private theorem mode1Rest_qoracle {dex mkt pfl lq : AccountView}
 
 /-- Op 11 (`trade`) preserves all market oracle fields across the full chain commit. -/
 theorem keep_trade (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .trade := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas sg ix hCpi sPost hB _ _ _ hRun _ =>
     let b := fullBundle hB w.progId
@@ -266,9 +266,37 @@ theorem keep_trade (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .trade := by
       subst hbEq
       exact mktEq_refl _
 
-/-- Op 12 (`liquidate`) preserves all market oracle fields across both modes and optional SPL fee. -/
+private theorem agree6_of_foot {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {progId : Pubkey} {b : TxSlotBundle c metas sg ix progId 7} {hCpi : VerifyCpiHandler}
+    {sFee : SvmState} {dsS : List Nat} (hnd : ∀ i, b.nonDup i = true)
+    (hdsS : ∀ j ∈ dsS, j = 3 ∨ j = 5)
+    (foot : MemStackOr (b.sPreCpi hCpi) sFee
+      (fun x => (DirtyData b [0, 1, 2] x ∨ b.inDirtySlots dsS x) ∨ x.toNat < ACC_MEM_LO.toNat))
+    (x : Ptr) (hx : (b.slotPtr 6).toNat ≤ x.toNat) : sFee.mem x = (b.sPreCpi hCpi).mem x := by
+  have lt3 {j : Nat} (hj : j ∈ ([0, 1, 2] : List Nat)) : j < 3 := by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hj
+    omega
+  have above := Nat.le_trans (b.slot_info (hnd 6)).1 hx
+  have below {ds' : List Nat} (earlier : ∀ j ∈ ds', j < 6) (hit : b.inDirtySlots ds' x) :
+      x.toNat < (b.slotPtr 6).toNat := by
+    obtain ⟨j, mem, ndj, _, stop⟩ := hit
+    have mono := TypedLiqEnv4.slotPtr_mono b (Nat.le_of_lt (earlier j mem))
+      (Nat.le_trans (by decide : 6 ≤ 7) b.hLen)
+    have sep := TxCommitFrame.slotDisjoint (Fin.ne_of_lt (earlier j mem)) ndj (hnd 6)
+    change _ ≤ (b.slotPtr 6).toNat ∨ (b.slotPtr 6).toNat + _ + _ + _ ≤ _ at sep
+    omega
+  exact foot x (not_or.mpr ⟨Nat.not_lt_of_ge (Nat.le_trans (by decide : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat)
+    above), not_or.mpr ⟨fun hit => Nat.not_lt_of_ge hx (hit.elim
+      (fun ⟨j, _, mj, _, hit⟩ => below (fun _ hj => Nat.lt_trans (lt3 hj) (by decide))
+        (b.inDirtyDataSlots_sub_inDirtySlots
+          ⟨⟨j, Nat.lt_trans (lt3 mj) (by decide)⟩, mj, hnd _, hit⟩))
+      (below fun j hj => (hdsS j hj).elim (fun h => h ▸ by decide) (fun h => h ▸ by decide))),
+      Nat.not_lt_of_ge above⟩⟩)
+
+/-- Op 12 (`liquidate`) preserves all market oracle fields across both modes and SPL/Token-2022 fees,
+    with no `w.Inv` precondition (covering classic SPL and Token-2022 DEXes alike). -/
 theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquidate := by
-  intro c c' hInv hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas sg ix hCpi sPost hB hPol h22 hSig hRun hScope =>
     have hSp0 := TypedCommitAndSplBridge.serializeTxWithCpi_stackRoom c metas sg ix w.progId hCpi
@@ -285,59 +313,33 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
     have hSpIn : StackRoom sIn 128 :=
       StackStep.room_after (need := 128) (k := 40) (hSp0.mono (by omega)) hIn.2
     have hA := (findLegLoop_spec (h := hLoc)).2.elim (·.2.2.1.1) fun h => absurd (h.1 ▸ hi) (by decide)
-    obtain ⟨c2, -, hact⟩ := o13_settle_cert pf hi (hSpIn.mono (by omega)) hA hSettle
+    obtain ⟨c2, -, _⟩ := o13_settle_cert pf hi (hSpIn.mono (by omega)) hA hSettle
     have hMem0 : MemStackOr sSettle sFeeIn (fun _ => False) := MemStackOr.trans_same hFr.1 hSt.2.1
     obtain ⟨hHdr, hLeg⟩ := TypedLiqId.pfl_read_frame pf hMem0 (fun _ _ h => h)
-    have hAct : (Leg.read sFeeIn (legPtrAt (AccountView.dataPtr (b.slotPtr 2)) slotIdx)).active ≠ 0 := by
-      rwa [hLeg slotIdx hi, hact]
     have cert := ((o13_stack_cert pf hIn.1).trans c2).trans (o13_stack_cert pf hMem0)
     have room : StackRoom sFeeIn (448 + 456) :=
       StackStep.room_after (k := 336 + 56) (hSp0.mono (by omega)) (hStAll.trans hSt.1)
-    obtain ⟨dsS, fee, FS⟩ := fee_stage accounts pf hnd hInv hPol h22 hSig hScope hi room cert hAct
-      (congrArg PortfolioHeader.capital hHdr) (congrArg Leg.lockedMm (hLeg slotIdx hi)) hMP hLe hVM hFeeBlk
     have hQPre : QOracle (b.dataPtr 1) (b.sPreCpi hCpi) sFeeIn := by
       have hQ1 : QOracle (b.dataPtr 1) (b.sPreCpi hCpi) sIn := QOracle.of_stackOnly pf.vm hIn.1
       have hQ2 := (IdK.run (settle_oracle_idk pf hi curSlot (mode == 0))
         (fun _ => hSpIn.mono (by omega)) hSettle).2
       have hQ3 : QOracle (b.dataPtr 1) sSettle sFeeIn := QOracle.of_stackOnly pf.vm hMem0
       exact fun x hx => (hQ3 x hx).trans ((hQ2 x hx).trans (hQ1 x hx))
-    have hFeeRes : MarketOracleFieldsEq (Market.read sFeeIn (b.dataPtr 1)) (Market.read sFee (b.dataPtr 1)) ∧
+    have hFeeAll : ∃ (dsS : List Nat),
+        (∀ j ∈ dsS, j = 3 ∨ j = 5) ∧
+        MemStackOr (b.sPreCpi hCpi) sFee
+          (fun x => (DirtyData b [0, 1, 2] x ∨ b.inDirtySlots dsS x) ∨ x.toNat < ACC_MEM_LO.toNat) ∧
+        StackRoom sFee 456 ∧
+        MarketOracleFieldsEq (Market.read sFeeIn (b.dataPtr 1)) (Market.read sFee (b.dataPtr 1)) ∧
         (∀ j : Fin 7, j.val ∈ dsS → ∀ a : ChainAcct, c.accts (b.key j) = some a → IsMktAcct w.progId a →
           ∀ x, inSpanNat (b.dataPtr j.val) a.data.size x → sFee.mem x = (b.sPreCpi hCpi).mem x) := by
       have h1 := liqFeeBlock_readback pf hi _ _ liqFee _ _ _ _ _
         (congrArg PortfolioHeader.capital hHdr) (congrArg Leg.lockedMm (hLeg slotIdx hi)) hLe hFeeBlk
       rcases h1 with ⟨-, rfl⟩ | ⟨_, sD, H, L, ctxD, _, _, _, _, _, _, _, _, runtime, hspD, hCPI⟩
-      · refine ⟨mktEq_refl _, fun j hj a ha hma x hx => ?_⟩
-        have hPreD : MemStackOr (b.sPreCpi hCpi) sFee (b.inDirtyDataSlots [0, 1, 2]) :=
+      · have prefixFrame : MemStackOr b.sPre sFee (b.inDirtyDataSlots [0, 1, 2]) :=
           cert.1.weaken fun _ => pflFoot_inDirty b hnd accounts
-        have hNe012 : j.val ∉ [0, 1, 2] := by
-          intro h012
-          rcases FS.hdsS j.val hj with h3 | h5
-          · simp only [List.mem_cons, List.not_mem_nil, or_false] at h012
-            omega
-          · simp only [List.mem_cons, List.not_mem_nil, or_false] at h012
-            omega
-        have hSz : a.data.size = (b.acct j).data.size :=
-          congrArg (·.data.size) (AgaveAuto.acctOrEmpty_eq_of_lookup ha).symm
-        have hSlotInfo := serializeTx_slot_info c metas sg ix w.progId b.hB
-          (Nat.lt_of_lt_of_le j.isLt b.hLen) (b.hNonDup j (hnd j))
-        have hInfoBound := hSlotInfo.2.1
-        have hsEq : b.slotPtr j.val = accPtr ACC_MEM_LO (txAccSpecs c metas sg) j.val := rfl
-        have hKeyEq : b.key j = (metas[j.val]'(Nat.lt_of_lt_of_le j.isLt b.hLen)).key := rfl
-        have hSzA : (c.acctOrEmpty (metas[j.val]'(Nat.lt_of_lt_of_le j.isLt b.hLen)).key).data.size =
-            a.data.size := by
-          rw [← hKeyEq]
-          exact hSz.symm
-        have hdp : (b.dataPtr j.val).toNat = (b.slotPtr j.val).toNat + 88 :=
-          dataPtr_toNat_of_lt (by
-            rw [hsEq]
-            omega)
-        exact TypedTradeWire2.mem_clean (ds1 := [])
-          (hPreD.weaken fun _ => Or.inl ∘ Or.inl ∘ dirty_lift)
-          (Nat.lt_of_lt_of_le j.isLt b.hLen) (b.hNonDup j (hnd j)) nofun (Or.inl hNe012)
-          (Nat.le_refl _) (by
-            unfold inSpanNat at hx ⊢
-            omega)
+        exact ⟨[], nofun, prefixFrame.weaken (fun _ => Or.inl ∘ Or.inl ∘ dirty_lift),
+          room.mono (by omega), mktEq_refl _, fun _ hj => nomatch hj⟩
       · have hM1 : Market.read sD (b.dataPtr 1) = Market.read sFeeIn (b.dataPtr 1) := ctxD.rm
         have prefixFrame : MemStackOr b.sPre sFeeIn (b.inDirtyDataSlots [0, 1, 2]) :=
           cert.1.weaken fun _ => pflFoot_inDirty b hnd accounts
@@ -356,6 +358,8 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
         have hdrU (i : Fin 7) := b.hdr_unchanged_of_inDirtyDataSlots frame (hnd i)
         have hdr (i : Fin 7) := b.slot_hdr_info_of_unchanged (hnd i) (hdrU i)
         have hPrivD : sD.callerSlotPrivileges = b.sPre.callerSlotPrivileges := runtime.3.trans hMP.3
+        have hds53 : ∀ j ∈ ([5, 3] : List Nat), j = 3 ∨ j = 5 := fun j h =>
+          (by simpa using h : j = 5 ∨ j = 3).symm
         have hClr1 : ∀ x, inSpan (b.dataPtr 1) Market.size x →
             ¬ (b.inDirtySlots [5, 3] x ∨ x.toNat < ACC_MEM_LO.toNat) := by
           intro x hx
@@ -368,7 +372,7 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
         · let slots : TxCommitFrame.TransferSlots b :=
             ⟨6, 5, 4, 3, 5, hnd 6, hnd 5, hnd 4, hnd 3, hnd 5, by decide, hTok⟩
           have ctx := TransferContext.of_bundle slots frameD
-          obtain ⟨post, _, _, _, _⟩ := SplTransferAuto.spl_transfer_checked_signed_postgen_spec policy hb
+          obtain ⟨post, _, _, hstk, _⟩ := SplTransferAuto.spl_transfer_checked_signed_postgen_spec policy hb
             (SplTransferAuto.TransferGeometry.of_context ctx).1
             (Nat.le_trans (b.slot_info (hnd 0)).1 seed.1) (FrameAuto.slot_spanValid seed (hnd 0)).2
             (fun _ => ctx.disjoint) hCPI
@@ -377,12 +381,20 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
               (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h))
           have hM2 : Market.read sFee (b.dataPtr 1) = Market.read sD (b.dataPtr 1) :=
             Market.read_eq_of_memStackOr pf.vm cpiMem hClr1
-          refine ⟨?_, fun j hj a ha hma _ _ => ?_⟩
+          have hFeeRoom : StackRoom sFee 456 :=
+            StackStep.room_after (need := 456) (k := 448) ((room.of_sp_eq hspD).mono (by omega))
+              ⟨Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
+                (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1))).symm,
+                Nat.le_trans (Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
+                  (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1)))) (Nat.sub_le _ _)⟩
+          refine ⟨[5, 3], hds53,
+            (frame.trans cpiMem).weaken fun _ h => h.elim (Or.inl ∘ Or.inl ∘ dirty_lift) (Or.imp_left Or.inr),
+            hFeeRoom, ?_, fun j hj a ha hma _ _ => ?_⟩
           · rw [hM2, hM1]
             exact mktEq_refl _
           obtain ⟨_, _, _, _, lenSrc, lenDst, -⟩ := post.pre
           have hEqA : b.acct j = a := AgaveAuto.acctOrEmpty_eq_of_lookup ha
-          rcases FS.hdsS j.val hj with h3 | h5
+          rcases hds53 j.val hj with h3 | h5
           · have hj3 : j = 3 := Fin.ext h3
             subst hj3
             have z3 := (readAccDataLen_of_dataFrame frameD (hnd 3)).symm.trans (congrArg UInt64.toNat lenDst)
@@ -391,7 +403,7 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
             subst hj5
             have z5 := (readAccDataLen_of_dataFrame frameD (hnd 5)).symm.trans (congrArg UInt64.toNat lenSrc)
             exact absurd ((hEqA ▸ z5).symm.trans hma.2.1) (by decide)
-        · obtain ⟨_, _, _, hFr22, hKeep, _, _⟩ := TypedToken2022Vault.tokenTransferCheckedSigned_tok22_frame
+        · obtain ⟨hstk, _, _, hFr22, hKeep, _, _⟩ := TypedToken2022Vault.tokenTransferCheckedSigned_tok22_frame
             b hnd (src := 5) (dst := 3) (mint := 4) (auth := 5) (by decide) (by decide) (by decide)
             (Or.inl rfl) hPol w.hProgNe2022 frameD (runtime.1.trans hMP.1) hCallerD hPrivD hb.1 hb.2
             (Nat.le_trans (b.slot_info (hnd 0)).1 seed.1) (FrameAuto.slot_spanValid seed (hnd 0)).2
@@ -400,12 +412,20 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
             fun x hx => hFr22 x (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h))
           have hM2 : Market.read sFee (b.dataPtr 1) = Market.read sD (b.dataPtr 1) :=
             Market.read_eq_of_memStackOr pf.vm cpiMem hClr1
-          refine ⟨?_, fun j hj a ha hma x hx => ?_⟩
+          have hFeeRoom : StackRoom sFee 456 :=
+            StackStep.room_after (need := 456) (k := 448) ((room.of_sp_eq hspD).mono (by omega))
+              ⟨Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
+                (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1))).symm,
+                Nat.le_trans (Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
+                  (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1)))) (Nat.sub_le _ _)⟩
+          refine ⟨[5, 3], hds53,
+            (frame.trans cpiMem).weaken fun _ h => h.elim (Or.inl ∘ Or.inl ∘ dirty_lift) (Or.imp_left Or.inr),
+            hFeeRoom, ?_, fun j hj a ha hma x hx => ?_⟩
           · rw [hM2, hM1]
             exact mktEq_refl _
           have hNe012 : j.val ∉ [0, 1, 2] := by
             intro h012
-            rcases FS.hdsS j.val hj with h3 | h5
+            rcases hds53 j.val hj with h3 | h5
             · simp only [List.mem_cons, List.not_mem_nil, or_false] at h012
               omega
             · simp only [List.mem_cons, List.not_mem_nil, or_false] at h012
@@ -444,13 +464,12 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
                   exact congrArg (·.data.size) hEqA
                 omega)
           exact hKeepX.trans hPreX
-    have hEqFee := hFeeRes.1
-    have hFeeMktUnch := hFeeRes.2
+    obtain ⟨dsS, hdsS, feeFoot, feeRoom, hEqFee, hFeeMktUnch⟩ := hFeeAll
     have hL := b.hLen
     have nd (i : Nat) (hi7 : i < 7) : NdSlot c metas sg i (by omega) := b.hNonDup ⟨i, hi7⟩ (hnd ⟨i, hi7⟩)
     have feeHdr {j : Nat} (hj : j < metas.length) (ndj : NdSlot c metas sg j hj) (clean : j ∉ dsS) :
         AccMemUnchanged (b.sPreCpi hCpi) sFee (b.slotPtr j) 88 := fun _ hx =>
-      (TypedTradeWire2.mem_clean FS.foot hj ndj clean (Or.inr rfl) (Nat.le_add_right 88 _) hx).symm
+      (TypedTradeWire2.mem_clean feeFoot hj ndj clean (Or.inr rfl) (Nat.le_add_right 88 _) hx).symm
     suffices hTailRes : ∃ (ex : List Nat),
         MemStackOr sFee sPost (DirtyData b ([0, 1, 2] ++ ex)) ∧
         (∀ j ∈ ex, j = 7) ∧
@@ -469,7 +488,7 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
           (inSlotHeaderOrData_sub_inSlotFull
             (serializeTx_slot_info c metas sg ix w.progId b.hB hj ndj).2.1 hx)
           (Or.inl fun h => clean ⟨j, hj, List.mem_append_left _ h, rfl⟩)
-      have hAllMem := (FS.foot.trans tail).weaken fun _ h => h.elim (Or.imp_left
+      have hAllMem := (feeFoot.trans tail).weaken fun _ h => h.elim (Or.imp_left
         (Or.imp_left fun ⟨j, hj, m, n, s⟩ => ⟨j, hj, List.mem_append_left _ m, n, s⟩)) (Or.inl ∘ Or.inl)
       have ac := accountFrame_of_avoid (pid := w.progId) (s := b.sPreCpi hCpi) b.hB rfl hAllMem avoidDirty
       have preMem : (b.sPreCpi hCpi).mem = b.sPre.mem := rfl
@@ -478,7 +497,7 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
       have rd1 : TxCommitFrame.SlotReadback b sPost 1 :=
         (TxCommitFrame.readback_of_header (b := b) (i := 1) ⟨hnd 1, accounts.wM⟩ fun _ hx =>
           (TypedTradeWire2.mem_clean hAllMem (by omega) (nd 1 (by decide))
-            (fun h => absurd (FS.hdsS 1 h) (by decide)) (Or.inr rfl) (Nat.le_add_right 88 _) hx).symm).1
+            (fun h => absurd (hdsS 1 h) (by decide)) (Or.inr rfl) (Nat.le_add_right 88 _) hx).symm).1
       have hRdM1 : mktOf ((commitTx c metas sg sPost).acctOrEmpty (b.key 1)) =
           Market.read sPost (b.dataPtr 1) :=
         rd1.readStruct (svm_codec Market) (TypedTradeWire2.size_le accounts.hM accounts.szM)
@@ -497,12 +516,12 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
           have hNotEx : j.val ∉ [0, 1, 2] ++ ex := by
             intro hm
             rcases List.mem_append.mp hm with h012 | hex
-            · rcases FS.hdsS j.val hjDs with h3 | h5
+            · rcases hdsS j.val hjDs with h3 | h5
               all_goals
                 simp only [List.mem_cons, List.not_mem_nil, or_false] at h012
                 omega
             · have := ex7 j.val hex
-              rcases FS.hdsS j.val hjDs with h3 | h5
+              rcases hdsS j.val hjDs with h3 | h5
               all_goals omega
           have hDataEq : ∀ off, off < a.data.size →
               sPost.mem (b.dataPtr j.val + UInt64.ofNat off) =
@@ -579,7 +598,7 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
                 · have := Option.some.inj (ha.symm.trans accounts.hP)
                   exact absurd ((this ▸ hma.2.1).symm.trans accounts.szP) (by decide)
               · exact exNotMkt j hj hex a ha hma
-            · rcases FS.hdsS j hds with rfl | rfl
+            · rcases hdsS j hds with rfl | rfl
               · exact hInDs ⟨3, hds, rfl⟩
               · exact hInDs ⟨5, hds, rfl⟩
           obtain ⟨b'', hb'', _, hdata, _⟩ := ac.present k a hClean ha
@@ -590,10 +609,10 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
       · subst hm1
         obtain ⟨hn9, lq, lo, hlq, _, hG, oi, rest⟩ :=
           liqTail_mode1_split _ _ _ _ _ _ _ _ _ _ _ _ _ hTail
-        have agree6 := FS.agree6 hnd
+        have agree6 := agree6_of_foot hnd hdsS feeFoot
         obtain ⟨b8, rfl, ts⟩ := TypedLiqEnv4.takeover_accounts b.hB hCpi b hnd agree6
           (b.slot_hdr_info_of_unchanged (hnd 0) (feeHdr (by omega) (nd 0 (by decide))
-            fun h => absurd (FS.hdsS 0 h) (by decide))).1 hN hn9 pf
+            fun h => absurd (hdsS 0 h) (by decide))).1 hN hn9 pf
           (TypedTradeWire2.size_le accounts.hD accounts.szD)
           (TypedTradeWire2.size_le accounts.hM accounts.szM)
           (TypedTradeWire2.size_le accounts.hP accounts.szP) hlq hG
@@ -602,7 +621,7 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
         have zQ : oQ.data.size = PflOff.size.toNat := portfolioLayout_totalSize ▸ typed.2.1
         have hz7 : (c.acctOrEmpty (metas[7]'(by omega)).key).data.size = PflOff.size.toNat :=
           acctOrEmpty_eq_of_lookup eQ ▸ zQ
-        obtain ⟨hU2, -, -, -, -⟩ := TypedLiqId.mode1_rest pf hi ts.frame FS.room rest
+        obtain ⟨hU2, -, -, -, -⟩ := TypedLiqId.mode1_rest pf hi ts.frame feeRoom rest
         have victim {x : Ptr} (h : TypedKernelInvPfl.PflFoot (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 2) x) :
             DirtyData b [0, 1, 2, 7] x :=
           let ⟨j, hj, mem, nj, lo, hi'⟩ := dirty_lift (pflFoot_inDirty b hnd accounts h)
@@ -610,15 +629,15 @@ theorem keep_liquidate (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .liquida
         refine ⟨[7], hU2.2.2.2.weaken fun x hx => hx.elim victim fun h => h.elim (victim ∘ Or.inl) fun h =>
             h.elim (victim ∘ Or.inr ∘ Or.inl) (TypedTradeWire2.span7_dirty b8 ts.canonical hz7),
           fun _ => List.mem_singleton.mp, fun j hj mem a ha hma => ?_,
-          mode1Rest_qoracle pf ts.frame.pf rfl rfl rfl rfl hi FS.room rest⟩
+          mode1Rest_qoracle pf ts.frame.pf rfl rfl rfl rfl hi feeRoom rest⟩
         obtain rfl := List.mem_singleton.mp mem
         have haEq : a = oQ := Option.some.inj (ha.symm.trans eQ)
         exact not_mkt_of_pflSize (haEq ▸ zQ) hma
       · rw [liqTail_mode0 _ _ _ _ _ _ _ mode _ _ _ _ _ slotIdx hm1] at hTail
-        obtain ⟨-, -, tMem, -, -⟩ := TypedLiqId.mode0_id_frame_gsum pf hi side _ curSlot (FS.room.mono (by omega)) hTail
+        obtain ⟨-, -, tMem, -, -⟩ := TypedLiqId.mode0_id_frame_gsum pf hi side _ curSlot (feeRoom.mono (by omega)) hTail
         refine ⟨[], tMem.weaken fun x h => dirty_lift (pflFoot_inDirty b hnd accounts h), nofun, nofun,
           (IdK.run (mode0Phase_oracle_idk pf hi side _ curSlot)
-            (fun _ => FS.room.mono (by omega)) hTail).2⟩
+            (fun _ => feeRoom.mono (by omega)) hTail).2⟩
 
 end Percolator.Verify.TypedOracleFieldFrameTrade
 

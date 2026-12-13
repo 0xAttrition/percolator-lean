@@ -93,10 +93,21 @@ theorem op7_withdraw_open_multiLeg_from_genesis (w : TypedWorld)
       destKey mintKey w.vaultKey tokKey trailKeys) [ownerKey] ix w.progId) = .ok () t ∧
     Core.VaultOps.handleWithdrawCollateral ACC_MEM_LO (serializeTx cN (withdrawMultiMetas w.dexKey
       pflKey ownerKey destKey mintKey w.vaultKey tokKey trailKeys) [ownerKey] ix w.progId) = .ok () t ∧
+    (∀ (isOffCurve : IsOffCurvePda) (isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop)
+      (matcherIxGuard : ByteArray → Prop), allowedSigners ownerKey ∧ ¬ isOffCurve ownerKey →
+      ProgramAgaveStep w.progId Core.dispatch isOffCurve isProgPda allowedSigners allowedInboundPdas
+      matcherIxGuard cN (commitTx cN (withdrawMultiMetas w.dexKey pflKey ownerKey destKey mintKey
+        w.vaultKey tokKey trailKeys) [ownerKey] t) [ownerKey]) ∧
+    (∀ key, key ≠ w.dexKey → key ≠ pflKey → key ≠ destKey → key ≠ w.vaultKey →
+      (commitTx cN (withdrawMultiMetas w.dexKey pflKey ownerKey destKey mintKey w.vaultKey tokKey
+        trailKeys) [ownerKey] t).accts key = cN.accts key) ∧
     (let post := commitTx cN (withdrawMultiMetas w.dexKey pflKey ownerKey destKey mintKey
       w.vaultKey tokKey trailKeys) [ownerKey] t
     ∃ d' f' vlt' dst', post.accts w.dexKey = some d' ∧ post.accts pflKey = some f' ∧
-      post.accts w.vaultKey = some vlt' ∧ post.accts destKey = some dst' ∧
+      post.accts w.vaultKey = some vlt' ∧ post.accts destKey = some dst' ∧ d'.owner = w.progId ∧
+      f'.owner = w.progId ∧ vlt'.owner = vlt.owner ∧ dst'.owner = dst.owner ∧
+      d'.data.size = d.data.size ∧ f'.data.size = f.data.size ∧
+      vlt'.data.size = vlt.data.size ∧ dst'.data.size = dst.data.size ∧
       (Dex.readBytes d'.data).totalCapital = (Dex.readBytes d.data).totalCapital - amount ∧
       (Dex.readBytes d'.data).vaultBalance = (Dex.readBytes d.data).vaultBalance - amount ∧
       (PortfolioHeader.readBytes f'.data).capital = (PortfolioHeader.readBytes f.data).capital - amount ∧
@@ -107,16 +118,13 @@ theorem op7_withdraw_open_multiLeg_from_genesis (w : TypedWorld)
     portfolio_backing_from_genesis w genesis step scope hd hf hvlt ⟨pflLive, linked.1⟩ capGe
   have hDelFn : byteArrayReadU32 vlt.data 72 = 1 → byteArrayReadPubkey vlt.data 76 ≠ w.vaultKey :=
     fun h1 => absurd (hDel.symm.trans h1) (by decide)
-  obtain ⟨t, hDisp, hHand, -, -, d', f', vlt', dst', hd', hf', hv', hdst', -, -, -, -, -, -, -, -,
-      hTc, hVb, hCap, hV, hD, hLegs⟩ :=
-    op7_withdraw_open_multiLeg_live_constructive cN w.progId w.dexKey pflKey ownerKey destKey mintKey
-      w.vaultKey tokKey trailKeys d f dst mnt vlt mktAcct ix amount bounds distinct hd hf hdst hmnt
-      hvlt hmkt ixOp ixLen ixAmt amtPos ⟨hDex.1, pflLive.1⟩ mktOwn mktSz mktMagic hk1 hk8
-      ⟨hDex.2.1, pflLive.2.1⟩ ⟨hDex.2.2, pflLive.2.2⟩ linked tokId dexMint hVault openLegs capGe
-      noOv imOk totCapGe vaultBalGe ⟨hSpl.1, splOwn.1, splOwn.2⟩ ⟨hSpl.2.1, splSz.1, splSz.2⟩
-      mintInit mintDec hSpl.2.2 destSt (hMint.trans dexMint) destMint vaultNN destNN hOwn splBal
-      splNoOv pda offCurve hDelFn
-  exact ⟨t, hDisp, hHand, d', f', vlt', dst', hd', hf', hv', hdst', hTc, hVb, hCap, hV, hD, hLegs⟩
+  exact op7_withdraw_open_multiLeg_live_constructive cN w.progId w.dexKey pflKey ownerKey destKey
+    mintKey w.vaultKey tokKey trailKeys d f dst mnt vlt mktAcct ix amount bounds distinct hd hf
+    hdst hmnt hvlt hmkt ixOp ixLen ixAmt amtPos ⟨hDex.1, pflLive.1⟩ mktOwn mktSz mktMagic hk1 hk8
+    ⟨hDex.2.1, pflLive.2.1⟩ ⟨hDex.2.2, pflLive.2.2⟩ linked tokId dexMint hVault openLegs capGe
+    noOv imOk totCapGe vaultBalGe ⟨hSpl.1, splOwn.1, splOwn.2⟩ ⟨hSpl.2.1, splSz.1, splSz.2⟩
+    mintInit mintDec hSpl.2.2 destSt (hMint.trans dexMint) destMint vaultNN destNN hOwn splBal
+    splNoOv pda offCurve hDelFn
 
 /-! ### 2. Insurance and Buffer Receipts + Delayed Composition from Genesis -/
 
@@ -167,6 +175,7 @@ theorem ins_delayed_request_and_withdraw_from_genesis (w : TypedWorld)
     {s0 s1' : SvmState} {inputR inputW : Ptr} {n : UInt64}
     {poolR recR ownerR mktR poolW recW ownerW dexW mktW destW mintW vaultW tokW percW : AccountView}
     {ixR ixW : LeanSVM.ByteSlice} {progIdR progIdW : Ptr} {ins : UInt64} {d m vlt : ChainAcct}
+    (hpeekR : peekPoolKind inputR s0 = .ok kind s0)
     (Hreq : ReqHyps s0 kind inputR poolR recR ownerR mktR ixR progIdR)
     (mRecW : inAccMem recW.dataPtr 136)
     (layDelay : inAccMem (poolR.dataPtr + InsPoolOff.withdrawDelaySlots) 8)
@@ -189,6 +198,7 @@ theorem ins_delayed_request_and_withdraw_from_genesis (w : TypedWorld)
         vaultW tokW percW progIdW ixW ins)
     (kindByte : s1'.readU8 (poolW.dataPtr + InsPoolOff.poolKind) = kind) :
     ∃ s1 sPost,
+      handleRequestWithdraw inputR s0 = .ok () s1 ∧
       handleRequestWithdrawK kind inputR s0 = .ok () s1 ∧
       ReqPost s0 s1 kind poolR recR mktR ixR ∧
       InsCrossTxSync poolR recR poolW recW s1 s1' ∧
@@ -207,12 +217,16 @@ theorem ins_delayed_request_and_withdraw_from_genesis (w : TypedWorld)
         splBalance sPost destW = splBalance s1' destW + payout ∧
         splBalance sPost vaultW = splBalance s1' vaultW - payout ∧
         sPost.readU64 (mktW.dataPtr + poolCashOff kind) =
-          s1'.readU64 (mktW.dataPtr + poolCashOff kind) - payout) :=
-  ins_delayed_request_and_withdraw_end_to_end Hreq mRecW layDelay disjDelay hMatured hBurnLeReq
-    hSync
-    (fun hDel => Hw hDel fun _ hPay =>
-      corePoolBacking_from_genesis w genesis step scope sDex sMkt sVlt hMkt g mktCash hPay)
-    kindByte
+          s1'.readU64 (mktW.dataPtr + poolCashOff kind) - payout) := by
+  obtain ⟨s1, sPost, hReqK, hPostR, sync, hWd, hTot, hSh, hPay, hPayout⟩ :=
+    ins_delayed_request_and_withdraw_end_to_end Hreq mRecW layDelay disjDelay hMatured hBurnLeReq
+      hSync
+      (fun hDel => Hw hDel fun _ hPay =>
+        corePoolBacking_from_genesis w genesis step scope sDex sMkt sVlt hMkt g mktCash hPay)
+      kindByte
+  have hPubReq : handleRequestWithdraw inputR s0 = .ok () s1 := by
+    simp only [handleRequestWithdraw, Bind.bind, SolanaM.bind, hpeekR, hReqK]
+  exact ⟨s1, sPost, hPubReq, hReqK, hPostR, sync, hWd, hTot, hSh, hPay, hPayout⟩
 
 /-! ### 3. Vault LP Delayed Open-Portfolio Exit from Genesis -/
 

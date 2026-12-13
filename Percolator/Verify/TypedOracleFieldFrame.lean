@@ -7,8 +7,8 @@ import Percolator.Verify.TypedLiqMarginTrigger
 
 /-!
 Dispatcher-level oracle-field frame for Issue #139:
-only op 2 (`createMarket`) and op 3 (`updateOracle`) can modify a market's
-`markPrice`, `kLong`, `kShort`, or `lastOracleSlot`, and op 3 requires `oracleAuth`
+only op 2 (`createMarket`) and op 4 (`updateOracle`, op 3 retired) can modify a surviving
+market's `markPrice`, `kLong`, `kShort`, or `lastOracleSlot`, and op 4 requires `oracleAuth`
 signature plus strict slot progression (`lastOracleSlot < c.slot`).
 -/
 
@@ -29,7 +29,7 @@ def Frozen (w : TypedWorld) (c c' : Chain) : Prop :=
     MarketOracleFieldsEq (mktOf a) (mktOf b)
 
 def Keeps (w : TypedWorld) (o : LiveOp) : Prop :=
-  ∀ c c', w.Inv c → TypedChainStep w (.live o) c c' → Frozen w c c'
+  ∀ c c', TypedChainStep w (.live o) c c' → Frozen w c c'
 
 structure UpdateOK (c : Chain) (sg : List Pubkey) (key : Pubkey) (a : ChainAcct) : Prop where
   old : c.accts key = some a
@@ -55,15 +55,15 @@ theorem keep_of_simple {o : LiveOp}
       .resolveMarket, .closeAccount, .setPortfolioMatcher])
     (hDef : ∀ (w : TypedWorld) (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey)
       (ix : ByteArray) (sPost : SvmState),
-      AgaveTxBounds c metas signers ix → w.Inv c →
+      AgaveTxBounds c metas signers ix →
       o.handler ACC_MEM_LO (serializeTx c metas signers ix w.progId) = .ok () sPost →
       Frozen w c (commitTx c metas signers sPost)) (w : TypedWorld) : Keeps w o := by
-  intro c c' hInv hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB _ _ _ hRun _ =>
     obtain ⟨t, hD, hEq⟩ := TypedSimpleWire.simple_default_run scope hRun
     rw [← hEq]
-    exact hDef w c metas signers ix t hB hInv hD
+    exact hDef w c metas signers ix t hB hD
 
 theorem routeOK {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
     {pid : Pubkey} {hc : VerifyCpiHandler} {t : SvmState}
@@ -185,7 +185,7 @@ theorem keep_of_mktPost
   exact hmu (mktOf a)
 
 theorem keep_startWindDown (w : TypedWorld) : Keeps w .startWindDown := by
-  apply keep_of_simple (by decide) fun w c metas signers ix sPost hB _ hRun => by
+  apply keep_of_simple (by decide) fun w c metas signers ix sPost hB hRun => by
     obtain ⟨b, -, -, ⟨aPost, haPost, _, _, hR⟩, hUnt⟩ := (TypedSimpleSpecs.startWindDown_effect hB hRun).1
     intro k a b' ha hma _ hb _
     by_cases hk : k = b.mktKey
@@ -204,7 +204,7 @@ theorem keep_startWindDown (w : TypedWorld) : Keeps w .startWindDown := by
       exact mktEq_refl _
 
 theorem keep_initPortfolio (w : TypedWorld) : Keeps w .initPortfolio := by
-  apply keep_of_simple (by decide) fun w c metas signers ix sPost hB _ hRun => by
+  apply keep_of_simple (by decide) fun w c metas signers ix sPost hB hRun => by
     obtain ⟨b, -, ⟨aPost, haPost, _, hSz, _, _⟩, hUnt⟩ := (TypedSimpleSpecs.initPortfolio_effect hB hRun).1
     intro k a b' ha hma _ hb hmb
     by_cases hk : k = b.pflKey
@@ -220,7 +220,7 @@ theorem keep_initPortfolio (w : TypedWorld) : Keeps w .initPortfolio := by
       exact mktEq_refl _
 
 theorem keep_setPortfolioMatcher (w : TypedWorld) : Keeps w .setPortfolioMatcher := by
-  apply keep_of_simple (by decide) fun w c metas signers ix sPost hB _ hRun => by
+  apply keep_of_simple (by decide) fun w c metas signers ix sPost hB hRun => by
     obtain ⟨b, _, _, _, _, aPost, haPost, _, hSz, _, _, hUnt⟩ :=
       (TypedSimpleSpecs.setPortfolioMatcher_effect hB hRun).1
     intro k a b' ha hma _ hb hmb
@@ -237,7 +237,7 @@ theorem keep_setPortfolioMatcher (w : TypedWorld) : Keeps w .setPortfolioMatcher
       exact mktEq_refl _
 
 theorem keep_depositCollateral (w : TypedWorld) : Keeps w .depositCollateral := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB hPol _ _ hRun _ =>
     obtain ⟨b, -, -, -, -, Pre, ⟨Post, _⟩, _, _⟩ :=
@@ -250,7 +250,7 @@ theorem keep_depositCollateral (w : TypedWorld) : Keeps w .depositCollateral := 
     exact absurd hmb (not_mkt (size.trans Pre.stSize))
 
 theorem keep_withdrawCollateral (w : TypedWorld) : Keeps w .withdrawCollateral := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB hPol _ _ hRun _ =>
     obtain ⟨b, -, -, -, -, -, Pre, ⟨Post, _⟩, _, _⟩ :=
@@ -263,7 +263,7 @@ theorem keep_withdrawCollateral (w : TypedWorld) : Keeps w .withdrawCollateral :
     exact absurd hmb (not_mkt (size.trans Pre.stSize))
 
 theorem keep_depositInsurance (w : TypedWorld) : Keeps w .depositInsurance := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB hPol _ _ hRun _ =>
     obtain ⟨b, _, _, _, _, _, Pre, Post, _⟩ :=
@@ -271,7 +271,7 @@ theorem keep_depositInsurance (w : TypedWorld) : Keeps w .depositInsurance := by
     exact keep_of_mktPost Pre Post (fun _ => ⟨rfl, rfl, rfl, rfl⟩) rfl
 
 theorem keep_withdrawInsurance (w : TypedWorld) : Keeps w .withdrawInsurance := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB hPol _ _ hRun _ =>
     obtain ⟨b, -, -, -, -, -, -, -, -, Pre, Post⟩ :=
@@ -279,7 +279,7 @@ theorem keep_withdrawInsurance (w : TypedWorld) : Keeps w .withdrawInsurance := 
     exact keep_of_mktPost Pre Post (fun _ => ⟨rfl, rfl, rfl, rfl⟩) rfl
 
 theorem keep_depositBuffer (w : TypedWorld) : Keeps w .depositBuffer := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB hPol _ _ hRun _ =>
     obtain ⟨b, -, -, -, -, -, Pre, Post⟩ :=
@@ -287,7 +287,7 @@ theorem keep_depositBuffer (w : TypedWorld) : Keeps w .depositBuffer := by
     exact keep_of_mktPost Pre Post (fun _ => ⟨rfl, rfl, rfl, rfl⟩) rfl
 
 theorem keep_withdrawBuffer (w : TypedWorld) : Keeps w .withdrawBuffer := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB hPol _ _ hRun _ =>
     obtain ⟨b, _, _, _, _, _, _, _, _, Pre, Post⟩ :=
@@ -295,7 +295,7 @@ theorem keep_withdrawBuffer (w : TypedWorld) : Keeps w .withdrawBuffer := by
     exact keep_of_mktPost Pre Post (fun _ => ⟨rfl, rfl, rfl, rfl⟩) rfl
 
 theorem keep_claimReward (w : TypedWorld) : Keeps w .claimReward := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB hPol _ _ hRun _ =>
     obtain ⟨b, -, -, -, -, -, -, -, -, Pre, ⟨Post, _⟩⟩ :=
@@ -303,7 +303,7 @@ theorem keep_claimReward (w : TypedWorld) : Keeps w .claimReward := by
     exact keep_of_mktPost Pre Post (fun _ => ⟨rfl, rfl, rfl, rfl⟩) rfl
 
 theorem keep_closeAccount (w : TypedWorld) : Keeps w .closeAccount := by
-  intro c c' _ hStep
+  intro c c' hStep
   intro k a m2 ha _ _ hb hmb
   cases hStep with
   | live _ _ metas signers ix _ sPost bounds _ _ _ run _ =>
@@ -374,7 +374,7 @@ theorem keep_closeAccount (w : TypedWorld) : Keeps w .closeAccount := by
 
 open TxCommitAuto in
 theorem keep_resolveMarket (w : TypedWorld) : Keeps w .resolveMarket := by
-  apply keep_of_simple (by decide) fun w c metas signers ix sPost hB _ hRun => by
+  apply keep_of_simple (by decide) fun w c metas signers ix sPost hB hRun => by
     obtain ⟨b, d, m, mid, hd, hm, hDl, hMkt, _, pf, hFr, _, rf4, run⟩ :=
       (TypedSimpleSpecs.resolveMarket_effect hB hRun).2
     have hSwFr := TypedTradeWire1.sweepResolvedDust_frame pf run
@@ -434,7 +434,7 @@ theorem keep_resolveMarket (w : TypedWorld) : Keeps w .resolveMarket := by
       exact mktEq_refl _
 
 theorem keep_initDex (w : TypedWorld) : Keeps w .initDex := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas signers ix hCpi sPost hB hPol h22 _ hRun _ =>
     have hG : hCpi = defaultCpiHandler ∨ (w.progId ≠ splToken2022ProgId ∧
@@ -548,7 +548,7 @@ private theorem claimResolved_body_qoracle {d m p idx : Ptr} (pf : PFrame d m p)
   exact (IdK.run hId (fun _ => room) hRun).2.toEq pf.vm
 
 theorem keep_claimResolved (w : TypedWorld) : Keeps w .claimResolved := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas sg ix hCpi sPost hB _ _ _ hRun _ =>
     obtain ⟨u, cert⟩ := TypedTradeWire1.handleClaimResolved_cert w hB hRun
@@ -606,7 +606,7 @@ private theorem settle_oracle_run {d m p : Ptr} (pf : PFrame d m p)
   IdK.run (settle_oracle_idk pf hi curSlot ab) (fun _ => hSp.mono (by omega)) h
 
 theorem keep_clearDeadLeg (w : TypedWorld) : Keeps w .clearDeadLeg := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas sg ix hCpi sPost hB _ _ _ hRun _ =>
     obtain ⟨u0, -, -, -, -, cert⟩ := TypedTradeWire1.handleClearDeadLeg_core_spec w hB hRun
@@ -666,7 +666,7 @@ private theorem refreshLeg_bankrupt_qoracle {d m p : Ptr} (pf : PFrame d m p)
   exact (IdK.run hId (fun _ => hSp1.mono (by omega)) h).2
 
 theorem keep_refreshLeg (w : TypedWorld) : Keeps w .refreshLeg := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas sg ix hCpi sPost hB _ _ _ hRun _ =>
     obtain ⟨u0, cert⟩ := TypedTradeWire1.handleRefreshLeg_cert w hB hRun

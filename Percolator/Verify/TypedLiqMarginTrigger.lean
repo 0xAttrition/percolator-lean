@@ -135,6 +135,9 @@ theorem plain (M : Market) (L : Leg) (pos : 0 < effNat L M)
   case isFalse =>
     rfl
 
+/-- Unconditional liquidation trigger matching `TradeAndLiqOps.handleLiquidate`:
+    every successful liquidation has either positive settlement shortfall (`0 < sf.toNat`)
+    or `equity < mm` (where `mm = newMarginNat`, the ADL-dust-adjusted maintenance margin). -/
 theorem trigger {s t : SvmState} {input : Ptr}
     (room : StackRoom s 2048) (valid : ValidLiq input s)
     (run : TradeAndLiqOps.handleLiquidate input s = .ok () t) :
@@ -155,6 +158,8 @@ theorem trigger {s t : SvmState} {input : Ptr}
   · exact Or.inl hSf
   · exact Or.inr (hCm ▸ hEq)
 
+/-- Clean-margin specialization of `trigger`: when `sf = 0`, `0 < effNat`, and `adlDustNat = 0`,
+    `equity < marginFloorNat (effNat L M) markPrice mmBps minMm`. -/
 theorem trigger_marginFloor {s t : SvmState} {input : Ptr}
     (room : StackRoom s 2048) (valid : ValidLiq input s)
     (run : TradeAndLiqOps.handleLiquidate input s = .ok () t) :

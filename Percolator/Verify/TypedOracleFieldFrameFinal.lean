@@ -229,7 +229,7 @@ private theorem settleMatcherOffersLoop_qoracle
 
 /-- Op 23 (`tradeWithMatcher`) preserves all market oracle fields across every settled leg and CPI. -/
 theorem keep_tradeWithMatcher (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .tradeWithMatcher := by
-  intro c c' _ hStep
+  intro c c' hStep
   cases hStep with
   | live _ _ metas sg ix hCpi sPost hB hPol _ _ hRun _ =>
     have valid : ValidSerializedInput (serializeTxWithCpi c metas sg ix w.progId hCpi) ACC_MEM_LO
@@ -456,14 +456,16 @@ theorem keep_tradeWithMatcher (w : TypedWorld) : TypedOracleFieldFrame.Keeps w .
       exact mktEq_of_data_eq hdata
 
 /-- Complete dispatcher-level oracle-field frame (Issue #139):
-    for any successful execution of `Core.dispatch` on a valid `TypedWorld` chain,
-    - if the op is neither op 2 (`createMarket`) nor op 3 (`updateOracle`), every market's
-      `markPrice`, `kLong`, `kShort`, and `lastOracleSlot` are strictly preserved (`Frozen`).
-    - if the op is op 3 (`updateOracle`), the target market's `oracleAuth` signed the tx and
+    unconditionally over any `Chain` (classic SPL or Token-2022 DEXes alike, with no `w.Inv` premise),
+    for any successful execution of `Core.dispatch`,
+    - if the op is neither op 2 (`createMarket`) nor op 4 (`updateOracle`, op 3 retired), every
+      surviving market belonging to `w.dexKey` has `markPrice`, `kLong`, `kShort`, and
+      `lastOracleSlot` strictly preserved (`Frozen`).
+    - if the op is op 4 (`updateOracle`), the target market's `oracleAuth` signed the tx and
       strict slot progression (`lastOracleSlot < c.slot`) holds (`UpdateOK`). -/
 theorem dispatchFrame (w : TypedWorld) {c : Chain} {metas : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} {hCpi : VerifyCpiHandler} {sPost : SvmState}
-    (hB : AgaveTxBounds c metas sg ix) (hInv : w.Inv c)
+    (hB : AgaveTxBounds c metas sg ix)
     (hPol : CpiPolicyAgave w.progId hCpi)
     (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (hSig : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas sg)
@@ -480,27 +482,27 @@ theorem dispatchFrame (w : TypedWorld) {c : Chain} {metas : List TxAccMeta}
   refine ⟨op, hCode, ?_, ?_⟩
   · intro hNe
     cases op with
-    | initDex => exact keep_initDex w c _ hInv hStep
+    | initDex => exact keep_initDex w c _ hStep
     | createMarket => exact absurd rfl hNe.1
     | updateOracle => exact absurd rfl hNe.2
-    | initPortfolio => exact keep_initPortfolio w c _ hInv hStep
-    | depositCollateral => exact keep_depositCollateral w c _ hInv hStep
-    | withdrawCollateral => exact keep_withdrawCollateral w c _ hInv hStep
-    | depositInsurance => exact keep_depositInsurance w c _ hInv hStep
-    | withdrawInsurance => exact keep_withdrawInsurance w c _ hInv hStep
-    | depositBuffer => exact keep_depositBuffer w c _ hInv hStep
-    | withdrawBuffer => exact keep_withdrawBuffer w c _ hInv hStep
-    | trade => exact keep_trade w c _ hInv hStep
-    | liquidate => exact keep_liquidate w c _ hInv hStep
-    | clearDeadLeg => exact keep_clearDeadLeg w c _ hInv hStep
-    | startWindDown => exact keep_startWindDown w c _ hInv hStep
-    | resolveMarket => exact keep_resolveMarket w c _ hInv hStep
-    | claimResolved => exact keep_claimResolved w c _ hInv hStep
-    | claimReward => exact keep_claimReward w c _ hInv hStep
-    | closeAccount => exact keep_closeAccount w c _ hInv hStep
-    | setPortfolioMatcher => exact keep_setPortfolioMatcher w c _ hInv hStep
-    | refreshLeg => exact keep_refreshLeg w c _ hInv hStep
-    | tradeWithMatcher => exact keep_tradeWithMatcher w c _ hInv hStep
+    | initPortfolio => exact keep_initPortfolio w c _ hStep
+    | depositCollateral => exact keep_depositCollateral w c _ hStep
+    | withdrawCollateral => exact keep_withdrawCollateral w c _ hStep
+    | depositInsurance => exact keep_depositInsurance w c _ hStep
+    | withdrawInsurance => exact keep_withdrawInsurance w c _ hStep
+    | depositBuffer => exact keep_depositBuffer w c _ hStep
+    | withdrawBuffer => exact keep_withdrawBuffer w c _ hStep
+    | trade => exact keep_trade w c _ hStep
+    | liquidate => exact keep_liquidate w c _ hStep
+    | clearDeadLeg => exact keep_clearDeadLeg w c _ hStep
+    | startWindDown => exact keep_startWindDown w c _ hStep
+    | resolveMarket => exact keep_resolveMarket w c _ hStep
+    | claimResolved => exact keep_claimResolved w c _ hStep
+    | claimReward => exact keep_claimReward w c _ hStep
+    | closeAccount => exact keep_closeAccount w c _ hStep
+    | setPortfolioMatcher => exact keep_setPortfolioMatcher w c _ hStep
+    | refreshLeg => exact keep_refreshLeg w c _ hStep
+    | tradeWithMatcher => exact keep_tradeWithMatcher w c _ hStep
   · intro hUpd
     subst hUpd
     exact update hB hOp
