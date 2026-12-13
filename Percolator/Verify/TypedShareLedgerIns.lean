@@ -925,6 +925,8 @@ theorem ins_withdraw_admission {input : Ptr} {s t : SvmState}
   subst u
   unfold InsuranceModule.handleWithdrawK at run
   svm_symexec run using [InsuranceModule.requireNonDup, checkInsPool]
+  replace run := TypedInsuranceSpecs.withdrawMinRead run
+  svm_symexec run
   refine ⟨⟨n, pool, receipt, owner, dex, mkt, destTok, mint, vaultPda, tokProg, percProg, ix, progId⟩,
     ⟨?_, ?_, hreq_1, hreq_2, hreq_3, hreq_4, hreq_5, hreq_6⟩,
     hreq_11, hreq_12, hreq_13, hreq_14, hreq_18, hreq_17⟩

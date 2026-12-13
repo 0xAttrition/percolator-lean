@@ -19722,6 +19722,49 @@ mod tests {
     }
 
     #[test]
+    fn boring_94_ins_withdraw_min_payout() {
+        let mut e = BoringEnv::new(&load_elf("percolator.so"));
+        let ins_prog = Keypair::new().pubkey();
+        e.svm.add_program(ins_prog, &load_elf("insurance_module.so")).unwrap();
+        let (mkt, pool) = e.create_market_with_ins_module(
+            ins_prog, 0, 100 * POS_SCALE, 10, 1000, 500, 100, 50, 400, None,
+        );
+        let lp = Keypair::new();
+        e.svm.airdrop(&lp.pubkey(), 10_000_000_000).unwrap();
+        let tok = create_tok_acc(&mut e.svm, &e.mint, &lp.pubkey(), 100 * POS_SCALE);
+        let rec = create_prog_acc_10m_kp(&mut e.svm, &ins_prog, INS_REC_SIZE);
+        send_ok(
+            &mut e.svm,
+            ix_ins_deposit_signed(ins_prog, pool, rec.pubkey(), lp.pubkey(), e.dex, mkt, tok,
+                e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 100 * POS_SCALE),
+            &e.payer, &[&e.payer, &rec, &lp],
+        );
+        for minimum in [None, Some(POS_SCALE), Some(POS_SCALE - 1), Some(POS_SCALE + 1)] {
+            let mut ix = ix_ins_withdraw(ins_prog, pool, rec.pubkey(), lp.pubkey(), e.dex, mkt, tok,
+                e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, POS_SCALE);
+            if let Some(minimum) = minimum {
+                ix.data.extend_from_slice(&minimum.to_le_bytes());
+            }
+            let before_rec = e.svm.get_account(&rec.pubkey()).unwrap();
+            let before_pool = e.svm.get_account(&pool).unwrap();
+            let before_tok = token_amount(&e.svm, &tok);
+            let before_cash = read_u64(&e.svm, &mkt, MKT_INSURANCE);
+            if minimum == Some(POS_SCALE + 1) {
+                send_err_custom(&mut e.svm, ix, &e.payer, &[&e.payer, &lp], 515, "minimum payout");
+                assert_eq!(e.svm.get_account(&rec.pubkey()).unwrap(), before_rec);
+                assert_eq!(e.svm.get_account(&pool).unwrap(), before_pool);
+                assert_eq!(token_amount(&e.svm, &tok), before_tok);
+                assert_eq!(read_u64(&e.svm, &mkt, MKT_INSURANCE), before_cash);
+            } else {
+                let shares = read_u64(&e.svm, &rec.pubkey(), INS_REC_SHARES);
+                send_ok(&mut e.svm, ix, &e.payer, &[&e.payer, &lp]);
+                assert_eq!(read_u64(&e.svm, &rec.pubkey(), INS_REC_SHARES), shares - POS_SCALE);
+                assert_eq!(token_amount(&e.svm, &tok), before_tok + POS_SCALE);
+            }
+        }
+    }
+
+    #[test]
     fn boring_93_token2022_kyc_stable_collateral() {
         let e = load_elf("percolator.so");
         let pv = load_elf("percolator_vault.so");

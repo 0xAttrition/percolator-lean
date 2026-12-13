@@ -84,6 +84,7 @@ namespace IErr
   def withdrawExceedsRequest : UInt64 := 512
   def withdrawTimerActive   : UInt64 := 513
   def withdrawAlreadyPending : UInt64 := 514
+  def minPayoutNotMet : UInt64 := 515
 end IErr
 
 /-! ### Exact Byte Offsets: `InsPool` (168 B) & `InsReceipt` (136 B) -/
@@ -678,6 +679,7 @@ def handleWithdrawK (kind : UInt8) (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (rData + InsRecOff.owner) (AccountView.keyPtr owner)) PErr.ownerMismatch
 
   let burnShares ← loadU64 ix.ptr 1
+  let minPayout ← if ix.len == 17 then loadU64 ix.ptr 9 else pure 0
   SolanaM.require (burnShares > 0) PErr.invalidParams
   let curSh ← loadU64 rData InsRecOff.shares
   let totSh ← loadU64 pData InsPoolOff.totalShares
@@ -715,6 +717,7 @@ def handleWithdrawK (kind : UInt8) (input : Ptr) : SolanaM Unit := do
   -- Cash-only pro-rata payout (`payout <= ins` ALWAYS!)
   let livePayout ← mulDiv64 burnShares ins totSh
   let payout := if livePayout <= capLimit then livePayout else capLimit
+  SolanaM.require (payout >= minPayout) IErr.minPayoutNotMet
 
   -- Checks-Effects-Interactions: burn shares BEFORE PDA-signed CPI!
   let newRecSh := curSh - burnShares

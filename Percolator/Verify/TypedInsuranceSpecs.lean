@@ -12,6 +12,16 @@ open LeanSVM.Verify.WireAuto.CpiBufAuto (inAccMem_sub stackOnly_preserves_hdr st
 
 namespace Percolator.Verify.TypedInsuranceSpecs
 
+/-- Optional minimum decoding is a pure read and preserves the entry state. -/
+theorem withdrawMinRead {β : Type} {c : Bool} {ptr : Ptr} {f : UInt64 → SolanaM β}
+    {r : β} {s t : SvmState}
+    (h : (if c = true then loadU64 ptr 9 >>= f else pure 0 >>= f) s = .ok r t) :
+    f (if c = true then s.readU64 (ptr + 9) else 0) s = .ok r t := by
+  cases c
+  · simpa only [Bool.false_eq_true, ↓reduceIte, pure_bind] using h
+  · simp only [↓reduceIte] at h ⊢
+    exact SvmPeel.bind_loadU64_ok h
+
 /-! ### Handler execution lemmas -/
 theorem runOfPoolKind {input : Ptr} {k : UInt8} {g : UInt8 → Ptr → SolanaM Unit} {s s' : SvmState}
     (hK : peekPoolKind input s = .ok k s) (h : (peekPoolKind input >>= fun k' => g k' input) s = .ok () s') :
@@ -1238,6 +1248,8 @@ private theorem withdrawalRun {input : Ptr} {k : UInt8} {s s' : SvmState}
   replace h := runOfPoolKind (g := handleWithdrawK) hK h
   unfold InsuranceModule.handleWithdrawK at h
   svm_symexec h using [InsuranceModule.requireNonDup, checkInsPool]
+  replace h := withdrawMinRead h
+  svm_symexec h
   obtain ⟨sA, hFA, hStA, hCpA, hCdOk, h⟩ := withdrawCooldown (Nat.le_trans (by decide) (Nat.le_of_lt hSpLo)) h
   svm_symexec h using [exitCapOfRun]
   have hM : memEqOutside sA.mem s.mem (fun x => x.toNat < STACK_MEM_HI.toNat) := by svm_frame_close
@@ -1915,6 +1927,8 @@ theorem insuranceModule_withdrawK_payout_requires_live_matching_marketId {kind :
          s.readU64 (AccountView.dataPtr pool + InsPoolOff.marketId)) := by
   unfold InsuranceModule.handleWithdrawK at h
   svm_symexec h using [InsuranceModule.requireNonDup, checkInsPool]
+  replace h := withdrawMinRead h
+  svm_symexec h
   obtain ⟨sA, hFA, hStA, hCt, h⟩ := wdCooldownWithCpi (Nat.le_trans (by decide) (Nat.le_of_lt hSpLo)) h
   obtain ⟨delay, sD, hD, h⟩ := (bind_ok_iff ..).mp h
   obtain rfl : sD = sA := PureM.loadU64 _ _ _ _ _ hD
@@ -1956,6 +1970,7 @@ theorem insuranceModule_withdrawK_payout_requires_live_matching_marketId {kind :
       simp [UInt64.zero_le]
     rw [hP0, hSm] at h
     simp only [show ¬ ((0 : UInt64) > 0) by decide, ↓reduceIte] at h
+    replace h := ((do_require_bind_ok ..).mp h).2
     exact hCpiNe ((cpiTrace_wdTailZero _ _ _ _ _ _ _ _ _ _ _ h).trans hTraceE)
 
 /-- Conditional `marketId` binding for `handleWithdraw`: binds `mkt` to `pool.market` unconditionally, and whenever
@@ -2008,6 +2023,8 @@ theorem insuranceModule_withdrawK_mismatched_marketId_zero_payout_no_cpi {kind :
          s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares) - s.readU64 (ix.ptr + 1)) := by
   unfold InsuranceModule.handleWithdrawK at h
   svm_symexec h using [InsuranceModule.requireNonDup, checkInsPool]
+  replace h := withdrawMinRead h
+  svm_symexec h
   obtain ⟨sA, hFA, hStA, hCt, h⟩ := wdCooldownWithCpi (Nat.le_trans (by decide) (Nat.le_of_lt hSpLo)) h
   obtain ⟨delay, sD, hD, h⟩ := (bind_ok_iff ..).mp h
   obtain rfl : sD = sA := PureM.loadU64 _ _ _ _ _ hD
@@ -2045,6 +2062,7 @@ theorem insuranceModule_withdrawK_mismatched_marketId_zero_payout_no_cpi {kind :
     simp [UInt64.zero_le]
   rw [hP0, hSm] at h
   simp only [show ¬ ((0 : UInt64) > 0) by decide, ↓reduceIte] at h
+  replace h := ((do_require_bind_ok ..).mp h).2
   have hTailTrace := (cpiTrace_wdTailZero _ _ _ _ _ _ _ _ _ _ _ h).trans hTraceE
   svm_symexec h using [commitExitFrame]
   refine ⟨hTailTrace, ?_, ?_⟩

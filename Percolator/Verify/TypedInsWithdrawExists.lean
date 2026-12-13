@@ -88,10 +88,11 @@ def wdIns (kind : UInt8) (percProg mkt : AccountView) (pData : Ptr) : SolanaM UI
 
 /-- Stage E-F: market cash read, payout, effects. -/
 def wdPost (kind : UInt8) (pool _receipt dex mkt destTok mint vaultPda tokProg percProg : AccountView)
-    (pData rData : Ptr) (burnShares curSh totSh delay capLimit : UInt64) : SolanaM Unit := do
+    (pData rData : Ptr) (burnShares curSh totSh delay capLimit minPayout : UInt64) : SolanaM Unit := do
   let ins ← wdIns kind percProg mkt pData
   let livePayout ← mulDiv64 burnShares ins totSh
   let payout := if livePayout <= capLimit then livePayout else capLimit
+  SolanaM.require (payout >= minPayout) IErr.minPayoutNotMet
   let newRecSh := curSh - burnShares
   let newTotSh := totSh - burnShares
   storeU64 rData InsRecOff.shares newRecSh
@@ -104,22 +105,22 @@ def wdPost (kind : UInt8) (pool _receipt dex mkt destTok mint vaultPda tokProg p
 
 /-- Stage C: delay read, exit cap and everything after. -/
 def wdCap (kind : UInt8) (pool receipt dex mkt destTok mint vaultPda tokProg percProg : AccountView)
-    (pData rData : Ptr) (burnShares curSh totSh : UInt64) : SolanaM Unit := do
+    (pData rData : Ptr) (burnShares curSh totSh minPayout : UInt64) : SolanaM Unit := do
   let delay ← loadU64 pData InsPoolOff.withdrawDelaySlots
   let capLimit ← exitCapLimit rData delay burnShares
   wdPost kind pool receipt dex mkt destTok mint vaultPda tokProg percProg pData rData burnShares curSh totSh
-    delay capLimit
+    delay capLimit minPayout
 
 /-- Stage B: cooldown gate. -/
 def wdGate (kind : UInt8) (pool receipt dex mkt destTok mint vaultPda tokProg percProg : AccountView)
-    (pData rData : Ptr) (burnShares curSh totSh : UInt64) : SolanaM Unit := do
+    (pData rData : Ptr) (burnShares curSh totSh minPayout : UInt64) : SolanaM Unit := do
   let cd ← loadU64 pData InsPoolOff.cooldownSlots
   if cd > 0 then
     let curSlot ← getClockSlot
     let depSlot ← loadU64 rData InsRecOff.lastDepositSlot
     let unlockSlot ← checkedAdd64 depSlot cd
     SolanaM.require (curSlot >= unlockSlot) IErr.cooldownActive
-  wdCap kind pool receipt dex mkt destTok mint vaultPda tokProg percProg pData rData burnShares curSh totSh
+  wdCap kind pool receipt dex mkt destTok mint vaultPda tokProg percProg pData rData burnShares curSh totSh minPayout
 
 /-- Receipt ownership, size, magic and pool/owner binding checks of `handleWithdrawK`. -/
 def checkInsReceipt (pool receipt owner : AccountView) (progId : Ptr) : SolanaM Unit := do
@@ -155,13 +156,14 @@ def wdGuard (kind : UInt8) (pool receipt owner dex mkt destTok mint vaultPda tok
   checkInsReceipt pool receipt owner progId
   let rData := AccountView.dataPtr receipt
   let burnShares ← loadU64 ix.ptr 1
+  let minPayout ← if ix.len == 17 then loadU64 ix.ptr 9 else pure 0
   SolanaM.require (burnShares > 0) PErr.invalidParams
   let curSh ← loadU64 rData InsRecOff.shares
   let totSh ← loadU64 pData InsPoolOff.totalShares
   SolanaM.require (curSh <= totSh) PErr.nonzeroState
   SolanaM.require (burnShares <= curSh) PErr.insufficientFunds
   SolanaM.require (totSh > 0) PErr.nonzeroState
-  wdGate kind pool receipt dex mkt destTok mint vaultPda tokProg percProg pData rData burnShares curSh totSh
+  wdGate kind pool receipt dex mkt destTok mint vaultPda tokProg percProg pData rData burnShares curSh totSh minPayout
 
 theorem ite_bind' {α β : Type} (c : Prop) [Decidable c] (a b : SolanaM α) (k : α → SolanaM β) :
     ((if c then a else b) >>= k) = if c then a >>= k else b >>= k := by
@@ -753,15 +755,17 @@ theorem mulDiv_bound {burn ins totSh : UInt64} (hle : burn ≤ totSh) :
 /-- Market read, payout, the three field stores and the exit-queue commit: the stage equals the pay stage at the
     explicit effect state. -/
 theorem wdPost_run {kind : UInt8} {pool receipt dex mkt destTok mint vault tokProg percProg : AccountView}
-    {pData rData : Ptr} {burn curSh totSh delay capLimit ins : UInt64} {t : SvmState}
+    {pData rData : Ptr} {burn curSh totSh delay capLimit ins minPayout : UInt64} {t : SvmState}
     (hIns : wdIns kind percProg mkt pData t = .ok ins t) (room : StackRoom t 8) (hr : inAccMem rData 136)
     (hp : inAccMem (pData + InsPoolOff.totalShares) 8) (hTot : totSh ≠ 0) (hle : burn ≤ totSh) :
     ∃ q tM, Math.mulDiv64 burn ins totSh t = .ok q tM ∧
       q.toNat = floorMulDiv burn.toNat ins.toNat totSh.toNat ∧
       wdPost kind pool receipt dex mkt destTok mint vault tokProg percProg pData rData burn curSh totSh delay
-        capLimit t = wdPay kind pool dex mkt destTok mint vault tokProg percProg pData burn
+        capLimit minPayout t = (if minPayout ≤ (if q ≤ capLimit then q else capLimit) then
+          wdPay kind pool dex mkt destTok mint vault tokProg percProg pData burn
           (if q ≤ capLimit then q else capLimit) (totSh - burn) ins
-          (effState tM rData pData burn curSh totSh delay capLimit) ∧
+          (effState tM rData pData burn curSh totSh delay capLimit)
+          else .err IErr.minPayoutNotMet tM) ∧
       WdKept (Wfoot rData pData) 8 t (effState tM rData pData burn curSh totSh delay capLimit) ∧
       MemStackOr t tM (fun _ => False) := by
   obtain ⟨q, tM, run, cfg, mem, stk, val⟩ := Run.mulDiv (s := t) (a := burn) (b := ins) (d := totSh) hTot
@@ -770,9 +774,15 @@ theorem wdPost_run {kind : UInt8} {pool receipt dex mkt destTok mint vault tokPr
     (curSh := curSh) (totSh := totSh) (delay := delay) (capLimit := capLimit) hr hp
   refine ⟨q, tM, run, val, ?_, ⟨c2.trans cfg, mem.weaken (fun _ h => h.elim) |>.trans_same ?_, ?_⟩, mem⟩
   · unfold wdPost
-    rw [bind_same hIns, bind_run run, bind_store, bind_same (fwd_loadU64 _ _ _).run, bind_store, bind_store,
-      bind_run (commit_eq _ _ _ _ _)]
-    rfl
+    rw [bind_same hIns, bind_run run]
+    by_cases hmin : minPayout ≤ (if q ≤ capLimit then q else capLimit)
+    · rw [ite_eq_left hmin, bind_same (guard (decide_eq_true hmin)), bind_store,
+        bind_same (fwd_loadU64 _ _ _).run, bind_store, bind_store,
+        bind_run (commit_eq _ _ _ _ _)]
+      rfl
+    · rw [ite_eq_right hmin]
+      simp only [bind, SolanaM.bind, SolanaM.require, SolanaM.fail, decide_eq_false hmin,
+        Bool.false_eq_true, ↓reduceIte]
   · exact m2
   · unfold StackStep
     rw [sp2]
@@ -844,7 +854,7 @@ theorem eff_pc {tM : SvmState} {rData pData : Ptr} {burn curSh totSh delay capLi
 
 /-- Delay read and exit cap, then the post stage at the resulting stack-only state. -/
 theorem wdCap_run {kind : UInt8} {pool receipt dex mkt destTok mint vault tokProg percProg : AccountView}
-    {pData rData : Ptr} {burn curSh totSh : UInt64} {t : SvmState} {m : Nat} (room : StackRoom t (49 + m))
+    {pData rData : Ptr} {burn curSh totSh minPayout : UInt64} {t : SvmState} {m : Nat} (room : StackRoom t (49 + m))
     (al : t.stackSp.toNat % 8 = 0)
     (pos : t.readU64 (pData + InsPoolOff.withdrawDelaySlots) > 0 →
       0 < t.readU64 (rData + InsRecOff.pendingWithdrawShares) ∧
@@ -852,9 +862,10 @@ theorem wdCap_run {kind : UInt8} {pool receipt dex mkt destTok mint vault tokPro
       t.readU64 (rData + InsRecOff.withdrawUnlockSlot) ≤ t.slot ∧ inAccMem (rData + InsRecOff.exitCapPayout) 8 ∧
       floorMulDiv burn.toNat (t.readU64 (rData + InsRecOff.exitCapPayout)).toNat
         (t.readU64 (rData + InsRecOff.pendingWithdrawShares)).toNat < 2 ^ 64) :
-    ∃ capLimit tC, wdCap kind pool receipt dex mkt destTok mint vault tokProg percProg pData rData burn curSh totSh t =
+    ∃ capLimit tC,
+      wdCap kind pool receipt dex mkt destTok mint vault tokProg percProg pData rData burn curSh totSh minPayout t =
         wdPost kind pool receipt dex mkt destTok mint vault tokProg percProg pData rData burn curSh totSh
-          (t.readU64 (pData + InsPoolOff.withdrawDelaySlots)) capLimit tC ∧
+          (t.readU64 (pData + InsPoolOff.withdrawDelaySlots)) capLimit minPayout tC ∧
       WdKept (fun _ => False) 48 t tC ∧ StackRoom tC (1 + m) ∧
       (t.readU64 (pData + InsPoolOff.withdrawDelaySlots) > 0 →
         capLimit.toNat = floorMulDiv burn.toNat (t.readU64 (rData + InsRecOff.exitCapPayout)).toNat
@@ -868,14 +879,14 @@ theorem wdCap_run {kind : UInt8} {pool receipt dex mkt destTok mint vault tokPro
 
 /-- The cooldown gate: an optional clock read, then the stack-only state handed to the exit-cap stage. -/
 theorem wdGate_run {kind : UInt8} {pool receipt dex mkt destTok mint vault tokProg percProg : AccountView}
-    {pData rData : Ptr} {burn curSh totSh : UInt64} {s : SvmState} {m : Nat} (room : StackRoom s (89 + m))
+    {pData rData : Ptr} {burn curSh totSh minPayout : UInt64} {s : SvmState} {m : Nat} (room : StackRoom s (89 + m))
     (al : s.stackSp.toNat % 8 = 0)
     (cool : s.readU64 (pData + InsPoolOff.cooldownSlots) > 0 → inAccMem (rData + InsRecOff.lastDepositSlot) 8 ∧
       (s.readU64 (rData + InsRecOff.lastDepositSlot)).toNat + (s.readU64 (pData + InsPoolOff.cooldownSlots)).toNat
         < 2 ^ 64 ∧ s.readU64 (rData + InsRecOff.lastDepositSlot) + s.readU64 (pData + InsPoolOff.cooldownSlots) ≤
           s.slot) :
-    ∃ t, wdGate kind pool receipt dex mkt destTok mint vault tokProg percProg pData rData burn curSh totSh s =
-        wdCap kind pool receipt dex mkt destTok mint vault tokProg percProg pData rData burn curSh totSh t ∧
+    ∃ t, wdGate kind pool receipt dex mkt destTok mint vault tokProg percProg pData rData burn curSh totSh minPayout s =
+        wdCap kind pool receipt dex mkt destTok mint vault tokProg percProg pData rData burn curSh totSh minPayout t ∧
       WdKept (fun _ => False) 40 s t ∧ t.stackSp.toNat % 8 = 0 ∧ StackRoom t (49 + m) := by
   unfold wdGate
   rw [bind_same (fwd_loadU64 _ _ s).run]
@@ -930,7 +941,8 @@ theorem wdGuard_run {kind : UInt8} {pool receipt owner dex mkt destTok mint vaul
       wdGate kind pool receipt dex mkt destTok mint vault tokProg percProg (AccountView.dataPtr pool)
         (AccountView.dataPtr receipt) (s.readU64 (ix.ptr + 1))
         (s.readU64 (AccountView.dataPtr receipt + InsRecOff.shares))
-        (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares)) s := by
+        (s.readU64 (AccountView.dataPtr pool + InsPoolOff.totalShares))
+        (if ix.len == 17 then s.readU64 (ix.ptr + 9) else 0) s := by
   unfold wdGuard
   rw [bind_same (g.nd pool (by simp)), bind_same (g.nd receipt (by simp)), bind_same (g.nd owner (by simp)),
     bind_same (g.nd dex (by simp)), bind_same (g.nd mkt (by simp)), bind_same (g.nd destTok (by simp)),
@@ -943,7 +955,17 @@ theorem wdGuard_run {kind : UInt8} {pool receipt owner dex mkt destTok mint vaul
     bind_same (fwd_pubkeyEq_true _ _ s g.mktKey).run, bind_same (guard rfl),
     bind_same (fwd_pubkeyEq_true _ _ s g.mintKey).run, bind_same (guard rfl),
     bind_same (checkInsReceipt_run g.recOwn g.recLen g.recMag g.recPool g.recOwner),
-    bind_same (fwd_loadU64 _ _ s).run, bind_same (guard (decide_eq_true g.burnPos)),
+    bind_same (fwd_loadU64 _ _ s).run]
+  have dec : (if ix.len == 17 then loadU64 ix.ptr 9 else pure 0) s =
+      .ok (if ix.len == 17 then s.readU64 (ix.ptr + 9) else 0) s := by
+    by_cases h : ix.len = 17
+    · simp only [beq_iff_eq, h, ↓reduceIte]
+      exact (fwd_loadU64 _ _ s).run
+    · simp only [beq_iff_eq, h, ↓reduceIte]
+      rfl
+  rw [← ite_bind', bind_same dec]
+  dsimp only
+  rw [bind_same (guard (decide_eq_true g.burnPos)),
     bind_same (fwd_loadU64 _ _ s).run, bind_same (fwd_loadU64 _ _ s).run,
     bind_same (guard (decide_eq_true g.curLeTot)), bind_same (guard (decide_eq_true g.burnLeCur)),
     bind_same (guard (decide_eq_true g.totPos))]
@@ -1032,6 +1054,13 @@ def wdPayNat (s : SvmState) (ix : LeanSVM.ByteSlice) (pData rData : Ptr) (ins : 
     (capNat (s.readU64 (pData + InsPoolOff.withdrawDelaySlots)) (s.readU64 (ix.ptr + 1))
       (s.readU64 (rData + InsRecOff.exitCapPayout)) (s.readU64 (rData + InsRecOff.pendingWithdrawShares)))
 
+/-- Legacy instruction lengths discharge the decoded-minimum premise without any payout assumption. -/
+theorem wdMinOk_legacy (s : SvmState) (ix : LeanSVM.ByteSlice) (pData rData : Ptr) (ins : UInt64)
+    (legacy : ix.len ≠ 17) :
+    (if ix.len == 17 then s.readU64 (ix.ptr + 9) else 0).toNat ≤ wdPayNat s ix pData rData ins := by
+  simp only [beq_iff_eq, legacy, ↓reduceIte]
+  exact Nat.zero_le _
+
 /-- The receipt data is not touched by the Core CPI or the event log. -/
 theorem recFrame {kind : UInt8} {tE u t sP : SvmState} {pool dex mkt destTok mint vault tokProg percProg : AccountView}
     {pData rData : Ptr} {payNat : Nat}
@@ -1101,6 +1130,8 @@ structure WdHyps (kind : UInt8) (s : SvmState) (input : Ptr) (n : UInt64)
     s.readU64 (ix.ptr + 1) ≤ s.readU64 (AccountView.dataPtr receipt + InsRecOff.pendingWithdrawShares) ∧
     s.readU64 (AccountView.dataPtr receipt + InsRecOff.withdrawUnlockSlot) ≤ s.slot
   market : ∀ t, MemStackOr s t (fun _ => False) → wdIns kind percProg mkt (AccountView.dataPtr pool) t = .ok ins t
+  minOk : (if ix.len == 17 then s.readU64 (ix.ptr + 9) else 0).toNat ≤
+    wdPayNat s ix pool.dataPtr receipt.dataPtr ins
   pay : ∀ tE, WdKept (Wfoot (AccountView.dataPtr receipt) (AccountView.dataPtr pool)) 96 s tE →
     0 < wdPayNat s ix (AccountView.dataPtr pool) (AccountView.dataPtr receipt) ins →
     PayPre tE kind pool dex mkt destTok mint vault tokProg percProg (AccountView.dataPtr pool)
@@ -1161,7 +1192,7 @@ theorem handleWithdrawK_exists {kind : UInt8} (op : UInt8) (hop : poolWithdrawOp
     {progId : Ptr} {ix : LeanSVM.ByteSlice} {ins : UInt64}
     (H : WdHyps kind s input n pool receipt owner dex mkt destTok mint vault tokProg percProg progId ix ins) :
     WdConcl kind op s input pool receipt dex mkt destTok mint vault tokProg percProg ix ins := by
-  obtain ⟨P, G, room, al, hr, hp, hd, cool, delayed, hIns, hPay⟩ := H
+  obtain ⟨P, G, room, al, hr, hp, hd, cool, delayed, hIns, minOk, hPay⟩ := H
   subst hop
   unfold WdConcl
   rw [handler_eq, bind_run P.parse]
@@ -1230,6 +1261,7 @@ theorem handleWithdrawK_exists {kind : UInt8} (op : UInt8) (hop : poolWithdrawOp
     split
     next h => exact (Nat.min_eq_left (UInt64.le_iff_toNat_le.mp h)).symm
     next h => exact (Nat.min_eq_right (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp (Std.not_le.mp h)))).symm
+  rw [ite_eq_left (UInt64.le_iff_toNat_le.mpr (hpay ▸ minOk))]
   have hdel := rs _ (iP InsPoolOff.withdrawDelaySlots (by decide))
   rw [hdel] at K reads ⊢
   have pc := eff_pc (tM := tM) (rData := AccountView.dataPtr receipt) (pData := AccountView.dataPtr pool)

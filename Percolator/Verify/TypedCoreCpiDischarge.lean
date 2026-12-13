@@ -7379,6 +7379,8 @@ structure EndToEndPoolHyps (kind : UInt8) (s : SvmState) (input : Ptr) (n : UInt
     (progId : Ptr) (ix : LeanSVM.ByteSlice) (ins : UInt64) : Prop where
   parsed : Parsed10 s input n pool receipt owner dex mkt destTok mint vault tokProg percProg progId ix
   guards : WdGuards s pool receipt owner dex mkt destTok mint vault tokProg percProg progId ix
+  minOk : (if ix.len == 17 then s.readU64 (ix.ptr + 9) else 0).toNat ≤
+    wdPayNat s ix pool.dataPtr receipt.dataPtr ins
   room : StackRoom s (96 + 56 + 736 + 1)
   align : s.stackSp.toNat % 8 = 0
   receiptMem : inAccMem (AccountView.dataPtr receipt) 136
@@ -7726,6 +7728,7 @@ theorem handleWithdrawK_end_to_end {kind : UInt8} {s : SvmState} {input : Ptr} {
   have hWd : WdHyps kind s input n pool receipt owner dex mkt destTok mint vault tokProg percProg progId ix ins :=
     { parsed := H.parsed
       guards := H.guards
+      minOk := H.minOk
       room := H.room.mono (by omega)
       align := H.align
       receiptMem := H.receiptMem

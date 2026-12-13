@@ -3116,6 +3116,7 @@ private theorem ins0_initial : EndToEndPoolHyps 0 (insState 0) ACC_MEM_LO 10
   exact {
     parsed := ins0_initial_parsed
     guards := ins0_initial_guards
+    minOk := wdMinOk_legacy _ _ _ _ _ (by decide)
     room := ins0_initial_room
     align := ins0_initial_align
     receiptMem := ins0_initial_receiptMem
@@ -3347,6 +3348,7 @@ private theorem ins1_initial : EndToEndPoolHyps 1 (insState 1) ACC_MEM_LO 10
   exact {
     parsed := ins1_initial_parsed
     guards := ins1_initial_guards
+    minOk := wdMinOk_legacy _ _ _ _ _ (by decide)
     room := ins1_initial_room
     align := ins1_initial_align
     receiptMem := ins1_initial_receiptMem
