@@ -52,12 +52,13 @@ theorem simple_preserves_flat_nondelegated {o : LiveOp}
     (hFlat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap)
     (hNoSign : ownerKey ∉ signers) (hB : AgaveTxBounds c metas signers ix)
     (hPol : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (hRun : o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost) :
     FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey (commitTx c metas signers sPost) pflKey minCap := by
   by_cases init : o = .initDex
   · subst o
     obtain ⟨b, _, _, _, old, mid, hd, sd, _, _, _, vsz, _, mem, _, tail⟩ :=
-      initDex_effect hB hPol (fun h => initDex_unpack_default h) hRun
+      initDex_effect hB hPol (Or.inr ⟨w.hProgNe2022, h22⟩) (fun h => initDex_unpack_default h) hRun
     have inside : FrameAuto.WithinSlot b.tx 3 (AccountView.ownerPtr (b.tx.slotPtr 3)) 213 :=
       FrameAuto.slot_subspan (b.allNonDup 3)
         (by simp [FrameAuto.slotSize, ABI.accOwnerOffset, ABI.maxPermittedDataIncrease])
@@ -114,11 +115,28 @@ theorem simple_preserves_flat_nondelegated {o : LiveOp}
 private theorem vault_others {α : Type} {codec : TypedStructCodec α}
     {b : TxSlotBundle c metas signers ix w.progId 7} {sz magic src dst mint amount du su}
     (h : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap)
-    (pre : PreGen codec b sz magic) (post : PostGen codec b src dst mint amount du su sPost)
+    (pre : PreGen codec b sz magic) (post : PostGen codec b src dst mint amount du su hCpi sPost)
     (ne : pflKey ≠ b.key 1) :
     FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey (commitTx c metas signers sPost) pflKey minCap := by
-  exact kept h fun a ha => post.others pflKey a (sized b 0 h (pre.dexSize ▸ by decide)) ne
-    (sized b src h (post.srcSize ▸ by decide)) (sized b dst h (post.dstSize ▸ by decide)) ha
+  rcases post.tokProg with hTok1 | hTok22
+  · let spl := post.spl hTok1
+    exact kept h fun a ha => post.others pflKey a (sized b 0 h (pre.dexSize ▸ by decide)) ne
+      (sized b src h (spl.srcSize ▸ by decide)) (sized b dst h (spl.dstSize ▸ by decide)) ha
+  · by_cases hs : pflKey = b.key src
+    · have not22 : (b.acct src).owner ≠ splToken2022ProgId := by
+        obtain ⟨a, ha, live, _⟩ := h
+        have rd : b.acct src = a := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← hs, ha]
+        rw [rd, live.1]
+        exact w.hProgNe2022
+      exact kept h fun a ha => hs ▸ (post.tok22Keep hTok22 src (.inl rfl) not22).1 a (hs ▸ ha)
+    · by_cases hd : pflKey = b.key dst
+      · have not22 : (b.acct dst).owner ≠ splToken2022ProgId := by
+          obtain ⟨a, ha, live, _⟩ := h
+          have rd : b.acct dst = a := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← hd, ha]
+          rw [rd, live.1]
+          exact w.hProgNe2022
+        exact kept h fun a ha => hd ▸ (post.tok22Keep hTok22 dst (.inr rfl) not22).1 a (hd ▸ ha)
+      · exact kept h fun a ha => post.others pflKey a (sized b 0 h (pre.dexSize ▸ by decide)) ne hs hd ha
 
 /-- All seven vault operations preserve the protected portfolio, including unsolicited deposits. -/
 theorem vault_preserves_flat_nondelegated {o : LiveOp}
@@ -131,27 +149,28 @@ theorem vault_preserves_flat_nondelegated {o : LiveOp}
     FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey (commitTx c metas signers sPost) pflKey minCap := by
   have other {b : TxSlotBundle c metas signers ix w.progId 7} {src dst mint amount du su}
       (pre : PreGen (svm_codec Market) b Market.size MAGIC_MARKET)
-      (post : PostGen (svm_codec Market) b src dst mint amount du su sPost) :=
+      (post : PostGen (svm_codec Market) b src dst mint amount du su hCpi sPost) :=
     vault_others hFlat pre post (sized b 1 hFlat (pre.stSize ▸ by decide))
   cases o
   all_goals simp at scope
   case depositInsurance =>
-    obtain ⟨b, _, _, _, _, _, pre, post, _⟩ := handleDepositInsurance_gen_noWrap hB hPol hRun
+    obtain ⟨b, _, _, _, _, _, pre, post, _⟩ := handleDepositInsurance_gen_noWrap hB hPol w.hProgNe2022 hRun
     exact other pre post
   case withdrawInsurance =>
-    obtain ⟨b, _, _, _, _, _, _, _, _, pre, post⟩ := handleWithdrawInsurance_gen hB hPol hRun
+    obtain ⟨b, _, _, _, _, _, _, _, _, pre, post⟩ := handleWithdrawInsurance_gen hB hPol w.hProgNe2022 hRun
     exact other pre post
   case depositBuffer =>
-    obtain ⟨b, _, _, _, _, _, pre, post⟩ := handleDepositBuffer_gen hB hPol hRun
+    obtain ⟨b, _, _, _, _, _, pre, post⟩ := handleDepositBuffer_gen hB hPol w.hProgNe2022 hRun
     exact other pre post
   case withdrawBuffer =>
-    obtain ⟨b, _, _, _, _, _, _, _, _, pre, post⟩ := handleWithdrawBuffer_gen hB hPol hRun
+    obtain ⟨b, _, _, _, _, _, _, _, _, pre, post⟩ := handleWithdrawBuffer_gen hB hPol w.hProgNe2022 hRun
     exact other pre post
   case claimReward =>
-    obtain ⟨b, _, _, _, _, _, _, _, _, pre, post, _⟩ := handleClaimReward_complete hB hPol hRun
+    obtain ⟨b, _, _, _, _, _, _, _, _, pre, post, _⟩ := handleClaimReward_complete hB hPol w.hProgNe2022 hRun
     exact other pre post
   case withdrawCollateral =>
-    obtain ⟨b, auth, _, _, _, _, pre, post, _, _, own, _⟩ := handleWithdrawCollateral_complete hB hPol hRun
+    obtain ⟨b, auth, _, _, _, _, pre, post, _, _, own, _⟩ :=
+      handleWithdrawCollateral_complete hB hPol w.hProgNe2022 hRun
     apply vault_others hFlat pre post.1
     intro eq
     obtain ⟨a, ha, _, _, owner, _⟩ := hFlat
@@ -159,7 +178,8 @@ theorem vault_preserves_flat_nondelegated {o : LiveOp}
     have own' : (pflOf a).owner = b.key 2 := read ▸ (congrArg PortfolioHeader.owner pre.stRead).trans own
     exact hNoSign ((owner.symm.trans own') ▸ auth.signer)
   case depositCollateral =>
-    obtain ⟨b, _, _, _, _, pre, post, legs, noWrap⟩ := handleDepositCollateral_complete_noWrap hB hPol hRun
+    obtain ⟨b, _, _, _, _, pre, post, legs, noWrap⟩ :=
+      handleDepositCollateral_complete_noWrap hB hPol w.hProgNe2022 hRun
     by_cases eq : pflKey = b.key 1
     · obtain ⟨a, ha, live, dex, own, flat, im, lock, ctx, cap⟩ := hFlat
       have read : b.acct 1 = a := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← eq, ha]

@@ -221,23 +221,60 @@ theorem preserve (h : MarketSums w.progId c w.dexKey)
     exact cover k old ho
   · rw [sumListMap_congr _ _ ks (fun k _ => (keys k).1), hs, credit]
 
+theorem nonlive_key {p d k : Pubkey}
+    (noPre : ∀ a, c.accts k = some a → ¬ IsMktAcct p a)
+    (noPost : ∀ a, post.accts k = some a → ¬ IsMktAcct p a) : KeyPres p d c post k := by
+  refine ⟨?_, fun a hl => (noPost a hl.1 hl.2.1).elim⟩
+  unfold marketCreditAt accountCreditAt
+  cases ha : c.accts k with
+  | none =>
+    cases hb : post.accts k with
+    | none => rfl
+    | some b => simp [noPost b hb]
+  | some a =>
+    cases hb : post.accts k with
+    | none => simp [noPre a ha]
+    | some b => simp [noPre a ha, noPost b hb]
+
 theorem vault_frame {α : Type} {codec : TypedStructCodec α}
     {b : TxSlotBundle c metas signers ix w.progId 7} {src dst mint amount du su sz magic}
-    (pre : PreGen codec b sz magic) (out : PostGen codec b src dst mint amount du su sPost) :
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
+    (pre : PreGen codec b sz magic) (out : PostGen codec b src dst mint amount du su hCpi sPost) :
     ∀ k, k ≠ b.key 1 → KeyPres w.progId w.dexKey c (commitTx c metas signers sPost) k := by
   intro k ne
   by_cases h0 : k = b.key 0
   · subst k
     obtain ⟨a, ha, _, hs, _⟩ := out.dexCommit
     exact sized pre.dexPresent ha pre.dexSize (hs.trans pre.dexSize) (by decide)
+  have tokSlotPres (i : Fin 7) (hi : i = src ∨ i = dst) :
+      KeyPres w.progId w.dexKey c (commitTx c metas signers sPost) (b.key i) := by
+    rcases out.tokProg with hTok1 | hTok22
+    · let spl := out.spl hTok1
+      rcases hi with rfl | rfl
+      · obtain ⟨a, ha, _, sz, _⟩ := spl.srcCommit
+        exact sized (token_slot_present spl.srcSize) ha spl.srcSize sz (by decide)
+      · obtain ⟨a, ha, _, sz, _⟩ := spl.dstCommit
+        exact sized (token_slot_present spl.dstSize) ha spl.dstSize sz (by decide)
+    · by_cases hOwn : (b.acct i).owner = splToken2022ProgId
+      · refine nonlive_key (fun a ha hm => ?_) (fun a' ha' hm => ?_)
+        · have e : a.owner = splToken2022ProgId := (congrArg (·.owner) (acctOrEmpty_eq_of_lookup ha)).symm.trans hOwn
+          exact w.hProgNe2022 (hm.1.symm.trans e)
+        · exact out.tok22NoEsc hTok22 h22 i hi hOwn a' ha' hm.1
+      · obtain ⟨hKeep, hKeepN⟩ := out.tok22Keep hTok22 i hi hOwn
+        exact framed (D := fun x => x ≠ b.key i) ⟨fun _ a hn ha => by
+          simp only [ne_eq, Decidable.not_not] at hn
+          subst hn
+          exact hKeep a ha,
+          fun _ hn hNone a' ha' => by
+            simp only [ne_eq, Decidable.not_not] at hn
+            subst hn
+            exact hKeepN hNone a' ha'⟩ (by simp)
   by_cases hs : k = b.key src
   · subst k
-    obtain ⟨a, ha, _, sz, _⟩ := out.srcCommit
-    exact sized (token_slot_present out.srcSize) ha out.srcSize sz (by decide)
+    exact tokSlotPres src (.inl rfl)
   by_cases hd : k = b.key dst
   · subst k
-    obtain ⟨a, ha, _, sz, _⟩ := out.dstCommit
-    exact sized (token_slot_present out.dstSize) ha out.dstSize sz (by decide)
+    exact tokSlotPres dst (.inr rfl)
   apply framed (D := fun k => k = b.key 0 ∨ k = b.key 1 ∨ k = b.key src ∨ k = b.key dst)
   · exact ⟨fun k a hn hp => by
       obtain ⟨a', ha, ho, hd⟩ := out.others k a (fun h => hn (.inl h))
@@ -251,7 +288,7 @@ theorem vault_frame {α : Type} {codec : TypedStructCodec α}
 theorem vault_capital {α : Type} {codec : TypedStructCodec α}
     {b : TxSlotBundle c metas signers ix w.progId 7} {src dst mint amount du su sz magic}
     (inv : w.Inv c) (pre : PreGen codec b sz magic)
-    (out : PostGen codec b src dst mint amount du su sPost)
+    (out : PostGen codec b src dst mint amount du su hCpi sPost)
     (different : sz.toNat ≠ Dex.size.toNat)
     (same : ∀ d, dexMarketCredit (du d) = dexMarketCredit d) :
     dexMarketCredit (dexOf ((commitTx c metas signers sPost).acctOrEmpty w.dexKey)) =
@@ -265,14 +302,40 @@ theorem vault_capital {α : Type} {codec : TypedStructCodec α}
   by_cases eq : w.dexKey = b.key 0
   · obtain ⟨a, ha, _, _, hr⟩ := out.dexCommit
     simp only [Chain.acctOrEmpty, eq, ha, pre.dexPresent, dexOf, hr, same]
-  · obtain ⟨a, ha, _, bytes⟩ := out.others _ _ eq (ne pre.stSize different)
-      (ne out.srcSize (by decide)) (ne out.dstSize (by decide)) hd
-    simp only [Chain.acctOrEmpty, ha, hd, dexOf, bytes]
+  · rcases out.tokProg with hTok1 | hTok22
+    · let spl := out.spl hTok1
+      obtain ⟨a, ha, _, bytes⟩ := out.others _ _ eq (ne pre.stSize different)
+        (ne spl.srcSize (by decide)) (ne spl.dstSize (by decide)) hd
+      simp only [Chain.acctOrEmpty, ha, hd, dexOf, bytes]
+    · by_cases hs : w.dexKey = b.key src
+      · have not22 : (b.acct src).owner ≠ splToken2022ProgId := by
+          have rd : b.acct src = d := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← hs, hd]
+          rw [rd, live.1]
+          exact w.hProgNe2022
+        obtain ⟨a, ha, _, bytes⟩ := (out.tok22Keep hTok22 src (.inl rfl) not22).1 d (hs ▸ hd)
+        have hPre : c.acctOrEmpty w.dexKey = d := AgaveAuto.acctOrEmpty_eq_of_lookup hd
+        have hPost : (commitTx c metas signers sPost).acctOrEmpty w.dexKey = a :=
+          AgaveAuto.acctOrEmpty_eq_of_lookup (hs ▸ ha)
+        simp only [hPost, hPre, dexOf, bytes]
+      · by_cases hdst : w.dexKey = b.key dst
+        · have not22 : (b.acct dst).owner ≠ splToken2022ProgId := by
+            have rd : b.acct dst = d := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← hdst, hd]
+            rw [rd, live.1]
+            exact w.hProgNe2022
+          obtain ⟨a, ha, _, bytes⟩ := (out.tok22Keep hTok22 dst (.inr rfl) not22).1 d (hdst ▸ hd)
+          have hPre : c.acctOrEmpty w.dexKey = d := AgaveAuto.acctOrEmpty_eq_of_lookup hd
+          have hPost : (commitTx c metas signers sPost).acctOrEmpty w.dexKey = a :=
+            AgaveAuto.acctOrEmpty_eq_of_lookup (hdst ▸ ha)
+          simp only [hPost, hPre, dexOf, bytes]
+        · obtain ⟨a, ha, _, bytes⟩ := out.others _ _ eq (ne pre.stSize different) hs hdst hd
+          simp only [Chain.acctOrEmpty, ha, hd, dexOf, bytes]
 
 theorem vault_market {b : TxSlotBundle c metas signers ix w.progId 7}
-    {src dst mint amount du su} (inv : w.Inv c) (h : MarketSums w.progId c w.dexKey)
+    {src dst mint amount du su}
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
+    (inv : w.Inv c) (h : MarketSums w.progId c w.dexKey)
     (pre : PreGen (svm_codec Market) b Market.size MAGIC_MARKET)
-    (out : PostGen (svm_codec Market) b src dst mint amount du su sPost)
+    (out : PostGen (svm_codec Market) b src dst mint amount du su hCpi sPost)
     (link : (mktOf (b.acct 1)).dex = b.key 0)
     (fields : ∀ f, (su f).magic = f.magic ∧ (su f).dex = f.dex)
     (balance : w.dexKey = b.key 0 →
@@ -293,8 +356,8 @@ theorem vault_market {b : TxSlotBundle c metas signers ix w.progId 7}
   · intro k a hl
     by_cases eq : k = b.key 1
     · exact Or.inl eq
-    · exact Or.inr ((vault_frame pre out k eq).2 a hl)
-  · exact fun k ne => (vault_frame pre out k ne).1
+    · exact Or.inr ((vault_frame h22 pre out k eq).2 a hl)
+  · exact fun k ne => (vault_frame h22 pre out k ne).1
   · rw [credit_lookup pre.stPresent, credit_lookup ha]
     simp only [oldLive, newLive, true_and, dexEq, link]
     by_cases eq : w.dexKey = b.key 0
@@ -311,9 +374,33 @@ theorem vault_market {b : TxSlotBundle c metas signers ix w.progId 7}
           intro he
           have rd : b.acct i = d := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← he, hd]
           exact hne (hs.symm.trans (rd ▸ live.2.1))
-        obtain ⟨a, ha, _, bytes⟩ := out.others _ _ eq (ne pre.stSize (by decide))
-          (ne out.srcSize (by decide)) (ne out.dstSize (by decide)) hd
-        simp only [Chain.acctOrEmpty, ha, hd, dexOf, bytes]
+        rcases out.tokProg with hTok1 | hTok22
+        · let spl := out.spl hTok1
+          obtain ⟨a, ha, _, bytes⟩ := out.others _ _ eq (ne pre.stSize (by decide))
+            (ne spl.srcSize (by decide)) (ne spl.dstSize (by decide)) hd
+          simp only [Chain.acctOrEmpty, ha, hd, dexOf, bytes]
+        · by_cases hs : w.dexKey = b.key src
+          · have not22 : (b.acct src).owner ≠ splToken2022ProgId := by
+              have rd : b.acct src = d := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← hs, hd]
+              rw [rd, live.1]
+              exact w.hProgNe2022
+            obtain ⟨a, ha, _, bytes⟩ := (out.tok22Keep hTok22 src (.inl rfl) not22).1 d (hs ▸ hd)
+            have hPre : c.acctOrEmpty w.dexKey = d := AgaveAuto.acctOrEmpty_eq_of_lookup hd
+            have hPost : (commitTx c metas signers sPost).acctOrEmpty w.dexKey = a :=
+              AgaveAuto.acctOrEmpty_eq_of_lookup (hs ▸ ha)
+            simp only [hPost, hPre, dexOf, bytes]
+          · by_cases hdst : w.dexKey = b.key dst
+            · have not22 : (b.acct dst).owner ≠ splToken2022ProgId := by
+                have rd : b.acct dst = d := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← hdst, hd]
+                rw [rd, live.1]
+                exact w.hProgNe2022
+              obtain ⟨a, ha, _, bytes⟩ := (out.tok22Keep hTok22 dst (.inr rfl) not22).1 d (hdst ▸ hd)
+              have hPre : c.acctOrEmpty w.dexKey = d := AgaveAuto.acctOrEmpty_eq_of_lookup hd
+              have hPost : (commitTx c metas signers sPost).acctOrEmpty w.dexKey = a :=
+                AgaveAuto.acctOrEmpty_eq_of_lookup (hdst ▸ ha)
+              simp only [hPost, hPre, dexOf, bytes]
+            · obtain ⟨a, ha, _, bytes⟩ := out.others _ _ eq (ne pre.stSize (by decide)) hs hdst hd
+              simp only [Chain.acctOrEmpty, ha, hd, dexOf, bytes]
       simp only [Ne.symm eq, ite_false, Nat.add_zero, unchanged]
 
 def mc (m : Market) : Nat := m.insurance.toNat + m.buffer.toNat + m.rewardAccrued.toNat
@@ -382,28 +469,14 @@ theorem avoid_frame {W : Ptr → Prop} {D : Pubkey → Prop}
     obtain ⟨a', ha', ho, hd, _⟩ := fr.present k a hn ha
     exact ⟨a', ha', ho, hd⟩, fr.absent⟩
 
-theorem nonlive_key {p d k : Pubkey}
-    (noPre : ∀ a, c.accts k = some a → ¬ IsMktAcct p a)
-    (noPost : ∀ a, post.accts k = some a → ¬ IsMktAcct p a) : KeyPres p d c post k := by
-  refine ⟨?_, fun a hl => (noPost a hl.1 hl.2.1).elim⟩
-  unfold marketCreditAt accountCreditAt
-  cases ha : c.accts k with
-  | none =>
-    cases hb : post.accts k with
-    | none => rfl
-    | some b => simp [noPost b hb]
-  | some a =>
-    cases hb : post.accts k with
-    | none => simp [noPre a ha]
-    | some b => simp [noPre a ha, noPost b hb]
-
 theorem initDex_sums (inv : w.Inv c) (h : MarketSums w.progId c w.dexKey)
     (bounds : AgaveTxBounds c metas signers ix) (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (run : LiveOp.initDex.handler ACC_MEM_LO
       (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost) :
     MarketSums w.progId (commitTx c metas signers sPost) w.dexKey := by
   obtain ⟨b, _, _, _, old, mid, hd, sd, mg, wd, wv, vsz, len, mem, header, tail⟩ :=
-    initDex_effect bounds policy (fun h => initDex_unpack_default h) run
+    initDex_effect bounds policy (Or.inr ⟨w.hProgNe2022, h22⟩) (fun h => initDex_unpack_default h) run
   have nd := b.allNonDup
   have tailHead : AccMemUnchanged mid sPost (b.tx.slotPtr 0) 88 := by
     apply tail.accMemUnchanged ((WireAuto.CpiBufAuto.inAccMem_slot (nd 0)).spanValid (by
@@ -417,15 +490,21 @@ theorem initDex_sums (inv : w.Inv c) (h : MarketSums w.progId c w.dexKey)
     fun _ => b.tx.inDirtyDataSlots_sub_inDirtySlots
   have same := (b.tx.slot_unchanged_of_memStackOr full (nd 3) (by decide)).1.readU64
     (off := ABI.accDataLenOffset) (b.tx.slot_spanValid (nd 3)).2 (vsz ▸ by decide)
-  have len' : sPost.readU64 (b.tx.slotPtr 3 + ABI.accDataLenOffset) = 165 := same.symm.trans len
+  have len' : (sPost.readU64 (b.tx.slotPtr 3 + ABI.accDataLenOffset)).toNat ≤ 165 := by
+    change mid.readU64 (b.tx.slotPtr 3 + ABI.accDataLenOffset) =
+      sPost.readU64 (b.tx.slotPtr 3 + ABI.accDataLenOffset) at same
+    have h165 : (165 : UInt64).toNat = 165 := rfl
+    have hLe := UInt64.le_iff_toNat_le.mp len
+    rw [← same]
+    omega
   have vp : (commitTx c metas signers sPost).accts b.vaultPdaKey = some
       (readChainAcctFromSlot sPost b.vaultPdaKey (b.tx.slotPtr 3) (b.tx.acct 3).executable) :=
     commitTx_writable_at_slot c metas signers sPost wv
       (Nat.lt_of_lt_of_le (3 : Fin 6).isLt b.tx.hLen) rfl (b.tx.hNonDup 3 (nd 3))
   have vpost : (readChainAcctFromSlot sPost b.vaultPdaKey (b.tx.slotPtr 3)
-      (b.tx.acct 3).executable).data.size = 165 := by
-    rw [readChainAcctFromSlot_size, len']
-    rfl
+      (b.tx.acct 3).executable).data.size ≤ 165 := by
+    rw [readChainAcctFromSlot_size]
+    exact len'
   let D k := k = b.dexKey ∨ k = b.vaultPdaKey
   have inside : FrameAuto.WithinSlot b.tx 3 (AccountView.ownerPtr (b.tx.slotPtr 3)) 213 :=
     FrameAuto.slot_subspan (nd 3)
@@ -464,8 +543,10 @@ theorem initDex_sums (inv : w.Inv c) (h : MarketSums w.progId c w.dexKey)
         have rd : b.tx.acct 3 = a := AgaveAuto.acctOrEmpty_eq_of_lookup ha
         exact (by decide : (0 : Nat) ≠ Market.size.toNat) (vsz.symm.trans (rd ▸ hl.2.1))
       · intro a ha hl
+        have hSz : 165 < Market.size.toNat := by decide
         cases Option.some.inj (vp.symm.trans ha)
-        exact (by decide : (165 : Nat) ≠ Market.size.toNat) (vpost.symm.trans hl.2.1)
+        have := hl.2.1
+        omega
     · exact framed fr (not_or.mpr ⟨eqD, eqV⟩)
   · obtain ⟨d, _, hd', _⟩ := inv
     obtain ⟨d', hp, _, bytes⟩ := fr.present _ _ (not_or.mpr ⟨neD, neV⟩) hd'

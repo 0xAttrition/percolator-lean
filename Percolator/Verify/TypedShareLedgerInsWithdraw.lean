@@ -1121,7 +1121,7 @@ private def WithdrawSuffix (a : InsLiquidityAccounts) (kind : UInt8) (payout : U
     SolanaM.require (← AccountView.isWritable a.market) Err.invalidAccountData
     SolanaM.require (← AccountView.isWritable a.token) Err.invalidAccountData
     SolanaM.require (← AccountView.isWritable a.vault) Err.invalidAccountData
-    CPI.checkTokenProg a.tokenProgram
+    LeanSVM.Token2022.checkTokenOr2022ProgWithErr a.tokenProgram PErr.invalidTokenProg
     let accs ← stackAlloc 56
     storeU64 accs 0 a.dex
     storeU64 accs 8 a.market
@@ -1163,7 +1163,7 @@ private theorem withdraw_suffix_effect {progId pool : Pubkey} {c : Chain}
         ∃ a', (commitTx c metas signers t).accts k = some a' ∧ a'.owner = a.owner ∧ a'.data = a.data) := by
   unfold WithdrawSuffix at run
   split at run
-  · svm_symexec run using [CPI.checkTokenProg]
+  · svm_symexec run using [@LeanSVM.Token2022.checkTokenOr2022ProgWithErr]
     have writtenRoom : MathSpecs.StackRoom s₈ 737 := by
       have := room.1
       exact ⟨by have := hstack.1

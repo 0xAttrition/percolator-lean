@@ -1410,7 +1410,7 @@ theorem multiLeg_two_leg_mode1_witness :
   have hchecks7 := mode0_bundle_checks b7 nd7 wr7 hd hm hf
     ⟨rfl, rfl, rfl⟩ ⟨mwDex_size, mwMkt_size 1, mwPfl_size⟩
     ⟨mwDex_read_eq.symm ▸ rfl, mwM0_read_eq.symm ▸ rfl, mwH_read_eq.symm ▸ rfl⟩
-  have hvault7 := mode0_bundle_vault b7 nd7 rd rfl rfl rfl
+  have hvault7 := mode0_bundle_vault b7 nd7 rd rfl rfl rfl rfl rfl
   have wallSlots : ∀ x, TypedTradeWire3.QuadWall (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 2) (b.dataPtr 7) x →
       b.inDirtyDataSlots [0, 1, 2, 7] x := by
     intro x hx

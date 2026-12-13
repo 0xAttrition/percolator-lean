@@ -86,6 +86,8 @@ structure Mode1ChainConditions (c : Chain) (pid : Pubkey) (K : Mode1Keys) where
     (PortfolioHeader.readBytes kpA.data).dex = K.dex ∧ (PortfolioHeader.readBytes kpA.data).owner = K.ko
   vault : (Dex.readBytes d.data).quoteMint = K.mint ∧ (Dex.readBytes d.data).vaultPda = K.vault ∧
     K.tokProg = ⟨SPL_TOK_W0, SPL_TOK_W1, SPL_TOK_W2, SPL_TOK_W3⟩
+  mintOwner : (c.acctOrEmpty K.mint).owner = K.tokProg
+  vaultOwner : v.owner = K.tokProg
   i : UInt64
   k : UInt64
   idx : i.toNat < 8
@@ -328,7 +330,8 @@ theorem handleLiquidate_mode1_chain_exists (c : Chain) (pid : Pubkey) (K : Mode1
     vaultMint := cpi_ok (by
         unfold checkDexVaultAndMint
         cpi_free)
-      (mode0_bundle_vault b7 nd7 rd h.vault.1 h.vault.2.1 h.vault.2.2) hCpi
+      (mode0_bundle_vault b7 nd7 rd h.vault.1 h.vault.2.1 h.vault.2.2
+        h.mintOwner ((slot_acct b7 (i := 5) h.hv) ▸ h.vaultOwner)) hCpi
     distinct := (requireKeyNe_ok_iff ..).mpr
         ⟨fun eq => b.key_ne (by decide : (3 : Fin 9) ≠ 5) (nd 3) (nd 5)
           ((key 3).symm.trans (eq.trans (key 5))), rfl⟩

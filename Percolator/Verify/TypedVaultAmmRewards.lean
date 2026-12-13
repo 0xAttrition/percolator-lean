@@ -348,7 +348,7 @@ theorem compiled_pv_takeover_realized_fee_covers_spot_gap {input : Ptr} {s s' : 
   svm_symexec +split h
   obtain ⟨preRaw, hRaw, h⟩ := (do_bind_pure_ok_iff (legPure _ _ _).pureM ..).mp h
   refine ⟨n, vault, ix, progId, ammCtx, mkt, victimPfl, vaultFeeTok, percProg, feedAcc, gap, s₀, hparse,
-    hreq_17, hreq_20, hreq_31, hGap, hreq_36, hreq_37, fun hroom => ?_⟩
+    hreq_17, hreq_20, hreq_30, hGap, hreq_35, hreq_36, fun hroom => ?_⟩
   svm_symexec +split h
   all_goals
     obtain ⟨_, sCpi, hCpi, h⟩ := (bind_ok_iff ..).mp h

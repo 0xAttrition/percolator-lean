@@ -42,6 +42,7 @@
     (`zeroWords` + `MAGIC_CLOSED` + full rent lamport refund to `owner`).
 -/
 import LeanSVM
+import LeanSVM.Token2022
 import Percolator.Layout
 import Percolator.OracleAdapter
 import Percolator.OracleAmmMatcher
@@ -609,20 +610,17 @@ def getClockSlot : SolanaM UInt64 := do
   SolanaM.require (rc == 0) rc
   loadU64 buf 0
 
-def checkSplTokenProg (tokProg : AccountView) : SolanaM Unit := do
-  let kp := AccountView.keyPtr tokProg
-  let w0 ← loadU64 kp 0
-  let w1 ← loadU64 kp 8
-  let w2 ← loadU64 kp 16
-  let w3 ← loadU64 kp 24
-  SolanaM.require (w0 == SPL_TOK_W0 && w1 == SPL_TOK_W1 && w2 == SPL_TOK_W2 && w3 == SPL_TOK_W3) PErr.invalidTokenProg
+/-- Verify `tokProg` is canonical classic SPL Token or Token-2022. -/
+def checkSplTokenProg (tokProg : AccountView) : SolanaM Unit :=
+  LeanSVM.Token2022.checkTokenOr2022ProgWithErr tokProg PErr.invalidTokenProg
 
+/-- Verify a token account's `owner` field equals classic SPL Token or Token-2022. -/
 def checkSplTokenOwnerPtr (ownerPtr : Ptr) : SolanaM Unit := do
-  let w0 ← loadU64 ownerPtr 0
-  let w1 ← loadU64 ownerPtr 8
-  let w2 ← loadU64 ownerPtr 16
-  let w3 ← loadU64 ownerPtr 24
-  SolanaM.require (w0 == SPL_TOK_W0 && w1 == SPL_TOK_W1 && w2 == SPL_TOK_W2 && w3 == SPL_TOK_W3) VErr.feeTokBad
+  let isSpl ← LeanSVM.Token2022.keyIsSplToken ownerPtr
+  let is2022 ← LeanSVM.Token2022.keyIsToken2022 ownerPtr
+  SolanaM.require (isSpl || is2022) VErr.feeTokBad
+
+/-- Check non-duplicate account marker before reading/mutating a vault account. -/
 
 def requireNonDup (acc : AccountView) : SolanaM Unit := do
   SolanaM.require ((← rawLoadU8 acc) == ABI.nonDupMarker) PErr.aliasedAccounts

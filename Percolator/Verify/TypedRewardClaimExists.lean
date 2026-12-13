@@ -153,9 +153,14 @@ theorem handleClaimQuote_reduces_to_tail {input : Ptr} {s : SvmState} {n : UInt6
     ∃ u, handleClaimQuote input s = .ok () u ∧ P u := by
   obtain ⟨n0, n1, n2, n3, n4, n5, n6, n7, n8, hn, sg, w0, w1, w2, w3, h0, h1, h2, h3, h4, h5, h6, h7, h8, h9,
     h10, i0, i1, i2, i3, i4, i5, i6, i7, i8⟩ := G
+  have tokFwd : LeanSVM.Token2022.checkTokenOr2022ProgWithErr tp PErr.invalidTokenProg s = .ok () s := by
+    have hSpl : accKey s tp = splTokenProgId := i8
+    exact (Token2022Specs.checkTokenOr2022ProgWithErr_ok_iff tp PErr.invalidTokenProg s s).mpr
+      ⟨rfl, Or.inl hSpl⟩
   unfold handleClaimQuote
+  show ∃ u, _ ∧ _
   iterate 61 svm_fwd_step using [fwd_of_eq hParse, fwd_of_eq c1, fwd_of_eq c2, fwd_of_eq c3, fwd_of_eq c4,
-    fwd_of_eq c5, fwd_of_eq c6, fwd_of_eq c7, fwd_of_eq c8]
+    fwd_of_eq c5, fwd_of_eq c6, fwd_of_eq c7, fwd_of_eq c8, fwd_of_eq tokFwd]
   refine good_have _ _ _ _ ?_
   intro jp hjp
   by_cases hc : (decide (s.readU64 (rc.dataPtr + BidOff.amount) > 0) &&

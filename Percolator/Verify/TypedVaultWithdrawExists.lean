@@ -3,6 +3,7 @@ import Percolator.Verify.TypedReduceOnlyForward
 import Percolator.Verify.TypedReduceOnlyForwardStep
 import LeanSVM.Verify.ConstructiveCpiFwd
 import LeanSVM.Verify.CpiInvokeAuto
+import LeanSVM.Verify.Token2022Specs
 /-!
 Constructive forward execution of the compiled `PercolatorVault.handleWithdrawVault` on the clean flat-vault
 regime: `n = 11` (no trailing markets), all eight legs of `vaultPfl` inactive, `withdrawDelaySlots = 0`, and a
@@ -1493,11 +1494,20 @@ theorem handleWithdrawVault_flat_cps (input : Ptr) (a : Accs) (ix : LeanSVM.Byte
   have q4 : (s.stackSp - ((40 : UInt64) + 7 &&& 18446744073709551608)).toNat + 40 ≤ STACK_MEM_HI.toNat := by
     rw [e40, s40]
     omega
+  have tokFwd : checkSplTokenProg a.tokProg s = .ok () s := by
+    have g := g22
+    simp only [Bool.and_eq_true, beq_iff_eq] at g
+    have hSpl : accKey s a.tokProg = splTokenProgId := by
+      unfold accKey readPubkey AccountView.keyPtr
+      simp only [AccountView.keyPtr, UInt64.add_zero] at g
+      rw [g.1.1.1, g.1.1.2, g.1.2, g.2]
+      decide
+    exact (Token2022Specs.checkTokenOr2022ProgWithErr_ok_iff a.tokProg PErr.invalidTokenProg s s).mpr ⟨rfl, Or.inl hSpl⟩
   unfold hwPre
   show ∃ u, _ ∧ _
   repeat
     svm_fwd_step using [fwd_of_eq hp, fwd_of_eq c1, fwd_of_eq c2, fwd_of_eq c3, fwd_of_eq c4, fwd_of_eq c5,
-      fwd_of_eq c6, fwd_of_eq c7, fwd_of_eq c8, fwd_of_eq c9, fwd_of_eq c10]
+      fwd_of_eq c6, fwd_of_eq c7, fwd_of_eq c8, fwd_of_eq c9, fwd_of_eq c10, fwd_of_eq tokFwd]
   rename_i fmA rc w cert pAll pRc pSp pSlot pEp pEpoch pLs pTs fm1 fm
   have hF : MemStackOr s w (fun _ => False) := fm.weaken fun x hx => by simp at hx
   have hsp : w.stackSp = s.stackSp - 40 := by

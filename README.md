@@ -96,7 +96,15 @@ When a losing position settles a loss on a market, cash is taken strictly in thi
 - **Promise:** Nobody else can withdraw from your account, trade from it, close it, or change who owns it. Without your signature the only things that happen to it are: someone deposits into it; your profit or loss is settled at the current mark; a position is liquidated below maintenance margin; a position is reduced by ADL because a trader on the other side went bankrupt; a position is closed once the market enters wind-down; you are paid out when a closed market is settled. If you opted in to a market-maker program as a liquidity provider, it can also fill you within the cost limits in item 4.
 - **Example:** You hold $5,000 in an account with no market-maker opt-in and sign nothing; no counterparty or operator can pull funds out or open a trade on your account.
 - **Catch:** Once you opt in to a market-maker program, it can fill your account up to the exchange's fee, spread, and margin limits without another signature from you. For flat portfolios with `matcherCtx = 0`, [arbitrary other-user history noninterference (`flat_nondelegated_survives_other_users`)](Percolator/Verify/TypedCoreUnconditionalExit.lean#L74) proves identity, flatness, non-delegation, and the capital floor without requiring the portfolio to be read-only.
-- **Proof:** Chain-wide (Tier A): the SPL vault balance can fall only on opcodes `7, 9, 12, 21, 25` ([`TypedComposition.no_unauthorized_outflow`](Percolator/Verify/TypedComposition.lean#L72); compiled-dispatch version [`TypedCompanionSuite.core_outflow_ops_exhaustive`](Percolator/Verify/TypedCompanionSuite.lean#L1057)) and authorities are frozen (`w.Frozen`). Per-handler checks (Tier D): [`TypedVaultSpecs.handleWithdrawCollateral_spec`](Percolator/Verify/TypedVaultSpecs.lean#L1389) (the portfolio's `owner` is the account passed as owner, an `Authorization` predicate holds, post-withdrawal `totalIm ≤ capital − amount + totalLockedMm`, and all open siblings are fresh), [`TypedSimpleSpecs.handleCloseAccount_spec`](Percolator/Verify/TypedSimpleSpecs.lean#L540) (requires a signing authority and a distinct writable destination), [`TypedTradeAndLiqSpecs.handleTrade_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L183) (both portfolio owners are in the signer set, the two portfolios differ). *The exact "six events" enumeration is not a whole-trace theorem in the Typed stack.*
+- **Proof:** Chain-wide (Tier A): the SPL vault balance can fall only on opcodes `7, 9, 12, 21, 25`
+  ([`TypedComposition.no_unauthorized_outflow`][t22-1]; compiled-dispatch version
+  [`TypedCompanionSuite.core_outflow_ops_exhaustive`][t22-2]) and authorities are frozen (`w.Frozen`). Per-handler
+  checks (Tier D): [`TypedVaultSpecs.handleWithdrawCollateral_spec`][t22-3] (the portfolio's `owner` is the account
+  passed as owner, an `Authorization` predicate holds, post-withdrawal `totalIm ≤ capital − amount + totalLockedMm`, and
+  all open siblings are fresh), [`TypedSimpleSpecs.handleCloseAccount_spec`][t22-4] (requires a signing authority and a
+  distinct writable destination), [`TypedTradeAndLiqSpecs.handleTrade_spec`][t22-5] (both portfolio owners are in the
+  signer set, the two portfolios differ). *The exact "six events" enumeration is not a whole-trace theorem in the Typed
+  stack.*
 
 ### 3. You open a long against a market maker.
 - **Promise:** The market maker is only the other side of the fill. After the fill it cannot directly close or shrink your long, reprice it, change its frozen entry terms, raise its fee or margin, or block a signed withdrawal of collateral above your initial-margin limit. Your position can still change through the item-2 protocol events; in particular, mode-0 ADL or wind-down can reduce or close it if the market maker/counterparty itself becomes bankrupt.
@@ -171,7 +179,7 @@ When a losing position settles a loss on a market, cash is taken strictly in thi
   [`multiMarket_withdraw_stale_sibling_ok`](Percolator/Verify/TypedMultiMarketOutageExit.lean#L846)
 - The genesis and wind-down reachability theorems are separate. The latter starts from a chain with a Dex and
   reaches `Op 14` on an empty market. The exit witnesses start from their own preconditions.
-  [Genesis reachability (`from_genesis_initDex_agaveTrace_preserves_globalInv`)](Percolator/Verify/TypedGenesisReachable.lean#L376),
+  [Genesis reachability (`from_genesis_initDex_agaveTrace_preserves_globalInv`)](Percolator/Verify/TypedGenesisReachable.lean#L395),
   [wind-down reachability (`dex_to_windDown_reachable`)](Percolator/Verify/TypedWindDownTrace.lean#L1379).
 - Constructive bankrupt-probe witness (stamping `bankruptMark = 1` and `lastRefreshSlot = curSlot` via `Op 10 RefreshLeg(optFlag = 2)`): [`op10_probeBankrupt_constructive`](Percolator/Verify/TypedWindDownAndLiveness.lean#L474).
   LiteSVM exercises exit paths in `boring_45`–`boring_49`, `boring_55`, `boring_57`, and `boring_80` (two simultaneously bankrupt cross-margin legs in wound-down markets).
@@ -183,7 +191,7 @@ When a losing position settles a loss on a market, cash is taken strictly in thi
 - The constructive `Op 7` proof uses one `ProgramAgaveStep` (Tier B). The Tier D handler specs cover
   collateral withdrawal, including the case with an open stale-oracle sibling leg.
   [Constructive withdrawal (`op7_withdraw_constructive`)](Percolator/Verify/TypedOutageExit.lean#L156),
-  [withdrawal handler spec (`handleWithdrawCollateral_spec`)](Percolator/Verify/TypedVaultSpecs.lean#L1389),
+  [withdrawal handler spec (`handleWithdrawCollateral_spec`)](Percolator/Verify/TypedVaultSpecs.lean#L1401),
   [stale-oracle withdrawal (`op7_withdraw_open_leg_stale_oracle`)](Percolator/Verify/TypedGeneralLiveness.lean#L808)
 
 ### 12. Providing insurance liquidity (`InsuranceModule`).
@@ -207,7 +215,21 @@ When a losing position settles a loss on a market, cash is taken strictly in thi
 - **Promise:** Each market maintains its own isolated bad-debt `buffer` (`B_m`, funded permissionlessly via `Op 24 DepositBuffer`, or pooled via `InsuranceModule` with `poolKind = 1` bound to `Market.bufferAuth`) that absorbs trader shortfalls first so the market stays `STATUS_ACTIVE` through insolvencies without touching other markets, `PercolatorVault`s, or `InsuranceModule` insurance (`I_m`). Separately, each market's trade fees (`rewardAccrued`, `F_m`) are isolated per market and routed exclusively to `rewardRecipient` — e.g. `RewardModule`, a permissionless `xy = k` virtual-reserve uniform-price batch buy-and-burn auction whose `InitReward` pins `(percProg, dex, mkt, quoteVault, targetMint)` and whose `xy = k` clearing (`quotePaid = ⌊Q · B / (B + B_virt)⌋`, `rollover = Q - quotePaid`) bounds payouts by the epoch pot, keeps `1_000 ≤ reserveRateE6 ≤ 10¹²` with at most a 2× per-epoch ratchet and halving on empty/dust epochs, and keeps `percProg`/`dex`/`market` disjoint from `pendingClaims`, `activeQuote`, and `rolloverQuote`.
 - **Example:** You fund a market's bad-debt buffer with $50,000. When a trader goes bankrupt owing $10,000, the market's buffer absorbs the $10,000, repays any fronted insurance first, and keeps trading live; another market going insolvent elsewhere never touches your $50,000. Meanwhile, trade fees (`F_m`) accumulate strictly in that market's `rewardAccrued` bucket and clear through `RewardModule` epochs where every bidder receives the same uniform clearing price and all claims sum to at most `quotePaid ≤ Q`.
 - **Catch:** A bad-debt charge that exhausts `Market.buffer` triggers irreversible `STATUS_WINDDOWN` (as can the separate `ADL_MIN` liquidation trigger). Authorized `Op 25 WithdrawBuffer` only subtracts buffer/vault counters and transfers tokens: it does **not** change market status, even when it empties the buffer; `RewardModule`'s `xy = k` reserve-rate ratchet and batch-solvency bounds are proven in `RewardModule.lean` and linked via `TypedRewardModuleSpecs.rewardModule_deposit_claim_conserved`, while full `StartEpoch` / `SettleEpoch` CPI traces are not composed into a Tier-A whole-chain trace.
-- **Proof (Tier A + C + D + E):** [`TypedVaultSpecs.handleDepositBuffer_gen`](Percolator/Verify/TypedVaultSpecs.lean#L1152), [`handleWithdrawBuffer_gen`](Percolator/Verify/TypedVaultSpecs.lean#L1157) & [`handleClaimReward_complete`](Percolator/Verify/TypedVaultSpecs.lean#L1161) (Tier D: isolated buffer and reward bucket updates), [`TypedKernelSpecs.writeOffShortfall_spec`](Percolator/Verify/TypedKernelSpecs.lean#L1005), [`creditMarketFromLoser_spec`](Percolator/Verify/TypedKernelSpecs.lean#L319) & [`TypedLiqPhases.liq_mode0_phase_preserves`](Percolator/Verify/TypedLiqPhases.lean#L144) (Tier D: per-market buffer absorbs shortfall and enters wind-down only on depletion/`ADL_MIN`), [`TypedFrozenAndGenesis.compiled_initPool_buffer_pins_bufferAuth`](Percolator/Verify/TypedFrozenAndGenesis.lean#L242) (Tier D: buffer pool binds `MktOff.bufferAuth`), [`TypedRewardModuleSpecs.rewardModule_init_pins_authorities`](Percolator/Verify/TypedRewardModuleSpecs.lean#L131) & [`rewardModule_deposit_claim_conserved`](Percolator/Verify/TypedRewardModuleSpecs.lean#L38) (Tier D: compiled `RewardModule` init pinning, signer/settled/vault checks on `SubmitBid`/`ClaimQuote`, 5-op dispatch exhaustion, `spansDisjoint` non-overlap between `percProg`/`dex`/`market` and accounting counters, plus `epochQuotePaid_le_pot` and `batch_solvency_all_bidders_claimable`), [`RewardModule.xy_k_invariant_preserved`](Percolator/RewardModule.lean#L188), [`reserveRate_ratchet_bounded_2x`](Percolator/RewardModule.lean#L296), [`reserveRate_halves_on_empty_epoch`](Percolator/RewardModule.lean#L271), [`reserveRate_dust_bid_cannot_freeze`](Percolator/RewardModule.lean#L284) & [`virtBidsCapped_in_bounds`](Percolator/RewardModule.lean#L343) (Tier E: `xy = k` reserve-rate and epoch conservation), and [`TypedComposition.programAgaveTrace_vault_never_insolvent`](Percolator/Verify/TypedComposition.lean#L97) / [`TypedProofBAndD.typed_proofB_cross_market_isolation`](Percolator/Verify/TypedProofBAndD.lean#L112) (Tier A/C: bucket conservation and cross-market isolation).
+- **Proof (Tier A + C + D + E):** [`TypedVaultSpecs.handleDepositBuffer_gen`][t22-6],
+  [`handleWithdrawBuffer_gen`][t22-7] & [`handleClaimReward_complete`][t22-8] (Tier D: isolated buffer and reward bucket
+  updates), [`TypedKernelSpecs.writeOffShortfall_spec`][t22-9], [`creditMarketFromLoser_spec`][t22-10] &
+  [`TypedLiqPhases.liq_mode0_phase_preserves`][t22-11] (Tier D: per-market buffer absorbs shortfall and enters wind-down
+  only on depletion/`ADL_MIN`), [`TypedFrozenAndGenesis.compiled_initPool_buffer_pins_bufferAuth`][t22-12] (Tier D:
+  buffer pool binds `MktOff.bufferAuth`), [`TypedRewardModuleSpecs.rewardModule_init_pins_authorities`][t22-13] &
+  [`rewardModule_deposit_claim_conserved`][t22-14] (Tier D: compiled `RewardModule` init pinning, signer/settled/vault
+  checks on `SubmitBid`/`ClaimQuote`, 5-op dispatch exhaustion, `spansDisjoint` non-overlap between
+  `percProg`/`dex`/`market` and accounting counters, plus `epochQuotePaid_le_pot` and
+  `batch_solvency_all_bidders_claimable`), [`RewardModule.xy_k_invariant_preserved`][t22-15],
+  [`reserveRate_ratchet_bounded_2x`][t22-16], [`reserveRate_halves_on_empty_epoch`][t22-17],
+  [`reserveRate_dust_bid_cannot_freeze`][t22-18] & [`virtBidsCapped_in_bounds`][t22-19] (Tier E: `xy = k` reserve-rate
+  and epoch conservation), and [`TypedComposition.programAgaveTrace_vault_never_insolvent`][t22-20] /
+  [`TypedProofBAndD.typed_proofB_cross_market_isolation`][t22-21] (Tier A/C: bucket conservation and cross-market
+  isolation).
 
 ### 15. Providing LP vault liquidity (`PercolatorVault`) and AMM quoting (`OracleAmmMatcher`).
 - **Promise:** Each `PercolatorVault` is an isolated, zero-strategist capital pool (`DEAD_PV_SHARES = 1_000` locked forever on first deposit) bound to one `Portfolio` (`["pvlt", vault]` PDA) and an immutable allowlist of markets. Deposits enforce fresh live-mark NAV (`totalPosPnl == 0`, blocking stale-mark NAV dilution), `InitVault` forbids any SPL `delegate` or `close_authority` on `vaultFeeTok`, `SetVaultMatcher` pins `ammCtx.lpPfl == vault.vaultPortfolio`, and `VaultTakeoverLiquidate` enforces `realizedFee ≥ ⌈takenQty · spotGap / POS_SCALE⌉` alongside a **10% entry / 20% exit hysteresis band** (`totalIm ≤ equity/10` on new risk; paying withdrawals allowed up to `totalIm ≤ (equity - payout)/5`, leaving at least 50% of equity withdrawal headroom from any admitted state). In `OracleAmmMatcher`, every risk-increasing quote enforces the `equity/10` IM cap including the market's `minMm` floor, inventory-reducing quotes stay live, and `RequestAmmExit` / `CancelAmmExit` / `RequestWithdrawVault` / `CancelWithdrawVault` are un-griefable (mutually exclusive against griefing thresholds, with exact `totalPendingShares` accounting, request-time `exitCapPayout` cap, and `startSlot` reset on cancel).
@@ -300,7 +322,7 @@ that every LP/governance exit completes within the activation notice window.
 
 ## Trust boundary and tests
 
-- The TCB includes the Lean kernel, the pinned `lean-svm` `b8f100f` runtime model (Agave, SPL Token v1, and
+- The TCB includes the Lean kernel, the pinned `lean-svm` `4adb202` runtime model (Agave, SPL Token v1, and
   PDA derivation), and the `TypedWorld` assumptions (off-curve vault PDA, unique seeds, and signer authenticity).
   `lean-svm build --certify` checks lowering, optimization, refinement, and the emitted ELF layout and bytes
   against the assembler's output for all 11 targets. `Lower`, the assembler, and `emitElf` remain in the TCB.
@@ -318,3 +340,66 @@ that every LP/governance exit completes within the activation notice window.
 [vault-trace]: Percolator/Verify/TypedComposition.lean#L97
 [vault-outflow]: Percolator/Verify/TypedComposition.lean#L72
 [tcb]: PROOFS.md#7-trusted-computing-base
+
+[t22-1]: Percolator/Verify/TypedComposition.lean#L72
+  "TypedComposition.no_unauthorized_outflow"
+
+[t22-2]: Percolator/Verify/TypedCompanionSuite.lean#L1057
+  "TypedCompanionSuite.core_outflow_ops_exhaustive"
+
+[t22-3]: Percolator/Verify/TypedVaultSpecs.lean#L1401
+  "TypedVaultSpecs.handleWithdrawCollateral_spec"
+
+[t22-4]: Percolator/Verify/TypedSimpleSpecs.lean#L540
+  "TypedSimpleSpecs.handleCloseAccount_spec"
+
+[t22-5]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L183
+  "TypedTradeAndLiqSpecs.handleTrade_spec"
+
+[t22-6]: Percolator/Verify/TypedVaultSpecs.lean#L1159
+  "TypedVaultSpecs.handleDepositBuffer_gen"
+
+[t22-7]: Percolator/Verify/TypedVaultSpecs.lean#L1170
+  "handleWithdrawBuffer_gen"
+
+[t22-8]: Percolator/Verify/TypedVaultSpecs.lean#L1173
+  "handleClaimReward_complete"
+
+[t22-9]: Percolator/Verify/TypedKernelSpecs.lean#L1005
+  "TypedKernelSpecs.writeOffShortfall_spec"
+
+[t22-10]: Percolator/Verify/TypedKernelSpecs.lean#L319
+  "creditMarketFromLoser_spec"
+
+[t22-11]: Percolator/Verify/TypedLiqPhases.lean#L144
+  "TypedLiqPhases.liq_mode0_phase_preserves"
+
+[t22-12]: Percolator/Verify/TypedFrozenAndGenesis.lean#L242
+  "TypedFrozenAndGenesis.compiled_initPool_buffer_pins_bufferAuth"
+
+[t22-13]: Percolator/Verify/TypedRewardModuleSpecs.lean#L131
+  "TypedRewardModuleSpecs.rewardModule_init_pins_authorities"
+
+[t22-14]: Percolator/Verify/TypedRewardModuleSpecs.lean#L38
+  "rewardModule_deposit_claim_conserved"
+
+[t22-15]: Percolator/RewardModule.lean#L188
+  "RewardModule.xy_k_invariant_preserved"
+
+[t22-16]: Percolator/RewardModule.lean#L296
+  "reserveRate_ratchet_bounded_2x"
+
+[t22-17]: Percolator/RewardModule.lean#L271
+  "reserveRate_halves_on_empty_epoch"
+
+[t22-18]: Percolator/RewardModule.lean#L284
+  "reserveRate_dust_bid_cannot_freeze"
+
+[t22-19]: Percolator/RewardModule.lean#L343
+  "virtBidsCapped_in_bounds"
+
+[t22-20]: Percolator/Verify/TypedComposition.lean#L97
+  "TypedComposition.programAgaveTrace_vault_never_insolvent"
+
+[t22-21]: Percolator/Verify/TypedProofBAndD.lean#L112
+  "TypedProofBAndD.typed_proofB_cross_market_isolation"

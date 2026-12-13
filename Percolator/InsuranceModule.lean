@@ -40,6 +40,7 @@
      SAME pubkey gets a fresh `marketId` from `Dex.nextMarketId`, so it can never inherit an old pool PDA.
 -/
 import LeanSVM
+import LeanSVM.Token2022
 import Percolator.Layout
 
 namespace Percolator.InsuranceModule
@@ -523,7 +524,7 @@ def handleDepositK (kind : UInt8) (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← AccountView.isWritable srcTok) Err.invalidAccountData
   SolanaM.require (← AccountView.isWritable vaultPda) Err.invalidAccountData
   checkInsPool pool progId
-  checkTokenProg tokProg
+  LeanSVM.Token2022.checkTokenOr2022ProgWithErr tokProg PErr.invalidTokenProg
 
   let amount ← loadU64 ix.ptr 1
   SolanaM.require (amount > 0) PErr.invalidParams
@@ -730,7 +731,7 @@ def handleWithdrawK (kind : UInt8) (input : Ptr) : SolanaM Unit := do
     SolanaM.require (← AccountView.isWritable mkt) Err.invalidAccountData
     SolanaM.require (← AccountView.isWritable destTok) Err.invalidAccountData
     SolanaM.require (← AccountView.isWritable vaultPda) Err.invalidAccountData
-    checkTokenProg tokProg
+    LeanSVM.Token2022.checkTokenOr2022ProgWithErr tokProg PErr.invalidTokenProg
     let accs7 ← stackAlloc 56
     storeU64 accs7 0  dex
     storeU64 accs7 8  mkt

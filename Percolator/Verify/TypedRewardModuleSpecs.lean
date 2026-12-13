@@ -1,12 +1,12 @@
 import LeanSVM.Verify
+import LeanSVM.Verify.Token2022Specs
 import Percolator.RewardModule
 open LeanSVM.AccountView (dataPtr keyPtr ownerPtr nextCursor)
-open LeanSVM LeanSVM.Input LeanSVM.CPI LeanSVM.Verify LeanSVM.Verify.DoStep LeanSVM.Verify.SvmPeel
-  LeanSVM.Verify.MathSpecs
+open LeanSVM Input CPI Verify Verify.DoStep Verify.SvmPeel Verify.MathSpecs
 open Percolator Percolator.RewardModule
 namespace Percolator.Verify.TypedRewardModuleSpecs
-instance (a : AccountView) : PureOp (RewardModule.requireNonDup a) := inferInstanceAs (PureOp (LeanSVM.requireNonDup a
-    PErr.aliasedAccounts))
+instance (a : AccountView) : PureOp (RewardModule.requireNonDup a) :=
+  inferInstanceAs (PureOp (LeanSVM.requireNonDup a PErr.aliasedAccounts))
 instance (m : AccountView) : PureOp (isNativeMint m) := by
   unfold isNativeMint
   infer_instance
@@ -16,9 +16,10 @@ instance (tm len : UInt64) (ty : UInt16) : PureOp (rejectMintExt tm len ty) := b
   repeat' (first | intro _ | infer_instance | refine @PureOp.instBind _ _ _ _ ?_ ?_)
 instance (tm len : UInt64) : PureOp (checkToken2022MintTlv tm len) := by
   repeat' (first | intro _ | infer_instance | refine @PureOp.instBind _ _ _ _ ?_ ?_)
-private theorem verify_acc_mem (cfg pda : AccountView) (bump : UInt8) (progId : Ptr) (s s' : SvmState) (hSp : 144 ≤
-    s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (h : verifyRewAuthPda cfg pda bump progId s = .ok ()
-    s') : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → s'.mem x = s.mem x := by
+private theorem verify_acc_mem (cfg pda : AccountView) (bump : UInt8) (progId : Ptr) (s s' : SvmState)
+    (hSp : 144 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (h : verifyRewAuthPda cfg pda bump progId s = .ok () s') :
+    ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → s'.mem x = s.mem x := by
   unfold verifyRewAuthPda at h
   svm_symexec h
   have hmem : MemStackOr s s₁₇ (fun _ => False) := by svm_pres_close
@@ -31,9 +32,8 @@ private theorem verify_acc_mem (cfg pda : AccountView) (bump : UInt8) (progId : 
   svm_peel_all h
   obtain ⟨-, rfl⟩ := (require_ok_iff ..).mp h
   intro x hx
-  apply Eq.trans (writeBytes_stack_preserves_acc_mem _ _ _ _ ?_ hx) (hmem x (by
-    rintro (stack | impossible)
-    all_goals omega))
+  apply Eq.trans (writeBytes_stack_preserves_acc_mem _ _ _ _ ?_ hx)
+  · exact hmem x fun h => h.elim (fun _ => by omega) False.elim
   simp only [Sha256.hash_length, UInt64.toNat_add, UInt64.reduceToNat]
   omega
 theorem rewardModule_deposit_claim_conserved (input : Ptr) (s sBid sClaim sDisp : SvmState) : (handleSubmitBid input s
@@ -137,13 +137,24 @@ theorem rewardModule_init_pins_authorities (input : Ptr) (s s' : SvmState) (hSp 
     InitStamp s s' cfg dex mkt percProg rewAuthPda quoteMint ix := by
   unfold handleInitReward at h
   svm_symexec h
-  repeat first
-    | svm_peel_fast_step h | obtain ⟨_, h⟩ := ite_jp_require_ok h
-    | obtain ⟨_, h⟩ := ite_jp_pureM_ok h | obtain ⟨_, _, h⟩ := SvmPeel.bind_pureM_ok h
   replace h := skipChecks h
-  repeat first | svm_peel_fast_step h | obtain ⟨_, _, h⟩ := SvmPeel.bind_pureM_ok h
+  svm_peel_fast h
+  replace h := skipChecks h
+  svm_peel_fast h
+  obtain ⟨_, _, h⟩ := SvmPeel.bind_pureM_ok h
+  obtain ⟨_, h⟩ := ite_jp_pureM_ok h
+  svm_peel_fast h
+  replace h := skipChecks h
+  svm_peel_fast h
+  obtain ⟨_, _, h⟩ := SvmPeel.bind_pureM_ok h
+  svm_peel_fast h
+  obtain ⟨_, _, h⟩ := SvmPeel.bind_pureM_ok h
+  obtain ⟨_, _, h⟩ := SvmPeel.bind_pureM_ok h
+  svm_peel_fast h
   obtain ⟨_, sV, verified, h⟩ := SymExec.step_bind h
-  repeat first | svm_peel_fast_step h | obtain ⟨_, _, h⟩ := SvmPeel.bind_pureM_ok h
+  svm_peel_fast h
+  obtain ⟨_, _, h⟩ := SvmPeel.bind_pureM_ok h
+  svm_peel_fast h
   replace h := skipChecks h
   svm_peel_fast h
   refine ⟨n, cfg, dex, mkt, percProg, rewAuthPda, quoteMint, progId, ix, hparse, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,

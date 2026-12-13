@@ -410,6 +410,10 @@ private theorem f13_run_with_diff : ∃ u, VaultOps.handleDepositInsurance ACC_M
     (by decide : _ = pkMint).trans (by decide : _ = pkMint).symm
   have hV : readPubkey f13Cs (keyPtr (f13A 5)) = readPubkey f13Cs (Dex.ptr_vaultPda (dataPtr (f13A 0))) :=
     (by decide : _ = pkVaultReal).trans (by decide : _ = pkVaultReal).symm
+  have hMO : readPubkey f13Cs (ownerPtr (f13A 4)) = readPubkey f13Cs (keyPtr (f13A 6)) :=
+    (by decide : _ = splTokenProgId).trans (by decide : _ = splTokenProgId).symm
+  have hVO : readPubkey f13Cs (ownerPtr (f13A 5)) = readPubkey f13Cs (keyPtr (f13A 6)) :=
+    (by decide : _ = splTokenProgId).trans (by decide : _ = splTokenProgId).symm
   obtain ⟨⟨⟩, t1, exec, -⟩ := tokenTransferChecked_succeeds f13_xfer ⟨by decide, by decide⟩ (by decide)
   obtain ⟨hBase, -⟩ := f13_transfer_baseline exec.run
   have rd {p : Ptr} {v : UInt64} (hv : f13Cs.readU64 p = v) (sv : SpanValid p 8)

@@ -169,9 +169,10 @@ private theorem law_keep {pid : Pubkey} {sg : List Pubkey} {m1 m2 : ChainAcct} (
     m2).toNat) : MktInsStepLaw pid sg m1 m2 :=
   law_mono hS (Nat.le_of_eq (congrArg _ hF)) hI (hF ▸ Nat.add_le_add_right hI _)
 private theorem law_inst {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    {b : TxSlotBundle c metas signers ix pid 7} {src dst mint : Fin 7} {amount : UInt64} {du : Dex → Dex} {au : Market →
-    Market} {post : SvmState} {Q : ChainAcct → ChainAcct → Prop} (Pre : PreGen (svm_codec Market) b Market.size
-    MAGIC_MARKET) (P : PostGen (svm_codec Market) b src dst mint amount du au post) (hMag : ∀ m, (au m).magic = m.magic)
+    {hCpi : VerifyCpiHandler} (hNe22 : pid ≠ splToken2022ProgId) {b : TxSlotBundle c metas signers ix pid 7}
+    {src dst mint : Fin 7} {amount : UInt64} {du : Dex → Dex} {au : Market → Market} {post : SvmState}
+    {Q : ChainAcct → ChainAcct → Prop} (Pre : PreGen (svm_codec Market) b Market.size MAGIC_MARKET)
+    (P : PostGen (svm_codec Market) b src dst mint amount du au hCpi post) (hMag : ∀ m, (au m).magic = m.magic)
     (hQ : ∀ a, Market.readBytes a.data = au (Market.readBytes (b.acct 1).data) → Q (b.acct 1) a) (hLaw : ∀ m1 m2, Q m1
     m2 → MktInsStepLaw pid signers m1 m2) : CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
     CoreMktTouched pid c (commitTx c metas signers post) Q := by
@@ -185,65 +186,67 @@ private theorem law_inst {c : Chain} {metas : List TxAccMeta} {signers : List Pu
   by_cases k0 : k = b.key 0
   · exact (Option.some.inj (Pre.dexPresent.symm.trans (k0 ▸ h1))) ▸ fun hL _ =>
       absurd (hL.2.1.symm.trans Pre.dexSize) (by decide)
-  by_cases ks : k = b.key src
-  · exact P.srcCommit.elim fun _ ⟨hP, _, hz, _⟩ => (Option.some.inj (hP.symm.trans (ks ▸ h2))) ▸ fun _ hL =>
-      absurd (hL.2.1.symm.trans hz) (by decide)
-  by_cases kd : k = b.key dst
-  · exact P.dstCommit.elim fun _ ⟨hP, _, hz, _⟩ => (Option.some.inj (hP.symm.trans (kd ▸ h2))) ▸ fun _ hL =>
-      absurd (hL.2.1.symm.trans hz) (by decide)
-  obtain ⟨_, hP, _, hD⟩ := P.others k m1 k0 k1 ks kd h1
-  exact (Option.some.inj (hP.symm.trans h2)) ▸ law_keep (by simp only [acctMktStatus, hD])
-    (by simp only [acctMktInsFronted, hD]) (by simp only [acctMktInsurance, hD, Nat.le_refl])
+  have tokSlot (i : Fin 7) (hi : i = src ∨ i = dst) (hk : k = b.key i) : MktInsStepLaw pid signers m1 m2 := by
+    rcases P.tokProg with hTok1 | hTok22
+    · rcases hi with rfl | rfl
+      · exact (P.spl hTok1).srcCommit.elim fun _ ⟨hP, _, hz, _⟩ => (Option.some.inj (hP.symm.trans (hk ▸ h2))) ▸
+          fun _ hL => absurd (hL.2.1.symm.trans hz) (by decide)
+      · exact (P.spl hTok1).dstCommit.elim fun _ ⟨hP, _, hz, _⟩ => (Option.some.inj (hP.symm.trans (hk ▸ h2))) ▸
+          fun _ hL => absurd (hL.2.1.symm.trans hz) (by decide)
+    · by_cases hOwn : (b.acct i).owner = splToken2022ProgId
+      · exact fun hL _ => absurd (hL.1.symm.trans ((congrArg (·.owner)
+          (AgaveAuto.acctOrEmpty_eq_of_lookup (show c.accts (b.key i) = some m1 from hk ▸ h1))).symm.trans hOwn)) hNe22
+      · obtain ⟨_, hP, _, hD⟩ := (P.tok22Keep hTok22 i hi hOwn).1 m1 (hk ▸ h1)
+        exact (Option.some.inj (hP.symm.trans (hk ▸ h2))) ▸ law_keep (by simp only [acctMktStatus, hD])
+          (by simp only [acctMktInsFronted, hD]) (by simp only [acctMktInsurance, hD, Nat.le_refl])
+  exact if ks : k = b.key src then tokSlot src (Or.inl rfl) ks
+    else if kd : k = b.key dst then tokSlot dst (Or.inr rfl) kd else
+      let ⟨_, hP, _, hD⟩ := P.others k m1 k0 k1 ks kd h1
+      (Option.some.inj (hP.symm.trans h2)) ▸ law_keep (by simp only [acctMktStatus, hD])
+        (by simp only [acctMktInsFronted, hD]) (by simp only [acctMktInsurance, hD, Nat.le_refl])
 variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 theorem core_depositInsurance_mktInsStepLaw (hB : AgaveTxBounds c metas signers ix) {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave pid hCpi) {post : SvmState} (h : handleDepositInsurance ACC_MEM_LO (serializeTxWithCpi c
-    metas signers ix pid hCpi) = .ok () post) : CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
+    (hPol : CpiPolicyAgave pid hCpi) (hNe22 : pid ≠ splToken2022ProgId) {post : SvmState}
+    (h : handleDepositInsurance ACC_MEM_LO (serializeTxWithCpi c metas signers ix pid hCpi) = .ok () post) :
+    CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
     CoreMktTouched pid c (commitTx c metas signers post) fun m1 m2 => 0 < (byteArrayReadU64 ix 1).toNat ∧
-    acctMktStatus m1 ≠ STATUS_RESOLVED ∧ (acctMktInsurance m2).toNat = (acctMktInsurance m1).toNat + (byteArrayReadU64
-    ix 1).toNat ∧ acctMktInsFronted m2 = acctMktInsFronted m1 ∧ acctMktStatus m2 = acctMktStatus m1 :=
-  let ⟨b, _, hPos, _, hSt, _, Pre, P, hNW⟩ := handleDepositInsurance_gen_noWrap hB hPol h
+    acctMktStatus m1 ≠ STATUS_RESOLVED ∧ (acctMktInsurance m2).toNat = (acctMktInsurance m1).toNat +
+    (byteArrayReadU64 ix 1).toNat ∧ acctMktInsFronted m2 = acctMktInsFronted m1 ∧ acctMktStatus m2 = acctMktStatus m1 :=
+  let ⟨b, _, hPos, _, hSt, _, Pre, P, hNW⟩ := handleDepositInsurance_gen_noWrap hB hPol hNe22 h
   let hRd : Market.readBytes (b.acct 1).data = Market.read b.sPre (b.dataPtr 1) := Pre.stRead
-  law_inst Pre P (fun _ => rfl) (fun _ hR => ⟨UInt64.lt_iff_toNat_lt.mp hPos, fun e => (hRd ▸ hSt).elim (fun h' =>
-    absurd (h'.symm.trans e) (by decide)) fun h' => absurd (h'.symm.trans e) (by decide), (congrArg UInt64.toNat
-    (congrArg Market.insurance hR)).trans (u64_add_toNat_noWrap hNW), congrArg Market.insFronted hR, congrArg
-    Market.status hR⟩) fun _ _ q => law_keep q.2.2.2.2 q.2.2.2.1 (by omega)
+  law_inst hNe22 Pre P (fun _ => rfl) (fun _ hR => ⟨UInt64.lt_iff_toNat_lt.mp hPos, fun e => (hRd ▸ hSt).elim
+    (fun h' => absurd (h'.symm.trans e) (by decide)) fun h' => absurd (h'.symm.trans e) (by decide), (congrArg
+    UInt64.toNat (congrArg Market.insurance hR)).trans (u64_add_toNat_noWrap hNW), congrArg Market.insFronted hR,
+    congrArg Market.status hR⟩) fun _ _ q => law_keep q.2.2.2.2 q.2.2.2.1 (by omega)
 theorem core_withdrawInsurance_mktInsStepLaw (hB : AgaveTxBounds c metas signers ix) {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave pid hCpi) {post : SvmState} (h : handleWithdrawInsurance ACC_MEM_LO (serializeTxWithCpi c
-      metas signers ix pid hCpi) = .ok () post) : CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
-      CoreMktTouched pid c (commitTx c metas signers post) fun m1 m2 => acctMktInsuranceAuth m1 ≠ Pubkey.zero ∧
-      acctMktInsuranceAuth m1 ∈ signers ∧ 0 < (byteArrayReadU64 ix 1).toNat ∧ (acctMktInsurance m2).toNat +
-      (byteArrayReadU64 ix 1).toNat = (acctMktInsurance m1).toNat ∧ acctMktInsFronted m2 = acctMktInsFronted m1 ∧
-      acctMktStatus m2 = acctMktStatus m1 :=
-  let ⟨b, auth, _, hNz, hAu, hPos, hLe, _, _, Pre, P⟩ := handleWithdrawInsurance_gen hB hPol h
-  law_inst Pre P (fun _ => rfl) (fun _ hR => by
+    (hPol : CpiPolicyAgave pid hCpi) (hNe22 : pid ≠ splToken2022ProgId) {post : SvmState}
+    (h : handleWithdrawInsurance ACC_MEM_LO (serializeTxWithCpi c metas signers ix pid hCpi) = .ok () post) :
+    CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
+    CoreMktTouched pid c (commitTx c metas signers post) fun m1 m2 => acctMktInsuranceAuth m1 ≠ Pubkey.zero ∧
+    acctMktInsuranceAuth m1 ∈ signers ∧ 0 < (byteArrayReadU64 ix 1).toNat ∧ (acctMktInsurance m2).toNat +
+    (byteArrayReadU64 ix 1).toNat = (acctMktInsurance m1).toNat ∧ acctMktInsFronted m2 = acctMktInsFronted m1 ∧
+    acctMktStatus m2 = acctMktStatus m1 :=
+  let ⟨b, auth, _, hNz, hAu, hPos, hLe, _, _, Pre, P⟩ := handleWithdrawInsurance_gen hB hPol hNe22 h
+  law_inst hNe22 Pre P (fun _ => rfl) (fun _ hR => by
     have hRd : Market.readBytes (b.acct 1).data = Market.read b.sPre (b.dataPtr 1) := Pre.stRead
     rw [← hRd] at hNz hAu hLe
-    have hA : acctMktInsuranceAuth (b.acct 1) = b.key 2 := hAu
+    let hA : acctMktInsuranceAuth (b.acct 1) = b.key 2 := hAu
     exact ⟨hNz, hA ▸ auth.signer, UInt64.lt_iff_toNat_lt.mp hPos, u64SubEq (congrArg Market.insurance hR) hLe,
-      congrArg Market.insFronted hR, congrArg Market.status hR⟩) fun _ _ q _ _ => ⟨fun h => q.2.2.2.2.2.trans h,
-      fun h2 h1 => congrArg UInt64.toNat q.2.2.2.2.1 ▸ h1.resolve_left fun hs => absurd (q.2.2.2.2.2.symm.trans h2) hs,
-      Or.inl ⟨q.1, q.2.1, congrArg UInt64.toNat q.2.2.2.2.1, by omega⟩⟩
+      congrArg Market.insFronted hR, congrArg Market.status hR⟩)
+    fun _ _ q _ _ => ⟨fun h => q.2.2.2.2.2.trans h,
+    fun h2 h1 => congrArg UInt64.toNat q.2.2.2.2.1 ▸ h1.resolve_left fun hs => absurd (q.2.2.2.2.2.symm.trans h2) hs,
+    Or.inl ⟨q.1, q.2.1, congrArg UInt64.toNat q.2.2.2.2.1, by omega⟩⟩
 theorem core_depositBuffer_mktInsStepLaw (hB : AgaveTxBounds c metas signers ix) {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave pid hCpi) {post : SvmState} (h : handleDepositBuffer ACC_MEM_LO (serializeTxWithCpi c metas
-      signers ix pid hCpi) = .ok () post) : CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
-      CoreMktTouched pid c (commitTx c metas signers post) fun m1 m2 => acctMktInsurance m2 = acctMktInsurance m1 ∧
-      acctMktInsFronted m2 = acctMktInsFronted m1 ∧ acctMktStatus m2 = acctMktStatus m1 ∧ 0 < (byteArrayReadU64 ix
-      1).toNat ∧ (Market.readBytes m2.data).buffer = (Market.readBytes m1.data).buffer + byteArrayReadU64 ix 1 :=
-  let ⟨_, _, hPos, _, _, _, Pre, P⟩ := handleDepositBuffer_gen hB hPol h
-  law_inst Pre P (fun _ => rfl) (fun _ hR => ⟨congrArg Market.insurance hR, congrArg Market.insFronted hR, congrArg
-    Market.status hR, UInt64.lt_iff_toNat_lt.mp hPos, congrArg Market.buffer hR⟩) fun _ _ q => law_keep q.2.2.1 q.2.1
-    (Nat.le_of_eq (congrArg _ q.1.symm))
-theorem core_withdrawBuffer_mktInsStepLaw (hB : AgaveTxBounds c metas signers ix) {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave pid hCpi) {post : SvmState} (h : handleWithdrawBuffer ACC_MEM_LO (serializeTxWithCpi c metas
-      signers ix pid hCpi) = .ok () post) : CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
-      CoreMktTouched pid c (commitTx c metas signers post) fun m1 m2 => acctMktInsurance m2 = acctMktInsurance m1 ∧
-      acctMktInsFronted m2 = acctMktInsFronted m1 ∧ acctMktStatus m2 = acctMktStatus m1 ∧ 0 < (byteArrayReadU64 ix
-      1).toNat ∧ (Market.readBytes m2.data).buffer.toNat + (byteArrayReadU64 ix 1).toNat = (Market.readBytes
-      m1.data).buffer.toNat :=
-  let ⟨b, _, _, _, _, hPos, hLe, _, _, Pre, P⟩ := handleWithdrawBuffer_gen hB hPol h
-  let hRd : Market.readBytes (b.acct 1).data = Market.read b.sPre (b.dataPtr 1) := Pre.stRead
-  law_inst Pre P (fun _ => rfl) (fun _ hR => ⟨congrArg Market.insurance hR, congrArg Market.insFronted hR, congrArg
-    Market.status hR, UInt64.lt_iff_toNat_lt.mp hPos, u64SubEq (congrArg Market.buffer hR) (hRd ▸ hLe)⟩) fun _ _ q =>
+    (hPol : CpiPolicyAgave pid hCpi) (hNe22 : pid ≠ splToken2022ProgId) {post : SvmState}
+    (h : handleDepositBuffer ACC_MEM_LO (serializeTxWithCpi c metas signers ix pid hCpi) = .ok () post) :
+    CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
+    CoreMktTouched pid c (commitTx c metas signers post) fun m1 m2 => acctMktInsurance m2 = acctMktInsurance m1 ∧
+    acctMktInsFronted m2 = acctMktInsFronted m1 ∧ acctMktStatus m2 = acctMktStatus m1 ∧
+    0 < (byteArrayReadU64 ix 1).toNat ∧
+    (Market.readBytes m2.data).buffer = (Market.readBytes m1.data).buffer + byteArrayReadU64 ix 1 :=
+  let ⟨_, _, hPos, _, _, _, Pre, P⟩ := handleDepositBuffer_gen hB hPol hNe22 h
+  law_inst hNe22 Pre P (fun _ => rfl) (fun _ hR => ⟨congrArg Market.insurance hR, congrArg Market.insFronted hR,
+    congrArg Market.status hR, UInt64.lt_iff_toNat_lt.mp hPos, congrArg Market.buffer hR⟩) fun _ _ q =>
     law_keep q.2.2.1 q.2.1 (Nat.le_of_eq (congrArg _ q.1.symm))
 theorem mktInsStepLaw_of_repayRecord {pid : Pubkey} {sg : List Pubkey} {m1 m2 : ChainAcct} {capDeb : UInt64}
     (hR : Market.readBytes m2.data = { Market.readBytes m1.data with
@@ -299,7 +302,6 @@ theorem coreMktInsStep_combinedInsStep {poolKey : Pubkey} {c' : Chain} {k : Pubk
     (acctMktStatus m1 = STATUS_RESOLVED)) ((acctMktInsurance m2).toNat, (acctMktInsFronted m2).toNat, S, decide
     (acctMktStatus m2 = STATUS_RESOLVED)) := .coreMktStep (hStep k m1 m2 h1 h2) hL1 hL2 hAuth hPoolNZ hNoSig rfl
 end CoreMktInsLaw
-
 /-! ### Compiled initialization -/
 svm_struct InsPoolHeader where
   magic : u32 @ 0
@@ -319,9 +321,8 @@ def initSystemCalls (pool payer mkt sysProg : AccountView) (ix : LeanSVM.ByteSli
   if balance < rent then CPI.systemTransfer sysProg payer pool (rent - balance)
   systemAllocateInsPoolSigned sysProg pool InsPoolOff.size mkt.keyPtr (ix.ptr + 2) delay bump (poolTag kind)
   systemAssignInsPoolSigned sysProg pool progId mkt.keyPtr (ix.ptr + 2) delay bump (poolTag kind)
-private theorem of_unit_bind {f g : SolanaM Unit} {s t : SvmState} (h : (f >>= fun _ => g) s = .ok () t) : ∃ u,
-    f s = .ok () u ∧ g u = .ok () t := let ⟨⟨⟩, u, hu, ht⟩ := (bind_ok_iff ..).mp h
-  ⟨u, hu, ht⟩
+private theorem of_unit_bind {f g : SolanaM Unit} {s t : SvmState} (h : (f >>= fun _ => g) s = .ok () t) :
+    ∃ u, f s = .ok () u ∧ g u = .ok () t := (bind_ok_iff ..).mp h |>.elim fun _ => id
 private theorem initPool_sys {input : Ptr} {s post : SvmState} {pool payer mkt dex mint perc sys : AccountView}
     {ix : LeanSVM.ByteSlice} {progId : Ptr} (hParse : parseStrict7 input PErr.aliasedAccounts s = .ok (pool, payer, mkt,
     dex, mint, perc, sys, ix, progId) s) (hRun : handleInitPool input s = .ok () post) : let d := pool.dataPtr
@@ -642,4 +643,21 @@ theorem compiled_loss_preserves_vault_bound {d m p lp : Ptr} {s s' : SvmState} {
   let ⟨_, _, _, _, _, _, _, _, ctx, _, _, _, hV, _, _, hBuckets, _⟩ := settleFirewallLoss_spec hFrame pnl loss
     allowBankrupt s s' ret rfl rfl rfl rfl hRun
   ctx.rd ▸ hBuckets ▸ hV ▸ hSolvent
+section
+open Core.VaultOps TypedVaultSpecs in
+theorem core_withdrawBuffer_mktInsStepLaw {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (hB : AgaveTxBounds c metas signers ix) {hCpi : VerifyCpiHandler}
+    (hPol : CpiPolicyAgave pid hCpi) (hNe22 : pid ≠ splToken2022ProgId) {post : SvmState} (h : handleWithdrawBuffer
+    ACC_MEM_LO (serializeTxWithCpi c metas signers ix pid hCpi) = .ok () post) :
+    CoreMktInsStep pid signers c (commitTx c metas signers post) ∧
+    CoreMktTouched pid c (commitTx c metas signers post) fun m1 m2 => acctMktInsurance m2 = acctMktInsurance m1 ∧
+    acctMktInsFronted m2 = acctMktInsFronted m1 ∧ acctMktStatus m2 = acctMktStatus m1 ∧ 0 <
+    (byteArrayReadU64 ix 1).toNat ∧ (Market.readBytes m2.data).buffer.toNat + (byteArrayReadU64 ix 1).toNat =
+    (Market.readBytes m1.data).buffer.toNat :=
+  let ⟨b, _, _, _, _, hPos, hLe, _, _, Pre, P⟩ := handleWithdrawBuffer_gen hB hPol hNe22 h
+  let hRd : Market.readBytes (b.acct 1).data = Market.read b.sPre (b.dataPtr 1) := Pre.stRead
+  law_inst hNe22 Pre P (fun _ => rfl) (fun _ hR => ⟨congrArg Market.insurance hR, congrArg Market.insFronted hR,
+    congrArg Market.status hR, UInt64.lt_iff_toNat_lt.mp hPos, u64SubEq (congrArg Market.buffer hR) (hRd ▸ hLe)⟩)
+    fun _ _ q => law_keep q.2.2.1 q.2.1 (Nat.le_of_eq (congrArg _ q.1.symm))
+end
 end Percolator.Verify.TypedModuleMathAndIns

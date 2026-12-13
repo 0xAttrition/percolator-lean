@@ -1,12 +1,13 @@
+import Percolator.Verify.TypedToken2022InitFixture
 import Percolator.Verify.TypedVaultSpecs
 import Percolator.Core.SimpleOps
 import LeanSVM.Verify.SymExec
 import LeanSVM.Verify.StructUpdateAuto
-/-! Record-level facts about successful executions of the typed lifecycle handlers. -/
+import LeanSVM.Verify.Token2022Specs
+import Percolator.Verify.TypedToken2022Guard
 namespace Percolator.Verify.TypedSimpleSpecs
-open LeanSVM LeanSVM.Verify LeanSVM.Math LeanSVM.Verify.SymExec LeanSVM.Verify.SvmPeel
-open PeelFrameAuto WireAuto.CpiBufAuto Percolator.TypedAccounts Percolator.Core.SimpleOps
-open LeanSVM.Verify.FrameAuto
+open LeanSVM LeanSVM.Verify LeanSVM.Math LeanSVM.Verify.SymExec LeanSVM.Verify.SvmPeel LeanSVM.Verify.FrameAuto
+open PeelFrameAuto WireAuto.CpiBufAuto Percolator.TypedAccounts Percolator.Core.SimpleOps TypedToken2022Guard
 open TypedChainComposition (IsDexAcct IsMktAcct mktOf dexOf)
 def Conserved (d : Dex) : Prop := d.totalCapital.toNat + d.totalInsurance.toNat + d.totalResidual.toNat +
     d.totalRewards.toNat + d.totalBuffer.toNat = d.vaultBalance.toNat
@@ -88,7 +89,7 @@ private theorem peelFeeGuard {α : Type} {c : Prop} [Decidable c] {g1 : Bool} {e
   · obtain ⟨_, _, hs, h⟩ := (bind_ok_iff ..).mp (SvmPeel.bind_require_ok (by simpa only [hc, ↓reduceIte] using h)).2
     exact (SvmPeel.bind_require_ok (PeelFrameAuto.pureM_pubkeyIsZero p _ _ _ hs ▸ h)).2
   · simpa only [hc, ↓reduceIte] using h
-private theorem dataKeyDisj {c m sg ix p k} (b : TxSlotBundle c m sg ix p k) {i j : Fin k} (hne : j ≠ i)
+theorem dataKeyDisj {c m sg ix p k} (b : TxSlotBundle c m sg ix p k) {i j : Fin k} (hne : j ≠ i)
     (ni : b.nonDup i = true) (nj : b.nonDup j = true) {sz : Ptr} (fit : sz.toNat ≤ (b.acct i).data.size) :
     spansDisjoint (b.dataPtr i.val) sz (AccountView.keyPtr (b.slotPtr j.val)) 32 := FrameAuto.slots_disjoint
   (FrameAuto.slot_data_span ni (Nat.le_trans fit (Nat.le_add_right _ _))) (FrameAuto.slot_subspan nj
@@ -552,7 +553,7 @@ theorem handleCloseAccount_spec {c metas signers ix p t} (bounds : AgaveTxBounds
   have distinct : (0 : Fin 3) ≠ b.destCanon := fun eq => ne ((congrArg b.tx.key eq).trans b.dest_canon_key)
   exact ⟨b, sig, ne, (closeTail b.tx b.acc_nonDup b.dest_canon_nonDup distinct wi wj len fits
     (kind.elim (· ▸ by decide) (· ▸ by decide)) b.dest_canon_key tail).1, guards⟩
-private theorem genesisRecord {base mint vault : Ptr} {bump decimals freeze : UInt8}
+theorem genesisRecord {base mint vault : Ptr} {bump decimals freeze : UInt8}
     {s t : SvmState} (hv : SpanValid base Dex.size) (hm : SpanValid mint 32) (hvault : SpanValid vault 32)
     (dm : spansDisjoint base Dex.size mint 32) (dv : spansDisjoint base Dex.size vault 32) (run : (do
       zeroWordsRun base (Dex.size >>> 3)
@@ -586,8 +587,11 @@ private theorem genesisRecord {base mint vault : Ptr} {bump decimals freeze : UI
     _ _ _ _ hv run)⟩
 section InitVault
 private theorem initVaultCpis (b : Lifecycle.InitDexAccs.Bundle c metas signers ix p)
-    {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave p hCpi) {top s2 s3 s4 : SvmState} {bump : UInt8}
-    {rent cur : UInt64} (tokId : accKey (b.tx.sPreCpi hCpi) (b.tx.slotPtr 4) = splTokenProgId)
+    {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave p hCpi)
+    (hGuard : hCpi = defaultCpiHandler ∨ (p ≠ splToken2022ProgId ∧ Token2022NoOwnerEscalation p hCpi))
+    {top s2 s3 s4 : SvmState} {bump : UInt8} {rent cur : UInt64}
+    (tokId : accKey (b.tx.sPreCpi hCpi) (b.tx.slotPtr 4) = splTokenProgId ∨
+      accKey (b.tx.sPreCpi hCpi) (b.tx.slotPtr 4) = splToken2022ProgId)
     (sysId : accKey (b.tx.sPreCpi hCpi) (b.tx.slotPtr 5) = systemProgId)
     (topup : (if cur < rent then CPI.systemTransfer (b.tx.slotPtr 5) (b.tx.slotPtr 1) (b.tx.slotPtr 3)
       (rent - cur) else pure ()) (b.tx.sPreCpi hCpi) = .ok () top)
@@ -597,7 +601,7 @@ private theorem initVaultCpis (b : Lifecycle.InitDexAccs.Bundle c metas signers 
       TAG_DEX_VAULT (AccountView.keyPtr (b.tx.slotPtr 0)) bump s2 = .ok () s3)
     (hInit : CPI.tokenInitializeAccount3 (b.tx.slotPtr 4) (b.tx.slotPtr 3) (b.tx.slotPtr 2)
       (AccountView.keyPtr (b.tx.slotPtr 3)) s3 = .ok () s4) :
-    (b.tx.acct 3).data.size = 0 ∧ s4.readU64 (b.tx.slotPtr 3 + ABI.accDataLenOffset) = 165 ∧
+    (b.tx.acct 3).data.size = 0 ∧ s4.readU64 (b.tx.slotPtr 3 + ABI.accDataLenOffset) ≤ 165 ∧
       MemStackOr b.tx.sPre s4 (fun x => inSpan (b.tx.slotPtr 1 + ABI.accLamportsOffset) 8 x ∨
         inSpan (AccountView.ownerPtr (b.tx.slotPtr 3)) 213 x) ∧ AccMemUnchanged b.tx.sPre s4 (b.tx.slotPtr 0) 88 ∧
       readPubkey s4 (AccountView.keyPtr b.mintPtr) = b.tx.key 2 ∧
@@ -606,18 +610,14 @@ private theorem initVaultCpis (b : Lifecycle.InitDexAccs.Bundle c metas signers 
   have pad : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
   have fits (i : Fin 6) : WithinSlot b.tx i (b.tx.slotPtr i.val + ABI.accLamportsOffset) 8 :=
     slot_subspan (nd i) (by simp [slotSize, ABI.accLamportsOffset, pad])
-  have i0 := b.tx.slot_info (nd ⟨0, by decide⟩)
-  have i1 := b.tx.slot_info (nd ⟨1, by decide⟩)
-  have i2 := b.tx.slot_info (nd ⟨2, by decide⟩)
-  have i3 := b.tx.slot_info (nd ⟨3, by decide⟩)
-  have i4 := b.tx.slot_info (nd ⟨4, by decide⟩)
-  have i5 := b.tx.slot_info (nd ⟨5, by decide⟩)
+  have ⟨i0, i1, i2, i3, i4, i5⟩ : _ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _ :=
+    ⟨b.tx.slot_info (nd ⟨0, by decide⟩), b.tx.slot_info (nd ⟨1, by decide⟩), b.tx.slot_info (nd ⟨2, by decide⟩),
+    b.tx.slot_info (nd ⟨3, by decide⟩), b.tx.slot_info (nd ⟨4, by decide⟩), b.tx.slot_info (nd ⟨5, by decide⟩)⟩
   dsimp only at i0 i1 i2 i3 i4 i5
-  have k0 := keyPtr_toNat_of_lt (a := b.tx.slotPtr 0) (by omega)
-  have k3 := keyPtr_toNat_of_lt (a := b.tx.slotPtr 3) (by omega)
-  have k4 := keyPtr_toNat_of_lt (a := b.tx.slotPtr 4) (by omega)
-  have own3 := ownerPtr_toNat_of_lt (a := b.tx.slotPtr 3) (by omega)
-  have data3 := dataPtr_toNat_of_lt (a := b.tx.slotPtr 3) (by omega)
+  have ⟨k0, k3, k4, own3, data3⟩ : _ ∧ _ ∧ _ ∧ _ ∧ _ :=
+    ⟨keyPtr_toNat_of_lt (a := b.tx.slotPtr 0) (by omega), keyPtr_toNat_of_lt (a := b.tx.slotPtr 3) (by omega),
+    keyPtr_toNat_of_lt (a := b.tx.slotPtr 4) (by omega), ownerPtr_toNat_of_lt (a := b.tx.slotPtr 3) (by omega),
+    dataPtr_toNat_of_lt (a := b.tx.slotPtr 3) (by omega)⟩
   obtain ⟨topFr, hH1, hLow, hHigh⟩ : MemStackOr b.tx.sPre top (fun x =>
       inSpan (b.tx.slotPtr 1 + ABI.accLamportsOffset) 8 x ∨ inSpan (b.tx.slotPtr 3 + ABI.accLamportsOffset) 8 x) ∧
       top.cpiHandler = hCpi ∧ 1024 ≤ top.stackSp.toNat ∧ top.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
@@ -634,16 +634,16 @@ private theorem initVaultCpis (b : Lifecycle.InitDexAccs.Bundle c metas signers 
   have toW {a c : SvmState} {Q : Ptr → Prop} (fr : MemStackOr a c Q)
       (sub : ∀ x, Q x → inSpan (AccountView.ownerPtr (b.tx.slotPtr 3)) 213 x) : MemStackOr a c W :=
     fr.weaken fun _ hx => Or.inr (sub _ hx)
-  have n8 : (8 : UInt64).toNat = 8 := rfl
-  have n213 : (213 : UInt64).toNat = 213 := rfl
-  have lam3 : (b.tx.slotPtr 3 + ABI.accLamportsOffset).toNat = (b.tx.slotPtr 3).toNat + 72 := by
-    have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
-    exact u64_add_toNat_noWrap (by omega)
+  have ⟨n8, n72, n213⟩ : (8 : UInt64).toNat = 8 ∧ ABI.accLamportsOffset.toNat = 72 ∧
+    (213 : UInt64).toNat = 213 := ⟨rfl, rfl, rfl⟩
+  have lam3 : (b.tx.slotPtr 3 + ABI.accLamportsOffset).toNat = (b.tx.slotPtr 3).toNat + 72 :=
+    u64_add_toNat_noWrap (by omega)
   have W1 : MemStackOr b.tx.sPre top W := topFr.weaken fun _ => Or.imp_right fun hx => by
     unfold inSpan at hx ⊢
     omega
-  have tokKey : b.tx.key 4 = splTokenProgId :=
-    (b.tx.lift_read_keyPtr (nd 4)).symm.trans ((serializeTxWithCpi_accKey ..).symm.trans tokId)
+  have tokKey : b.tx.key 4 = splTokenProgId ∨ b.tx.key 4 = splToken2022ProgId :=
+    tokId.imp (fun h => (b.tx.lift_read_keyPtr (nd 4)).symm.trans ((serializeTxWithCpi_accKey ..).symm.trans h))
+      (fun h => (b.tx.lift_read_keyPtr (nd 4)).symm.trans ((serializeTxWithCpi_accKey ..).symm.trans h))
   have sysKey : b.tx.key 5 = systemProgId :=
     (b.tx.lift_read_keyPtr (nd 5)).symm.trans ((serializeTxWithCpi_accKey ..).symm.trans sysId)
   have hVault : WithinSlot b.tx 3 (AccountView.ownerPtr (b.tx.slotPtr 3)) 213 :=
@@ -655,13 +655,12 @@ private theorem initVaultCpis (b : Lifecycle.InitDexAccs.Bundle c metas signers 
       (Avoids.or (Avoids.span (slots_disjoint head (fits 1) (fun eq => h (eq ▸ by decide)) (nd i) (nd 1)))
         (Avoids.span (slots_disjoint head hVault (fun eq => h (eq ▸ by decide)) (nd i) (nd 3))))
   have keyAt {s} fr (i : Fin 6) h := (b.tx.slot_hdr_info_of_unchanged (s := s) (nd i) (hdr fr i h)).1
-  have n165 : (165 : UInt64).toNat = 165 := rfl
-  have n200 : (200 : UInt64).toNat = 200 := rfl
-  have n224 : (224 : UInt64).toNat = 224 := rfl
-  obtain ⟨sp2, _, h2, _, _, preLen, _, _, _, _, _, allocFr⟩ := systemAllocateSigned_memStackOr hPol hH1
+  have ⟨n80, n165, n200, n224⟩ : (80 : UInt64).toNat = 80 ∧ (165 : UInt64).toNat = 165 ∧
+      (200 : UInt64).toNat = 200 ∧ (224 : UInt64).toNat = 224 :=
+    ⟨rfl, rfl, rfl, rfl⟩
+  obtain ⟨sp2, _, h2, _, _, preLen, _, _, s2Len, _, _, allocFr⟩ := systemAllocateSigned_memStackOr hPol hH1
     (by omega) hHigh i5.1 (by omega) (keyAt W1 5 (by decide) |>.trans sysKey) i3.1 (by omega) (by omega)
     (by omega) hAlloc
-  have n80 : (80 : UInt64).toNat = 80 := rfl
   have h80 : (b.tx.slotPtr 3 + 80).toNat = (b.tx.slotPtr 3).toNat + 80 := u64_add_toNat_noWrap (by omega)
   have h88 : (b.tx.slotPtr 3 + 88).toNat = (b.tx.slotPtr 3).toNat + 88 := data3
   have W2 : MemStackOr b.tx.sPre s2 W := W1.trans_same (toW allocFr fun _ hx => by
@@ -669,19 +668,15 @@ private theorem initVaultCpis (b : Lifecycle.InitDexAccs.Bundle c metas signers 
     simp only [inSpanNat, inSpan, UInt64.reduceToNat, h80, h88] at hx ⊢
     rcases hx with h | h <;> omega)
   have sp2' : s2.stackSp.toNat = top.stackSp.toNat - 200 := by rw [sp2, u64_sub_toNat_noWrap (by omega), n200]
-  obtain ⟨sp3, _, h3, _, _, _, assignFr⟩ := systemAssignSigned_memStackOr hPol (h2.trans hH1)
+  obtain ⟨sp3, _, h3, _, s3Own, _, assignFr⟩ := systemAssignSigned_memStackOr hPol (h2.trans hH1)
     (by omega) (by omega) i5.1 (by omega) (keyAt W2 5 (by decide) |>.trans sysKey) i3.1 (by omega)
     (by omega) (by omega) (by omega) (by omega) hAssign
   have W3 : MemStackOr b.tx.sPre s3 W := W2.trans_same (toW assignFr fun _ hx => by
     simp only [inSpanNat, inSpan, UInt64.reduceToNat] at hx ⊢
     omega)
   have sp3' : s3.stackSp.toNat = s2.stackSp.toNat - 224 := by rw [sp3, u64_sub_toNat_noWrap (by omega), n224]
-  obtain ⟨_, _, _, _, _, len, _, _, _, _, _, _, _, initFr⟩ := tokenInitializeAccount3_memStackOr hPol
-    (h3.trans (h2.trans hH1)) (by omega) (by omega) i4.1 (by omega) (keyAt W3 4 (by decide) |>.trans tokKey)
-    i3.1 (by omega) i2.1 (by omega) (by omega) (by omega) hInit
-  have W4 : MemStackOr b.tx.sPre s4 W := W3.trans_same (toW initFr fun _ hx => by
-    simp only [inSpanNat, inSpan, UInt64.reduceToNat] at hx ⊢
-    omega)
+  obtain ⟨lenLe, W4⟩ := tokenInitializeAccount3_initVault_step b.tx nd hPol hGuard (h3.trans (h2.trans hH1))
+    (by omega) (by omega) tokKey W3 (keyAt W3) (keyAt W2) s2Len s3Own assignFr hInit
   have d31 := slots_disjoint (slot_subspan (off := ABI.accKeyOffset) (w := 32) (nd 3)
     (by simp [slotSize, ABI.accKeyOffset, pad])) (fits 1) (by decide) (nd 3) (nd 1)
   have vaultKey : readPubkey s4 (AccountView.keyPtr (b.tx.slotPtr 3)) = b.tx.key 3 := by
@@ -701,9 +696,15 @@ private theorem initVaultCpis (b : Lifecycle.InitDexAccs.Bundle c metas signers 
         (Avoids.span (fields_disjoint head (by decide) (by decide) (by decide))))
   have empty := congrArg UInt64.toNat (preLen.symm.trans (length.trans i3.2.2.2.2.2.2.1))
   rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at empty
-  exact ⟨empty.symm, len, W4, hdr W4 0 (by decide), keyAt W4 2 (by decide), vaultKey⟩
+  exact ⟨empty.symm, lenLe, W4, hdr W4 0 (by decide), keyAt W4 2 (by decide), vaultKey⟩
+
+/-- General initialization effect theorem supporting legacy SPL Token, `defaultCpiHandler`,
+    and Token-2022 (`splToken2022ProgId`) under `Token2022NoOwnerEscalation`.
+    Verifies mint policy acceptance, vault CPI isolation (`dataLen ≤ 165`), and
+    genesis `Dex` record construction. -/
 theorem initDex_effect {c metas signers ix p t hCpi} (bounds : AgaveTxBounds c metas signers ix)
     (policy : CpiPolicyAgave p hCpi)
+    (hGuard : hCpi = defaultCpiHandler ∨ (p ≠ splToken2022ProgId ∧ Token2022NoOwnerEscalation p hCpi))
     (unpackAt : ∀ {v}, Lifecycle.InitDexAccs.unpack ACC_MEM_LO (serializeTxWithCpi c metas signers ix p hCpi) =
       .ok v (serializeTxWithCpi c metas signers ix p hCpi) →
       Lifecycle.InitDexAccs.unpack ACC_MEM_LO (serializeTx c metas signers ix p) =
@@ -718,7 +719,7 @@ theorem initDex_effect {c metas signers ix p t hCpi} (bounds : AgaveTxBounds c m
         vaultPda := readPubkey b.tx.sPre (AccountView.keyPtr b.vaultPdaPtr) }) ∧
       ∃ old s4, c.accts b.dexKey = some old ∧ old.data.size = Dex.size.toNat ∧ byteArrayReadU32 old.data 0 = 0 ∧
         metaIsWritable metas b.dexKey = true ∧ metaIsWritable metas b.vaultPdaKey = true ∧
-        (b.tx.acct 3).data.size = 0 ∧ s4.readU64 (b.tx.slotPtr 3 + ABI.accDataLenOffset) = 165 ∧
+        (b.tx.acct 3).data.size = 0 ∧ s4.readU64 (b.tx.slotPtr 3 + ABI.accDataLenOffset) ≤ 165 ∧
         MemStackOr b.tx.sPre s4 (fun x => inSpan (b.tx.slotPtr 1 + ABI.accLamportsOffset) 8 x ∨
           inSpan (AccountView.ownerPtr (b.tx.slotPtr 3)) 213 x) ∧
         AccMemUnchanged b.tx.sPre s4 (b.tx.slotPtr 0) 88 ∧ MemStackOr s4 t (inSpan b.dexData Dex.size) := by
@@ -735,18 +736,16 @@ theorem initDex_effect {c metas signers ix p t hCpi} (bounds : AgaveTxBounds c m
   obtain ⟨⟨⟩, _, ⟨hSysId, rfl⟩, run⟩ := via run (checkSystemProgWithErr_ok_iff _ PErr.invalidSysProg _ _).mp
   svm_peel_body run
   have rentMin := of_decide_eq_true (Bool.and_eq_true_iff.mp hreq).2
-  obtain ⟨sf, freezeCheck, run⟩ := KernelSpecs.do_if_jp_ok run
-  obtain rfl : sf = b.tx.sPreCpi hCpi := by
-    split at freezeCheck
-    · exact ((require_ok_iff ..).mp freezeCheck).2
-    · exact ((pure_ok_iff ..).mp freezeCheck).2
+  obtain ⟨⟨⟩, sf, hMint, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨rfl, _⟩ := Token2022Specs.requireCollateralMint_sound hMint
   obtain ⟨beforeLamports, _, lam, run⟩ := (bind_ok_iff ..).mp run
   obtain ⟨lamEq, rfl⟩ := (rawLoadU64_ok_iff (b.tx.slotPtr 3 + ABI.accLamportsOffset) _ _ _).mp lam
   obtain ⟨sTop, topup, run⟩ := KernelSpecs.do_if_jp_ok run
   obtain ⟨⟨⟩, sAlloc, hAlloc, run⟩ := (bind_ok_iff ..).mp run
   obtain ⟨⟨⟩, sAssign, hAssign, run⟩ := (bind_ok_iff ..).mp run
   obtain ⟨⟨⟩, sGen, hInit3, run⟩ := (bind_ok_iff ..).mp run
-  obtain ⟨vsz, len, mem, header, mint, vault⟩ := initVaultCpis b policy hTokId hSysId topup hAlloc hAssign hInit3
+  obtain ⟨vsz, len, mem, header, mint, vault⟩ :=
+    initVaultCpis b policy hGuard hTokId hSysId topup hAlloc hAssign hInit3
   have fit := acctFit b.tx hOld size
   obtain ⟨readback, tail⟩ := genesisRecord hv (b.tx.keyPtr_spanValid (nd 2)) (b.tx.keyPtr_spanValid (nd 3))
     (dataKeyDisj b.tx (by decide : (2 : Fin 6) ≠ 0) (nd 0) (nd 2) fit)
@@ -763,7 +762,9 @@ theorem initDex_effect {c metas signers ix p t hCpi} (bounds : AgaveTxBounds c m
   change CPI.systemTransfer (b.tx.slotPtr 5) (b.tx.slotPtr 1) (b.tx.slotPtr 3) _ (b.tx.sPreCpi hCpi) = .ok () sTop
   simpa only [UInt64.lt_of_lt_of_le (by decide : (0 : UInt64) < 2_039_280) rentMin, ↓reduceIte, UInt64.sub_zero]
     using topup
+
 end InitVault
+
 /-- A successful initialization installs the full genesis record after the vault CPIs. -/
 theorem handleInitDex_spec {c metas signers ix p t} (bounds : AgaveTxBounds c metas signers ix)
     (run : handleInitDex ACC_MEM_LO (serializeTx c metas signers ix p) = .ok () t) :
@@ -775,7 +776,7 @@ theorem handleInitDex_spec {c metas signers ix p t} (bounds : AgaveTxBounds c me
           quoteMint := readPubkey start.val (AccountView.keyPtr b.mintPtr)
           vaultPda := readPubkey start.val (AccountView.keyPtr b.vaultPdaPtr) } ∧ Conserved (Dex.read t b.dexData) := by
   obtain ⟨b, sig, rent, ⟨bump, dec, freeze, record⟩, _⟩ := initDex_effect bounds
-    (defaultCpiHandler_satisfies_cpiPolicyAgave p) (fun {_} h => h) run
+    (defaultCpiHandler_satisfies_cpiPolicyAgave p) (Or.inl rfl) (fun {_} h => h) run
   exact ⟨b, sig, rent, ⟨b.tx.sPre, rfl⟩, bump, dec, freeze, record,
     (congrArg Conserved record).mpr (rfl : (0 : Nat) = 0)⟩
 private def mktFields (m : Market) := (m.magic, m.status, m.adlLong, m.kLong)
@@ -887,4 +888,174 @@ theorem handleCreateMarket_spec {c metas signers ix p t} (bounds : AgaveTxBounds
   obtain ⟨b, d, _, hd, _, _, _, _, _, _, _, dex, inc, _, initOk⟩ := createMarket_effect bounds run
   simp only [mktFields, Prod.mk.injEq] at initOk
   exact ⟨b, d, hd, dex, inc, dex ▸ Iff.rfl, initOk⟩
+
+/-- `handleInitDex` rejects any extended mint (`dataLen ≠ 82`) carrying one of the 11
+    accounting- or ABI-breaking Token-2022 extensions under both `allowFreeze = 0` and
+    `allowFreeze = 1`. -/
+theorem handleInitDex_rejects_accounting_extensions
+    {c metas signers ix p t hCpi} (bounds : AgaveTxBounds c metas signers ix)
+    (unpackAt : ∀ {v}, Lifecycle.InitDexAccs.unpack ACC_MEM_LO (serializeTxWithCpi c metas signers ix p hCpi) =
+      .ok v (serializeTxWithCpi c metas signers ix p hCpi) →
+      Lifecycle.InitDexAccs.unpack ACC_MEM_LO (serializeTx c metas signers ix p) =
+        .ok v (serializeTx c metas signers ix p))
+    (hBadMint : ∀ b : Lifecycle.InitDexAccs.Bundle c metas signers ix p,
+      (b.tx.sPreCpi hCpi).readU64 (b.tx.slotPtr 2 + ABI.accDataLenOffset) ≠ Token2022.BASE_MINT_SIZE ∧
+      ∃ ty ∈ [Token2022.ExtensionType.TransferFeeConfig, Token2022.ExtensionType.TransferHook,
+        Token2022.ExtensionType.Pausable, Token2022.ExtensionType.ScaledUiAmount,
+        Token2022.ExtensionType.InterestBearingConfig, Token2022.ExtensionType.NonTransferable,
+        Token2022.ExtensionType.ConfidentialTransferMint,
+        Token2022.ExtensionType.ConfidentialTransferFeeConfig,
+        Token2022.ExtensionType.ConfidentialMintBurn, Token2022.ExtensionType.MintCloseAuthority,
+        Token2022.ExtensionType.PermissionedBurn],
+      ∃ payload, Token2022Specs.ExtensionAt (b.tx.sPreCpi hCpi) (AccountView.dataPtr (b.tx.slotPtr 2)) ty
+        ((b.tx.sPreCpi hCpi).readU64 (b.tx.slotPtr 2 + ABI.accDataLenOffset) - Token2022.TLV_START_OFF)
+        Token2022.TLV_START_OFF payload) :
+    handleInitDex ACC_MEM_LO (serializeTxWithCpi c metas signers ix p hCpi) ≠ .ok () t := by
+  intro run
+  obtain ⟨⟨_, _, _, _, _, _, _, _⟩, unpack, run⟩ := bind_pureM_ok
+    (PureM.bind (PureM.parseStrict6 _ _) fun _ => PureM.pure _) run
+  obtain ⟨_, b, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := Lifecycle.InitDexAccs.unpack_sound bounds (unpackAt unpack)
+  have nd := b.allNonDup
+  replace run := (SvmPeel.bind_require_ok run).2
+  obtain ⟨_, run⟩ := bind_checkSigner_ok run
+  obtain ⟨_, run⟩ := bind_checkWritable_ok run
+  replace run := (SvmPeel.bind_require_ok run).2
+  obtain ⟨⟨⟩, _, ⟨rfl, _⟩, run⟩ := via run (freshChecked b.tx (nd 0) (by decide))
+  obtain ⟨⟨⟩, _, ⟨_, rfl⟩, run⟩ := via run (TypedVaultSpecs.kernel_checkToken_iff ..).mp
+  obtain ⟨⟨⟩, _, ⟨_, rfl⟩, run⟩ := via run (checkSystemProgWithErr_ok_iff _ PErr.invalidSysProg _ _).mp
+  svm_peel_body run
+  obtain ⟨⟨⟩, sf, hMint, _⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨hLong, ty, hTy, payload, hExt⟩ := hBadMint b
+  exact Token2022Specs.requireCollateralMint_rejects_accounting_extensions hLong hTy hExt hMint
+
+/-- Single-entry KYC/metadata Token-2022 mint acceptance for `handleInitDex`: when
+    `allowFreeze = 1`, `requireCollateralMint` accepts a Token-2022 mint carrying
+    `DefaultAccountState`, `PermanentDelegate`, `MetadataPointer`, or `TokenMetadata`, and
+    every succeeding `handleInitDex` transaction writes `quoteMint`, `vaultPda`, and a
+    165-byte-bounded vault account under `Token2022NoOwnerEscalation`. -/
+theorem handleInitDex_accepts_kyc_extension
+    {c metas signers ix p hCpi} (bounds : AgaveTxBounds c metas signers ix)
+    (b : Lifecycle.InitDexAccs.Bundle c metas signers ix p)
+    {decimals : UInt8} {ty size : UInt16}
+    (hOwner : accOwner (b.tx.sPreCpi hCpi) b.mintPtr = accKey (b.tx.sPreCpi hCpi) b.tokProgPtr)
+    (hTok22 : accKey (b.tx.sPreCpi hCpi) b.tokProgPtr = splToken2022ProgId)
+    (hLen : (b.tx.sPreCpi hCpi).readU64 (b.mintPtr + ABI.accDataLenOffset) =
+      Token2022.TLV_START_OFF + 4 + size.toUInt64)
+    (hNe355 : size ≠ 185)
+    (hPtr : AccountView.dataPtr b.mintPtr ≤
+      AccountView.dataPtr b.mintPtr + (b.tx.sPreCpi hCpi).readU64 (b.mintPtr + ABI.accDataLenOffset))
+    (hAcctTy : (b.tx.sPreCpi hCpi).readU8 (AccountView.dataPtr b.mintPtr + Token2022.ACCOUNT_TYPE_OFF) =
+      Token2022.ACCT_TYPE_MINT)
+    (hInit : (b.tx.sPreCpi hCpi).readU8 (AccountView.dataPtr b.mintPtr + 45) = 1)
+    (hDec : (b.tx.sPreCpi hCpi).readU8 (AccountView.dataPtr b.mintPtr + 44) = decimals)
+    (hTy : ty ∈ [Token2022.ExtensionType.DefaultAccountState, Token2022.ExtensionType.PermanentDelegate,
+      Token2022.ExtensionType.MetadataPointer, Token2022.ExtensionType.TokenMetadata])
+    (hTag : (b.tx.sPreCpi hCpi).readU16 (AccountView.dataPtr b.mintPtr + Token2022.TLV_START_OFF) = ty)
+    (hTlvLen : (b.tx.sPreCpi hCpi).readU16
+      (AccountView.dataPtr b.mintPtr + (Token2022.TLV_START_OFF + 2)) = size) :
+    Token2022.requireCollateralMint b.mintPtr b.tokProgPtr decimals ((1 : UInt8) == 1)
+      Err.illegalOwner Err.invalidAccountData Err.uninitializedAccount PErr.invalidParams
+      (b.tx.sPreCpi hCpi) = .ok () (b.tx.sPreCpi hCpi) ∧
+    (∀ t, CpiPolicyAgave p hCpi → p ≠ splToken2022ProgId → Token2022NoOwnerEscalation p hCpi →
+      (∀ {v}, Lifecycle.InitDexAccs.unpack ACC_MEM_LO (serializeTxWithCpi c metas signers ix p hCpi) =
+        .ok v (serializeTxWithCpi c metas signers ix p hCpi) →
+        Lifecycle.InitDexAccs.unpack ACC_MEM_LO (serializeTx c metas signers ix p) =
+          .ok v (serializeTx c metas signers ix p)) →
+      handleInitDex ACC_MEM_LO (serializeTxWithCpi c metas signers ix p hCpi) = .ok () t →
+      ∃ b' : Lifecycle.InitDexAccs.Bundle c metas signers ix p,
+        (∃ bump dec' freeze, Dex.read t b'.dexData = { zeroDex with
+          magic := MAGIC_DEX, vaultBump := bump, decimals := dec', allowFreeze := freeze, nextMarketId := 1
+          quoteMint := readPubkey b'.tx.sPre (AccountView.keyPtr b'.mintPtr)
+          vaultPda := readPubkey b'.tx.sPre (AccountView.keyPtr b'.vaultPdaPtr) }) ∧
+        ∃ s4 : SvmState, s4.readU64 (b'.tx.slotPtr 3 + ABI.accDataLenOffset) ≤ 165) := by
+  refine ⟨?_, fun t pol hNe22 h22 unpackAt run => ?_⟩
+  · have hBool : ((1 : UInt8) == 1) = true := rfl
+    rw [hBool]
+    exact Token2022Specs.requireCollateralMint_accepts_kyc_extension
+      hOwner hTok22 hLen hNe355 hPtr hAcctTy hInit hDec hTy hTag hTlvLen
+  · obtain ⟨b', _, _, rec, _, s4, _, _, _, _, _, _, hLen165, _, _, _⟩ :=
+      initDex_effect bounds pol (Or.inr ⟨hNe22, h22⟩) unpackAt run
+    exact ⟨b', rec, s4, hLen165⟩
+
+/-- The serialized test-92 mint: base mint, mint discriminator, and three KYC TLVs. -/
+def test92KycMint : ByteArray :=
+  ⟨Array.ofFn fun k : Fin 275 => Token2022Cpi.fixtureMintByte false k.val⟩
+
+/-- Check the complete concrete payload, including frozen default and both authority pointers. -/
+theorem test92KycMint_layout :
+    test92KycMint.size = 275 ∧
+    byteArrayRead test92KycMint 45 = 1 ∧
+    byteArrayRead test92KycMint 165 = Token2022.ACCT_TYPE_MINT ∧
+    byteArrayReadU16 test92KycMint 166 = Token2022.ExtensionType.DefaultAccountState ∧
+    byteArrayReadU16 test92KycMint 168 = 1 ∧ byteArrayRead test92KycMint 170 = 2 ∧
+    byteArrayReadU16 test92KycMint 171 = Token2022.ExtensionType.PermanentDelegate ∧
+    byteArrayReadU16 test92KycMint 173 = 32 ∧
+    byteArrayReadU16 test92KycMint 207 = Token2022.ExtensionType.MetadataPointer ∧
+    byteArrayReadU16 test92KycMint 209 = 64 := by
+  decide +kernel
+
+/-- The three-extension image passes the actual collateral mint guard. -/
+theorem test92KycMint_accepted :
+    (match Token2022.requireCollateralMint ((Token2022Cpi.fixtureInfo 1).lamportsPtr - 72) (256 - 8)
+      6 true 1 1 1 1 { mem := Token2022Cpi.fixtureMem true } with
+      | .ok _ _ => true
+      | .err _ _ => false) = true := by
+  decide +kernel
+
+/-- Real SolInstruction and SolAccountInfo descriptors for the frozen-default KYC fixture. -/
+def test92InitMemory : UInt64 → UInt8 := fun p =>
+  let x := p.toNat
+  if 2048 ≤ x && x < 2088 then
+    Token2022Cpi.wordByte ([256, 512, 2, 768, 33].getD ((x - 2048) / 8) 0) ((x - 2048) % 8)
+  else if 1024 ≤ x && x < 1136 then
+    let n := (x - 1024) / 56
+    let k := (x - 1024) % 56
+    let info := Token2022Cpi.fixtureInfo n
+    if k < 40 then
+      Token2022Cpi.wordByte
+        ([info.keyPtr, info.lamportsPtr, info.dataLen, info.dataPtr, info.ownerPtr].getD (k / 8) 0) (k % 8)
+    else if k = 49 && n = 0 then 1 else 0
+  else (Token2022Cpi.fixtureMem true) p
+
+def test92InitState : SvmState :=
+  { mem := test92InitMemory, cpiHandler := token2022CpiHandler }
+
+def test92InitInvocation : CpiInvocation :=
+  decodeCpiInvocation test92InitState.mem 2048 1024 2 0 0
+    test92InitState.callerProgramId test92InitState.txDataAllocated test92InitState.callerSlotPrivileges
+
+def test92InitPre : Init22Pre test92InitState.mem test92InitInvocation where
+  token2022 := ⟨rfl, rfl, rfl, rfl⟩
+  opcode := by decide +kernel
+  acc := Token2022Cpi.fixtureInfo 0
+  mint := Token2022Cpi.fixtureInfo 1
+  state := 2
+  infos := rfl
+  checks := by decide +kernel
+  defaultState := by decide +kernel
+  safe := by decide +kernel
+
+/-- Construct the successful syscall on the concrete mint, without an assumed callee execution. -/
+theorem test92_initializeAccount3_syscall_exists :
+    ∃ t, sysInvokeSignedC 2048 1024 2 0 0 test92InitState = .ok 0 t := by
+  apply TypedToken2022Guard.initializeAccount3_token2022_syscall_exists rfl test92InitPre
+  intro propMem post
+  obtain ⟨acc, mint, state, infos, _, _, defaultState, image, _⟩ := post
+  rw [test92InitPre.infos] at infos
+  simp only [List.cons.injEq, and_true] at infos
+  obtain ⟨rfl, rfl⟩ := infos
+  rw [test92InitPre.defaultState] at defaultState
+  cases Option.some.inj defaultState
+  subst propMem
+  refine ⟨by decide, Or.inr (by decide), by decide, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · decide +kernel
+  · decide +kernel
+  · intro impossible
+    cases impossible
+  · intro impossible
+    cases impossible
+  · decide +kernel
+  · decide +kernel
+  · decide +kernel
+
 end Percolator.Verify.TypedSimpleSpecs

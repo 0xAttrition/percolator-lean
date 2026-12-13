@@ -177,7 +177,7 @@ theorem pvWithdraw_requires_owner_signer {c : Chain} {metas : List TxAccMeta} {s
   svm_symexec run using [PercolatorVault.checkPvVault, PercolatorVault.requireNonDup, PercolatorVault.checkSplTokenProg]
   exact (owner_signed_cursor hCpi bounds hparse (UInt64.le_trans (by decide) hreq.1) hcursor hcursor_1
     hreq_2 hreq_3 hr hO).1
-    hreq_12 hreq_27
+    hreq_12 (by with_reducible assumption)
 
 open LeanSVM.Verify.SymExec LeanSVM.Verify.DoStep in
 /-- Insurance Op 2 (`Withdraw`), either pool kind, under any CPI handler. -/
@@ -207,7 +207,7 @@ theorem pvDeposit_requires_owner_signer {c : Chain} {metas : List TxAccMeta} {sg
     obtain ⟨hs, hm⟩ := owner_signed_cursor hCpi bounds hparse (UInt64.le_trans (by decide) hreq.1) hcursor hcursor_1
       hreq_2 hreq_3 hr hO
   · exact absurd hc (hm _ hI)
-  · exact hs hreq_11 hreq_25
+  · exact hs hreq_11 (by with_reducible assumption)
 
 end Reject
 

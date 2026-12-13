@@ -13,6 +13,7 @@
   predicate handed to `findFirstSlotEarly`).
 -/
 import LeanSVM
+import LeanSVM.Token2022
 import Percolator.Layout
 
 namespace Percolator.Core.Kernels
@@ -52,13 +53,10 @@ def pubkeyIsZero (p : Ptr) : SolanaM Bool := do
   let w3 ← loadU64 p 24
   return (w0 ||| w1 ||| w2 ||| w3) == 0
 
-/-- Pin every SPL Token CPI strictly to canonical `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`. -/
-def checkTokenProg (tokProg : AccountView) : SolanaM Unit := do
-  let k := AccountView.keyPtr tokProg
-  SolanaM.require ((← loadU64 k 0)  == SPL_TOK_W0) PErr.invalidTokenProg
-  SolanaM.require ((← loadU64 k 8)  == SPL_TOK_W1) PErr.invalidTokenProg
-  SolanaM.require ((← loadU64 k 16) == SPL_TOK_W2) PErr.invalidTokenProg
-  SolanaM.require ((← loadU64 k 24) == SPL_TOK_W3) PErr.invalidTokenProg
+/-- Pin every SPL Token / Token-2022 CPI strictly to canonical `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`
+    or `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`. -/
+def checkTokenProg (tokProg : AccountView) : SolanaM Unit :=
+  LeanSVM.Token2022.checkTokenOr2022ProgWithErr tokProg PErr.invalidTokenProg
 
 /-- Pin SystemProgram CPIs strictly to canonical `11111111111111111111111111111111` (all zeros). -/
 def checkSysProg (sysProg : AccountView) : SolanaM Unit := do
@@ -72,6 +70,8 @@ def checkSysProg (sysProg : AccountView) : SolanaM Unit := do
   checkTokenProg tokProg
   requireKeyEq (AccountView.keyPtr mint) (Dex.ptr_quoteMint dexData) PErr.mintMismatch
   requireKeyEq (AccountView.keyPtr vaultPda) (Dex.ptr_vaultPda dexData) PErr.vaultMismatch
+  requireKeyEq (AccountView.ownerPtr mint) (AccountView.keyPtr tokProg) PErr.invalidTokenProg
+  requireKeyEq (AccountView.ownerPtr vaultPda) (AccountView.keyPtr tokProg) PErr.invalidTokenProg
 
 def loadOptU8 (ixPtr ixLen off : UInt64) : SolanaM UInt8 := do
   if ixLen > off then loadU8 ixPtr off else return 0

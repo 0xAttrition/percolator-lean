@@ -94,19 +94,20 @@ theorem live_op_preserves_portfolioSums {w : TypedWorld} {o : LiveOp}
     {hCpi : VerifyCpiHandler} {sPost : SvmState} (inv : w.Inv c)
     (sums : PortfolioSums w.progId c w.dexKey) (bounds : AgaveTxBounds c metas signers ix)
     (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (signer : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
     (scope : w.VaultSeedScope o metas)
     (run : o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost) :
     PortfolioSums w.progId (commitTx c metas signers sPost) w.dexKey := by
   cases o
   all_goals first
-    | (refine TypedPortfolioSumsSV.vault_preserves_portfolioSums ?_ inv sums bounds policy run
+    | (refine TypedPortfolioSumsSV.vault_preserves_portfolioSums ?_ inv sums bounds policy h22 run
        decide)
-    | (refine TypedPortfolioSumsSV.simple_preserves_portfolioSums ?_ inv sums bounds policy run
+    | (refine TypedPortfolioSumsSV.simple_preserves_portfolioSums ?_ inv sums bounds policy h22 run
        decide)
     | (refine TypedPortfolioSumsT1.trade1_preserves_portfolioSums ?_ inv sums bounds policy run
        decide)
-    | exact TypedPortfolioSumsT2.liquidate_preserves_portfolioSums bounds inv sums policy signer scope run
+    | exact TypedPortfolioSumsT2.liquidate_preserves_portfolioSums bounds inv sums policy h22 signer scope run
     | (refine trade_preserves_portfolioSums ?_ inv bounds policy run sums
        decide)
 
@@ -118,20 +119,21 @@ theorem typedChainStep_preserves_portfolioSums {w : TypedWorld} {k : StepKind}
   | tick hAccts => exact sums.of_accts_eq hAccts
   | external ext hNe hExt => exact PortfolioSums.of_external sums inv hNe hExt
   | failed => exact sums
-  | live o c metas signers ix hCpi sPost hB hPol hSign hRun hScope =>
-    exact live_op_preserves_portfolioSums inv sums hB hPol hSign hScope hRun
+  | live o c metas signers ix hCpi sPost hB hPol h22 hSign hRun hScope =>
+    exact live_op_preserves_portfolioSums inv sums hB hPol h22 hSign hScope hRun
 
 /-- **W17.** Any successful `Core.dispatch` transaction with vault seed coverage preserves the sum. -/
 theorem core_dispatch_preserves_portfolioSums {w : TypedWorld}
     {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
     {hCpi : VerifyCpiHandler} (bounds : AgaveTxBounds c metas signers ix)
     (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (signer : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
     (scope : w.TxVaultScope c metas signers ix hCpi) (inv : w.Inv c)
     (sums : PortfolioSums w.progId c w.dexKey) :
     PortfolioSums w.progId
       (executeChainTxnWithCpi c w.progId Percolator.Core.dispatch metas signers ix hCpi) w.dexKey :=
-  (typed_of_exec w bounds policy signer scope).elim fun _ step =>
+  (typed_of_exec w bounds policy h22 signer scope).elim fun _ step =>
     typedChainStep_preserves_portfolioSums step inv sums
 
 /-- **W18.** One scoped Agave step (`tick`, `externalTx`, `targetTx`, `inboundCpi`, `matcherTx`). -/

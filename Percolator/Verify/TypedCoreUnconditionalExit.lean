@@ -20,7 +20,8 @@ theorem core_dispatch_preserves_flat_nondelegated {w : TypedWorld} {c metas sign
     {ownerKey pflKey : Pubkey} {minCap : Nat}
     (flat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap)
     (absent : ownerKey ∉ signers) (bounds : AgaveTxBounds c metas signers ix)
-    (policy : CpiPolicyAgave w.progId hCpi) :
+    (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi) :
     FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey
       (executeChainTxnWithCpi c w.progId Core.dispatch metas signers ix hCpi) pflKey minCap := by
   unfold executeChainTxnWithCpi
@@ -34,7 +35,7 @@ theorem core_dispatch_preserves_flat_nondelegated {w : TypedWorld} {c metas sign
     obtain ⟨o, _, _, _, _, _, _, _, _, handler⟩ := dispatch_ok_is_live run
     by_cases simple : o ∈ [.initDex, .createMarket, .updateOracle, .initPortfolio,
         .startWindDown, .resolveMarket, .closeAccount, .setPortfolioMatcher]
-    · exact simple_preserves_flat_nondelegated simple flat absent bounds policy handler
+    · exact simple_preserves_flat_nondelegated simple flat absent bounds policy h22 handler
     by_cases vault : o ∈ [.depositCollateral, .withdrawCollateral, .depositInsurance,
         .withdrawInsurance, .claimReward, .depositBuffer, .withdrawBuffer]
     · exact vault_preserves_flat_nondelegated vault flat absent bounds policy handler
@@ -54,35 +55,35 @@ theorem core_dispatch_preserves_flat_nondelegated {w : TypedWorld} {c metas sign
 
 /-- Every Agave step without the owner's signature preserves the protected portfolio. -/
 theorem agaveStep_preserves_flat_nondelegated {w : TypedWorld} {c c' : AccountDb} {sg : List Pubkey}
-    {ownerKey pflKey : Pubkey} {minCap : Nat} (step : w.Step c c' sg)
-    (absent : ownerKey ∉ sg)
+    {ownerKey pflKey : Pubkey} {minCap : Nat} {step : w.Step c c' sg}
+    (scope : VaultScopedStep w step) (absent : ownerKey ∉ sg)
     (flat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap) :
     FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c' pflKey minCap := by
-  cases step with
+  cases scope with
   | tick _ eq => exact flat.of_accts_eq eq
-  | externalTx _ ne ext => exact flat.of_external ne ext
-  | targetTx _ _ _ bounds _ =>
+  | external _ ne ext => exact flat.of_external ne ext
+  | targetTx bounds _ _ | inboundCpi bounds _ _ =>
     exact core_dispatch_preserves_flat_nondelegated flat absent bounds
       (defaultCpiHandler_satisfies_cpiPolicyAgave _)
-  | inboundCpi _ _ _ bounds _ =>
-    exact core_dispatch_preserves_flat_nondelegated flat absent bounds
-      (defaultCpiHandler_satisfies_cpiPolicyAgave _)
-  | matcherTx _ _ _ _ policy _ bounds _ =>
-    exact core_dispatch_preserves_flat_nondelegated flat absent bounds policy
+      (TypedToken2022Guard.defaultCpiHandler_token2022NoOwnerEscalation _)
+  | matcherTx policy h22 _ bounds _ _ =>
+    exact core_dispatch_preserves_flat_nondelegated flat absent bounds policy h22
 
 /-- Arbitrary other-user history preserves flatness, identity, nondelegation and the capital floor. -/
 theorem flat_nondelegated_survives_other_users {w : TypedWorld} {c0 cN : AccountDb}
     {tr : w.AgaveTrace c0 cN} {ownerKey pflKey : Pubkey} {minCap : Nat}
-    (history : NoOwnerSignTrace w ownerKey tr)
+    (_scope : VaultScopedTrace w tr) (history : NoOwnerSignTrace w ownerKey tr)
     (flat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c0 pflKey minCap) :
     FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey cN pflKey minCap := by
-  induction history with
+  suffices h : ∀ {cN : AccountDb} {tr : w.AgaveTrace c0 cN}, NoOwnerSignTrace w ownerKey tr →
+      FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey cN pflKey minCap from h history
+  intro _ _ hist
+  induction hist with
   | refl => exact flat
-  | step _ absent ih => exact agaveStep_preserves_flat_nondelegated ‹_› absent ih
+  | step _ absent sc ih => exact agaveStep_preserves_flat_nondelegated sc absent ih
 
-/-- Withdraw all current capital after arbitrary other-user history, with exact SPL credit,
-zero remaining capital, extended scoped history, preserved invariants and frozen rules.
-The remaining arguments are exactly the endpoint theorem's positive-capital, backing and ABI checks. -/
+/-- Withdraw all current capital after arbitrary other-user history, with exact SPL credit, zero remaining capital,
+extended scoped history, preserved invariants and frozen rules. The remaining arguments are the endpoint checks. -/
 theorem core_unconditional_flat_withdraw_after_other_users
     (w : TypedWorld) {c0 cN : AccountDb} {tr : w.AgaveTrace c0 cN}
     (scope : VaultScopedTrace w tr) (h0 : w.Inv c0)
@@ -124,7 +125,7 @@ theorem core_unconditional_flat_withdraw_after_other_users
         cOut.accts destKey = some dst' ∧ (pflOf f').capital = 0 ∧
         vlt'.splAmount = vlt.splAmount - amount ∧ dst'.splAmount = dst.splAmount + amount :=
   core_full_flat_withdraw_of_endpoint w scope h0 pflKey ownerKey destKey mintKey tokKey cap0
-    (flat_nondelegated_survives_other_users history flat) positive sums d dst mnt vlt ix
+    (flat_nondelegated_survives_other_users scope history flat) positive sums d dst mnt vlt ix
     hOwnerSign hSeedDom bounds distinct hd hdst hmnt hvlt ixOp ixLen ixAmt tokId dexMint splOwn splSz
     mintInit mintDec destSt destMint vaultNN destNN splNoOv pda
 
@@ -215,7 +216,7 @@ theorem core_unconditional_floor_withdraw_after_other_users
         cOut.accts pflKey = some f' ∧ cOut.accts w.vaultKey = some vlt' ∧
         cOut.accts destKey = some dst' ∧ (pflOf f').capital = (pflOf (cN.acctOrEmpty pflKey)).capital - amount ∧
         vlt'.splAmount = vlt.splAmount - amount ∧ dst'.splAmount = dst.splAmount + amount := by
-  have endpoint := flat_nondelegated_survives_other_users history flat
+  have endpoint := flat_nondelegated_survives_other_users scope history flat
   have backing := portfolio_le_totalCapital endpoint sums
   obtain ⟨f, hf, live, dex, owner, flat8, im, lock, _, lower⟩ := endpoint
   have readF : cN.acctOrEmpty pflKey = f := by simp only [Chain.acctOrEmpty, hf]

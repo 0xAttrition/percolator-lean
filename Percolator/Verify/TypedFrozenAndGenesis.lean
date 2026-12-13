@@ -65,20 +65,19 @@ theorem RulesFrozen.trans {progId dexKey : Pubkey} {c1 c2 c3 : AccountDb}
   · exact (h23.1 k a2 h2 hl2 hd2).imp fun _ h3 => ⟨h3.1, h3.2.imp_left fun hL => ⟨hL.1, hL.2.1, hL.2.2.trans hk2⟩⟩
   · exact (h23.2 k a2 h2 hr2).imp fun _ h3 => ⟨h3.1, .inr h3.2⟩
 def RulesHandler (w : TypedWorld) (o : LiveOp) : Prop :=
-  ∀ (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
-    (hCpi : VerifyCpiHandler) (sPost : SvmState),
-    AgaveTxBounds c metas signers ix → w.Inv c → CpiPolicyAgave w.progId hCpi →
+  ∀ (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (hCpi : VerifyCpiHandler)
+    (sPost : SvmState), AgaveTxBounds c metas signers ix → w.Inv c → CpiPolicyAgave w.progId hCpi →
+    TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi →
     ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers →
     o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost →
     w.VaultSeedScope o metas → RulesFrozen w.progId w.dexKey c (commitTx c metas signers sPost)
 def RulesResidual (w : TypedWorld) (o : LiveOp) : Prop :=
-  ∀ (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
-    (hCpi : VerifyCpiHandler) (sPost : SvmState),
-    AgaveTxBounds c metas signers ix → w.Inv c → CpiPolicyAgave w.progId hCpi →
+  ∀ (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (hCpi : VerifyCpiHandler)
+    (sPost : SvmState), AgaveTxBounds c metas signers ix → w.Inv c → CpiPolicyAgave w.progId hCpi →
+    TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi →
     ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers →
     o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost →
-    w.VaultSeedScope o metas →
-    ∀ (k : Pubkey) (a a' : ChainAcct), c.accts k = some a → IsMktAcct w.progId a →
+    w.VaultSeedScope o metas → ∀ (k : Pubkey) (a a' : ChainAcct), c.accts k = some a → IsMktAcct w.progId a →
       (mktOf a).dex = w.dexKey → (commitTx c metas signers sPost).accts k = some a' →
       IsMktAcct w.progId a' → marketRules (mktOf a') = marketRules (mktOf a)
 theorem rulesFrozen_of_authFrozen {progId dexKey : Pubkey} {c c' : AccountDb}
@@ -87,11 +86,11 @@ theorem rulesFrozen_of_authFrozen {progId dexKey : Pubkey} {c c' : AccountDb}
   obtain ⟨a', hk', hc⟩ := h.2.1 k a hk hl hd
   exact ⟨a', hk', hc.imp_left fun hL => ⟨hL.1, hL.2.1, congrArg Prod.snd hL.2.2⟩⟩
 theorem rulesHandler (w : TypedWorld) (o : LiveOp) : RulesHandler w o :=
-  fun c m g i h p hB hI hP hS hR scope =>
-    rulesFrozen_of_authFrozen ((waveHandlers w).get o c m g i h p hB hI hP hS hR scope).2.1
+  fun c m g i h p hB hI hP h22 hS hR scope =>
+    rulesFrozen_of_authFrozen ((waveHandlers w).get o c m g i h p hB hI hP h22 hS hR scope).2.1
 theorem rulesResidual (w : TypedWorld) (o : LiveOp) : RulesResidual w o := by
-  intro c m g i h p hB hI hP hS hR scope k a a' hk hl hd hk' hl'
-  obtain ⟨post, hPost, hCases⟩ := (rulesHandler w o c m g i h p hB hI hP hS hR scope).1 k a hk hl hd
+  intro c m g i h p hB hI hP h22 hS hR scope k a a' hk hl hd hk' hl'
+  obtain ⟨post, hPost, hCases⟩ := (rulesHandler w o c m g i h p hB hI hP h22 hS hR scope).1 k a hk hl hd
   cases hk'.symm.trans hPost
   exact hCases.elim (fun hLive => hLive.2.2) fun hRet => absurd (hRet.2.2.symm.trans hl'.2.2) (by decide)
 theorem market_rules_frozen_step {w : TypedWorld} {k : StepKind} {c c' : AccountDb}

@@ -733,7 +733,7 @@ theorem orphan_seven_buffer_cannot_remain {m2 : ChainAcct}
 private def witCoreSpec (n : Nat) : SerializedAccSpec :=
   { key := if n = 7 then ⟨SPL_TOK_W0, SPL_TOK_W1, SPL_TOK_W2, SPL_TOK_W3⟩
       else ⟨if n = 1 then 0 else UInt64.ofNat n, 0, 0, 0⟩
-    owner := Pubkey.zero
+    owner := if n = 5 ∨ n = 6 then splTokenProgId else Pubkey.zero
     isSigner := if n = 3 then 1 else 0
     isWritable := if n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 6 then 1 else 0
     dataLen := if n = 1 then 136 else if n = 2 then 464 else 0 }

@@ -518,17 +518,18 @@ theorem op7_checkOwnedMagic {acc : AccountView} {progId : Ptr} {exactLen : UInt6
     checkOwnedMagic acc progId exactLen magic err s = .ok () s :=
   bind_step (fwd_checkOwned acc progId exactLen s hO hL).run
     (fwd_checkMagic acc magic err s (by simpa only [u64_add_0] using! hM)).run
-theorem op7_checkDexVault {dData : Ptr} {mint vaultPda tokProg : AccountView} {s : SvmState}
-    (hT : s.mem tokProg = ABI.nonDupMarker) (hM : s.mem mint = ABI.nonDupMarker)
-    (hV : s.mem vaultPda = ABI.nonDupMarker) (hTok : accKey s tokProg = splTokenProgId)
-    (hMint : accKey s mint = readPubkey s (dData + DexOff.quoteMint))
-    (hVault : accKey s vaultPda = readPubkey s (dData + DexOff.vaultPda)) :
+theorem op7_checkDexVault {dData : Ptr} {mint vaultPda tokProg : AccountView} {s : SvmState} (hT : s.mem tokProg =
+    ABI.nonDupMarker) (hM : s.mem mint = ABI.nonDupMarker) (hV : s.mem vaultPda = ABI.nonDupMarker) (hTok : accKey s
+    tokProg = splTokenProgId) (hMint : accKey s mint = readPubkey s (dData + DexOff.quoteMint)) (hVault : accKey s
+    vaultPda = readPubkey s (dData + DexOff.vaultPda)) (hMintOwn : accOwner s mint = splTokenProgId)
+    (hVaultOwn : accOwner s vaultPda = splTokenProgId) :
     Core.Kernels.checkDexVaultAndMint dData mint vaultPda tokProg s = .ok () s :=
-  bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hT, rfl⟩)
-    (bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hM, rfl⟩)
-    (bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hV, rfl⟩)
-    (bind_step ((Percolator.Verify.TypedVaultSpecs.kernel_checkToken_iff _ _ _).mpr ⟨hTok, rfl⟩)
-    (bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hMint, rfl⟩) ((requireKeyEq_ok_iff ..).mpr ⟨hVault, rfl⟩)))))
+  bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hT, rfl⟩) (bind_step ((AccountView.requireNonDup_ok_iff ..).mpr
+    ⟨hM, rfl⟩) (bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hV, rfl⟩) (bind_step
+    ((Percolator.Verify.TypedVaultSpecs.kernel_checkToken_iff _ _ _).mpr ⟨Or.inl hTok, rfl⟩) (bind_step
+    ((requireKeyEq_ok_iff ..).mpr ⟨hMint, rfl⟩) (bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hVault, rfl⟩) (bind_step
+    ((requireKeyEq_ok_iff ..).mpr ⟨hMintOwn.trans hTok.symm, rfl⟩) ((requireKeyEq_ok_iff ..).mpr
+    ⟨hVaultOwn.trans hTok.symm, rfl⟩)))))))
 private def freshContext {α : Type} (progId : Ptr) (k : Ptr → SolanaM α) : SolanaM α := do
   let p ← stackAlloc Core.Kernels.FreshCtx.size
   Core.Kernels.FreshCtx.set_progId p progId
@@ -742,7 +743,7 @@ theorem op7_core_withdraw_flat {input : Ptr} {dex pfl owner destTok mint vaultPd
     refine bind_step (op7_checkOwnedMagic hPflOwn hPflLen (by simpa [PflOff.magic, u64_add_0] using hPflMagic)) ?_
     refine bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hPflDex, rfl⟩) (bind_step ((requireKeyEq_ok_iff ..).mpr
       ⟨hPflOwner, rfl⟩) ?_)
-    refine bind_step (op7_checkDexVault hTokND hMintND hVaultND hTokId hDexMint hDexVault) ?_
+    refine bind_step (op7_checkDexVault hTokND hMintND hVaultND hTokId hDexMint hDexVault hMintOwn hVaultOwn) ?_
     refine bind_step ((requireKeyNe_ok_iff ..).mpr ⟨hDestNeV, rfl⟩) (op7_ld64 ?_)
     rw [hAmtLoad]
     refine op7_req (by simp [hAmtPos]) (bind_step hClkOk ?_)

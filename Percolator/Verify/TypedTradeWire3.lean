@@ -3145,7 +3145,7 @@ theorem handleTrade_credit_spec (w : TypedWorld)
 
 /-- **Op 11 (`handleTrade`) obligation of `TradeOpsPres`. -/
 theorem handleTrade_pres (w : TypedWorld) : HandlerPres w .trade := by
-  intro c metas signers ix hCpi sPost hB hInv _ _ hRun _
+  intro c metas signers ix hCpi sPost hB hInv _ _ _ hRun _
   obtain ⟨len, k, dex, market, left, right, body⟩ := handleTrade_core_spec w hB hRun
   let b := fullBundle hB w.progId
   exact commitTx_tradeOps_stepFacts b (mktSlots := [⟨1, by omega⟩]) (cpi := []) dex left right
@@ -3158,7 +3158,7 @@ theorem handleTrade_pres (w : TypedWorld) : HandlerPres w .trade := by
     (fun _ h => nomatch h) hInv
 /-- Op 23 chain-step preservation. -/
 theorem handleTradeWithMatcher_pres (w : TypedWorld) : HandlerPres w .tradeWithMatcher := by
-  intro c metas signers ix hCpi sPost hB hInv hPol _hSig hRun _
+  intro c metas signers ix hCpi sPost hB hInv hPol _ _hSig hRun _
   obtain ⟨_, _, _, _, _, _, _, _, _, _, facts, _⟩ := handleTradeWithMatcher_core_spec hB hPol hRun
   obtain ⟨hd, hm, hp, auth⟩ := facts w rfl hInv
   exact ⟨hd, hm, hp, fun _ => auth rfl⟩

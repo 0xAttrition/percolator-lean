@@ -3780,6 +3780,7 @@ theorem multiLeg_two_leg_mode0_witness :
     ⟨rfl, rfl, rfl⟩ ⟨witDex_size, witMkt_size 1, witPfl_size⟩
     ⟨witDex_read_eq.symm ▸ rfl, witM0_read_eq.symm ▸ rfl, witH_read_eq.symm ▸ rfl⟩
   have hvault7 := mode0_bundle_vault b7 nd7 rd rfl rfl rfl
+    (by decide : (b7.acct 4).owner = b7.key 6) (by decide : (b7.acct 5).owner = b7.key 6)
   have hKeyOff : ABI.accKeyOffset.toNat = 8 := rfl
   have hOwnOff : ABI.accOwnerOffset.toNat = 40 := rfl
   have hLenOff : ABI.accDataLenOffset.toNat = 80 := rfl

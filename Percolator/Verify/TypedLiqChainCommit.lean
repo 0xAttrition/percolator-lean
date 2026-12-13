@@ -276,6 +276,8 @@ structure Mode0ChainConditions (c : Chain) (pid dexKey mktKey pflKey liqTokKey m
   linked : (Market.readBytes m.data).dex = dexKey ∧ (PortfolioHeader.readBytes f.data).dex = dexKey
   vault : (Dex.readBytes d.data).quoteMint = mintKey ∧ (Dex.readBytes d.data).vaultPda = vaultKey ∧
     tokProgKey = ⟨SPL_TOK_W0, SPL_TOK_W1, SPL_TOK_W2, SPL_TOK_W3⟩
+  mintOwner : mint.owner = tokProgKey
+  vaultOwner : v.owner = tokProgKey
   i : UInt64
   idx : i.toNat < 8
   first : ∀ j < i.toNat, let l := portfolioLayout.readSlotBytes f.data j
@@ -392,6 +394,8 @@ theorem liquidate_mode0_chain_constructive (c : Chain)
     victimDex := (PortfolioHeader.require_dex_ok_iff ..).mpr
         ⟨(congrArg PortfolioHeader.dex rh).trans (h.linked.2.trans (key 0).symm), rfl⟩
     vaultMint := mode0_bundle_vault b nd rd h.vault.1 h.vault.2.1 h.vault.2.2
+      ((slot_acct b (i := 4) h.hmint) ▸ h.mintOwner)
+      ((slot_acct b (i := 5) h.hv) ▸ h.vaultOwner)
     distinct := (requireKeyNe_ok_iff ..).mpr
         ⟨fun eq => b.key_ne (by decide : (3 : Fin 7) ≠ 5) (nd 3) (nd 5)
           ((key 3).symm.trans (eq.trans (key 5))), rfl⟩

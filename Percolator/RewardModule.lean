@@ -678,14 +678,14 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
   if tProgDup != ABI.nonDupMarker then
     SolanaM.require (tProgDup == 8) PErr.aliasedAccounts
 
-  -- Pin canonical SPL Token for quoteMint & SPL/Token-2022 for targetMint (blocks fake/noop programs!)
+  -- Pin canonical SPL Token / Token-2022 for quoteMint & targetMint (blocks fake/noop programs!)
   SolanaM.require ((← rawLoadU8 quoteTokProg) == ABI.nonDupMarker) PErr.aliasedAccounts
   SolanaM.require ((← rawLoadU8 quoteMint)    == ABI.nonDupMarker) PErr.aliasedAccounts
-  checkTokenProg quoteTokProg
+  LeanSVM.Token2022.checkTokenOr2022ProgWithErr quoteTokProg PErr.invalidTokenProg
   if tProgDup == ABI.nonDupMarker then
     checkTokenOr2022Prog effTargetTokProg
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr quoteMint) (AccountView.keyPtr quoteTokProg)) RErr.mintMismatch
-  SolanaM.require ((← AccountView.dataLen quoteMint) == 82) Err.invalidAccountData
+  SolanaM.require ((← AccountView.dataLen quoteMint) >= 82) Err.invalidAccountData
   let quoteDec ← loadU8 (AccountView.dataPtr quoteMint) 44
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr effTargetMint) (AccountView.keyPtr effTargetTokProg)) RErr.mintMismatch
   let targetMintLen ← AccountView.dataLen effTargetMint
@@ -710,6 +710,9 @@ def handleInitReward (input : Ptr) : SolanaM Unit := do
   let mData := AccountView.dataPtr mkt
   SolanaM.require (← pubkeyEq (AccountView.keyPtr dex) (mData + MktOff.dex)) RErr.dexMismatch
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (dData + DexOff.quoteMint)) RErr.mintMismatch
+  let allowFreeze ← loadU8 dData DexOff.allowFreeze
+  LeanSVM.Token2022.requireCollateralMint quoteMint quoteTokProg quoteDec (allowFreeze == 1)
+    RErr.mintMismatch Err.invalidAccountData Err.uninitializedAccount RErr.mintMismatch
   SolanaM.require (← pubkeyEq (AccountView.keyPtr rewAuthPda) (mData + MktOff.rewardRecipient)) RErr.recipientBad
 
   -- Verify dedicated empty PDA-owned quoteVault & targetEscrow (and disallow aliasing!)
@@ -862,7 +865,7 @@ def handleStartEpoch (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.keyPtr mkt)        (cData + RewOff.market))     RErr.mktMismatch
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint)  (cData + RewOff.quoteMint))  RErr.mintMismatch
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteVault) (cData + RewOff.quoteVault)) RErr.vaultMismatch
-  checkTokenProg quoteTokProg
+  LeanSVM.Token2022.checkTokenOr2022ProgWithErr quoteTokProg PErr.invalidTokenProg
 
   -- Pull all newly accrued rewards from `percolator` into `quoteVault` (measuring exact balance delta!).
   -- Guard against a tombstoned & closed `Market` (0-byte System account) so leftover `rolloverQuote`
@@ -1127,7 +1130,7 @@ def handleClaimQuote (input : Ptr) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteVault) (cData + RewOff.quoteVault)) RErr.vaultMismatch
   SolanaM.require (← pubkeyEq (AccountView.keyPtr quoteMint) (cData + RewOff.quoteMint)) RErr.mintMismatch
   SolanaM.require (!(← pubkeyEq (AccountView.keyPtr quoteVault) (AccountView.keyPtr bidderQuoteTok))) PErr.aliasedAccounts
-  checkTokenProg quoteTokProg
+  LeanSVM.Token2022.checkTokenOr2022ProgWithErr quoteTokProg PErr.invalidTokenProg
 
   let qPot     ← loadU64 eData EpochOff.quotePot
   let virtBids ← loadU64 eData EpochOff.virtBids

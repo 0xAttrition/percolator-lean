@@ -961,7 +961,7 @@ private theorem vaultKeys {d : Ptr} {mint vault tok : AccountView} {u : Unit} {s
     (h : checkDexVaultAndMint d mint vault tok s = .ok u t) : accKey s vault = readPubkey s (Dex.ptr_vaultPda d) := by
   unfold checkDexVaultAndMint at h
   svm_peel_ext_all h
-  exact ((requireKeyEq_ok_iff ..).mp h).1
+  assumption
 
 private theorem signedTail {rd gb : SolanaM UInt8} {f : UInt8 → UInt8 → SolanaM Unit} {s t : SvmState}
     (h : (rd >>= fun dec => gb >>= f dec) s = .ok () t) : ∃ dec bump st, f dec bump st = .ok () t :=

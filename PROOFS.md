@@ -47,12 +47,20 @@ whole-trace `MarketPnlSolvent` preservation for all 21 opcodes; "full payout at 
 ## 3. Build-time hygiene
 
 The Lean 4 kernel (`leanprover/lean4:v4.36.0`) checks every proof on top of `LeanSVM.Verify` from the pinned
-`lean-svm` revision `b8f100f8ae480a52987f51c9cdc3a2f1125e2276`.
+`lean-svm` revision `4adb20215015b1354388cfd75c846be76947b049`.
 [Lake configuration](lakefile.toml), [resolved manifest](lake-manifest.json)
 
 - `auditNamespace` over the 47 non-empty namespaces fails `lake build` on any transitive axiom outside `[propext, Classical.choice, Quot.sound]` (private theorems included) and runs a syntactic unused-existential check. That check is a **heuristic, not a semantic proof of non-vacuity**: it has demonstrated false negatives (e.g. `∃ x : Nat, x != 0`).
 - No `sorry`, `native_decide` or `bv_decide` tactic occurs in `Percolator/` (the strings appear only in comments stating their absence).
-- `decide +kernel` **is** used on source lines in four files: [`TypedMultiMarketOutageExit`](Percolator/Verify/TypedMultiMarketOutageExit.lean) (37), [`TypedCensorshipBounds`](Percolator/Verify/TypedCensorshipBounds.lean) (13, the exact-`K` dynamic-program side conditions), [`PureTradeCore`](Percolator/Verify/PureTradeCore.lean) (2) and [`TypedAdlSafety`](Percolator/Verify/TypedAdlSafety.lean) (1). [`TypedComposition`](Percolator/Verify/TypedComposition.lean), [`TypedFrozenAndGenesis`](Percolator/Verify/TypedFrozenAndGenesis.lean) and [`TypedGenesisReachable`](Percolator/Verify/TypedGenesisReachable.lean) use none.
+- `decide +kernel` is used in these verification modules:
+  [`TypedMultiMarketOutageExit`](Percolator/Verify/TypedMultiMarketOutageExit.lean),
+  [`TypedCensorshipBounds`](Percolator/Verify/TypedCensorshipBounds.lean),
+  [`PureTradeCore`](Percolator/Verify/PureTradeCore.lean),
+  [`TypedAdlSafety`](Percolator/Verify/TypedAdlSafety.lean) and
+  [`TypedGenesisReachable`](Percolator/Verify/TypedGenesisReachable.lean).
+  Genesis uses it for concrete fixture facts and finite size checks.
+  [`TypedComposition`](Percolator/Verify/TypedComposition.lean) and
+  [`TypedFrozenAndGenesis`](Percolator/Verify/TypedFrozenAndGenesis.lean) use none.
 
 ---
 
@@ -135,7 +143,15 @@ The Lean 4 kernel (`leanprover/lean4:v4.36.0`) checks every proof on top of `Lea
 
 ### 5.4 Tier D — compiled handler and companion specs
 
-- Handlers: [`TypedSimpleSpecs.handleInitDex_spec`](Percolator/Verify/TypedSimpleSpecs.lean#L768), [`TypedSimpleSpecs.handleCreateMarket_spec`](Percolator/Verify/TypedSimpleSpecs.lean#L878), [`TypedSimpleSpecs.handleUpdateOracle_spec`](Percolator/Verify/TypedSimpleSpecs.lean#L437), [`TypedVaultSpecs.handleDepositCollateral_spec`](Percolator/Verify/TypedVaultSpecs.lean#L1281), [`TypedVaultSpecs.handleWithdrawCollateral_spec`](Percolator/Verify/TypedVaultSpecs.lean#L1389), [`TypedTradeAndLiqSpecs.handleTrade_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L183), [`TypedTradeAndLiqSpecs.tradeCore_openImChecks`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L152), [`TypedTradeAndLiqSpecs.handleTradeWithMatcher_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L509), [`TypedTradeAndLiqSpecs.matcherLeg_valid`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L29), [`TypedTradeAndLiqSpecs.handleLiquidate_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L233), [`TypedTradeAndLiqSpecs.checkAllLegsFreshLoop_snapshot`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L123), [`TypedTradeAndLiqSpecs.handleRefreshLeg_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L327), [`TypedTradeAndLiqSpecs.handleClearDeadLeg_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L433), [`TypedTradeAndLiqSpecs.handleClaimResolved_spec`](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L286), [`TypedSimpleSpecs.handleResolveMarket_spec`](Percolator/Verify/TypedSimpleSpecs.lean#L359), [`TypedSimpleSpecs.handleStartWindDown_spec`](Percolator/Verify/TypedSimpleSpecs.lean#L137), [`TypedCompanionSuite.core_outflow_ops_exhaustive`](Percolator/Verify/TypedCompanionSuite.lean#L1057).
+- Handlers: [`TypedSimpleSpecs.handleInitDex_spec`][t22-1], [`TypedSimpleSpecs.handleCreateMarket_spec`][t22-2],
+  [`TypedSimpleSpecs.handleUpdateOracle_spec`][t22-3], [`TypedVaultSpecs.handleDepositCollateral_spec`][t22-4],
+  [`TypedVaultSpecs.handleWithdrawCollateral_spec`][t22-5], [`TypedTradeAndLiqSpecs.handleTrade_spec`][t22-6],
+  [`TypedTradeAndLiqSpecs.tradeCore_openImChecks`][t22-7], [`TypedTradeAndLiqSpecs.handleTradeWithMatcher_spec`][t22-8],
+  [`TypedTradeAndLiqSpecs.matcherLeg_valid`][t22-9], [`TypedTradeAndLiqSpecs.handleLiquidate_spec`][t22-10],
+  [`TypedTradeAndLiqSpecs.checkAllLegsFreshLoop_snapshot`][t22-11],
+  [`TypedTradeAndLiqSpecs.handleRefreshLeg_spec`][t22-12], [`TypedTradeAndLiqSpecs.handleClearDeadLeg_spec`][t22-13],
+  [`TypedTradeAndLiqSpecs.handleClaimResolved_spec`][t22-14], [`TypedSimpleSpecs.handleResolveMarket_spec`][t22-15],
+  [`TypedSimpleSpecs.handleStartWindDown_spec`][t22-16], [`TypedCompanionSuite.core_outflow_ops_exhaustive`][t22-17].
 - Oracle: [`TypedOracleAdapterSpecs.core_op4_oracle_auth_and_clamp`](Percolator/Verify/TypedOracleAdapterSpecs.lean#L36) proves authority and the combined price clamp. [`TypedCoreExactRules.handleUpdateOracle_funding_and_snap`](Percolator/Verify/TypedCoreExactRules.lean#L489) additionally proves the birth-frozen funding-rate / 720,000-slot cap and the exact `k` update (details in §8).
 - Successful `EwmaOracle.TriggerSettle` requires `STATUS_ACTIVE`. For Pyth V2 it checks `publishTime`
   against the clock's Unix timestamp, with past age capped by `min(settleMaxAge, maxFeedAge)` and
@@ -244,7 +260,7 @@ fields for its DEX. The trace preservation theorem also requires coverage of the
 | Component | Status | Boundary |
 |---|---|---|
 | Lean 4 kernel + build hygiene | `[propext, Classical.choice, Quot.sound]` | Enforced by `TypedHygieneCheck` over 47 non-empty namespaces (§2–3); the unused-existential check is a syntactic heuristic. |
-| `lean-svm` `b8f100f` | Pinned in Lake | Agave runtime/syscalls, SPL Token v1, and PDA derivation. |
+| `lean-svm` `4adb202` | Pinned in Lake | Agave runtime/syscalls, SPL Token v1, and PDA derivation. |
 | `lean-svm build … --certify` | Run for all **11** targets in [`scripts/build-and-test.sh`](scripts/build-and-test.sh) (9 production programs + `evil_matcher` + `noop` fixtures) | As implemented by the pinned `lean-svm`, checks lowering, optimization and refinement of each compiled program, and verifies the emitted ELF layout/bytes against the assembler's own output. `Lower`, the assembler and `emitElf` remain in the TCB, and no `CertifiedElfBinding` / `StaticProgramEquiv` theorem instantiates the production `.so` files yet (the only instance is a sample). The validators themselves are in the TCB. |
 | `TypedWorld` assumptions | Fields of the structure | Vault PDA is off-curve, derived from `[TAG_DEX_VAULT, dex, bump]`, seed-unique, and not an allowed inbound-CPI signer. Signature authenticity is modeled by the `allowedSigners` predicate (a field of `TypedWorld`), not derived. |
 | Companion CPI contracts | Hypotheses of Tier-C/D theorems | e.g. `CoreInsDepositCpiContract`, `LpTrace` are hypotheses. `CalleeHardening` is a **proven conclusion** (`calleeLinkFacts`), not a hypothesis. [`TypedProofBAndD.typed_proofD_calleeLinked_cash_floor`](Percolator/Verify/TypedProofBAndD.lean#L274) is a pure `LpPool`/`LpTrace` model result conjoined with `CalleeHardening`. `CalleeLink` notes: **b1–b3** — the legacy `calleeLinkedCpiHandler` passes `id` for the clock/rent/`isExecutable` sysvars; only the `Full` handler (`mkCalleeState`) copies them, and the policy/contract theorems are stated for the legacy handler; **b5** — `commitOneCpiAccount` copies owner, lamports, both length fields, and `info.dataLen.toNat` data bytes, not newly grown realloc bytes beyond the original `dataLen`. |
@@ -285,3 +301,54 @@ Counts below are **definitions in the source tree**; this documentation pass did
 ./scripts/build-and-test.sh                 # proofs + hygiene + 11 certified ELFs + 17 suites + boring tests
 lake build Percolator.Verify.TypedHygieneCheck   # proofs and namespace audit only
 ```
+
+[t22-1]: Percolator/Verify/TypedSimpleSpecs.lean#L768
+  "TypedSimpleSpecs.handleInitDex_spec"
+
+[t22-2]: Percolator/Verify/TypedSimpleSpecs.lean#L878
+  "TypedSimpleSpecs.handleCreateMarket_spec"
+
+[t22-3]: Percolator/Verify/TypedSimpleSpecs.lean#L437
+  "TypedSimpleSpecs.handleUpdateOracle_spec"
+
+[t22-4]: Percolator/Verify/TypedVaultSpecs.lean#L1293
+  "TypedVaultSpecs.handleDepositCollateral_spec"
+
+[t22-5]: Percolator/Verify/TypedVaultSpecs.lean#L1401
+  "TypedVaultSpecs.handleWithdrawCollateral_spec"
+
+[t22-6]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L183
+  "TypedTradeAndLiqSpecs.handleTrade_spec"
+
+[t22-7]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L152
+  "TypedTradeAndLiqSpecs.tradeCore_openImChecks"
+
+[t22-8]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L509
+  "TypedTradeAndLiqSpecs.handleTradeWithMatcher_spec"
+
+[t22-9]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L29
+  "TypedTradeAndLiqSpecs.matcherLeg_valid"
+
+[t22-10]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L233
+  "TypedTradeAndLiqSpecs.handleLiquidate_spec"
+
+[t22-11]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L123
+  "TypedTradeAndLiqSpecs.checkAllLegsFreshLoop_snapshot"
+
+[t22-12]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L327
+  "TypedTradeAndLiqSpecs.handleRefreshLeg_spec"
+
+[t22-13]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L433
+  "TypedTradeAndLiqSpecs.handleClearDeadLeg_spec"
+
+[t22-14]: Percolator/Verify/TypedTradeAndLiqSpecs.lean#L286
+  "TypedTradeAndLiqSpecs.handleClaimResolved_spec"
+
+[t22-15]: Percolator/Verify/TypedSimpleSpecs.lean#L359
+  "TypedSimpleSpecs.handleResolveMarket_spec"
+
+[t22-16]: Percolator/Verify/TypedSimpleSpecs.lean#L137
+  "TypedSimpleSpecs.handleStartWindDown_spec"
+
+[t22-17]: Percolator/Verify/TypedCompanionSuite.lean#L1057
+  "TypedCompanionSuite.core_outflow_ops_exhaustive"

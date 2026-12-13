@@ -147,12 +147,14 @@ theorem full_withdraw_local_checks {p d o k : Pubkey} {db : AccountDb} {n : Nat}
   simp only [im, lock, UInt64.toNat_zero, Nat.sub_self, Nat.zero_add]
   exact ⟨by omega, UInt64.sub_self _, by decide, Nat.le_refl _⟩
 
-/-- Every transaction in the indexed Agave trace omits the protected owner from its signers. -/
+/-- Every transaction in the indexed Agave trace omits the protected owner from its signers
+and carries its vault-scope / Token-2022 guard certificate on the same step witness. -/
 inductive NoOwnerSignTrace (w : TypedWorld) (ownerKey : Pubkey) :
     {c c' : AccountDb} → w.AgaveTrace c c' → Prop where
   | refl (c : AccountDb) : NoOwnerSignTrace w ownerKey (ProgramAgaveTrace.refl c)
   | step {c0 c1 c2 : AccountDb} {sg : List Pubkey} {tr : w.AgaveTrace c0 c1}
-      {h : w.Step c1 c2 sg} (pre : NoOwnerSignTrace w ownerKey tr) (absent : ownerKey ∉ sg) :
+      {h : w.Step c1 c2 sg} (pre : NoOwnerSignTrace w ownerKey tr) (absent : ownerKey ∉ sg)
+      (sc : TypedChainComposition.VaultScopedStep w h) :
       NoOwnerSignTrace w ownerKey (ProgramAgaveTrace.step tr h)
 
 open TypedMigrationBounty TypedFrozenAndGenesis TypedOutageExit in
@@ -373,7 +375,8 @@ theorem unbacked_model_no_positive_withdraw {metas : List TxAccMeta} {sg : List 
     Core.VaultOps.handleWithdrawCollateral ACC_MEM_LO
       (serializeTxWithCpi unbackedDb (⟨key 0, true⟩ :: metas) sg ix (key 0) cpi) ≠ .ok () post := by
   intro run
-  obtain ⟨b, _, _, _, _, bound, _⟩ := TypedVaultSpecs.handleWithdrawCollateral_complete bounds policy run
+  obtain ⟨b, _, _, _, _, bound, _⟩ :=
+    TypedVaultSpecs.handleWithdrawCollateral_complete bounds policy (by decide) run
   have zero : (Dex.readBytes (b.acct 0).data).vaultBalance.toNat = 0 := by
     change (Dex.readBytes unbackedDex.data).vaultBalance.toNat = 0
     decide +kernel

@@ -1,6 +1,7 @@
 import Percolator.Verify.TypedInsCpiForward
 import Percolator.Verify.TypedInsuranceSpecs
 import LeanSVM.Verify.TxForward
+import LeanSVM.Verify.Token2022Specs
 open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe getClockSlot
 open LeanSVM.Input LeanSVM.Math LeanSVM.CPI LeanSVM.Verify LeanSVM.Verify.TxForward LeanSVM.Verify.MathSpecs
 open Percolator Percolator.InsuranceModule
@@ -60,7 +61,7 @@ def wdPay (kind : UInt8) (pool dex mkt destTok mint vaultPda tokProg percProg : 
     SolanaM.require (← AccountView.isWritable mkt) Err.invalidAccountData
     SolanaM.require (← AccountView.isWritable destTok) Err.invalidAccountData
     SolanaM.require (← AccountView.isWritable vaultPda) Err.invalidAccountData
-    checkTokenProg tokProg
+    LeanSVM.Token2022.checkTokenOr2022ProgWithErr tokProg PErr.invalidTokenProg
     let accs7 ← stackAlloc 56
     storeU64 accs7 0  dex
     storeU64 accs7 8  mkt
@@ -663,7 +664,9 @@ theorem wdPay_pos {kind : UInt8} {pool dex mkt destTok mint vault tokProg percPr
   next =>
     rw [bind_same (fwd_isWritable dex s).run, bind_same (guard wDx), bind_same (fwd_isWritable mkt s).run,
       bind_same (guard wMk), bind_same (fwd_isWritable destTok s).run, bind_same (guard wDt),
-      bind_same (fwd_isWritable vault s).run, bind_same (guard wVl), bind_same (fwd_checkTokenProg tokProg s tok).run,
+      bind_same (fwd_isWritable vault s).run, bind_same (guard wVl),
+      bind_same ((LeanSVM.Verify.Token2022Specs.checkTokenOr2022ProgWithErr_ok_iff
+        tokProg PErr.invalidTokenProg s s).mpr ⟨rfl, Or.inl tok⟩),
       bind_run alloc]
     simp only [bind_store]
     rw [bind_same (fwd_loadU8 _ _ _).run, bmp, bind_run run]

@@ -1114,7 +1114,7 @@ theorem handleClaimResolved_cert (w : TypedWorld)
       (by omega)
     exact txcert_stack pf (mulDiv64_step hSp hPay).2.2.2.1 (claim_tail_cert pf hi _ _ h)
 theorem handleClaimResolved_pres (w : TypedWorld) : HandlerPres w .claimResolved := by
-  intro c metas signers ix hCpi sPost bounds inv _ _ run _
+  intro c metas signers ix hCpi sPost bounds inv _ _ _ run _
   obtain ⟨u, cert⟩ := handleClaimResolved_cert w bounds run
   exact dmp_stepFacts w hCpi inv u cert .claimResolved
 /-! ### Op 10 (`refreshLeg`) -/
@@ -1190,7 +1190,7 @@ theorem handleRefreshLeg_cert (w : TypedWorld)
       obtain ⟨rr, s4, hSet, hFree⟩ := (bind_ok_iff _ _ _ _ _).mp h
       exact (o13_settle_cert pf hi hSp (o10_first hFR hi) hSet).1.trans (o13_free_cert pf hi hFree)
 theorem handleRefreshLeg_pres (w : TypedWorld) : HandlerPres w .refreshLeg := by
-  intro c metas signers ix hCpi sPost bounds inv _ _ run _
+  intro c metas signers ix hCpi sPost bounds inv _ _ _ run _
   obtain ⟨u, cert⟩ := handleRefreshLeg_cert w bounds run
   exact dmp_stepFacts w hCpi inv u cert .refreshLeg
 /-! ### Op 13 (`clearDeadLeg`) -/
@@ -1340,7 +1340,7 @@ theorem handleClearDeadLeg_core_spec (w : TypedWorld)
   exact ⟨u, slotIdx, hi, active, side, cert⟩
 
 theorem handleClearDeadLeg_pres (w : TypedWorld) : HandlerPres w .clearDeadLeg := by
-  intro c metas signers ix hCpi sPost hB hInv _ _ hRun _
+  intro c metas signers ix hCpi sPost hB hInv _ _ _ hRun _
   obtain ⟨u, _, _, _, _, cert⟩ := handleClearDeadLeg_core_spec w hB hRun
   exact dmp_stepFacts w hCpi hInv u cert .clearDeadLeg
 

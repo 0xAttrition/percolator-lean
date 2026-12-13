@@ -289,11 +289,13 @@ def vaultNavNat (s : SvmState) (pfl : AccountView) : Nat :=
   (s.readU64 (pfl.dataPtr + PflOff.capital)).toNat +
     (s.readU64 (pfl.dataPtr + PflOff.totalLockedMm)).toNat
 
-/-- Real Core collateral deposits credit capital without wrapping and preserve locked margin. -/
+/-- Classic SPL Core collateral deposits credit capital without wrapping and preserve locked margin. -/
 theorem core_collateral_credit
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {handler : VerifyCpiHandler} {post : SvmState}
     (bounds : AgaveTxBounds c metas signers ix) (policy : CpiPolicyAgave pid handler)
+    (hNe22 : pid ≠ splToken2022ProgId)
+    (classic : (metas[6]?).map TxAccMeta.key = some splTokenProgId)
     (run : Percolator.Core.VaultOps.handleDepositCollateral ACC_MEM_LO
       (serializeTxWithCpi c metas signers ix pid handler) = .ok () post) :
     ∃ b : TxSlotBundle c metas signers ix pid 7,
@@ -305,9 +307,13 @@ theorem core_collateral_credit
         b.sPre.readU64 (b.dataPtr 1 + PflOff.totalLockedMm) ∧
       vaultNavNat post (b.slotPtr 1) = vaultNavNat b.sPre (b.slotPtr 1) + (byteArrayReadU64 ix 1).toNat := by
   obtain ⟨b, _, _, _, _, pre, result, _, room⟩ :=
-    Percolator.Verify.TypedVaultSpecs.handleDepositCollateral_complete_noWrap bounds policy run
-  have cap := congrArg PortfolioHeader.capital result.2.state
-  have locked := congrArg PortfolioHeader.totalLockedMm result.2.state
+    Percolator.Verify.TypedVaultSpecs.handleDepositCollateral_complete_noWrap bounds policy hNe22 run
+  have token : b.key 6 = splTokenProgId := by
+    have h6 : 6 < metas.length := Nat.lt_of_lt_of_le (by decide : 6 < 7) b.hLen
+    rw [List.getElem?_eq_getElem h6] at classic
+    exact Option.some.inj classic
+  have cap := congrArg PortfolioHeader.capital (result.2 token).state
+  have locked := congrArg PortfolioHeader.totalLockedMm (result.2 token).state
   change post.readU64 (b.dataPtr 1 + PflOff.capital) =
     b.sPre.readU64 (b.dataPtr 1 + PflOff.capital) + byteArrayReadU64 ix 1 at cap
   change post.readU64 (b.dataPtr 1 + PflOff.totalLockedMm) =
@@ -1145,7 +1151,7 @@ theorem handleDepositVault_spot_no_dilution
       have hReceipt : depositReceiptBranch vault receipt depositor
           (s.readU32 (dataPtr receipt + PvRecOff.magic)) s = .ok () s := by
         simp only [depositReceiptBranch, existing, Bool.false_eq_true, ↓reduceIte]
-        simp [bind_ok_iff, require_ok_iff, pubkeyEq_ok_iff, hreq_23, hreq_24, hreq_25]
+        simp [bind_ok_iff, require_ok_iff, pubkeyEq_ok_iff, hreq_22, hreq_23, hreq_24]
       let ready := s
   all_goals
     obtain ⟨minOut, hOpt, h⟩ := (do_bind_pure_ok_iff (by

@@ -7,11 +7,11 @@ import LeanSVM.Verify
 import LeanSVM.Verify.MathAuto
 import LeanSVM.Verify.ScopedPda
 import Percolator.Core.Dispatch
-
+import Percolator.Verify.TypedToken2022Guard
 namespace Percolator.Verify.TypedChainComposition
 
 open LeanSVM LeanSVM.Verify LeanSVM.Input LeanSVM.Verify.MathAuto Percolator
-open LeanSVM.Verify.ScopedPda
+open LeanSVM.Verify.ScopedPda Percolator.Verify.TypedToken2022Guard
 
 /-! ## 1. Dispatch-level structure of `Percolator.Core.dispatch` -/
 
@@ -323,6 +323,7 @@ structure TypedWorld where
   vaultSeedDomain : List UInt8 → Prop
   hVaultInDomain : vaultSeedDomain (pda3SeedsBytes TAG_DEX_VAULT dexKey vaultBump)
   hVaultUnique : DomainScopedPdaUnique vaultSeedDomain progId (pda3SeedsBytes TAG_DEX_VAULT dexKey vaultBump) vaultKey
+  hProgNe2022 : progId ≠ splToken2022ProgId := by decide
 
 private def concreteProg : Pubkey :=
   ⟨0xb55f5e3b772a42c8, 0x5d82d5f182e146ac, 0x25340da87efba508, 0x8841710d49c28c81⟩
@@ -365,6 +366,7 @@ def concreteTypedWorld : TypedWorld where
       unfold LeanSVM.Verify.createProgramAddress
       rw [← pdaDerive_eq_createProgramAddressBytes, hDer, bytesToPubkey_pubkeyToBytes]
     exact congrArg concreteVaultSeeds (by simpa [concreteBumpCheck, hKey] using checked)
+  hProgNe2022 := by decide
 
 theorem concreteTypedWorld_vault_ne_dex : concreteTypedWorld.vaultKey ≠ concreteTypedWorld.dexKey := by decide
 
@@ -430,6 +432,7 @@ def HandlerPres (w : TypedWorld) (o : LiveOp) : Prop :=
   ∀ (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (hCpi : VerifyCpiHandler) (sPost : SvmState),
     AgaveTxBounds c metas signers ix → w.Inv c → CpiPolicyAgave w.progId hCpi →
+    Token2022NoOwnerEscalation w.progId hCpi →
     ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers →
     o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost →
     w.VaultSeedScope o metas →
@@ -553,6 +556,7 @@ inductive TypedChainStep (w : TypedWorld) : StepKind → AccountDb → AccountDb
   | live (o : LiveOp) (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey)
       (ix : ByteArray) (hCpi : VerifyCpiHandler) (sPost : SvmState)
       (hB : AgaveTxBounds c metas signers ix) (hPol : CpiPolicyAgave w.progId hCpi)
+      (h22 : Token2022NoOwnerEscalation w.progId hCpi)
       (hSign : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
       (hRun : o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost)
       (hScope : w.VaultSeedScope o metas) :
@@ -561,6 +565,7 @@ inductive TypedChainStep (w : TypedWorld) : StepKind → AccountDb → AccountDb
 theorem typed_of_exec (w : TypedWorld) {c : AccountDb} {metas : List TxAccMeta}
     {signers : List Pubkey} {ix : ByteArray} {hCpi : VerifyCpiHandler}
     (hB : AgaveTxBounds c metas signers ix) (hPol : CpiPolicyAgave w.progId hCpi)
+    (h22 : Token2022NoOwnerEscalation w.progId hCpi)
     (hSign : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
     (hScope : w.TxVaultScope c metas signers ix hCpi) :
     ∃ k, TypedChainStep w k c (executeChainTxnWithCpi c w.progId Percolator.Core.dispatch metas signers ix hCpi) := by
@@ -576,7 +581,7 @@ theorem typed_of_exec (w : TypedWorld) {c : AccountDb} {metas : List TxAccMeta}
     have hFit : 0 < ix.size := Nat.lt_of_lt_of_le hLen (Nat.mod_le ..)
     have hByte := ChainLiveness.serializeTx_ix_readU8 c metas signers ix w.progId hB 0 hFit
     rw [show UInt64.ofNat 0 = 0 from rfl, u64_add_0] at hByte
-    exact ⟨_, .live op c metas signers ix hCpi sPost hB hPol hSign hH (hScope op _ (hByte.symm.trans hCode) hR)⟩
+    exact ⟨_, .live op c metas signers ix hCpi sPost hB hPol h22 hSign hH (hScope op _ (hByte.symm.trans hCode) hR)⟩
 
 /-- Scope certificates for the individual steps of a raw Agave trace. -/
 inductive VaultScopedStep (w : TypedWorld) : {c c' : AccountDb} → {sg : List Pubkey} → w.Step c c' sg → Prop where
@@ -588,7 +593,8 @@ inductive VaultScopedStep (w : TypedWorld) : {c c' : AccountDb} → {sg : List P
       VaultScopedStep w (ProgramAgaveStep.targetTx c metas sg ix hB hSign)
   | inboundCpi {c metas sg ix} (hB) (hSign) (scope : w.TxVaultScope c metas sg ix defaultCpiHandler) :
       VaultScopedStep w (ProgramAgaveStep.inboundCpi c metas sg ix hB hSign)
-  | matcherTx {c metas sg ix hCpi} (hPol hGuard hB hSign) (scope : w.TxVaultScope c metas sg ix hCpi) :
+  | matcherTx {c metas sg ix hCpi} (hPol) (h22 : Token2022NoOwnerEscalation w.progId hCpi) (hGuard hB hSign)
+      (scope : w.TxVaultScope c metas sg ix hCpi) :
       VaultScopedStep w (ProgramAgaveStep.matcherTx c metas sg ix hCpi hPol hGuard hB hSign)
 
 theorem VaultScopedStep.typed {w : TypedWorld} {c c' : AccountDb} {sg : List Pubkey}
@@ -597,10 +603,12 @@ theorem VaultScopedStep.typed {w : TypedWorld} {c c' : AccountDb} {sg : List Pub
   | tick _ hAccts => exact ⟨.idle, .tick hAccts⟩
   | external ext hNe hExt => exact ⟨.idle, .external ext hNe hExt⟩
   | targetTx hB hSign hScope =>
-    exact typed_of_exec w hB (defaultCpiHandler_satisfies_cpiPolicyAgave _) (fun k hk => Or.inl (hSign k hk)) hScope
+    exact typed_of_exec w hB (defaultCpiHandler_satisfies_cpiPolicyAgave _)
+      (defaultCpiHandler_token2022NoOwnerEscalation _) (fun k hk => Or.inl (hSign k hk)) hScope
   | inboundCpi hB hSign hScope =>
-    exact typed_of_exec w hB (defaultCpiHandler_satisfies_cpiPolicyAgave _) hSign hScope
-  | matcherTx hPol _ hB hSign hScope => exact typed_of_exec w hB hPol hSign hScope
+    exact typed_of_exec w hB (defaultCpiHandler_satisfies_cpiPolicyAgave _)
+      (defaultCpiHandler_token2022NoOwnerEscalation _) hSign hScope
+  | matcherTx hPol h22 _ hB hSign hScope => exact typed_of_exec w hB hPol h22 hSign hScope
 
 /-- The outflow seed domain covers the transaction slots along this Agave execution. -/
 inductive VaultScopedTrace (w : TypedWorld) : {c c' : AccountDb} → w.AgaveTrace c c' → Prop where
@@ -615,8 +623,8 @@ theorem TypedChainStep.facts {w : TypedWorld} (H : WaveHandlers w) {k : StepKind
   | tick hAccts => exact stepFacts_of_accts_eq hAccts hInv
   | external ext hNe hExt => exact stepFacts_of_external hNe hExt hInv
   | failed => exact stepFacts_of_accts_eq rfl hInv
-  | live o c metas signers ix hCpi sPost hB hPol hSign hRun hScope =>
-    exact H.get o c metas signers ix hCpi sPost hB hInv hPol hSign hRun hScope
+  | live o c metas signers ix hCpi sPost hB hPol h22 hSign hRun hScope =>
+    exact H.get o c metas signers ix hCpi sPost hB hInv hPol h22 hSign hRun hScope
 
 structure StepRec where
   kind : StepKind
@@ -660,19 +668,16 @@ theorem typedChainTrace_preserves_globalInv {w : TypedWorld} (H : WaveHandlers w
     {log : List StepRec} {c0 cN : AccountDb} (tr : TypedChainTrace w log c0 cN) (h0 : w.Inv c0) :
     w.Inv cN ∧ TypedChainGlobalInv cN w.dexKey ∧ w.Frozen c0 cN :=
   (typedChainTrace_facts H tr h0).elim fun hI h => ⟨hI, hI.toInv, h.1⟩
-
 theorem programAgaveTrace_preserves_globalInv {w : TypedWorld} (H : WaveHandlers w) {c0 cN : AccountDb}
     {tr : w.AgaveTrace c0 cN} (hScope : VaultScopedTrace w tr) (h0 : w.Inv c0) :
     w.Inv cN ∧ w.Frozen c0 cN :=
   let ⟨_, htr⟩ := TypedChainTrace.of_programAgaveTrace hScope
   let h := typedChainTrace_preserves_globalInv H htr h0; ⟨h.1, h.2.2⟩
-
 theorem typedChainTrace_vault_never_insolvent {w : TypedWorld} (H : WaveHandlers w)
     {log : List StepRec} {c0 cN : AccountDb} (tr : TypedChainTrace w log c0 cN) (h0 : w.Inv c0) :
     w.liabilities cN = w.vaultBal cN ∧ w.vaultBal cN ≤ w.splBal cN ∧
     w.splBal c0 + w.vaultBal cN ≤ w.splBal cN + w.vaultBal c0 :=
   (typedChainTrace_facts H tr h0).elim fun hI h => ⟨(TypedWorld.inv_ledger hI).1, (TypedWorld.inv_ledger hI).2, h.2.2⟩
-
 theorem typedChainTrace_no_unauthorized_outflow {w : TypedWorld} (H : WaveHandlers w)
     {log : List StepRec} {c0 cN : AccountDb} (tr : TypedChainTrace w log c0 cN) (h0 : w.Inv c0) :
     ∀ r ∈ log, w.splBal r.post < w.splBal r.pre →
@@ -680,18 +685,15 @@ theorem typedChainTrace_no_unauthorized_outflow {w : TypedWorld} (H : WaveHandle
   intro r hr hlt
   have hF := ((typedChainTrace_facts H tr h0).2.2.1 r hr).2.2.2.2
   cases hk : r.kind <;> grind [StepKind.isOutflow, LiveOp.isOutflow_iff]
-
 theorem typedChainTrace_steps {w : TypedWorld} {log : List StepRec} {c0 cN : AccountDb}
     (tr : TypedChainTrace w log c0 cN) : ∀ r ∈ log, TypedChainStep w r.kind r.pre r.post := by
   induction tr with grind
-
 theorem typedChainTrace_forall_steps {w : TypedWorld} (H : WaveHandlers w)
     {P : StepKind → AccountDb → AccountDb → Prop}
     (hP : ∀ k c c', w.Inv c → TypedChainStep w k c c' → P k c c')
     {log : List StepRec} {c0 cN : AccountDb} (tr : TypedChainTrace w log c0 cN) (h0 : w.Inv c0) :
     ∀ r ∈ log, P r.kind r.pre r.post := fun r hr =>
   hP _ _ _ ((typedChainTrace_facts H tr h0).2.2.1 r hr).1 (typedChainTrace_steps tr r hr)
-
 /-! ### Closed ledger (`bounty_not_claimable`) -/
 
 def TypedWorld.recIn (w : TypedWorld) (r : StepRec) : Nat := w.splBal r.post - w.splBal r.pre
@@ -710,7 +712,6 @@ theorem typedChainTrace_ledger_telescopes {w : TypedWorld} {log : List StepRec}
     simp only [List.map_append, List.sum_append, List.map_cons, List.map_nil, List.sum_cons,
       List.sum_nil, TypedWorld.recIn, TypedWorld.recAuth, TypedWorld.recUnauth] at ih ⊢
     split <;> omega
-
 theorem typedChainTrace_bounty_not_claimable {w : TypedWorld} (H : WaveHandlers w)
     {log : List StepRec} {c0 cN : AccountDb} (tr : TypedChainTrace w log c0 cN) (h0 : w.Inv c0) :
     w.Inv cN ∧ w.liabilities cN = w.vaultBal cN ∧ w.vaultBal cN ≤ w.splBal cN ∧
@@ -725,7 +726,6 @@ theorem typedChainTrace_bounty_not_claimable {w : TypedWorld} (H : WaveHandlers 
     List.sum_eq_zero_iff_forall_eq_nat.mpr (by grind [TypedWorld.recUnauth])
   have hLed := TypedWorld.inv_ledger hI
   exact ⟨hI, hLed.1, hLed.2, hTel, hUn, by omega, fun hz => by omega⟩
-
 theorem late_floor_arith (I F S amt bps minted S' I' : Nat)
     (hCap : F * 10_000 ≤ (I + F) * bps) (hS : 0 < S)
     (hm : minted = mulDivNat amt S (I + F)) (hS' : S' = S + minted) (hI' : I' = I + amt) :
@@ -793,7 +793,7 @@ theorem typedChainTrace_late_depositor_ins_floor {w : TypedWorld} (H : WaveHandl
   fun r hr hk => typedChainTrace_forall_steps H (P := fun k c c' => k = .live .depositInsurance →
     LateDepositorFloor w c c') (fun k c c' hInv hStep hk => by
       cases hStep with
-      | live o c metas signers ix hCpi sPost hB hPol hSign hRun _ =>
+      | live o c metas signers ix hCpi sPost hB hPol _ hSign hRun _ =>
         cases hk; exact lateDepositorFloor_of_shape (hIns c metas signers ix hCpi sPost hB hInv hPol hSign hRun)
       | _ => cases hk) tr h0 r hr hk
 
@@ -899,7 +899,25 @@ theorem typedChainTrace_noSatLoss_discharge {w : TypedWorld} (H : WaveHandlers w
     | tick hAccts => exact allLegs_of_accts_eq hAccts hK1
     | external ext hNe hExt => exact allLegs_of_external hNe hExt hK1
     | failed => exact hK1
-    | live o c metas signers ix hCpi sPost hB' hPol hSign hRun _ =>
+    | live o c metas signers ix hCpi sPost hB' hPol _ hSign hRun _ =>
       exact hKeep o _ metas signers ix hCpi sPost hB' (typedChainTrace_facts H tr' h0).1 hPol hSign hK1 hRun
+
+/-- Collateral custody indexed by its token program, including frozen Token-2022 accounts. -/
+def TypedChainGlobalInvAtFor (tokenProg progId vaultKey : Pubkey) (db : AccountDb) (dexKey : Pubkey) : Prop :=
+  ∃ dA vA : ChainAcct,
+    db.accts dexKey = some dA ∧ IsDexAcct progId dA ∧ (dexOf dA).vaultPda = vaultKey ∧
+    DexBucketsConserved (dexOf dA) ∧
+    db.accts vaultKey = some vA ∧ vA.isCollateralTokenFor tokenProg ∧ vA.splMint = (dexOf dA).quoteMint ∧
+    vA.splOwner = vaultKey ∧ vA.splDelegateOpt = 0 ∧ (dexOf dA).vaultBalance.toNat ≤ vA.splAmount.toNat ∧
+    (∀ k a, db.accts k = some a → IsMktAcct progId a → (mktOf a).dex = dexKey → MktGlobalInv (mktOf a)) ∧
+    (∀ k a, db.accts k = some a → IsPflAcct progId a → (pflOf a).dex = dexKey → PflMmExact a)
+
+theorem typedChainGlobalInvAt_v1_iff
+    (p v : Pubkey) (c : AccountDb) (d : Pubkey) :
+    TypedChainGlobalInvAtFor splTokenProgId p v c d ↔ TypedChainGlobalInvAt p v c d := by
+  simp only [TypedChainGlobalInvAtFor, TypedChainGlobalInvAt, isCollateralTokenFor_v1_iff]
+
+abbrev TypedToken2022GlobalInvAt := TypedChainGlobalInvAtFor splToken2022ProgId
+
 
 end Percolator.Verify.TypedChainComposition

@@ -18832,6 +18832,532 @@ pub fn test_91_reward_issue98_regressions(elf: &[u8], reward_elf: &[u8]) {
     println!("  [t91] Issue #98 (resolved/closed terminal drain + minBatch=1 + dust sweep) PASSED!");
 }
 
+/// 92. End-to-end KYC Token-2022 stablecoin collateral (`DefaultAccountState::Frozen` +
+///     `FreezeAuthority` + `PermanentDelegate` + `MetadataPointer`) across Core,
+///     `PercolatorVault`, `InsuranceModule`, and `RewardModule` with zero ABI changes.
+pub fn test_93_token2022_kyc_stable_collateral(
+    elf: &[u8],
+    pv_elf: &[u8],
+    ins_elf: &[u8],
+    rew_elf: &[u8],
+    amm_elf: &[u8],
+) {
+    let mut svm = LiteSVM::new();
+    let prog_id = Keypair::new().pubkey();
+    let pv_prog = Keypair::new().pubkey();
+    let ins_prog = Keypair::new().pubkey();
+    let rew_prog = Keypair::new().pubkey();
+    svm.add_program(prog_id, elf).expect("load percolator.so");
+    svm.add_program(pv_prog, pv_elf).expect("load percolator_vault.so");
+    svm.add_program(ins_prog, ins_elf).expect("load insurance_module.so");
+    svm.add_program(rew_prog, rew_elf).expect("load reward_module.so");
+    let mut slot = 100u64;
+    set_slot(&mut svm, slot);
+
+    let payer = Keypair::new();
+    let admin = Keypair::new();
+    let oracle = Keypair::new();
+    let freeze_auth = Keypair::new();
+    let perm_delegate = Keypair::new();
+    for kp in [&payer, &admin, &oracle, &freeze_auth, &perm_delegate] {
+        svm.airdrop(&kp.pubkey(), 20_000_000_000).unwrap();
+    }
+
+    let ix_sys_create = |from: Address, new_acc: Address, lamports: u64, space: u64, owner: Address| {
+        let mut data = Vec::with_capacity(52);
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&lamports.to_le_bytes());
+        data.extend_from_slice(&space.to_le_bytes());
+        data.extend_from_slice(owner.as_ref());
+        Instruction {
+            program_id: SYSTEM_PROGRAM_ID,
+            accounts: vec![AccountMeta::new(from, true), AccountMeta::new(new_acc, true)],
+            data,
+        }
+    };
+    let ix_t22_init_acc3 = |acc: Address, mint: Address, owner: Address| {
+        let mut data = Vec::with_capacity(33);
+        data.push(18u8); // InitializeAccount3
+        data.extend_from_slice(owner.as_ref());
+        Instruction {
+            program_id: TOKEN_2022_PROGRAM_ID,
+            accounts: vec![AccountMeta::new(acc, false), AccountMeta::new_readonly(mint, false)],
+            data,
+        }
+    };
+    let ix_t22_thaw = |acc: Address, mint: Address, auth: Address| Instruction {
+        program_id: TOKEN_2022_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(acc, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new_readonly(auth, true),
+        ],
+        data: vec![11u8], // ThawAccount
+    };
+    let ix_t22_freeze = |acc: Address, mint: Address, auth: Address| Instruction {
+        program_id: TOKEN_2022_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(acc, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new_readonly(auth, true),
+        ],
+        data: vec![10u8], // FreezeAccount
+    };
+    let ix_t22_mint_to = |mint: Address, dst: Address, auth: Address, amount: u64| {
+        let mut data = Vec::with_capacity(9);
+        data.push(7u8); // MintTo
+        data.extend_from_slice(&amount.to_le_bytes());
+        Instruction {
+            program_id: TOKEN_2022_PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(mint, false),
+                AccountMeta::new(dst, false),
+                AccountMeta::new_readonly(auth, true),
+            ],
+            data,
+        }
+    };
+
+    // 1. Create a real Token-2022 KYC stablecoin mint with:
+    //    DefaultAccountState::Frozen (5B) + PermanentDelegate (36B) + MetadataPointer (68B)
+    //    => 166 + 5 + 36 + 68 = 275 bytes (!= 355), plus FreezeAuthority!
+    let kyc_mint_kp = Keypair::new();
+    let kyc_mint = kyc_mint_kp.pubkey();
+    let mut ix_def_state = vec![28u8, 0u8, 2u8]; // DefaultAccountState::Initialize(Frozen = 2)
+    let _ = &mut ix_def_state;
+    let mut ix_perm_del = Vec::with_capacity(33);
+    ix_perm_del.push(35u8); // InitializePermanentDelegate
+    ix_perm_del.extend_from_slice(perm_delegate.pubkey().as_ref());
+    let mut ix_meta_ptr = Vec::with_capacity(66);
+    ix_meta_ptr.extend_from_slice(&[39u8, 0u8]); // MetadataPointer::Initialize
+    ix_meta_ptr.extend_from_slice(admin.pubkey().as_ref());
+    ix_meta_ptr.extend_from_slice(kyc_mint.as_ref());
+    let mut ix_init_mint2 = Vec::with_capacity(67);
+    ix_init_mint2.extend_from_slice(&[20u8, 6u8]); // InitializeMint2(decimals = 6)
+    ix_init_mint2.extend_from_slice(admin.pubkey().as_ref());
+    ix_init_mint2.push(1u8); // COption::Some(freeze_authority)
+    ix_init_mint2.extend_from_slice(freeze_auth.pubkey().as_ref());
+
+    for ix in [
+        ix_sys_create(payer.pubkey(), kyc_mint, 10_000_000, 275, TOKEN_2022_PROGRAM_ID),
+        Instruction {
+            program_id: TOKEN_2022_PROGRAM_ID,
+            accounts: vec![AccountMeta::new(kyc_mint, false)],
+            data: ix_def_state,
+        },
+        Instruction {
+            program_id: TOKEN_2022_PROGRAM_ID,
+            accounts: vec![AccountMeta::new(kyc_mint, false)],
+            data: ix_perm_del,
+        },
+        Instruction {
+            program_id: TOKEN_2022_PROGRAM_ID,
+            accounts: vec![AccountMeta::new(kyc_mint, false)],
+            data: ix_meta_ptr,
+        },
+        Instruction {
+            program_id: TOKEN_2022_PROGRAM_ID,
+            accounts: vec![AccountMeta::new(kyc_mint, false)],
+            data: ix_init_mint2,
+        },
+    ] {
+        let signers: Vec<&Keypair> = if ix.accounts.iter().any(|a| a.pubkey == kyc_mint && a.is_signer) {
+            vec![&payer, &kyc_mint_kp]
+        } else {
+            vec![&payer]
+        };
+        send_ok(&mut svm, ix, &payer, &signers);
+    }
+
+    // 2. InitDex with `allowFreeze = 0` MUST reject the KYC Token-2022 mint.
+    let dex_reject = create_prog_acc(&mut svm, &prog_id, DEX_SIZE);
+    let (vault_reject, bump_reject) = derive_dex_vault(&prog_id, &dex_reject);
+    send_err(
+        &mut svm,
+        ix_init_dex(
+            prog_id, dex_reject, admin.pubkey(), kyc_mint, vault_reject,
+            TOKEN_2022_PROGRAM_ID, SYSTEM_PROGRAM_ID, bump_reject, 6, 0, SPL_TOKEN_RENT_MIN,
+        ),
+        &payer,
+        &[&payer, &admin],
+        "InitDex with allowFreeze=0 must reject KYC Token-2022 mint",
+    );
+
+    // 3. InitDex MUST reject a Token-2022 mint with TransferFeeConfig even when allowFreeze = 1!
+    let fee_mint_kp = Keypair::new();
+    let fee_mint = fee_mint_kp.pubkey();
+    let mut ix_fee_cfg = vec![26u8, 0u8, 0u8, 0u8]; // TransferFeeExtension::InitializeTransferFeeConfig(None, None)
+    ix_fee_cfg.extend_from_slice(&100u16.to_le_bytes());
+    ix_fee_cfg.extend_from_slice(&1_000_000u64.to_le_bytes());
+    let mut ix_fee_mint2 = Vec::with_capacity(35);
+    ix_fee_mint2.extend_from_slice(&[20u8, 6u8]);
+    ix_fee_mint2.extend_from_slice(admin.pubkey().as_ref());
+    ix_fee_mint2.push(0u8); // freeze_authority = None
+    send_ok(
+        &mut svm,
+        ix_sys_create(payer.pubkey(), fee_mint, 10_000_000, 278, TOKEN_2022_PROGRAM_ID),
+        &payer,
+        &[&payer, &fee_mint_kp],
+    );
+    send_ok(
+        &mut svm,
+        Instruction {
+            program_id: TOKEN_2022_PROGRAM_ID,
+            accounts: vec![AccountMeta::new(fee_mint, false)],
+            data: ix_fee_cfg,
+        },
+        &payer,
+        &[&payer],
+    );
+    send_ok(
+        &mut svm,
+        Instruction {
+            program_id: TOKEN_2022_PROGRAM_ID,
+            accounts: vec![AccountMeta::new(fee_mint, false)],
+            data: ix_fee_mint2,
+        },
+        &payer,
+        &[&payer],
+    );
+    let dex_fee = create_prog_acc(&mut svm, &prog_id, DEX_SIZE);
+    let (vault_fee, bump_fee) = derive_dex_vault(&prog_id, &dex_fee);
+    send_err(
+        &mut svm,
+        ix_init_dex(
+            prog_id, dex_fee, admin.pubkey(), fee_mint, vault_fee,
+            TOKEN_2022_PROGRAM_ID, SYSTEM_PROGRAM_ID, bump_fee, 6, 1, SPL_TOKEN_RENT_MIN,
+        ),
+        &payer,
+        &[&payer, &admin],
+        "InitDex must reject TransferFeeConfig Token-2022 mint even when allowFreeze=1",
+    );
+
+    // 4. InitDex with `allowFreeze = 1` SUCCEEDS on KYC Token-2022 mint and creates 165B `dex_vault` PDA!
+    let dex = create_prog_acc(&mut svm, &prog_id, DEX_SIZE);
+    let (dex_vault, dex_bump) = derive_dex_vault(&prog_id, &dex);
+    send_ok(
+        &mut svm,
+        ix_init_dex(
+            prog_id, dex, admin.pubkey(), kyc_mint, dex_vault,
+            TOKEN_2022_PROGRAM_ID, SYSTEM_PROGRAM_ID, dex_bump, 6, 1, SPL_TOKEN_RENT_MIN,
+        ),
+        &payer,
+        &[&payer, &admin],
+    );
+    let dv_acc = svm.get_account(&dex_vault).unwrap();
+    assert_eq!(dv_acc.owner, TOKEN_2022_PROGRAM_ID, "dex_vault must be owned by Token-2022");
+    assert_eq!(dv_acc.data.len(), 165, "dex_vault stays 165B (zero ABI change)");
+    assert_eq!(dv_acc.data[108], 2, "DefaultAccountState::Frozen starts dex_vault in Frozen state");
+    assert_eq!(read_u8(&svm, &dex, DEX_ALLOW_FREEZE), 1);
+
+    // FreezeAuthority thaws `dex_vault`.
+    send_ok(&mut svm, ix_t22_thaw(dex_vault, kyc_mint, freeze_auth.pubkey()), &payer, &[&payer, &freeze_auth]);
+    assert_eq!(svm.get_account(&dex_vault).unwrap().data[108], 1, "dex_vault thawed to Initialized");
+
+    let create_kyc_tok = |svm: &mut LiteSVM, owner: Address, amount: u64, keep_frozen: bool| -> Address {
+        let tok_kp = Keypair::new();
+        let tok = tok_kp.pubkey();
+        send_ok(
+            svm,
+            ix_sys_create(payer.pubkey(), tok, 10_000_000, 165, TOKEN_2022_PROGRAM_ID),
+            &payer,
+            &[&payer, &tok_kp],
+        );
+        send_ok(svm, ix_t22_init_acc3(tok, kyc_mint, owner), &payer, &[&payer]);
+        assert_eq!(svm.get_account(&tok).unwrap().data[108], 2, "new KYC ATA starts Frozen");
+        send_ok(svm, ix_t22_thaw(tok, kyc_mint, freeze_auth.pubkey()), &payer, &[&payer, &freeze_auth]);
+        if amount > 0 {
+            send_ok(svm, ix_t22_mint_to(kyc_mint, tok, admin.pubkey(), amount), &payer, &[&payer, &admin]);
+        }
+        if keep_frozen {
+            send_ok(svm, ix_t22_freeze(tok, kyc_mint, freeze_auth.pubkey()), &payer, &[&payer, &freeze_auth]);
+            assert_eq!(svm.get_account(&tok).unwrap().data[108], 2, "non-KYC ATA re-frozen");
+        }
+        tok
+    };
+
+    // 5. Non-KYC'd (frozen) trader CANNOT deposit into Core; KYC'd traders deposit, trade, liquidate & withdraw!
+    let unverified = Keypair::new();
+    let alice = Keypair::new();
+    let bob = Keypair::new();
+    let lp = Keypair::new();
+    let keeper = Keypair::new();
+    for kp in [&unverified, &alice, &bob, &lp, &keeper] {
+        svm.airdrop(&kp.pubkey(), 10_000_000_000).unwrap();
+    }
+    let unv_tok = create_kyc_tok(&mut svm, unverified.pubkey(), 500 * POS_SCALE, true);
+    let alice_tok = create_kyc_tok(&mut svm, alice.pubkey(), 2_000 * POS_SCALE, false);
+    let bob_tok = create_kyc_tok(&mut svm, bob.pubkey(), 2_000 * POS_SCALE, false);
+    let lp_tok = create_kyc_tok(&mut svm, lp.pubkey(), 2_000 * POS_SCALE, false);
+    let keeper_tok = create_kyc_tok(&mut svm, keeper.pubkey(), 0, false);
+
+    let unv_pfl = create_prog_acc(&mut svm, &prog_id, PFL_SIZE);
+    let alice_pfl = create_prog_acc(&mut svm, &prog_id, PFL_SIZE);
+    let bob_pfl = create_prog_acc(&mut svm, &prog_id, PFL_SIZE);
+    let lp_pfl = create_prog_acc(&mut svm, &prog_id, PFL_SIZE);
+    send_ok(&mut svm, ix_init_portfolio(prog_id, dex, unv_pfl, unverified.pubkey()), &payer, &[&payer, &unverified]);
+    send_ok(&mut svm, ix_init_portfolio(prog_id, dex, alice_pfl, alice.pubkey()), &payer, &[&payer, &alice]);
+    send_ok(&mut svm, ix_init_portfolio(prog_id, dex, bob_pfl, bob.pubkey()), &payer, &[&payer, &bob]);
+    send_ok(&mut svm, ix_init_portfolio(prog_id, dex, lp_pfl, lp.pubkey()), &payer, &[&payer, &lp]);
+
+    send_err(
+        &mut svm,
+        ix_deposit_collateral(
+            prog_id, dex, unv_pfl, unverified.pubkey(), unv_tok, kyc_mint, dex_vault, TOKEN_2022_PROGRAM_ID,
+            100 * POS_SCALE,
+        ),
+        &payer,
+        &[&payer, &unverified],
+        "non-KYC (frozen) trader must not be able to deposit into Core",
+    );
+    assert_eq!(pfl_total_capital(&svm, &unv_pfl), 0);
+
+    // KYC'd Alice ($500), Bob ($21), and LP ($500) deposit cleanly into Core.
+    send_ok(
+        &mut svm,
+        ix_deposit_collateral(
+            prog_id, dex, alice_pfl, alice.pubkey(), alice_tok, kyc_mint, dex_vault, TOKEN_2022_PROGRAM_ID,
+            500 * POS_SCALE,
+        ),
+        &payer,
+        &[&payer, &alice],
+    );
+    send_ok(
+        &mut svm,
+        ix_deposit_collateral(
+            prog_id, dex, bob_pfl, bob.pubkey(), bob_tok, kyc_mint, dex_vault, TOKEN_2022_PROGRAM_ID, 21 * POS_SCALE,
+        ),
+        &payer,
+        &[&payer, &bob],
+    );
+    send_ok(
+        &mut svm,
+        ix_deposit_collateral(
+            prog_id, dex, lp_pfl, lp.pubkey(), lp_tok, kyc_mint, dex_vault, TOKEN_2022_PROGRAM_ID, 500 * POS_SCALE,
+        ),
+        &payer,
+        &[&payer, &lp],
+    );
+
+    // Create market wired with BOTH InsuranceModule (`ins_pool`) and RewardModule (`rew_pda`).
+    let mkt = create_prog_acc(&mut svm, &prog_id, MKT_SIZE);
+    let (ins_pool, ins_bump) = derive_pool_kind(&ins_prog, &mkt, 0, 0, 0);
+    let rew_cfg_kp = create_prog_acc_kp(&mut svm, &rew_prog, REW_SIZE);
+    let rew_cfg = rew_cfg_kp.pubkey();
+    let (rew_pda, rew_bump) = Address::find_program_address(&[b"rewm", rew_cfg.as_ref()], &rew_prog);
+    send_ok(
+        &mut svm,
+        ix_create_market_full_ins(
+            prog_id, dex, mkt, kyc_mint, oracle.pubkey(), admin.pubkey(),
+            100 * POS_SCALE, 2000, 1500, 100, 10, 200, 1_000_000 * POS_SCALE, 10, 50, 1,
+            Some(rew_pda), 0, None, Some(ins_pool),
+        ),
+        &payer,
+        &[&payer, &admin],
+    );
+
+    // 6. PercolatorVault end-to-end on KYC Token-2022 stablecoin!
+    let mkt_id = read_u64(&svm, &mkt, MKT_MARKET_ID);
+    let pv_kp = create_prog_acc_kp(&mut svm, &pv_prog, PV_SIZE);
+    let pv = pv_kp.pubkey();
+    let (pv_pda, pv_bump) = Address::find_program_address(&[b"pvlt", pv.as_ref()], &pv_prog);
+    let pv_pfl = create_prog_acc(&mut svm, &prog_id, PFL_SIZE);
+    let pv_fee_tok = create_kyc_tok(&mut svm, pv_pda, 0, false);
+    let matcher_prog = Keypair::new().pubkey();
+    svm.add_program(matcher_prog, amm_elf).expect("load oracle_amm_matcher.so");
+    send_ok(
+        &mut svm,
+        ix_init_pv_vault(
+            pv_prog, pv, payer.pubkey(), dex, pv_pfl, pv_pda, pv_fee_tok, prog_id, matcher_prog,
+            pv_bump, 0, 1_000 * POS_SCALE, 10 * POS_SCALE, &[mkt_id],
+        ),
+        &payer,
+        &[&payer, &pv_kp],
+    );
+    let pv_lp = Keypair::new();
+    svm.airdrop(&pv_lp.pubkey(), 10_000_000_000).unwrap();
+    let pv_lp_tok = create_kyc_tok(&mut svm, pv_lp.pubkey(), 500 * POS_SCALE, false);
+    let pv_rec = create_prog_acc_kp(&mut svm, &pv_prog, PV_REC_SIZE);
+    send_ok(
+        &mut svm,
+        with_fresh_pv_receipt(ix_deposit_pv_mkts(
+            pv_prog, pv, pv_rec.pubkey(), pv_lp.pubkey(), pv_lp_tok, dex, pv_pfl, kyc_mint, dex_vault,
+            TOKEN_2022_PROGRAM_ID, prog_id, 100 * POS_SCALE, &[mkt],
+        )),
+        &payer,
+        &[&payer, &pv_lp, &pv_rec],
+    );
+    let pv_pre = token_amount(&svm, &pv_lp_tok);
+    send_ok(
+        &mut svm,
+        ix_withdraw_pv_mkts(
+            pv_prog, pv, pv_rec.pubkey(), pv_lp.pubkey(), pv_lp_tok, dex, pv_pfl, pv_pda, kyc_mint,
+            dex_vault, TOKEN_2022_PROGRAM_ID, prog_id, 50 * POS_SCALE, &[mkt],
+        ),
+        &payer,
+        &[&payer, &pv_lp],
+    );
+    assert_eq!(token_amount(&svm, &pv_lp_tok) - pv_pre, 50 * POS_SCALE, "PercolatorVault T22 withdraw");
+
+    // 7. InsuranceModule end-to-end on KYC Token-2022 stablecoin!
+    send_ok(
+        &mut svm,
+        ix_ins_init_pool_kind(
+            ins_prog, ins_pool, payer.pubkey(), mkt, dex, kyc_mint, prog_id, ins_bump, 0, 2_060_160, 0, 0,
+        ),
+        &payer,
+        &[&payer],
+    );
+    let ins_lp = Keypair::new();
+    svm.airdrop(&ins_lp.pubkey(), 10_000_000_000).unwrap();
+    let ins_lp_tok = create_kyc_tok(&mut svm, ins_lp.pubkey(), 200 * POS_SCALE, false);
+    let ins_rec = create_prog_acc_kp(&mut svm, &ins_prog, INS_REC_SIZE);
+    send_ok(
+        &mut svm,
+        ix_ins_deposit_signed(
+            ins_prog, ins_pool, ins_rec.pubkey(), ins_lp.pubkey(), dex, mkt, ins_lp_tok, kyc_mint,
+            dex_vault, TOKEN_2022_PROGRAM_ID, prog_id, 100 * POS_SCALE,
+        ),
+        &payer,
+        &[&payer, &ins_rec, &ins_lp],
+    );
+    let ins_pre = token_amount(&svm, &ins_lp_tok);
+    send_ok(
+        &mut svm,
+        ix_ins_withdraw(
+            ins_prog, ins_pool, ins_rec.pubkey(), ins_lp.pubkey(), dex, mkt, ins_lp_tok, kyc_mint,
+            dex_vault, TOKEN_2022_PROGRAM_ID, prog_id, 40 * POS_SCALE,
+        ),
+        &payer,
+        &[&payer, &ins_lp],
+    );
+    assert_eq!(token_amount(&svm, &ins_lp_tok) - ins_pre, 40 * POS_SCALE, "InsuranceModule T22 withdraw");
+    assert_eq!(read_u64(&svm, &mkt, MKT_INSURANCE), 60 * POS_SCALE);
+
+    // 8. Core trade + liquidation + settlement/withdrawal on KYC Token-2022 stablecoin!
+    // Bob (short 1 @ $100, $15 initial capital) vs Alice (long 1 @ $100) -> $0.10 fee each -> $0.20 rewardAccrued.
+    send_ok(
+        &mut svm,
+        ix_trade(prog_id, dex, mkt, alice_pfl, alice.pubkey(), bob_pfl, bob.pubkey(), 0, POS_SCALE),
+        &payer,
+        &[&payer, &alice, &bob],
+    );
+    assert_eq!(read_u64(&svm, &mkt, MKT_REWARD_ACCRUED), 200_000, "T22 market accrued 0.20 USDC rewards");
+
+    // Step oracle UP $100 -> $110 so Bob ($20.90 capital, 15% MM) becomes liquidatable!
+    step_oracle(&mut svm, prog_id, mkt, &oracle, 110 * POS_SCALE, &payer);
+    send_ok(
+        &mut svm,
+        ix_liquidate_ext(
+            prog_id, dex, mkt, bob_pfl, keeper_tok, kyc_mint, dex_vault, TOKEN_2022_PROGRAM_ID,
+            1, 0, Some((lp_pfl, lp.pubkey())),
+        ),
+        &payer,
+        &[&payer, &lp],
+    );
+    assert!(token_amount(&svm, &keeper_tok) > 0, "Keeper earned T22 liquidation reward");
+    send_ok(
+        &mut svm,
+        with_trailing_markets(
+            ix_trade(prog_id, dex, mkt, alice_pfl, alice.pubkey(), lp_pfl, lp.pubkey(), 1, POS_SCALE),
+            &[mkt],
+        ),
+        &payer,
+        &[&payer, &alice, &lp],
+    );
+    let alice_cap = pfl_total_capital(&svm, &alice_pfl);
+    assert!(alice_cap > 500 * POS_SCALE, "Alice profited and closed cleanly");
+    let alice_spl_pre = token_amount(&svm, &alice_tok);
+    send_ok(
+        &mut svm,
+        ix_withdraw_collateral(
+            prog_id, dex, alice_pfl, alice.pubkey(), alice_tok, kyc_mint, dex_vault, TOKEN_2022_PROGRAM_ID, alice_cap,
+        ),
+        &payer,
+        &[&payer, &alice],
+    );
+    assert_eq!(token_amount(&svm, &alice_tok) - alice_spl_pre, alice_cap, "Alice withdrew full T22 profit");
+
+    // 9. RewardModule end-to-end with KYC Token-2022 as `quoteMint` / `quoteTokProg`!
+    let t_mint = Address::new_unique();
+    let mut t_md = vec![0u8; 82];
+    t_md[36..44].copy_from_slice(&(1_000_000 * POS_SCALE).to_le_bytes());
+    t_md[44] = 6;
+    t_md[45] = 1;
+    svm.set_account(
+        t_mint,
+        Account {
+            lamports: 10_000_000,
+            data: t_md,
+            owner: TOKEN_PROGRAM_ID,
+            executable: false,
+            rent_epoch: 0,
+        },
+    ).unwrap();
+    let rew_qv = create_kyc_tok(&mut svm, rew_pda, 0, false);
+    let rew_esc = create_tok_acc(&mut svm, &t_mint, &rew_pda, 0);
+    send_ok(
+        &mut svm,
+        ix_init_reward(
+            rew_prog, rew_cfg, payer.pubkey(), prog_id, dex, mkt, rew_pda,
+            kyc_mint, rew_qv, TOKEN_2022_PROGRAM_ID, t_mint, rew_esc, TOKEN_PROGRAM_ID, None,
+            rew_bump, 0, 32, 100_000, 1_000_000,
+        ),
+        &payer,
+        &[&payer, &rew_cfg_kp],
+    );
+    let ep = create_prog_acc(&mut svm, &rew_prog, EPOCH_SIZE);
+    send_ok(
+        &mut svm,
+        ix_start_epoch(
+            rew_prog, rew_cfg, ep, dex, mkt, rew_pda, kyc_mint, dex_vault, rew_qv,
+            TOKEN_2022_PROGRAM_ID, prog_id,
+        ),
+        &payer,
+        &[&payer],
+    );
+    assert_eq!(token_amount(&svm, &rew_qv), 200_000, "RewardModule pulled 200_000 T22 quote atoms from dex_vault");
+
+    let bidder = Keypair::new();
+    svm.airdrop(&bidder.pubkey(), 10_000_000_000).unwrap();
+    let bidder_t = create_tok_acc(&mut svm, &t_mint, &bidder.pubkey(), 100);
+    let bidder_q = create_kyc_tok(&mut svm, bidder.pubkey(), 0, false);
+    let bid_rec = create_prog_acc_kp(&mut svm, &rew_prog, BID_SIZE);
+    send_ok(
+        &mut svm,
+        ix_submit_bid_fresh(
+            rew_prog, rew_cfg, ep, bid_rec.pubkey(), bidder.pubkey(), bidder_t, rew_esc,
+            t_mint, TOKEN_PROGRAM_ID, 10,
+        ),
+        &payer,
+        &[&payer, &bidder, &bid_rec],
+    );
+    let end_slot = read_u64(&svm, &ep, 88);
+    slot = end_slot + 1;
+    set_slot(&mut svm, slot);
+    send_ok(
+        &mut svm,
+        ix_settle_epoch(rew_prog, rew_cfg, ep, rew_pda, rew_esc, t_mint, TOKEN_PROGRAM_ID, None),
+        &payer,
+        &[&payer],
+    );
+    send_ok(
+        &mut svm,
+        ix_claim_quote(
+            rew_prog, rew_cfg, ep, bid_rec.pubkey(), bidder.pubkey(), rew_pda, rew_qv, bidder_q,
+            kyc_mint, TOKEN_2022_PROGRAM_ID,
+        ),
+        &payer,
+        &[&payer, &bidder],
+    );
+    assert!(token_amount(&svm, &bidder_q) > 0, "Bidder claimed T22 quote atoms from RewardModule");
+
+    let markets = vec![mkt];
+    let portfolios = vec![unv_pfl, alice_pfl, bob_pfl, lp_pfl, pv_pfl];
+    assert_dex_invariants(&svm, &dex, &dex_vault, &markets, &portfolios, "t92-token2022-kyc");
+    println!("  [t92] Token-2022 KYC stablecoin end-to-end (Core + Vault + Insurance + Reward) PASSED!");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -19193,5 +19719,15 @@ mod tests {
         let e = load_elf("percolator.so");
         let rew = load_elf("reward_module.so");
         test_91_reward_issue98_regressions(&e, &rew);
+    }
+
+    #[test]
+    fn boring_93_token2022_kyc_stable_collateral() {
+        let e = load_elf("percolator.so");
+        let pv = load_elf("percolator_vault.so");
+        let ins = load_elf("insurance_module.so");
+        let rew = load_elf("reward_module.so");
+        let amm = load_elf("oracle_amm_matcher.so");
+        test_93_token2022_kyc_stable_collateral(&e, &pv, &ins, &rew, &amm);
     }
 }

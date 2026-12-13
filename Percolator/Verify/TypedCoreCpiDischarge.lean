@@ -1472,13 +1472,18 @@ private theorem core_checkDexVaultAndMint_ok {dex mint vaultPda tokProg : Accoun
     (hT : s.mem tokProg = ABI.nonDupMarker) (hM : s.mem mint = ABI.nonDupMarker)
     (hV : s.mem vaultPda = ABI.nonDupMarker) (hTok : accKey s tokProg = splTokenProgId)
     (hMint : accKey s mint = readPubkey s (AccountView.dataPtr dex + DexOff.quoteMint))
-    (hVault : accKey s vaultPda = readPubkey s (AccountView.dataPtr dex + DexOff.vaultPda)) :
+    (hVault : accKey s vaultPda = readPubkey s (AccountView.dataPtr dex + DexOff.vaultPda))
+    (hMintOwn : accOwner s mint = accKey s tokProg)
+    (hVaultOwn : accOwner s vaultPda = accKey s tokProg) :
     Core.Kernels.checkDexVaultAndMint (AccountView.dataPtr dex) mint vaultPda tokProg s = .ok () s :=
   bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hT, rfl⟩)
     (bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hM, rfl⟩)
     (bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨hV, rfl⟩)
-    (bind_step ((TypedVaultSpecs.kernel_checkToken_iff _ _ _).mpr ⟨hTok, rfl⟩)
-    (bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hMint, rfl⟩) ((requireKeyEq_ok_iff ..).mpr ⟨hVault, rfl⟩)))))
+    (bind_step ((TypedVaultSpecs.kernel_checkToken_iff _ _ _).mpr ⟨Or.inl hTok, rfl⟩)
+    (bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hMint, rfl⟩)
+    (bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hVault, rfl⟩)
+    (bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hMintOwn, rfl⟩)
+      ((requireKeyEq_ok_iff ..).mpr ⟨hVaultOwn, rfl⟩)))))))
 
 private theorem core_pubkeyIsZero_false {p : Ptr} {s : SvmState} (h : readPubkey s p ≠ Pubkey.zero) :
     Core.Kernels.pubkeyIsZero p s = .ok false s :=
@@ -1900,7 +1905,8 @@ private theorem core_pool_withdraw_body {s : SvmState} {input : Ptr}
   refine bind_step (core_pubkeyIsZero_false h.authNZ) ?_
   refine bind_step (guard rfl) ?_
   refine bind_step ((requireKeyEq_ok_iff ..).mpr ⟨h.authEq, rfl⟩) ?_
-  refine bind_step (core_checkDexVaultAndMint_ok h.tokND h.mintND h.vaultND h.tokId h.dexMint h.dexVault) ?_
+  refine bind_step (core_checkDexVaultAndMint_ok h.tokND h.mintND h.vaultND h.tokId h.dexMint h.dexVault
+    (h.spl.mintOwn.trans h.tokId.symm) (h.spl.vaultOwn.trans h.tokId.symm)) ?_
   refine bind_step ((requireKeyNe_ok_iff ..).mpr ⟨h.destNeVault, rfl⟩) ?_
   refine bind_step ((fwd_loadU64 ix.ptr 1 s).run) ?_
   rw [h.amtLoad]
@@ -2362,7 +2368,8 @@ theorem core_handleWithdrawCollateral_exists {s : SvmState} {input : Ptr}
   refine bind_step (core_checkOwnedMagic_ok h.pflOwn h.pflLen h.pflMagic) ?_
   refine bind_step ((requireKeyEq_ok_iff ..).mpr ⟨h.pflDex, rfl⟩) ?_
   refine bind_step ((requireKeyEq_ok_iff ..).mpr ⟨h.pflOwner, rfl⟩) ?_
-  refine bind_step (core_checkDexVaultAndMint_ok h.tokND h.mintND h.vaultND h.tokId h.dexMint h.dexVault) ?_
+  refine bind_step (core_checkDexVaultAndMint_ok h.tokND h.mintND h.vaultND h.tokId h.dexMint h.dexVault
+    (h.spl.mintOwn.trans h.tokId.symm) (h.spl.vaultOwn.trans h.tokId.symm)) ?_
   refine bind_step ((requireKeyNe_ok_iff ..).mpr ⟨h.destNeVault, rfl⟩) ?_
   refine bind_step ((fwd_loadU64 ix.ptr 1 s).run) ?_
   rw [h.amtLoad]
@@ -5647,9 +5654,10 @@ theorem core_discharges_CalleeOk {kind : UInt8} {s : SvmState}
   intro u hTx wire hBytes _ hPriv
   exact core_discharges_CalleeOk_gen hHi hProgMem hHandler P hTx rfl wire hBytes hPriv
 
-/-- Geometric premises for `PayContract` (#82-A) — no Core balance/authority conditions needed. -/
+/-- SPL token identity and geometric premises for `PayContract` (#82-A). -/
 structure CorePoolPayGeom (kind : UInt8) (P : SvmState)
     (dex mkt pool destTok mint vault tokProg : AccountView) : Prop where
+  tokId : accKey P tokProg = splTokenProgId
   mems : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg], inAccMem a 88
   nodup : ([dex, mkt, pool, destTok, mint, vault, tokProg].map (accKey P)).Nodup
   lens : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg],
@@ -5672,7 +5680,7 @@ private theorem core_pubkeyIsZero_pure {p : Ptr} {b : Bool} {s t : SvmState}
 private theorem core_checkDexVaultAndMint_pure {dData : Ptr} {mint vaultPda tokProg : AccountView}
     {s t : SvmState}
     (h : Core.Kernels.checkDexVaultAndMint dData mint vaultPda tokProg s = .ok () t) :
-    accKey s tokProg = splTokenProgId ∧ t = s := by
+    (accKey s tokProg = splTokenProgId ∨ accKey s tokProg = splToken2022ProgId) ∧ t = s := by
   unfold Core.Kernels.checkDexVaultAndMint at h
   obtain ⟨⟨⟩, s1, h1, h2⟩ := (bind_ok_iff ..).mp h
   obtain ⟨_, rfl⟩ := (AccountView.requireNonDup_ok_iff ..).mp h1
@@ -5684,12 +5692,17 @@ private theorem core_checkDexVaultAndMint_pure {dData : Ptr} {mint vaultPda tokP
   obtain ⟨hTok, rfl⟩ := (TypedVaultSpecs.kernel_checkToken_iff ..).mp h7
   obtain ⟨⟨⟩, s5, h9, h10⟩ := (bind_ok_iff ..).mp h8
   obtain ⟨_, rfl⟩ := (requireKeyEq_ok_iff ..).mp h9
-  obtain ⟨_, rfl⟩ := (requireKeyEq_ok_iff ..).mp h10
+  obtain ⟨⟨⟩, s6, h11, h12⟩ := (bind_ok_iff ..).mp h10
+  obtain ⟨_, rfl⟩ := (requireKeyEq_ok_iff ..).mp h11
+  obtain ⟨⟨⟩, s7, h13, h14⟩ := (bind_ok_iff ..).mp h12
+  obtain ⟨_, rfl⟩ := (requireKeyEq_ok_iff ..).mp h13
+  obtain ⟨_, rfl⟩ := (requireKeyEq_ok_iff ..).mp h14
   exact ⟨hTok, rfl⟩
 
 private theorem core_pool_peel {cs cs' : SvmState}
     {c0 c1 c2 c3 c4 c5 c6 : AccountView} {ix : LeanSVM.ByteSlice} {pid : Ptr}
     {mAuthOff mCashOff dTotOff payout err1 err2 err3 : UInt64}
+    (hTokId : accKey cs c6 = splTokenProgId)
     (hUnp : VaultOps.VaultTransferAccs.unpack ACC_MEM_LO cs = .ok (c0, c1, c2, c3, c4, c5, c6, ix, pid) cs)
     (hAmt : cs.readU64 (ix.ptr + 1) = payout)
     (hBody :
@@ -5772,7 +5785,7 @@ private theorem core_pool_peel {cs cs' : SvmState}
   obtain ⟨⟨⟩, s11, hKA, hR12⟩ := (bind_ok_iff ..).mp hR11
   obtain ⟨_, rfl⟩ := (requireKeyEq_ok_iff ..).mp hKA
   obtain ⟨⟨⟩, s12, hVM, hR13⟩ := (bind_ok_iff ..).mp hR12
-  obtain ⟨hTokId, rfl⟩ := core_checkDexVaultAndMint_pure hVM
+  obtain ⟨_, rfl⟩ := core_checkDexVaultAndMint_pure hVM
   obtain ⟨⟨⟩, s13, hNe, hR14⟩ := (bind_ok_iff ..).mp hR13
   obtain ⟨hDstNeV, rfl⟩ := (requireKeyNe_ok_iff ..).mp hNe
   obtain ⟨amt, s14, hLdA, hR15⟩ := (bind_ok_iff ..).mp hR14
@@ -6224,7 +6237,7 @@ theorem core_discharges_PayContract {kind : UInt8} {P : SvmState}
   obtain ⟨hRes, hLenI, hSpecs, hNdI, hInfos⟩ := cpi7_resolve_positional wire' hHi hWins G.nodup
   have hSLen : (cpiCalleeAccSpecs u.mem ((WL P dex mkt pool destTok mint vault tokProg).call.inv u)).length = 7 := by
     rw [cpiCalleeAccSpecs_length hRes, hLenI]
-  obtain ⟨hND, _, _, hLens, _, _, _, _, _, _, _, _⟩ :=
+  obtain ⟨hND, hKeys, _, hLens, _, _, _, _, _, _, _, _⟩ :=
     cpi7_valid_slot_meta wire' hHi hWins G.nodup hResOk hM
   obtain ⟨hPix, hUnp, _⟩ := valid7_parse_and_unpack hv hSLen (fun k => (hND k).2)
   obtain ⟨hOp, hAmt⟩ := cpi7_ix_read wire' (by rw [wire.dataLen]) hBytes hM
@@ -6418,7 +6431,7 @@ theorem core_discharges_PayContract {kind : UInt8} {P : SvmState}
       rw [hW0, route_withdrawInsurance] at hDisp
       unfold VaultOps.handleWithdrawInsurance Market.ptr_insuranceAuth Market.get_insurance
         Market.sub_insurance Dex.sub_totalInsurance Dex.sub_vaultBalance Dex.get_decimals Dex.get_vaultBump at hDisp
-      exact core_pool_peel hUnp hAmt hDisp
+      exact core_pool_peel (hKeys.2.2.2.2.2.2.trans G.tokId) hUnp hAmt hDisp
     · have hKB : (kind == 0) = false := beq_false_of_ne hk0
       have hOpB : poolWithdrawOp kind = IxOp.withdrawBuffer := by
         unfold poolWithdrawOp
@@ -6435,7 +6448,7 @@ theorem core_discharges_PayContract {kind : UInt8} {P : SvmState}
       unfold VaultOps.handleWithdrawBuffer Market.ptr_bufferAuth Market.get_buffer
         Market.sub_buffer Dex.sub_totalBuffer Dex.sub_vaultBalance Dex.get_decimals Dex.get_vaultBump at hDisp
       rw [hC1, hT1]
-      exact core_pool_peel hUnp hAmt hDisp
+      exact core_pool_peel (hKeys.2.2.2.2.2.2.trans G.tokId) hUnp hAmt hDisp
   obtain ⟨cs3, hCs3Eq, hSpl, hNe53, hTok6, hDexLenCs, hMktLenCs⟩ := hPeel
   have hS0 : 88 + DexOff.size.toNat ≤ (specs[0]'(by
       rw [hSLen]
@@ -7290,7 +7303,8 @@ private theorem corePoolPayGeom_of_cpiPremises {kind : UInt8} {P : SvmState}
     {percProg dex mkt pool destTok mint vault tokProg : AccountView} {amount : UInt64}
     (C : CorePoolCpiPremises kind P percProg dex mkt pool destTok mint vault tokProg amount) :
     CorePoolPayGeom kind P dex mkt pool destTok mint vault tokProg :=
-  { mems := C.mems
+  { tokId := C.tokId
+    mems := C.mems
     nodup := C.nodup
     lens := C.lens
     slotsDisj := C.slotsDisj

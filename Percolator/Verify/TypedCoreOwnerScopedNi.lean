@@ -35,7 +35,8 @@ inductive OwnerScopedStep (w : TypedWorld) (ownerKey pflKey : Pubkey) :
       (ok : CoreTxDisjointFromPortfolio pflKey metas sg ownerKey) :
       OwnerScopedStep w ownerKey pflKey c c' sg
   | matcherTx {c c' : AccountDb} (metas : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
-      (cpi : VerifyCpiHandler) (pol : CpiPolicyAgave w.progId cpi) (g : True)
+      (cpi : VerifyCpiHandler) (pol : CpiPolicyAgave w.progId cpi)
+      (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId cpi) (g : True)
       (hB : AgaveTxBounds c metas sg ix)
       (hS : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas sg)
       (hc : c' = executeChainTxnWithCpi c w.progId Core.dispatch metas sg ix cpi)
@@ -55,7 +56,7 @@ theorem OwnerScopedStep.toAgaveStep {w : TypedWorld} {ownerKey pflKey : Pubkey}
   | inboundCpi metas sg ix hB hS hc _ =>
     subst hc
     exact ProgramAgaveStep.inboundCpi _ metas sg ix hB hS
-  | matcherTx metas sg ix cpi pol g hB hS hc _ =>
+  | matcherTx metas sg ix cpi pol _ g hB hS hc _ =>
     subst hc
     exact ProgramAgaveStep.matcherTx _ metas sg ix cpi pol g hB hS
 
@@ -98,17 +99,19 @@ theorem flat_nondelegated_step_preserves_owner_scoped {w : TypedWorld} {c c' : A
     rcases ok with absent | ro
     · exact core_dispatch_preserves_flat_nondelegated flat absent bounds
         (defaultCpiHandler_satisfies_cpiPolicyAgave _)
+        (TypedToken2022Guard.defaultCpiHandler_token2022NoOwnerEscalation _)
     · exact flat_of_accts_at flat (exec_untouched ro)
   | inboundCpi _ _ _ bounds _ hc ok =>
     subst hc
     rcases ok with absent | ro
     · exact core_dispatch_preserves_flat_nondelegated flat absent bounds
         (defaultCpiHandler_satisfies_cpiPolicyAgave _)
+        (TypedToken2022Guard.defaultCpiHandler_token2022NoOwnerEscalation _)
     · exact flat_of_accts_at flat (exec_untouched ro)
-  | matcherTx _ _ _ _ policy _ bounds _ hc ok =>
+  | matcherTx _ _ _ _ policy h22 _ bounds _ hc ok =>
     subst hc
     rcases ok with absent | ro
-    · exact core_dispatch_preserves_flat_nondelegated flat absent bounds policy
+    · exact core_dispatch_preserves_flat_nondelegated flat absent bounds policy h22
     · exact flat_of_accts_at flat (exec_untouched ro)
 
 /-- Concrete data-valued (`Type`) history of owner-scoped transactions. Each step is explicitly
@@ -146,18 +149,22 @@ def OwnerScopedTrace (w : TypedWorld) (ownerKey pflKey : Pubkey) {c0 cN : Accoun
 
 /-- The old owner-never-signs history embeds into `OwnerScopedTrace`. -/
 theorem NoOwnerSignTrace.toScoped {w : TypedWorld} {c0 cN : AccountDb} {tr : w.AgaveTrace c0 cN}
-    {ownerKey : Pubkey} (pflKey : Pubkey) (h : NoOwnerSignTrace w ownerKey tr) :
+    {ownerKey : Pubkey} (pflKey : Pubkey) (_scope : VaultScopedTrace w tr)
+    (h : NoOwnerSignTrace w ownerKey tr) :
     OwnerScopedTrace w ownerKey pflKey tr := by
-  induction h with
+  suffices aux : ∀ {cN : AccountDb} {tr : w.AgaveTrace c0 cN}, NoOwnerSignTrace w ownerKey tr →
+      OwnerScopedTrace w ownerKey pflKey tr from aux h
+  intro _ _ hist0
+  induction hist0 with
   | refl => exact ⟨.refl _⟩
-  | @step _ _ _ _ st _ absent ih =>
+  | step _ absent sc ih =>
     obtain ⟨hist⟩ := ih
-    cases st with
+    cases sc with
     | tick hs ha => exact ⟨.step hist (.tick hs ha)⟩
-    | externalTx ext ne extStep => exact ⟨.step hist (.externalTx ext ne extStep)⟩
+    | external _ ne extStep => exact ⟨.step hist (.externalTx _ ne extStep)⟩
     | targetTx => exact ⟨.step hist (.targetTx _ _ _ ‹_› ‹_› rfl (Or.inl absent))⟩
     | inboundCpi => exact ⟨.step hist (.inboundCpi _ _ _ ‹_› ‹_› rfl (Or.inl absent))⟩
-    | matcherTx => exact ⟨.step hist (.matcherTx _ _ _ _ ‹_› ‹_› ‹_› ‹_› rfl (Or.inl absent))⟩
+    | matcherTx pol h22 _ => exact ⟨.step hist (.matcherTx _ _ _ _ pol h22 ‹_› ‹_› ‹_› rfl (Or.inl absent))⟩
 
 /-- Canonical full withdrawal after any concrete `OwnerScopedHistory` in which the owner kept signing
 unrelated transactions (other portfolios or markets, read-only references, foreign programs). -/

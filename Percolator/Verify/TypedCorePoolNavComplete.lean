@@ -192,6 +192,8 @@ theorem compiled_frame_tracked_market_ins_buf_laws
     (scope : op ∈ [.initDex, .createMarket, .updateOracle, .initPortfolio,
       .depositCollateral, .withdrawCollateral, .claimReward, .closeAccount, .setPortfolioMatcher])
     (bounds : AgaveTxBounds c metas sg ix) (policy : CpiPolicyAgave pid hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation pid hCpi)
+    (hNe22 : pid ≠ splToken2022ProgId)
     (run : op.handler ACC_MEM_LO (serializeTxWithCpi c metas sg ix pid hCpi) = .ok () post)
     (old : c.accts trackedKey = some m1)
     (new : (commitTx c metas sg post).accts trackedKey = some m2)
@@ -199,7 +201,7 @@ theorem compiled_frame_tracked_market_ins_buf_laws
     (zero : ResolvedFrontedZero m1) :
     MktInsStepLaw pid sg m1 m2 ∧ MktBufStepLaw pid sg m1 m2 ∧ ResolvedFrontedZero m2 := by
   exact ins_buf_laws_of_fields_eq
-    (compiled_frame_liveOps_ins_buf_fields op scope bounds policy run old new live1 live2) zero
+    (compiled_frame_liveOps_ins_buf_fields op scope bounds policy h22 hNe22 run old new live1 live2) zero
 
 /-- The canonical buffer accounting endpoint: increases are inflows, decreases are charges.
 This is an abstract accounting endpoint, not evidence of a compiled buffer execution. -/
@@ -404,24 +406,21 @@ private theorem tracked_key_ne_of_size
 theorem vault_other_market_fields
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid key : Pubkey}
     {b : TxSlotBundle c metas sg ix pid 7} {src dst mint : Fin 7} {amount : UInt64}
-    {du : Dex → Dex} {mu : Market → Market} {post : SvmState} {m1 m2 : ChainAcct}
+    {du : Dex → Dex} {mu : Market → Market} {hCpi : VerifyCpiHandler} {post : SvmState} {m1 m2 : ChainAcct}
     (pre : PreGen (svm_codec Market) b Market.size MAGIC_MARKET)
-    (result : PostGen (svm_codec Market) b src dst mint amount du mu post)
+    (result : PostGen (svm_codec Market) b src dst mint amount du mu hCpi post)
+    (hNe22 : pid ≠ splToken2022ProgId)
     (old : c.accts key = some m1) (new : (commitTx c metas sg post).accts key = some m2)
     (live : isLiveMktAcct pid m1) (other : key ≠ b.key 1) : InsBufFieldsEq m1 m2 := by
   have d := tracked_key_ne_of_size b old pre.dexSize live (by decide)
-  have s := tracked_key_ne_of_size b old result.srcSize live (by decide)
-  have t := tracked_key_ne_of_size b old result.dstSize live (by decide)
-  obtain ⟨a, lookup, -, data⟩ := result.others key m1 d other s t old
-  have equal : m2 = a := Option.some.inj (new.symm.trans lookup)
-  apply insBufFieldsEq_of_market_eq
-  rw [equal, data]
+  exact vault_transfer_other_fields result hNe22 old new live d other
 
 /-- The compiled depositInsurance handler discharges both laws for any tracked live market. -/
 theorem compiled_depositInsurance_tracked_laws
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {hCpi : VerifyCpiHandler} {post : SvmState}
     (bounds : AgaveTxBounds c metas sg ix) (policy : CpiPolicyAgave pid hCpi)
+    (hNe22 : pid ≠ splToken2022ProgId)
     (run : Core.VaultOps.handleDepositInsurance ACC_MEM_LO
       (serializeTxWithCpi c metas sg ix pid hCpi) = .ok () post)
     {key : Pubkey} {tracked1 tracked2 : ChainAcct}
@@ -432,7 +431,7 @@ theorem compiled_depositInsurance_tracked_laws
     MktInsStepLaw pid sg tracked1 tracked2 ∧ MktBufStepLaw pid sg tracked1 tracked2 ∧
       ResolvedFrontedZero tracked2 := by
   obtain ⟨b, -, -, -, -, -, pre, result, noWrap⟩ :=
-    TypedVaultSpecs.handleDepositInsurance_gen_noWrap bounds policy run
+    TypedVaultSpecs.handleDepositInsurance_gen_noWrap bounds policy hNe22 run
   obtain ⟨m2, hm2, -, -, read⟩ := result.stateCommit
   have status : acctMktStatus m2 = acctMktStatus (b.acct 1) := congrArg Market.status read
   have front : acctMktInsFronted m2 = acctMktInsFronted (b.acct 1) := congrArg Market.insFronted read
@@ -451,13 +450,14 @@ theorem compiled_depositInsurance_tracked_laws
   exact tracked_laws_of_selected old new pre.stPresent hm2
     (mktInsStepLaw_of_any_core_liveOp .depositInsurance insRecord)
     (mktBufStepLaw_of_any_core_buf_liveOp .depositInsurance bufRecord)
-    (vault_other_market_fields pre result old new live1) live1 live2 zero
+    (vault_other_market_fields pre result hNe22 old new live1) live1 live2 zero
 
 /-- The compiled withdrawBuffer handler discharges both laws for any tracked live market. -/
 theorem compiled_withdrawBuffer_tracked_laws
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {hCpi : VerifyCpiHandler} {post : SvmState}
     (bounds : AgaveTxBounds c metas sg ix) (policy : CpiPolicyAgave pid hCpi)
+    (hNe22 : pid ≠ splToken2022ProgId)
     (run : Core.VaultOps.handleWithdrawBuffer ACC_MEM_LO
       (serializeTxWithCpi c metas sg ix pid hCpi) = .ok () post)
     {key : Pubkey} {tracked1 tracked2 : ChainAcct}
@@ -468,7 +468,7 @@ theorem compiled_withdrawBuffer_tracked_laws
     MktInsStepLaw pid sg tracked1 tracked2 ∧ MktBufStepLaw pid sg tracked1 tracked2 ∧
       ResolvedFrontedZero tracked2 := by
   obtain ⟨b, auth, -, nonzero, authority, positive, funded, -, -, pre, result⟩ :=
-    TypedVaultSpecs.handleWithdrawBuffer_gen bounds policy run
+    TypedVaultSpecs.handleWithdrawBuffer_gen bounds policy hNe22 run
   obtain ⟨m2, hm2, -, -, read⟩ := result.stateCommit
   have preRead : Market.readBytes (b.acct 1).data = Market.read b.sPre (b.dataPtr 1) := pre.stRead
   rw [← preRead] at nonzero authority funded
@@ -496,13 +496,14 @@ theorem compiled_withdrawBuffer_tracked_laws
   exact tracked_laws_of_selected old new pre.stPresent hm2
     (mktInsStepLaw_of_any_core_liveOp .withdrawBuffer insRecord)
     (mktBufStepLaw_of_any_core_buf_liveOp .withdrawBuffer bufRecord)
-    (vault_other_market_fields pre result old new live1) live1 live2 zero
+    (vault_other_market_fields pre result hNe22 old new live1) live1 live2 zero
 
 /-- The compiled depositBuffer handler discharges both laws for any tracked live market. -/
 theorem compiled_depositBuffer_tracked_laws
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {hCpi : VerifyCpiHandler} {post : SvmState}
     (bounds : AgaveTxBounds c metas sg ix) (policy : CpiPolicyAgave pid hCpi)
+    (hNe22 : pid ≠ splToken2022ProgId)
     (run : Core.VaultOps.handleDepositBuffer ACC_MEM_LO
       (serializeTxWithCpi c metas sg ix pid hCpi) = .ok () post)
     {key : Pubkey} {tracked1 tracked2 : ChainAcct}
@@ -512,8 +513,8 @@ theorem compiled_depositBuffer_tracked_laws
     (zero : ResolvedFrontedZero tracked1) :
     MktInsStepLaw pid sg tracked1 tracked2 ∧ MktBufStepLaw pid sg tracked1 tracked2 ∧
       ResolvedFrontedZero tracked2 := by
-  obtain ⟨checked, noWrap⟩ := depositBuffer_checked bounds policy run
-  obtain ⟨b, -, -, -, -, -, pre, result⟩ := handleDepositBuffer_gen bounds policy run
+  obtain ⟨checked, noWrap⟩ := depositBuffer_checked bounds policy hNe22 run
+  obtain ⟨b, -, -, -, -, -, pre, result⟩ := handleDepositBuffer_gen bounds policy hNe22 run
   have noWrap : (acctMktBuffer (b.acct 1)).toNat + (byteArrayReadU64 ix 1).toNat < 2 ^ 64 := noWrap
   obtain ⟨m2, hm2, -, -, read⟩ := result.stateCommit
   have status : acctMktStatus m2 = acctMktStatus (b.acct 1) := congrArg Market.status read
@@ -532,22 +533,23 @@ theorem compiled_depositBuffer_tracked_laws
   exact tracked_laws_of_selected old new pre.stPresent hm2
     (mktInsStepLaw_of_any_core_liveOp .depositBuffer insRecord)
     (mktBufStepLaw_of_any_core_buf_liveOp .depositBuffer bufRecord)
-    (vault_other_market_fields pre result old new live1) live1 live2 zero
+    (vault_other_market_fields pre result hNe22 old new live1) live1 live2 zero
 
 /-- Insurance withdrawals preserve buffer cash on every tracked live market. -/
 theorem compiled_withdrawInsurance_tracked_laws
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid key : Pubkey}
     {hCpi : VerifyCpiHandler} {post : SvmState} {m1 m2 : ChainAcct}
     (bounds : AgaveTxBounds c metas sg ix) (policy : CpiPolicyAgave pid hCpi)
+    (hNe22 : pid ≠ splToken2022ProgId)
     (run : Core.VaultOps.handleWithdrawInsurance ACC_MEM_LO
       (serializeTxWithCpi c metas sg ix pid hCpi) = .ok () post)
     (old : c.accts key = some m1) (new : (commitTx c metas sg post).accts key = some m2)
     (live1 : isLiveMktAcct pid m1) (live2 : isLiveMktAcct pid m2)
     (zero : ResolvedFrontedZero m1) :
     MktInsStepLaw pid sg m1 m2 ∧ MktBufStepLaw pid sg m1 m2 ∧ ResolvedFrontedZero m2 := by
-  have ins := (core_withdrawInsurance_mktInsStepLaw bounds policy run).1 key m1 m2 old new
+  have ins := (core_withdrawInsurance_mktInsStepLaw bounds policy hNe22 run).1 key m1 m2 old new
   refine ⟨ins, ?_, resolvedFrontedZero_of_ins_law ins live1 live2 zero⟩
-  obtain ⟨b, -, -, -, -, -, -, -, -, pre, result⟩ := handleWithdrawInsurance_gen bounds policy run
+  obtain ⟨b, -, -, -, -, -, -, -, -, pre, result⟩ := handleWithdrawInsurance_gen bounds policy hNe22 run
   by_cases same : key = b.key 1
   · obtain ⟨a, lookup, -, -, read⟩ := result.stateCommit
     have before : b.acct 1 = m1 := Option.some.inj (pre.stPresent.symm.trans (same ▸ old))
@@ -557,7 +559,7 @@ theorem compiled_withdrawInsurance_tracked_laws
       (congrArg UInt64.toNat (congrArg Market.buffer read))
       (congrArg UInt64.toNat (congrArg Market.insFronted read))
   · exact (ins_buf_laws_of_fields_eq
-      (vault_other_market_fields pre result old new live1 same) zero).2.1
+      (vault_other_market_fields pre result hNe22 old new live1 same) zero).2.1
 
 open TypedTradeWire1 TypedTradeWire3
 
@@ -1075,6 +1077,7 @@ theorem compiled_liquidate_tracked_laws (w : TypedWorld)
     {hCpi : VerifyCpiHandler} {post : SvmState}
     (bounds : AgaveTxBounds c metas sg ix) (inv : w.Inv c)
     (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (signer : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas sg)
     (scope : w.VaultSeedScope .liquidate metas)
     (run : Core.TradeAndLiqOps.handleLiquidate ACC_MEM_LO
@@ -1109,7 +1112,7 @@ theorem compiled_liquidate_tracked_laws (w : TypedWorld)
     exact act2 ▸ active
   have cert := ((o13_stack_cert pf input.1).trans cert2).trans (o13_stack_cert pf mem)
   have roomFee : MathSpecs.StackRoom feeIn 904 := (steps.trans feeStep.1).room_after (room0.mono (by omega))
-  obtain ⟨feeDS, fee, FS⟩ := fee_stage P pf hnd inv policy signer scope hi roomFee cert act
+  obtain ⟨feeDS, fee, FS⟩ := fee_stage P pf hnd inv policy h22 signer scope hi roomFee cert act
     (congrArg PortfolioHeader.capital header) (congrArg Leg.lockedMm (legs i hi)) metadata bound vm feeRun
   have feeEq := FinancialLiquidation.fee_market_eq P pf hnd policy hi roomFee cert
     (congrArg PortfolioHeader.capital header) (congrArg Leg.lockedMm (legs i hi)) metadata bound vm feeRun
@@ -1151,7 +1154,35 @@ theorem compiled_liquidate_tracked_laws (w : TypedWorld)
     apply tracked_laws_of_selected old new P.hM rb.lookup
       (mktInsStepLaw_of_insSettleShape ins) (mktBufStepLaw_of_settleChargeRecord ins buf) _ live1 live2 zero
     intro other
-    let dirty (k : Pubkey) : Prop := k = b.key 1 ∨ ∃ a, c.accts k = some a ∧ ¬ isLiveMktAcct w.progId a
+    have tailSlot (j : Fin 7) (hj : j = 3 ∨ j = 5) (x : Ptr)
+        (hx : inSpanNat (b.slotPtr j.val) (88 + (b.acct j).data.size) x) : post.mem x = feeOut.mem x := by
+      apply mem_clean (ds1 := []) (tailMem.weaken fun _ => Or.inl ∘ Or.inl)
+        (Nat.lt_of_lt_of_le j.isLt b.hLen) (b.hNonDup j (hnd j)) nofun (Or.inl ?_) (Nat.le_refl _) hx
+      intro hit
+      rcases List.mem_append.mp hit with hit | hit
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hit
+        rcases hj with rfl | rfl
+        all_goals rcases hit with hit | hit | hit
+        all_goals omega
+      · have eq := exSlots j.val hit
+        rcases hj with rfl | rfl
+        all_goals omega
+    by_cases tokenSlot : key = b.key 3 ∨ key = b.key 5
+    · have kept (j : Fin 7) (hj : j = 3 ∨ j = 5) (same : key = b.key j) :=
+        FinancialLiquidation.fee_token_slot_keep P pf hnd policy hi roomFee cert
+          (congrArg PortfolioHeader.capital header) (congrArg Leg.lockedMm (legs i hi)) metadata bound vm feeRun
+          j hj tracked1 (same ▸ old) live1 (tailSlot j hj)
+      rcases tokenSlot with same | same
+      · obtain ⟨a, lookup, data⟩ := kept 3 (Or.inl rfl) same
+        have equal : a = tracked2 := Option.some.inj (lookup.symm.trans (same ▸ new))
+        apply insBufFieldsEq_of_market_eq
+        rw [← equal, data]
+      · obtain ⟨a, lookup, data⟩ := kept 5 (Or.inr rfl) same
+        have equal : a = tracked2 := Option.some.inj (lookup.symm.trans (same ▸ new))
+        apply insBufFieldsEq_of_market_eq
+        rw [← equal, data]
+    let dirty (k : Pubkey) : Prop :=
+      (k = b.key 1 ∨ ∃ a, c.accts k = some a ∧ ¬ isLiveMktAcct w.progId a) ∨ k = b.key 3 ∨ k = b.key 5
     have notMkt (j : Nat) (hj : j < metas.length) {sz : Nat}
         (size : (c.acctOrEmpty (metas[j]'hj).key).data.size = sz)
         (different : sz ≠ MktOff.size.toNat) (positive : 0 < sz) : dirty (metas[j]'hj).key := by
@@ -1161,15 +1192,15 @@ theorem compiled_liquidate_tracked_laws (w : TypedWorld)
         simp only [Chain.acctOrEmpty, missing] at size
         have zero : sz = 0 := size.symm
         omega
-      exact .inr ⟨a, lookup, fun live => different
-        ((acctOrEmpty_eq_of_lookup lookup ▸ size).symm.trans live.2.1)⟩
+      exact .inl (.inr ⟨a, lookup, fun live => different
+        ((acctOrEmpty_eq_of_lookup lookup ▸ size).symm.trans live.2.1)⟩)
     have dataKeys (j : Nat) (hj : j < metas.length) (member : j ∈ [0, 1, 2] ++ ex) :
         dirty (metas[j]'hj).key := by
       rcases List.mem_append.mp member with member | member
       · simp only [List.mem_cons, List.not_mem_nil, or_false] at member
         rcases member with rfl | rfl | rfl
         · exact notMkt 0 hj (acctOrEmpty_eq_of_lookup P.hD ▸ P.szD) (by decide) (by decide)
-        · exact .inl rfl
+        · exact .inl (.inl rfl)
         · exact notMkt 2 hj (acctOrEmpty_eq_of_lookup P.hP ▸ P.szP) (by decide) (by decide)
       · exact notMkt j hj (extra j hj member) (by decide) (by decide)
     have dataAvoid := slotsAvoid_nat_data (b := b) dataKeys
@@ -1178,16 +1209,19 @@ theorem compiled_liquidate_tracked_laws (w : TypedWorld)
     have feeAvoid : SlotsAvoid c metas sg dirty (b.inDirtySlots feeDS) := by
       apply SlotsAvoid.of_dirtySlots
       intro j member
-      exact notMkt j.val (Nat.lt_of_lt_of_le j.isLt b.hLen)
-        (FS.sizes j.val (Nat.lt_of_lt_of_le j.isLt b.hLen) member) (by decide) (by decide)
+      rcases FS.hdsS j.val member with eq | eq
+      · exact Or.inr (Or.inl (congrArg b.key (Fin.ext eq)))
+      · exact Or.inr (Or.inr (congrArg b.key (Fin.ext eq)))
     have avoidance := ((initialAvoid.union feeAvoid).union
       (slotsAvoid_below_accounts (pid := w.progId) bounds dirty)).union dataAvoid
     have frame := accountFrame_of_avoid bounds (b.sPreCpi_mem hCpi) (FS.foot.trans_union tailMem) avoidance
     have clean : ¬ dirty key := by
-      rintro (selected | ⟨a, lookup, nonlive⟩)
+      rintro ((selected | ⟨a, lookup, nonlive⟩) | source | dest)
       · exact other selected
       · have equal : a = tracked1 := Option.some.inj (lookup.symm.trans old)
         exact nonlive (equal ▸ live1)
+      · exact tokenSlot (Or.inl source)
+      · exact tokenSlot (Or.inr dest)
     obtain ⟨a, lookup, -, data, -⟩ := frame.present key tracked1 clean old
     have equal : a = tracked2 := Option.some.inj (lookup.symm.trans new)
     apply insBufFieldsEq_of_market_eq
@@ -1240,6 +1274,7 @@ theorem compiled_core_liveOp_tracked_market_ins_buf_laws (w : TypedWorld)
     {hCpi : VerifyCpiHandler} {post : SvmState} (trackedKey : Pubkey) {m1 m2 : ChainAcct}
     (op : LiveOp) (bounds : AgaveTxBounds c metas sg ix) (inv : w.Inv c)
     (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (signer : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas sg)
     (scope : w.VaultSeedScope op metas)
     (run : op.handler ACC_MEM_LO (serializeTxWithCpi c metas sg ix w.progId hCpi) = .ok () post)
@@ -1251,32 +1286,32 @@ theorem compiled_core_liveOp_tracked_market_ins_buf_laws (w : TypedWorld)
   cases op with
   | initDex =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .initDex (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | createMarket =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .createMarket (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | updateOracle =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .updateOracle (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | initPortfolio =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .initPortfolio (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | depositCollateral =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .depositCollateral (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | withdrawCollateral =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .withdrawCollateral (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | depositInsurance =>
-    exact compiled_depositInsurance_tracked_laws bounds policy run old new live1 live2 zero
+    exact compiled_depositInsurance_tracked_laws bounds policy w.hProgNe2022 run old new live1 live2 zero
   | withdrawInsurance =>
-    exact compiled_withdrawInsurance_tracked_laws bounds policy run old new live1 live2 zero
+    exact compiled_withdrawInsurance_tracked_laws bounds policy w.hProgNe2022 run old new live1 live2 zero
   | refreshLeg =>
     exact compiled_refreshLeg_tracked_laws bounds run old new live1 live2 zero
   | trade =>
     exact compiled_trade_tracked_laws w bounds run old new live1 live2 zero
   | liquidate =>
-    exact compiled_liquidate_tracked_laws w bounds inv policy signer scope run old new live1 live2 zero
+    exact compiled_liquidate_tracked_laws w bounds inv policy h22 signer scope run old new live1 live2 zero
   | clearDeadLeg =>
     exact compiled_clearDeadLeg_tracked_laws w bounds run old new live1 live2 zero
   | startWindDown =>
@@ -1287,19 +1322,19 @@ theorem compiled_core_liveOp_tracked_market_ins_buf_laws (w : TypedWorld)
     exact compiled_claimResolved_tracked_laws w bounds run old new live1 live2 zero
   | closeAccount =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .closeAccount (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | claimReward =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .claimReward (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | setPortfolioMatcher =>
     exact compiled_frame_tracked_market_ins_buf_laws trackedKey .setPortfolioMatcher (by simp)
-      bounds policy run old new live1 live2 zero
+      bounds policy h22 w.hProgNe2022 run old new live1 live2 zero
   | tradeWithMatcher =>
     exact compiled_tradeWithMatcher_tracked_laws w bounds policy run old new live1 live2 zero
   | depositBuffer =>
-    exact compiled_depositBuffer_tracked_laws bounds policy run old new live1 live2 zero
+    exact compiled_depositBuffer_tracked_laws bounds policy w.hProgNe2022 run old new live1 live2 zero
   | withdrawBuffer =>
-    exact compiled_withdrawBuffer_tracked_laws bounds policy run old new live1 live2 zero
+    exact compiled_withdrawBuffer_tracked_laws bounds policy w.hProgNe2022 run old new live1 live2 zero
 
 open InsuranceModule LeanSVM.Verify.MathSpecs
 
@@ -1583,6 +1618,7 @@ structure CompiledMarketRun (w : TypedWorld) (key : Pubkey) (m1 m2 : ChainAcct) 
   bounds : AgaveTxBounds chain metas signers ix
   inv : w.Inv chain
   policy : CpiPolicyAgave w.progId cpi
+  token2022 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId cpi
   signer : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers
   scope : w.VaultSeedScope op metas
   run : op.handler ACC_MEM_LO (serializeTxWithCpi chain metas signers ix w.progId cpi) = .ok () post
@@ -1683,7 +1719,7 @@ theorem compiledCorePoolStep_facts
   cases step with
   | core e authority nonzero unsigned bufferAuthority bufferNonzero bufferUnsigned bps shares buffer =>
     obtain ⟨ins, buf, zero2⟩ := compiled_core_liveOp_tracked_market_ins_buf_laws w key e.op
-      e.bounds e.inv e.policy e.signer e.scope e.run e.old e.new e.live1 e.live2 zero
+      e.bounds e.inv e.policy e.token2022 e.signer e.scope e.run e.old e.new e.live1 e.live2 zero
     have result := unsigned_insurance_law_endpoints a.insuranceShares ins e.live1 e.live2
       authority nonzero unsigned zero
     have insurance : InsPoolTrace cap a.insurance b.insurance := by

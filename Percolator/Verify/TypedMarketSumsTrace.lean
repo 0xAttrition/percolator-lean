@@ -65,19 +65,20 @@ theorem live_op_preserves_marketSums {w : TypedWorld} {o : LiveOp}
     {hCpi : VerifyCpiHandler} {sPost : SvmState} (inv : w.Inv c)
     (sums : MarketSums w.progId c w.dexKey) (bounds : AgaveTxBounds c metas signers ix)
     (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (signer : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
     (scope : w.VaultSeedScope o metas)
     (run : o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost) :
     MarketSums w.progId (commitTx c metas signers sPost) w.dexKey := by
   cases o
   all_goals first
-    | (refine TypedMarketSumsSV.vault_preserves_marketSums ?_ inv sums bounds policy run
+    | (refine TypedMarketSumsSV.vault_preserves_marketSums ?_ inv sums bounds policy h22 run
        decide)
-    | (refine TypedMarketSumsSV.simple_preserves_marketSums ?_ inv sums bounds policy run
+    | (refine TypedMarketSumsSV.simple_preserves_marketSums ?_ inv sums bounds policy h22 run
        decide)
     | (refine TypedMarketSumsT1.trade1_preserves_marketSums ?_ inv sums bounds policy run
        decide)
-    | exact TypedMarketSumsT2.liquidate_preserves_marketSums bounds inv sums policy signer scope run
+    | exact TypedMarketSumsT2.liquidate_preserves_marketSums bounds inv sums policy h22 signer scope run
     | exact TypedMarketSumsT3.trade_preserves_marketSums w inv bounds run sums
     | exact TypedMarketSumsT4.tradeWithMatcher_preserves_marketSums w inv bounds policy sums run
 
@@ -88,19 +89,20 @@ theorem typedChainStep_preserves_marketSums {w : TypedWorld} {k : StepKind}
   | tick hAccts => exact sums.of_accts_eq hAccts
   | external ext hNe hExt => exact MarketSums.of_external sums inv hNe hExt
   | failed => exact sums
-  | live o c metas signers ix hCpi sPost hB hPol hSign hRun hScope =>
-    exact live_op_preserves_marketSums inv sums hB hPol hSign hScope hRun
+  | live o c metas signers ix hCpi sPost hB hPol h22 hSign hRun hScope =>
+    exact live_op_preserves_marketSums inv sums hB hPol h22 hSign hScope hRun
 
 theorem core_dispatch_preserves_marketSums {w : TypedWorld}
     {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
     {hCpi : VerifyCpiHandler} (bounds : AgaveTxBounds c metas signers ix)
     (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (signer : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas signers)
     (scope : w.TxVaultScope c metas signers ix hCpi) (inv : w.Inv c)
     (sums : MarketSums w.progId c w.dexKey) :
     MarketSums w.progId
       (executeChainTxnWithCpi c w.progId Percolator.Core.dispatch metas signers ix hCpi) w.dexKey :=
-  (typed_of_exec w bounds policy signer scope).elim fun _ step =>
+  (typed_of_exec w bounds policy h22 signer scope).elim fun _ step =>
     typedChainStep_preserves_marketSums step inv sums
 
 theorem agaveStep_preserves_marketSums {w : TypedWorld}

@@ -28,7 +28,8 @@ inductive MultiDexStep (w : TypedWorld) (dexSet : List Pubkey) : AccountDb → A
       (hc : c' = executeChainTxn c w.progId Core.dispatch metas sg ix)
       (hm : ∀ hi : 0 < metas.length, (metas[0]'hi).key ∈ dexSet) : MultiDexStep w dexSet c c' sg
   | matcherTx {c c' : AccountDb} (metas : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
-      (cpi : VerifyCpiHandler) (pol : CpiPolicyAgave w.progId cpi) (g : True)
+      (cpi : VerifyCpiHandler) (pol : CpiPolicyAgave w.progId cpi)
+      (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId cpi) (g : True)
       (hB : AgaveTxBounds c metas sg ix) (hS : ExtendedSignerOk w.isOffCurve w.allowedSigners w.allowedInboundPdas sg)
       (hc : c' = executeChainTxnWithCpi c w.progId Core.dispatch metas sg ix cpi)
       (hm : ∀ hi : 0 < metas.length, (metas[0]'hi).key ∈ dexSet) : MultiDexStep w dexSet c c' sg
@@ -44,7 +45,7 @@ theorem MultiDexStep.toAgaveStep {w : TypedWorld} {dexSet : List Pubkey} {c c' :
   | inboundCpi metas sg ix hB hS hc _ =>
     subst hc
     exact ProgramAgaveStep.inboundCpi _ metas sg ix hB hS
-  | matcherTx metas sg ix cpi pol g hB hS hc _ =>
+  | matcherTx metas sg ix cpi pol _ g hB hS hc _ =>
     subst hc
     exact ProgramAgaveStep.matcherTx _ metas sg ix cpi pol g hB hS
 
@@ -59,9 +60,9 @@ theorem MultiDexStep.toVaultScopedStep {w : TypedWorld} {dexSet : List Pubkey} (
   | inboundCpi metas sg ix hB hS hc hm =>
     subst hc
     exact .inboundCpi hB hS fun o _ _ _ _ hi bump => hD.2 _ (hm hi) bump
-  | matcherTx metas sg ix cpi pol g hB hS hc hm =>
+  | matcherTx metas sg ix cpi pol h22 g hB hS hc hm =>
     subst hc
-    exact .matcherTx pol g hB hS fun o _ _ _ _ hi bump => hD.2 _ (hm hi) bump
+    exact .matcherTx pol h22 g hB hS fun o _ _ _ _ hi bump => hD.2 _ (hm hi) bump
 
 /-- Concrete data-valued multi-DEX history of `MultiDexStep`s. -/
 inductive MultiDexHistory (w : TypedWorld) (dexSet : List Pubkey) : AccountDb → AccountDb → Type where
@@ -107,9 +108,9 @@ theorem OwnerScopedStep.toVaultScopedStep_of_usesDexSet {w : TypedWorld} {dexSet
   | inboundCpi metas sg ix hB hS hc _ =>
     subst hc
     exact .inboundCpi hB hS fun o _ _ _ _ hi bump => hD.2 _ (hU hi) bump
-  | matcherTx metas sg ix cpi pol g hB hS hc _ =>
+  | matcherTx metas sg ix cpi pol h22 g hB hS hc _ =>
     subst hc
-    exact .matcherTx pol g hB hS fun o _ _ _ _ hi bump => hD.2 _ (hU hi) bump
+    exact .matcherTx pol h22 g hB hS fun o _ _ _ _ hi bump => hD.2 _ (hU hi) bump
 
 theorem OwnerScopedHistory.toVaultScopedTrace_of_usesDexSet {w : TypedWorld} {dexSet : List Pubkey}
     (hD : MultiDexSeedDomain w dexSet) {ownerKey pflKey : Pubkey} {c0 cN : AccountDb}

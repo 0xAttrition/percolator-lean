@@ -167,7 +167,7 @@ theorem multiDexTrace_preserves_inv_and_flat_exit {w : TypedWorld} (H : WaveHand
     | inWorld h scope absent =>
       obtain ⟨k, hk⟩ := scope.typed
       have hf := hk.facts H hI
-      exact ⟨hf.1, hF.trans hf.2.1, fun p n f => agaveStep_preserves_flat_nondelegated h absent (hFl p n f)⟩
+      exact ⟨hf.1, hF.trans hf.2.1, fun p n f => agaveStep_preserves_flat_nondelegated scope absent (hFl p n f)⟩
     | foreign f =>
       obtain ⟨hI', hF', -, -, -, hFl'⟩ := multiDex_other_dex_preserves_world f hI
       exact ⟨hI', hF.trans (hF'), fun p n fl => hFl' _ _ _ (hFl p n fl)⟩

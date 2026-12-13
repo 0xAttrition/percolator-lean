@@ -295,7 +295,8 @@ private theorem op7_core_withdraw_open_multiLeg {input : Ptr} {dex pfl owner des
     ⟨hPflWr, rfl⟩) (bind_step (op7_checkOwnedMagic hDexOwn hDexLen (by simpa [DexOff.magic, u64_add_0] using hDexMagic))
     (bind_step (op7_checkOwnedMagic hPflOwn hPflLen (by simpa [PflOff.magic, u64_add_0] using hPflMagic)) (bind_step
     ((requireKeyEq_ok_iff ..).mpr ⟨hPflDex, rfl⟩) (bind_step ((requireKeyEq_ok_iff ..).mpr ⟨hPflOwner, rfl⟩) (bind_step
-    (op7_checkDexVault hTokND hMintND hVaultND hTokId hDexMint hDexVault) (bind_step ((requireKeyNe_ok_iff ..).mpr
+    (op7_checkDexVault hTokND hMintND hVaultND hTokId hDexMint hDexVault hMintOwn hVaultOwn)
+    (bind_step ((requireKeyNe_ok_iff ..).mpr
     ⟨hDestNeV, rfl⟩) (op7_ld64 ?_)))))))))))
   rw [hAmtLoad]
   refine op7_req (by simpa using hAmtPos) (bind_step hClkOk (bind_step ((stackAlloc_ok_iff 40 fc sClk sFc0).mpr

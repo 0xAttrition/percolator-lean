@@ -1183,8 +1183,8 @@ private theorem coreSuccess : CoreCollateralSuccessInputs coreInputs := by
     decide +kernel
   · apply pure_checked (show PureM
       (Core.Kernels.checkDexVaultAndMint cdex.dataPtr cmint cvault ctp) from by
-        unfold Core.Kernels.checkDexVaultAndMint
-        exact SvmPeel.PureOp.pureM)
+        unfold Core.Kernels.checkDexVaultAndMint Core.Kernels.checkTokenProg
+        repeat first | exact SvmPeel.PureOp.pureM | apply PureM.bind | intro)
     decide +kernel
   · decide +kernel
   · apply pure_checked SvmPeel.PureOp.pureM

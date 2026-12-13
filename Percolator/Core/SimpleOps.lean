@@ -33,17 +33,16 @@ def handleInitDex (input : Ptr) : SolanaM Unit := do
   let rentLamports ← loadU64 ix.ptr 4
   SolanaM.require (allowFreeze <= 1 && rentLamports >= 2_039_280) PErr.invalidParams
 
-  -- Validate SPL `quoteMint`: owned by canonical Token Program, exact 82B initialized Mint,
-  -- matching `decimals` (byte 44), and by default (`allowFreeze == 0`) require
-  -- `freeze_authority == COption::None` (bytes 46..50 == 0). Opt-in `allowFreeze == 1` enables
-  -- blessed issuer base mints (e.g. mainnet USDC/USDT) while recording the choice immutably on `Dex`.
-  requireKeyEq (AccountView.ownerPtr mint) (AccountView.keyPtr tokProg) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen mint) == 82) Err.invalidAccountData
-  let mintData := AccountView.dataPtr mint
-  SolanaM.require ((← SplMintHeader.get_isInitialized mintData) == 1) Err.uninitializedAccount
-  SolanaM.require ((← SplMintHeader.get_decimals mintData) == decimals) PErr.invalidParams
-  if allowFreeze == 0 then
-    SolanaM.require ((← SplMintHeader.get_freezeAuthOpt mintData) == 0) PErr.invalidParams
+  -- Validate SPL / Token-2022 `quoteMint`: owned by `tokProg`, valid 82B base Mint or
+  -- KYC-safe extended Token-2022 Mint (when `allowFreeze == 1`), matching `decimals` (byte 44),
+  -- and by default (`allowFreeze == 0`) requiring `freeze_authority == COption::None`.
+  -- Opt-in `allowFreeze == 1` enables KYC/issuer stablecoins (including `DefaultAccountState`,
+  -- `PermanentDelegate`, metadata) while rejecting accounting/ABI-breaking extensions.
+  LeanSVM.Token2022.requireCollateralMint mint tokProg decimals (allowFreeze == 1)
+    Err.illegalOwner
+    Err.invalidAccountData
+    Err.uninitializedAccount
+    PErr.invalidParams
 
   -- Create & initialize the `DexVault` PDA token account on-chain (works on real clusters &
   -- immune to 1-lamport pre-funding griefing; runtime enforces PDA seeds ["dvlt", dex, bump]!).

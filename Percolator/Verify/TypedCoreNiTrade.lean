@@ -267,9 +267,10 @@ private theorem lt3 {j : Nat} (h : j ∈ [0, 1, 2]) : j < 3 := by
   omega
 
 /-- The liquidation fee needs only CPI policy for its memory frame and stack room. -/
-private theorem fee_frame {w : TypedWorld} {c metas signers ix}
+private theorem fee_frame {w : TypedWorld} {c metas signers ix ownerKey pflKey minCap}
     {b : TxSlotBundle c metas signers ix w.progId 7} {hCpi : VerifyCpiHandler}
     {sFeeIn sFee : SvmState} {cap lock liqFee slotIdx : UInt64}
+    (hFlat : FlatNonDelegatedPortfolioAt w.progId w.dexKey ownerKey c pflKey minCap)
     (accounts : DMPCtx c metas signers ix w.progId)
     (pf : PFrame (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 2))
     (hnd : ∀ i, b.nonDup i = true) (hPol : CpiPolicyAgave w.progId hCpi)
@@ -285,7 +286,11 @@ private theorem fee_frame {w : TypedWorld} {c metas signers ix}
       sFeeIn = .ok () sFee) :
     ∃ ds : List Nat,
       (∀ j, j ∈ ds → j = 3 ∨ j = 5) ∧
-      (∀ j (hj : j < metas.length), j ∈ ds → (c.acctOrEmpty (metas[j]'hj).key).data.size = 165) ∧
+      (∀ {sPost : SvmState} {ex : List Nat}, MemStackOr sFee sPost (DirtyData b ex) →
+        (∀ j ∈ ex, j < 3 ∨ j = 7) →
+        (∀ j (hj : j < metas.length), j ∈ ds → (metas[j]'hj).key ≠ pflKey) ∨
+        (∀ a, c.accts pflKey = some a → ∃ a', (commitTx c metas signers sPost).accts pflKey = some a' ∧
+          a'.owner = a.owner ∧ a'.data = a.data)) ∧
       MemStackOr (b.sPreCpi hCpi) sFee
         (fun x => (DirtyData b [0, 1, 2] x ∨ b.inDirtySlots ds x) ∨ x.toNat < ACC_MEM_LO.toNat) ∧
       StackRoom sFee 456 := by
@@ -293,20 +298,12 @@ private theorem fee_frame {w : TypedWorld} {c metas signers ix}
     cert.1.weaken fun _ => pflFoot_inDirty b hnd accounts
   rcases liqFeeBlock_readback pf hi _ _ liqFee _ _ _ _ _ capital lockedMm hLe run with
     ⟨-, rfl⟩ | ⟨_, sD, _, _, ctxD, _, _, _, _, _, _, _, _, runtime, hspD, hCPI⟩
-  · exact ⟨[], nofun, nofun, prefixFrame.weaken (fun _ => Or.inl ∘ Or.inl ∘ dirty_lift),
-      room.mono (by omega)⟩
+  · exact ⟨[], nofun, fun _ _ => Or.inl nofun,
+      prefixFrame.weaken (fun _ => Or.inl ∘ Or.inl ∘ dirty_lift), room.mono (by omega)⟩
   · have frame := prefixFrame.trans_same ((ctxD.w.weaken fun _ h => wall_pflFoot pf hi h).weaken
       fun _ => pflFoot_inDirty b hnd accounts)
-    have tok : b.key 6 = splTokenProgId := by
-      unfold checkDexVaultAndMint at hVM
-      iterate 3 svm_peel hVM
-      obtain ⟨⟨⟩, _, tok, _⟩ := (bind_ok_iff ..).mp hVM
-      obtain ⟨k6, rfl⟩ := (TypedVaultSpecs.kernel_checkToken_iff ..).mp tok
-      exact (keyPtr_read_cpi b hCpi (hnd 6)).symm.trans k6
-    let slots : TxCommitFrame.TransferSlots b :=
-      ⟨6, 5, 4, 3, 5, hnd 6, hnd 5, hnd 4, hnd 3, hnd 5, by decide, tok⟩
+    obtain ⟨tok, hOwn5, _⟩ := TypedVaultWire.checkDexVaultAndMint_tok_vault b hnd hVM
     have frameD : MemStackOr b.sPre sD (TxCommitFrame.dirtyData b ([0, 1, 2] : List (Fin 7))) := frame
-    have ctx := TransferContext.of_bundle slots frameD
     have seed := FrameAuto.slot_subspan (b := b) (i := 0) (off := ABI.accKeyOffset) (w := 32) (hnd 0)
       (Nat.le_trans (by decide) (Nat.le_add_left 10240 _))
     have hb := (room.of_sp_eq hspD).mono (by decide : 449 ≤ 448 + 456)
@@ -314,26 +311,79 @@ private theorem fee_frame {w : TypedWorld} {c metas signers ix}
       runtime.2.trans (hMP.2.trans (serializeTx_resets_runtime c metas signers ix w.progId).2.2.2.2)
     have policy : CpiPolicyAgave (bytesToPubkey sD.callerProgramId) sD.cpiHandler := by
       rwa [caller, bytesToPubkey_pubkeyToBytes, runtime.1.trans hMP.1]
-    obtain ⟨post, cpiFrame, _, hstk, _⟩ := SplTransferAuto.spl_transfer_checked_signed_postgen_spec policy hb
-      (SplTransferAuto.TransferGeometry.of_context ctx).1 (Nat.le_trans (b.slot_info (hnd 0)).1 seed.1)
-      (FrameAuto.slot_spanValid seed (hnd 0)).2 (fun _ => ctx.disjoint) hCPI
-    obtain ⟨_, _, _, _, lenSrc, lenDst, _⟩ := post.pre
-    have z5 := (readAccDataLen_of_dataFrame frameD (hnd 5)).symm.trans
-      (congrArg UInt64.toNat lenSrc)
-    have z3 := (readAccDataLen_of_dataFrame frameD (hnd 3)).symm.trans
-      (congrArg UInt64.toNat lenDst)
-    have mem : MemStackOr sD sFee (fun x => b.inDirtySlots [5, 3] x ∨ x.toNat < ACC_MEM_LO.toNat) :=
-      fun x hx => TxCommitFrame.transfer_slotFrame (hnd 5) (hnd 3) post.frame x
-        (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h))
-    refine ⟨[5, 3], fun j h => (by simpa using h : j = 5 ∨ j = 3).symm, ?_,
-      (frame.trans mem).weaken (fun _ h => h.elim (Or.inl ∘ Or.inl ∘ dirty_lift) (Or.imp_left Or.inr)),
-      StackStep.room_after (need := 456) (k := 448) ((room.of_sp_eq hspD).mono (by omega))
-        ⟨Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
-          (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1))).symm, cpiFrame.spLe⟩⟩
-    intro j hj mem
-    rcases (by simpa using mem : j = 5 ∨ j = 3) with rfl | rfl
-    · exact z5
-    · exact z3
+    have hdr (i : Fin 7) := b.slot_hdr_info_of_unchanged (hnd i) (b.hdr_unchanged_of_inDirtyDataSlots frame (hnd i))
+    rcases tok with tok | hTok22
+    · let slots : TxCommitFrame.TransferSlots b :=
+        ⟨6, 5, 4, 3, 5, hnd 6, hnd 5, hnd 4, hnd 3, hnd 5, by decide, tok⟩
+      have ctx := TransferContext.of_bundle slots frameD
+      obtain ⟨post, cpiFrame, _, hstk, _⟩ := SplTransferAuto.spl_transfer_checked_signed_postgen_spec policy hb
+        (SplTransferAuto.TransferGeometry.of_context ctx).1 (Nat.le_trans (b.slot_info (hnd 0)).1 seed.1)
+        (FrameAuto.slot_spanValid seed (hnd 0)).2 (fun _ => ctx.disjoint) hCPI
+      obtain ⟨_, _, _, _, lenSrc, lenDst, _⟩ := post.pre
+      have z5 := (readAccDataLen_of_dataFrame frameD (hnd 5)).symm.trans (congrArg UInt64.toNat lenSrc)
+      have z3 := (readAccDataLen_of_dataFrame frameD (hnd 3)).symm.trans (congrArg UInt64.toNat lenDst)
+      have mem : MemStackOr sD sFee (fun x => b.inDirtySlots [5, 3] x ∨ x.toNat < ACC_MEM_LO.toNat) :=
+        fun x hx => TxCommitFrame.transfer_slotFrame (hnd 5) (hnd 3) post.frame x
+          (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h))
+      refine ⟨[5, 3], fun j h => (by simpa using h : j = 5 ∨ j = 3).symm, ?_,
+        (frame.trans mem).weaken (fun _ h => h.elim (Or.inl ∘ Or.inl ∘ dirty_lift) (Or.imp_left Or.inr)),
+        StackStep.room_after (need := 456) (k := 448) ((room.of_sp_eq hspD).mono (by omega))
+          ⟨Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
+            (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1))).symm, cpiFrame.spLe⟩⟩
+      intro _ _ _ _
+      refine Or.inl fun j hj mem eq => ?_
+      obtain ⟨old, hold, live, _⟩ := hFlat
+      rcases (by simpa using mem : j = 5 ∨ j = 3) with rfl | rfl
+      · have e5 := z5
+        change (c.acctOrEmpty (metas[5]'_).key).data.size = 165 at e5
+        rw [eq, AgaveAuto.acctOrEmpty_eq_of_lookup hold] at e5
+        exact (by decide : 165 ≠ portfolioLayout.totalSize.toNat) (e5.symm.trans live.2.1)
+      · have e3 := z3
+        change (c.acctOrEmpty (metas[3]'_).key).data.size = 165 at e3
+        rw [eq, AgaveAuto.acctOrEmpty_eq_of_lookup hold] at e3
+        exact (by decide : 165 ≠ portfolioLayout.totalSize.toNat) (e3.symm.trans live.2.1)
+    · obtain ⟨hstk, _, _, hFr, hKeep, _, _⟩ := TypedToken2022Vault.tokenTransferCheckedSigned_tok22_frame
+        b hnd (src := 5) (dst := 3) (mint := 4) (auth := 5) (by decide) (by decide) (by decide) (Or.inl rfl)
+        hPol w.hProgNe2022 frameD (runtime.1.trans hMP.1) caller (runtime.3.trans hMP.3) hb.1 hb.2
+        (Nat.le_trans (b.slot_info (hnd 0)).1 seed.1) (FrameAuto.slot_spanValid seed (hnd 0)).2
+        ((hdr 6).1.trans hTok22) hCPI
+      have mem : MemStackOr sD sFee (fun x => b.inDirtySlots [5, 3] x ∨ x.toNat < ACC_MEM_LO.toNat) :=
+        fun x hx => hFr x (Nat.le_of_not_lt fun h => hx (.inr (.inr h))) fun h => hx (.inr (.inl h))
+      refine ⟨[5, 3], fun j h => (by simpa using h : j = 5 ∨ j = 3).symm, ?_,
+        (frame.trans mem).weaken (fun _ h => h.elim (Or.inl ∘ Or.inl ∘ dirty_lift) (Or.imp_left Or.inr)),
+        StackStep.room_after (need := 456) (k := 448) ((room.of_sp_eq hspD).mono (by omega))
+          ⟨Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
+            (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1))).symm,
+            Nat.le_trans (Nat.le_of_eq ((congrArg UInt64.toNat hstk).trans
+              (MathAuto.toNat_sub_eq (Nat.le_trans (by decide) hb.1)))) (Nat.sub_le _ _)⟩⟩
+      intro sPost ex tail slots
+      by_cases k3 : b.key 3 = pflKey
+      · refine Or.inr fun a ha => ?_
+        have clEx : (3 : Nat) ∉ ex := fun h => by
+          have := slots 3 h
+          omega
+        have cl012 : (3 : Nat) ∉ ([0, 1, 2] : List Nat) := by decide
+        have fit3 := Nat.le_refl (88 + (b.acct 3).data.size)
+        have hNot22 : accOwner sD (b.slotPtr 3) ≠ splToken2022ProgId := by
+          obtain ⟨old, hold, live, _⟩ := hFlat
+          have eq3 : b.acct 3 = old := (congrArg c.acctOrEmpty k3).trans (acctOrEmpty_eq_of_lookup hold)
+          change accOwner sD (b.slotPtr (3 : Fin 7).val) ≠ splToken2022ProgId
+          rw [(hdr 3).2.1, eq3, live.1]
+          exact w.hProgNe2022
+        refine k3 ▸ (TypedVaultWire.commit_slot_unchanged_of_mem b (hnd 3) fun x hx => ?_).1 a (k3.symm ▸ ha)
+        have hSub := TypedVaultWire.span_owner_or_data_sub_slot b (hnd 3) hx
+        have hPostFee := mem_clean (ds1 := []) (tail.weaken fun _ => Or.inl ∘ Or.inl)
+          (Nat.lt_of_lt_of_le (3 : Fin 7).isLt b.hLen) (b.hNonDup 3 (hnd 3)) nofun (Or.inl clEx) fit3 hSub
+        have hDPre := mem_clean (ds1 := []) (frameD.weaken fun _ => Or.inl ∘ Or.inl ∘ dirty_lift)
+          (Nat.lt_of_lt_of_le (3 : Fin 7).isLt b.hLen) (b.hNonDup 3 (hnd 3)) nofun (Or.inl cl012) fit3 hSub
+        exact hPostFee.trans ((hKeep 3 hNot22 x hx).trans hDPre)
+      · refine Or.inl fun j hj mem eq => ?_
+        have hj53 : j = 5 ∨ j = 3 := by simpa using mem
+        rcases hj53 with rfl | rfl
+        · obtain ⟨old, hold, live, _⟩ := hFlat
+          have eq5 : b.acct 5 = old := (congrArg c.acctOrEmpty eq).trans (acctOrEmpty_eq_of_lookup hold)
+          exact w.hProgNe2022 (live.1.symm.trans (eq5 ▸ hOwn5.trans hTok22))
+        · exact k3 eq
 
 /-- Liquidation checks a non-flat active victim before running settlement. -/
 theorem liquidate_victim_excludes_protected
@@ -413,7 +463,7 @@ theorem liquidate_preserves_flat_nondelegated
   have cert := ((o13_stack_cert pf hIn.1).trans c2).trans (o13_stack_cert pf hMem)
   have room : StackRoom sFeeIn (448 + 456) :=
     StackStep.room_after (k := 336 + 56) (hSp0.mono (by omega)) (hStAll.trans hSt.1)
-  obtain ⟨dsS, feeSlots, feeSizes, feeFoot, feeRoom⟩ := fee_frame accounts pf hnd hPol hi room cert
+  obtain ⟨dsS, feeSlots, feePfl, feeFoot, feeRoom⟩ := fee_frame hFlat accounts pf hnd hPol hi room cert
     (congrArg PortfolioHeader.capital hHdr) (congrArg Leg.lockedMm (hLeg slotIdx hi)) hMP hLe hVM hFeeBlk
   have hL := b.hLen
   have nd (j : Nat) (hj : j < 7) : NdSlot c metas signers j (by omega) :=
@@ -422,38 +472,42 @@ theorem liquidate_preserves_flat_nondelegated
       (clean : j ∉ dsS) : AccMemUnchanged b.sPre sFee (b.slotPtr j) 88 := fun _ hx =>
     (mem_clean feeFoot hj ndj clean (Or.inr rfl) (Nat.le_add_right _ _) hx).symm
   suffices tail : ∃ ex : List Nat, MemStackOr sFee sPost (DirtyData b ([0, 1, 2] ++ ex)) ∧
+      (∀ j ∈ ex, j < 3 ∨ j = 7) ∧
       (∀ j (hj : j < metas.length), j ∈ ex → (metas[j]'hj).key ≠ pflKey) by
-    obtain ⟨ex, tail, cleanEx⟩ := tail
-    let dirty (key : Pubkey) :=
-      ∃ j, ∃ hj : j < metas.length, j ∈ [0, 1, 2] ++ ex ++ dsS ∧ (metas[j]'hj).key = key
-    have avoid : SlotsAvoid c metas signers dirty
-        (fun x => (DirtyData b ([0, 1, 2] ++ ex) x ∨ b.inDirtySlots dsS x) ∨
-          x.toNat < ACC_MEM_LO.toNat) :=
-      fun j hj ndj clean x hx => slot_avoid b hj ndj
-        (fun h => clean ⟨_, by omega, List.mem_append_right _ h, rfl⟩)
-        (inSlotHeaderOrData_sub_inSlotFull
-          (serializeTx_slot_info c metas signers ix w.progId b.hB hj ndj).2.1 hx)
-        (Or.inl fun h => clean ⟨j, hj, List.mem_append_left _ h, rfl⟩)
-    have frame := accountFrame_of_avoid (pid := w.progId) (s := b.sPreCpi hCpi) hB rfl
-      ((feeFoot.trans tail).weaken fun _ h => h.elim
-        (Or.imp_left (Or.imp_left fun ⟨j, hj, mem, nd, hit⟩ =>
-          ⟨j, hj, List.mem_append_left _ mem, nd, hit⟩)) (Or.inl ∘ Or.inl)) avoid
-    apply flat_nondelegated_of_frame hFlat frame
-    rintro ⟨j, hj, mem, eq⟩
-    rcases List.mem_append.mp mem with small | feeSlot
-    · rcases List.mem_append.mp small with small | extra
-      · obtain h | h | h : j = 0 ∨ j = 1 ∨ j = 2 := by simpa using small
-        · subst j
-          exact size_excludes_protected hFlat accounts.hD accounts.szD (by decide) eq
-        · subst j
-          exact size_excludes_protected hFlat accounts.hM accounts.szM (by decide) eq
-        · subst j
-          exact victimNe eq
-      · exact cleanEx j hj extra eq
-    · have size := feeSizes j hj feeSlot
-      obtain ⟨old, hold, live, _⟩ := hFlat
-      rw [eq, acctOrEmpty_eq_of_lookup hold] at size
-      exact (by decide : 165 ≠ portfolioLayout.totalSize.toNat) (size.symm.trans live.2.1)
+    obtain ⟨ex, tail, ex7, cleanEx⟩ := tail
+    rcases feePfl tail (fun j h => (List.mem_append.mp h).elim (fun h => .inl (lt3 h)) (ex7 j)) with
+      cleanFee | hKeepPfl
+    · let dirty (key : Pubkey) :=
+        ∃ j, ∃ hj : j < metas.length, j ∈ [0, 1, 2] ++ ex ++ dsS ∧ (metas[j]'hj).key = key
+      have avoid : SlotsAvoid c metas signers dirty
+          (fun x => (DirtyData b ([0, 1, 2] ++ ex) x ∨ b.inDirtySlots dsS x) ∨
+            x.toNat < ACC_MEM_LO.toNat) :=
+        fun j hj ndj clean x hx => slot_avoid b hj ndj
+          (fun h => clean ⟨_, by omega, List.mem_append_right _ h, rfl⟩)
+          (inSlotHeaderOrData_sub_inSlotFull
+            (serializeTx_slot_info c metas signers ix w.progId b.hB hj ndj).2.1 hx)
+          (Or.inl fun h => clean ⟨j, hj, List.mem_append_left _ h, rfl⟩)
+      have frame := accountFrame_of_avoid (pid := w.progId) (s := b.sPreCpi hCpi) hB rfl
+        ((feeFoot.trans tail).weaken fun _ h => h.elim
+          (Or.imp_left (Or.imp_left fun ⟨j, hj, mem, nd, hit⟩ =>
+            ⟨j, hj, List.mem_append_left _ mem, nd, hit⟩)) (Or.inl ∘ Or.inl)) avoid
+      apply flat_nondelegated_of_frame hFlat frame
+      rintro ⟨j, hj, mem, eq⟩
+      rcases List.mem_append.mp mem with small | feeSlot
+      · rcases List.mem_append.mp small with small | extra
+        · obtain h | h | h : j = 0 ∨ j = 1 ∨ j = 2 := by simpa using small
+          · subst j
+            exact size_excludes_protected hFlat accounts.hD accounts.szD (by decide) eq
+          · subst j
+            exact size_excludes_protected hFlat accounts.hM accounts.szM (by decide) eq
+          · subst j
+            exact victimNe eq
+        · exact cleanEx j hj extra eq
+      · exact cleanFee j hj feeSlot eq
+    · obtain ⟨a, ha, fields⟩ := hFlat
+      obtain ⟨a', ha', ho, hd⟩ := hKeepPfl a ha
+      refine ⟨a', ha', ?_⟩
+      simpa only [IsPflAcct, pflOf, legOf, ho, hd] using fields
   by_cases hm1 : mode = 1
   · subst hm1
     obtain ⟨hn9, lq, lo, hlq, hlo, hG, oi, rest⟩ := liqTail_mode1_split _ _ _ _ _ _ _ _ _ _ _ _ _ hTail
@@ -533,14 +587,14 @@ theorem liquidate_preserves_flat_nondelegated
       acctOrEmpty_eq_of_lookup eQ ▸ (portfolioLayout_totalSize ▸ typed.2.1)
     refine ⟨[7], out.2.2.2.weaken (fun x hx => hx.elim victim fun h =>
       h.elim (victim ∘ .inl) fun h => h.elim (victim ∘ .inr ∘ .inl)
-        (span7_dirty b8 ts.canonical sizeQ)), ?_⟩
+        (span7_dirty b8 ts.canonical sizeQ)), fun j hj => .inr (List.mem_singleton.mp hj), ?_⟩
     · intro j hj mem
       obtain rfl := List.mem_singleton.mp mem
       exact excluded
   · rw [liqTail_mode0 _ _ _ _ _ _ _ mode _ _ _ _ _ slotIdx hm1] at hTail
     obtain ⟨_, _, mem, _, _⟩ := mode0_id_frame_gsum pf hi side _ curSlot
       (feeRoom.mono (by omega)) hTail
-    exact ⟨[], mem.weaken (fun x h => dirty_lift (pflFoot_inDirty b hnd accounts h)), nofun⟩
+    exact ⟨[], mem.weaken (fun x h => dirty_lift (pflFoot_inDirty b hnd accounts h)), nofun, nofun⟩
 
 theorem tradeWithMatcher_preserves_flat_nondelegated
     {w : TypedWorld} {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey}

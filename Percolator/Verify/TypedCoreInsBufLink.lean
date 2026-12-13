@@ -401,7 +401,7 @@ def SettleEffect (M N : Market) : Prop :=
       (N.insurance.toNat + N.insFronted.toNat) * M.maxFrontBps.toNat)) ∧
     N.buffer.toNat ≤ M.buffer.toNat
 
-private theorem effect_keep {M N : Market}
+theorem effect_keep {M N : Market}
     (hI : N.insurance = M.insurance) (hF : N.insFronted = M.insFronted)
     (hS : N.status = M.status) (hB : N.buffer = M.buffer) (hC : N.maxFrontBps = M.maxFrontBps) :
     SettleEffect M N := by
@@ -415,12 +415,12 @@ private theorem effect_of_winner {M N : Market} (h : WinnerEffect M N) : SettleE
     rw [hB]
     exact Nat.le_refl _⟩
 
-private theorem effect_flip (M : Market) (ha : M.status = STATUS_ACTIVE) :
+theorem effect_flip (M : Market) (ha : M.status = STATUS_ACTIVE) :
     SettleEffect M { M with status := STATUS_WINDDOWN } := by
   exact ⟨⟨0, 0, by simp, by simp, Or.inr ⟨ha, rfl⟩, rfl, fun _ => rfl, Or.inl rfl⟩,
     Nat.le_refl _⟩
 
-private theorem effect_trans {M1 M2 M3 : Market}
+theorem effect_trans {M1 M2 M3 : Market}
     (h1 : SettleEffect M1 M2) (h2 : SettleEffect M2 M3) : SettleEffect M1 M3 := by
   obtain ⟨R1, A1, hI1, hF1, hSt1, hBps1, hRes1, hCap1⟩ := h1.1
   obtain ⟨R2, A2, hI2, hF2, hSt2, hBps2, hRes2, hCap2⟩ := h2.1
@@ -802,7 +802,7 @@ private theorem stageOrphanBuf_snd_tot (a b c : Bool) (D : Dex) (M : Market) :
 
 /-- The compiled dust sweep's market projection does not depend on the dex
 input (the dex fields only move in the first components of each stage). -/
-private theorem dustSweepSpec_snd_indep (a b c : Bool) (D1 D2 : Dex) (M : Market) :
+theorem dustSweepSpec_snd_indep (a b c : Bool) (D1 D2 : Dex) (M : Market) :
     (TypedDustRouting.dustSweepSpec a b c D1 M).2 =
       (TypedDustRouting.dustSweepSpec a b c D2 M).2 := by
   show (TypedDustRouting.stageOrphanBuf a b c
@@ -833,7 +833,7 @@ private theorem dustSweepSpec_snd_indep (a b c : Bool) (D1 D2 : Dex) (M : Market
   rw [stageResidual_snd_indep a c D1 D2 M]
 
 /-- The compiled dust sweep never changes the market status. -/
-private theorem dustSweepSpec_status (a b c : Bool) (D : Dex) (M : Market) :
+theorem dustSweepSpec_status (a b c : Bool) (D : Dex) (M : Market) :
     (TypedDustRouting.dustSweepSpec a b c D M).2.status = M.status := by
   show (TypedDustRouting.stageOrphanBuf a b c
       (TypedDustRouting.stageOrphanIns a c
@@ -845,7 +845,7 @@ private theorem dustSweepSpec_status (a b c : Bool) (D : Dex) (M : Market) :
   rw [stageOrphanBuf_snd_status, stageOrphanIns_snd_status, stageResidual_snd_status]
 
 /-- The compiled dust sweep never changes the outstanding positive PnL. -/
-private theorem dustSweepSpec_totalPosPnl (a b c : Bool) (D : Dex) (M : Market) :
+theorem dustSweepSpec_totalPosPnl (a b c : Bool) (D : Dex) (M : Market) :
     (TypedDustRouting.dustSweepSpec a b c D M).2.totalPosPnl = M.totalPosPnl := by
   show (TypedDustRouting.stageOrphanBuf a b c
       (TypedDustRouting.stageOrphanIns a c
@@ -990,6 +990,7 @@ theorem compiled_withdrawInsurance_ins_buf_laws
     {c : Chain} {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {hCpi : VerifyCpiHandler} {post : SvmState}
     (bounds : AgaveTxBounds c metas sg ix) (policy : CpiPolicyAgave pid hCpi)
+    (hNe22 : pid ≠ splToken2022ProgId)
     (run : Percolator.Core.VaultOps.handleWithdrawInsurance ACC_MEM_LO
       (serializeTxWithCpi c metas sg ix pid hCpi) = .ok () post) :
     ∃ key m1 m2, c.accts key = some m1 ∧ (commitTx c metas sg post).accts key = some m2 ∧
@@ -998,7 +999,7 @@ theorem compiled_withdrawInsurance_ins_buf_laws
       acctMktInsFronted m2 = acctMktInsFronted m1 ∧ acctMktStatus m2 = acctMktStatus m1 ∧
       MktInsStepLaw pid sg m1 m2 ∧ MktBufStepLaw pid sg m1 m2 := by
   obtain ⟨b, auth, -, hNZ, hAuth, hPos, hLe, -, -, pre, result⟩ :=
-    TypedVaultSpecs.handleWithdrawInsurance_gen bounds policy run
+    TypedVaultSpecs.handleWithdrawInsurance_gen bounds policy hNe22 run
   obtain ⟨m2, hm2, -, -, hM2⟩ := result.stateCommit
   have hRead : Market.readBytes (b.acct 1).data = Market.read b.sPre (b.dataPtr 1) := pre.stRead
   rw [← hRead] at hNZ hAuth hLe
@@ -1017,7 +1018,7 @@ theorem compiled_withdrawInsurance_ins_buf_laws
   have hS : acctMktStatus m2 = acctMktStatus (b.acct 1) := congrArg Market.status hM2
   have hF : acctMktInsFronted m2 = acctMktInsFronted (b.acct 1) := congrArg Market.insFronted hM2
   have hB : acctMktBuffer m2 = acctMktBuffer (b.acct 1) := congrArg Market.buffer hM2
-  have law := (core_withdrawInsurance_mktInsStepLaw bounds policy run).1
+  have law := (core_withdrawInsurance_mktInsStepLaw bounds policy hNe22 run).1
     (b.key 1) (b.acct 1) m2 pre.stPresent hm2
   have positive : 0 < (byteArrayReadU64 ix 1).toNat := by
     simpa using UInt64.lt_iff_toNat_lt.mp hPos

@@ -8,7 +8,7 @@
 
 ## 1. What a Human Auditor Actually Has to Read
 
-Assuming trust in the Lean 4 kernel, the pinned `lean-svm` world model (`b8f100f8ae480a52987f51c9cdc3a2f1125e2276`), and the `--certify` compiler pipeline, the audit surface is the on-chain source plus the statements (not proofs) of the headline theorems:
+Assuming trust in the Lean 4 kernel, the pinned `lean-svm` world model (`4adb20215015b1354388cfd75c846be76947b049`), and the `--certify` compiler pipeline, the audit surface is the on-chain source plus the statements (not proofs) of the headline theorems:
 
 | Layer | Files / Scope | Raw LoC | Human Audit Role |
 |---|---|---:|---|
@@ -18,7 +18,7 @@ Assuming trust in the Lean 4 kernel, the pinned `lean-svm` world model (`b8f100f
 | **D. Kernel / handler specs** | `Percolator/Verify/Typed*Specs.lean`, `TypedKernelInv{Mkt,Pfl}.lean`, `Typed{Simple,Vault,TradeWire1,TradeWire2,TradeWire3}*.lean`, `Pure*.lean` (pure models) | — | Per-kernel and per-handler specifications (tables in §3–§4). |
 | **E. Machine-checked proof bodies** | 44 `Typed*` + 4 `Pure*` modules under `Percolator/Verify/` (`~75,500` lines total) | — | Checked mechanically by Lean 4 + `TypedHygieneCheck`; zero trust required. |
 | **F. 8 companion programs** | `Percolator/{Matcher,OracleAdapter,RewardModule,InsuranceModule,PercolatorVault,LimitMatcher,OracleAmmMatcher,EwmaOracle}.lean` | `6,635` | Out of the core's trust base (the core holds no companion key); specs in `TypedCompanionSuite`, `TypedCompanionFixes`, `TypedCompanionStrengthened`, and the per-module `Typed*Specs` files. |
-| **G. `lean-svm` runtime & Agave model** | pinned `lean-svm` `b8f100f8ae480a52987f51c9cdc3a2f1125e2276` | — | Agave/sBPF world model; trusted. |
+| **G. `lean-svm` runtime & Agave model** | pinned `lean-svm` `4adb20215015b1354388cfd75c846be76947b049` | — | Agave/sBPF world model; trusted. |
 
 ---
 
@@ -189,27 +189,27 @@ Every internal helper of the typed core maps to compiled-execution specification
 
 | Op | Handler | Core handler | Preservation (`handle*_pres`) | Compiled handler spec |
 |---:|---|---|---|---|
-| **0** | `handleInitDex` | [`SimpleOps.lean#L21` (`handleInitDex`)](Percolator/Core/SimpleOps.lean#L21) | [`TypedSimpleWire.lean#L678` (`initDex_pres`)](Percolator/Verify/TypedSimpleWire.lean#L678) | [`TypedSimpleSpecs.lean#L768` (`handleInitDex_spec`)](Percolator/Verify/TypedSimpleSpecs.lean#L768) |
-| **2** | `handleCreateMarket` | [`SimpleOps.lean#L68` (`handleCreateMarket`)](Percolator/Core/SimpleOps.lean#L68) | [`TypedSimpleWire.lean#L566` (`createMarket_pres`)](Percolator/Verify/TypedSimpleWire.lean#L566) | [`TypedSimpleSpecs.lean#L878` (`handleCreateMarket_spec`)](Percolator/Verify/TypedSimpleSpecs.lean#L878) |
-| **4** | `handleUpdateOracle` | [`SimpleOps.lean#L180` (`handleUpdateOracle`)](Percolator/Core/SimpleOps.lean#L180) | [`TypedSimpleWire.lean#L394` (`updateOracle_pres`)](Percolator/Verify/TypedSimpleWire.lean#L394) | [`TypedSimpleSpecs.lean#L437` (`handleUpdateOracle_spec`)](Percolator/Verify/TypedSimpleSpecs.lean#L437) |
-| **5** | `handleInitPortfolio` | [`SimpleOps.lean#L262` (`handleInitPortfolio`)](Percolator/Core/SimpleOps.lean#L262) | [`TypedSimpleWire.lean#L348` (`initPortfolio_pres`)](Percolator/Verify/TypedSimpleWire.lean#L348) | [`TypedSimpleSpecs.lean#L204` (`handleInitPortfolio_spec`)](Percolator/Verify/TypedSimpleSpecs.lean#L204) |
-| **6** | `handleDepositCollateral` | [`VaultOps.lean#L36` (`handleDepositCollateral`)](Percolator/Core/VaultOps.lean#L36) | [`TypedVaultWire.lean#L266` (`vaultOpsPres`)](Percolator/Verify/TypedVaultWire.lean#L266) | [`TypedVaultSpecs.lean#L1281` (`handleDepositCollateral_spec`)](Percolator/Verify/TypedVaultSpecs.lean#L1281) |
-| **7** | `handleWithdrawCollateral` | [`VaultOps.lean#L59` (`handleWithdrawCollateral`)](Percolator/Core/VaultOps.lean#L59) | [`TypedVaultWire.lean#L266` (`vaultOpsPres`)](Percolator/Verify/TypedVaultWire.lean#L266) | [`TypedVaultSpecs.lean#L1389` (`handleWithdrawCollateral_spec`)](Percolator/Verify/TypedVaultSpecs.lean#L1389) |
-| **8** | `handleDepositInsurance` | [`VaultOps.lean#L108` (`handleDepositInsurance`)](Percolator/Core/VaultOps.lean#L108) | [`TypedVaultWire.lean#L266` (`vaultOpsPres`)](Percolator/Verify/TypedVaultWire.lean#L266) | [`TypedVaultSpecs.lean#L1142` (`handleDepositInsurance_gen_noWrap`)](Percolator/Verify/TypedVaultSpecs.lean#L1142) |
-| **9** | `handleWithdrawInsurance` | [`VaultOps.lean#L140` (`handleWithdrawInsurance`)](Percolator/Core/VaultOps.lean#L140) | [`TypedVaultWire.lean#L266` (`vaultOpsPres`)](Percolator/Verify/TypedVaultWire.lean#L266) | [`TypedVaultSpecs.lean#L1147` (`handleWithdrawInsurance_gen`)](Percolator/Verify/TypedVaultSpecs.lean#L1147) |
+| **0** | `handleInitDex` | [Source][t22-1] | [Proof][t22-2] | [Spec][t22-3] |
+| **2** | `handleCreateMarket` | [Source][t22-4] | [Proof][t22-5] | [Spec][t22-6] |
+| **4** | `handleUpdateOracle` | [Source][t22-7] | [Proof][t22-8] | [Spec][t22-9] |
+| **5** | `handleInitPortfolio` | [Source][t22-10] | [Proof][t22-11] | [Spec][t22-12] |
+| **6** | `handleDepositCollateral` | [Source][t22-13] | [Proof][t22-14] | [Spec][t22-15] |
+| **7** | `handleWithdrawCollateral` | [Source][t22-16] | [Proof][t22-17] | [Spec][t22-18] |
+| **8** | `handleDepositInsurance` | [Source][t22-19] | [Proof][t22-20] | [Spec][t22-21] |
+| **9** | `handleWithdrawInsurance` | [Source][t22-22] | [Proof][t22-23] | [Spec][t22-24] |
 | **10** | `handleRefreshLeg` | [`TradeAndLiqOps.lean#L75` (`handleRefreshLeg`)](Percolator/Core/TradeAndLiqOps.lean#L75) | [`TypedTradeWire1.lean#L1192` (`handleRefreshLeg_pres`)](Percolator/Verify/TypedTradeWire1.lean#L1192) | [`TypedTradeAndLiqSpecs.lean#L327` (`handleRefreshLeg_spec`)](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L327) |
 | **11** | `handleTrade` | [`TradeAndLiqOps.lean#L123` (`handleTrade`)](Percolator/Core/TradeAndLiqOps.lean#L123) | [`TypedTradeWire3.lean#L3147` (`handleTrade_pres`)](Percolator/Verify/TypedTradeWire3.lean#L3147) | [`TypedTradeAndLiqSpecs.lean#L183` (`handleTrade_spec`)](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L183) |
 | **12** | `handleLiquidate` | [`TradeAndLiqOps.lean#L186` (`handleLiquidate`)](Percolator/Core/TradeAndLiqOps.lean#L186) | [`TypedTradeWire2.lean#L534` (`handleLiquidate_pres`)](Percolator/Verify/TypedTradeWire2.lean#L534) | [`TypedTradeAndLiqSpecs.lean#L233` (`handleLiquidate_spec`)](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L233) |
 | **13** | `handleClearDeadLeg` | [`TradeAndLiqOps.lean#L382` (`handleClearDeadLeg`)](Percolator/Core/TradeAndLiqOps.lean#L382) | [`TypedTradeWire1.lean#L1342` (`handleClearDeadLeg_pres`)](Percolator/Verify/TypedTradeWire1.lean#L1342) | [`TypedTradeAndLiqSpecs.lean#L433` (`handleClearDeadLeg_spec`)](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L433) |
-| **14** | `handleStartWindDown` | [`SimpleOps.lean#L273` (`handleStartWindDown`)](Percolator/Core/SimpleOps.lean#L273) | [`TypedSimpleWire.lean#L338` (`startWindDown_pres`)](Percolator/Verify/TypedSimpleWire.lean#L338) | [`TypedSimpleSpecs.lean#L137` (`handleStartWindDown_spec`)](Percolator/Verify/TypedSimpleSpecs.lean#L137) |
-| **16** | `handleResolveMarket` | [`SimpleOps.lean#L288` (`handleResolveMarket`)](Percolator/Core/SimpleOps.lean#L288) | [`TypedSimpleWire.lean#L546` (`resolveMarket_pres`)](Percolator/Verify/TypedSimpleWire.lean#L546) | [`TypedSimpleSpecs.lean#L359` (`handleResolveMarket_spec`)](Percolator/Verify/TypedSimpleSpecs.lean#L359) |
+| **14** | `handleStartWindDown` | [Source][t22-25] | [Proof][t22-26] | [Spec][t22-27] |
+| **16** | `handleResolveMarket` | [Source][t22-28] | [Proof][t22-29] | [Spec][t22-30] |
 | **17** | `handleClaimResolved` | [`TradeAndLiqOps.lean#L431` (`handleClaimResolved`)](Percolator/Core/TradeAndLiqOps.lean#L431) | [`TypedTradeWire1.lean#L1116` (`handleClaimResolved_pres`)](Percolator/Verify/TypedTradeWire1.lean#L1116) | [`TypedTradeAndLiqSpecs.lean#L286` (`handleClaimResolved_spec`)](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L286) |
-| **19** | `handleCloseAccount` | [`SimpleOps.lean#L315` (`handleCloseAccount`)](Percolator/Core/SimpleOps.lean#L315) | [`TypedSimpleWire.lean#L494` (`closeAccount_pres`)](Percolator/Verify/TypedSimpleWire.lean#L494) | [`TypedSimpleSpecs.lean#L540` (`handleCloseAccount_spec`)](Percolator/Verify/TypedSimpleSpecs.lean#L540) |
-| **21** | `handleClaimReward` | [`VaultOps.lean#L243` (`handleClaimReward`)](Percolator/Core/VaultOps.lean#L243) | [`TypedVaultWire.lean#L266` (`vaultOpsPres`)](Percolator/Verify/TypedVaultWire.lean#L266) | [`TypedVaultSpecs.lean#L1161` (`handleClaimReward_complete`)](Percolator/Verify/TypedVaultSpecs.lean#L1161) |
-| **22** | `handleSetPortfolioMatcher` | [`SimpleOps.lean#L354` (`handleSetPortfolioMatcher`)](Percolator/Core/SimpleOps.lean#L354) | [`TypedSimpleWire.lean#L361` (`setPortfolioMatcher_pres`)](Percolator/Verify/TypedSimpleWire.lean#L361) | [`TypedSimpleSpecs.lean#L283` (`handleSetPortfolioMatcher_spec`)](Percolator/Verify/TypedSimpleSpecs.lean#L283) |
+| **19** | `handleCloseAccount` | [Source][t22-31] | [Proof][t22-32] | [Spec][t22-33] |
+| **21** | `handleClaimReward` | [Source][t22-34] | [Proof][t22-35] | [Spec][t22-36] |
+| **22** | `handleSetPortfolioMatcher` | [Source][t22-37] | [Proof][t22-38] | [Spec][t22-39] |
 | **23** | `handleTradeWithMatcher` | [`TradeAndLiqOps.lean#L660` (`handleTradeWithMatcher`)](Percolator/Core/TradeAndLiqOps.lean#L660) | [`TypedTradeWire3.lean#L3160` (`handleTradeWithMatcher_pres`)](Percolator/Verify/TypedTradeWire3.lean#L3160) | [`TypedTradeAndLiqSpecs.lean#L509` (`handleTradeWithMatcher_spec`)](Percolator/Verify/TypedTradeAndLiqSpecs.lean#L509) |
-| **24** | `handleDepositBuffer` | [`VaultOps.lean#L175` (`handleDepositBuffer`)](Percolator/Core/VaultOps.lean#L175) | [`TypedVaultWire.lean#L266` (`vaultOpsPres`)](Percolator/Verify/TypedVaultWire.lean#L266) | [`TypedVaultSpecs.lean#L1152` (`handleDepositBuffer_gen`)](Percolator/Verify/TypedVaultSpecs.lean#L1152) |
-| **25** | `handleWithdrawBuffer` | [`VaultOps.lean#L208` (`handleWithdrawBuffer`)](Percolator/Core/VaultOps.lean#L208) | [`TypedVaultWire.lean#L266` (`vaultOpsPres`)](Percolator/Verify/TypedVaultWire.lean#L266) | [`TypedVaultSpecs.lean#L1157` (`handleWithdrawBuffer_gen`)](Percolator/Verify/TypedVaultSpecs.lean#L1157) |
+| **24** | `handleDepositBuffer` | [Source][t22-40] | [Proof][t22-41] | [Spec][t22-42] |
+| **25** | `handleWithdrawBuffer` | [Source][t22-43] | [Proof][t22-44] | [Spec][t22-45] |
 | **Dead** (`1,3,15,18,20,≥26`) | `SolanaM.fail PErr.invalidInstruction` (`123`) | [`Dispatch.lean#L12` (`dispatch`)](Percolator/Core/Dispatch.lean#L12) | [`TypedChainComposition.lean#L128` (`dispatch_invalid_opcodes_err`)](Percolator/Verify/TypedChainComposition.lean#L128) (`dispatch_invalid_opcodes_err`) | [`TypedChainComposition.lean#L171` (`dispatch_cases`)](Percolator/Verify/TypedChainComposition.lean#L171) (`dispatch_cases`) |
 
 Wind-down and liveness theorems for Ops 13/14/16/17/7 are in [`TypedWindDownAndLiveness`](Percolator/Verify/TypedWindDownAndLiveness.lean), [`TypedWindDownTrace`](Percolator/Verify/TypedWindDownTrace.lean), [`TypedOutageExit`](Percolator/Verify/TypedOutageExit.lean), [`TypedMultiMarketOutageExit`](Percolator/Verify/TypedMultiMarketOutageExit.lean), and [`TypedGeneralLiveness`](Percolator/Verify/TypedGeneralLiveness.lean); liquidation in `TypedLiq*`; census/ADL bounds in [`TypedCensorshipBounds`](Percolator/Verify/TypedCensorshipBounds.lean) and [`TypedAdlSafety`](Percolator/Verify/TypedAdlSafety.lean).
@@ -242,3 +242,138 @@ An external auditor can reproduce the proofs, the certified ELFs and the tests w
    ```bash
    ./scripts/build-and-test.sh
    ```
+
+[t22-1]: Percolator/Core/SimpleOps.lean#L21
+  "SimpleOps.lean#L21 (handleInitDex)"
+
+[t22-2]: Percolator/Verify/TypedSimpleWire.lean#L690
+  "TypedSimpleWire.lean#L690 (initDex_pres)"
+
+[t22-3]: Percolator/Verify/TypedSimpleSpecs.lean#L768
+  "TypedSimpleSpecs.lean#L768 (handleInitDex_spec)"
+
+[t22-4]: Percolator/Core/SimpleOps.lean#L68
+  "SimpleOps.lean#L68 (handleCreateMarket)"
+
+[t22-5]: Percolator/Verify/TypedSimpleWire.lean#L578
+  "TypedSimpleWire.lean#L578 (createMarket_pres)"
+
+[t22-6]: Percolator/Verify/TypedSimpleSpecs.lean#L878
+  "TypedSimpleSpecs.lean#L878 (handleCreateMarket_spec)"
+
+[t22-7]: Percolator/Core/SimpleOps.lean#L180
+  "SimpleOps.lean#L180 (handleUpdateOracle)"
+
+[t22-8]: Percolator/Verify/TypedSimpleWire.lean#L404
+  "TypedSimpleWire.lean#L404 (updateOracle_pres)"
+
+[t22-9]: Percolator/Verify/TypedSimpleSpecs.lean#L437
+  "TypedSimpleSpecs.lean#L437 (handleUpdateOracle_spec)"
+
+[t22-10]: Percolator/Core/SimpleOps.lean#L262
+  "SimpleOps.lean#L262 (handleInitPortfolio)"
+
+[t22-11]: Percolator/Verify/TypedSimpleWire.lean#L358
+  "TypedSimpleWire.lean#L358 (initPortfolio_pres)"
+
+[t22-12]: Percolator/Verify/TypedSimpleSpecs.lean#L204
+  "TypedSimpleSpecs.lean#L204 (handleInitPortfolio_spec)"
+
+[t22-13]: Percolator/Core/VaultOps.lean#L36
+  "VaultOps.lean#L36 (handleDepositCollateral)"
+
+[t22-14]: Percolator/Verify/TypedVaultWire.lean#L266
+  "TypedVaultWire.lean#L266 (vaultOpsPres)"
+
+[t22-15]: Percolator/Verify/TypedVaultSpecs.lean#L1293
+  "TypedVaultSpecs.lean#L1293 (handleDepositCollateral_spec)"
+
+[t22-16]: Percolator/Core/VaultOps.lean#L59
+  "VaultOps.lean#L59 (handleWithdrawCollateral)"
+
+[t22-17]: Percolator/Verify/TypedVaultWire.lean#L266
+  "TypedVaultWire.lean#L266 (vaultOpsPres)"
+
+[t22-18]: Percolator/Verify/TypedVaultSpecs.lean#L1401
+  "TypedVaultSpecs.lean#L1401 (handleWithdrawCollateral_spec)"
+
+[t22-19]: Percolator/Core/VaultOps.lean#L108
+  "VaultOps.lean#L108 (handleDepositInsurance)"
+
+[t22-20]: Percolator/Verify/TypedVaultWire.lean#L266
+  "TypedVaultWire.lean#L266 (vaultOpsPres)"
+
+[t22-21]: Percolator/Verify/TypedVaultSpecs.lean#L1143
+  "TypedVaultSpecs.lean#L1143 (handleDepositInsurance_gen_noWrap)"
+
+[t22-22]: Percolator/Core/VaultOps.lean#L140
+  "VaultOps.lean#L140 (handleWithdrawInsurance)"
+
+[t22-23]: Percolator/Verify/TypedVaultWire.lean#L266
+  "TypedVaultWire.lean#L266 (vaultOpsPres)"
+
+[t22-24]: Percolator/Verify/TypedVaultSpecs.lean#L1148
+  "TypedVaultSpecs.lean#L1148 (handleWithdrawInsurance_gen)"
+
+[t22-25]: Percolator/Core/SimpleOps.lean#L273
+  "SimpleOps.lean#L273 (handleStartWindDown)"
+
+[t22-26]: Percolator/Verify/TypedSimpleWire.lean#L348
+  "TypedSimpleWire.lean#L348 (startWindDown_pres)"
+
+[t22-27]: Percolator/Verify/TypedSimpleSpecs.lean#L137
+  "TypedSimpleSpecs.lean#L137 (handleStartWindDown_spec)"
+
+[t22-28]: Percolator/Core/SimpleOps.lean#L288
+  "SimpleOps.lean#L288 (handleResolveMarket)"
+
+[t22-29]: Percolator/Verify/TypedSimpleWire.lean#L558
+  "TypedSimpleWire.lean#L558 (resolveMarket_pres)"
+
+[t22-30]: Percolator/Verify/TypedSimpleSpecs.lean#L359
+  "TypedSimpleSpecs.lean#L359 (handleResolveMarket_spec)"
+
+[t22-31]: Percolator/Core/SimpleOps.lean#L315
+  "SimpleOps.lean#L315 (handleCloseAccount)"
+
+[t22-32]: Percolator/Verify/TypedSimpleWire.lean#L506
+  "TypedSimpleWire.lean#L506 (closeAccount_pres)"
+
+[t22-33]: Percolator/Verify/TypedSimpleSpecs.lean#L540
+  "TypedSimpleSpecs.lean#L540 (handleCloseAccount_spec)"
+
+[t22-34]: Percolator/Core/VaultOps.lean#L243
+  "VaultOps.lean#L243 (handleClaimReward)"
+
+[t22-35]: Percolator/Verify/TypedVaultWire.lean#L266
+  "TypedVaultWire.lean#L266 (vaultOpsPres)"
+
+[t22-36]: Percolator/Verify/TypedVaultSpecs.lean#L1173
+  "TypedVaultSpecs.lean#L1173 (handleClaimReward_complete)"
+
+[t22-37]: Percolator/Core/SimpleOps.lean#L354
+  "SimpleOps.lean#L354 (handleSetPortfolioMatcher)"
+
+[t22-38]: Percolator/Verify/TypedSimpleWire.lean#L371
+  "TypedSimpleWire.lean#L371 (setPortfolioMatcher_pres)"
+
+[t22-39]: Percolator/Verify/TypedSimpleSpecs.lean#L283
+  "TypedSimpleSpecs.lean#L283 (handleSetPortfolioMatcher_spec)"
+
+[t22-40]: Percolator/Core/VaultOps.lean#L175
+  "VaultOps.lean#L175 (handleDepositBuffer)"
+
+[t22-41]: Percolator/Verify/TypedVaultWire.lean#L266
+  "TypedVaultWire.lean#L266 (vaultOpsPres)"
+
+[t22-42]: Percolator/Verify/TypedVaultSpecs.lean#L1159
+  "TypedVaultSpecs.lean#L1159 (handleDepositBuffer_gen)"
+
+[t22-43]: Percolator/Core/VaultOps.lean#L208
+  "VaultOps.lean#L208 (handleWithdrawBuffer)"
+
+[t22-44]: Percolator/Verify/TypedVaultWire.lean#L266
+  "TypedVaultWire.lean#L266 (vaultOpsPres)"
+
+[t22-45]: Percolator/Verify/TypedVaultSpecs.lean#L1170
+  "TypedVaultSpecs.lean#L1170 (handleWithdrawBuffer_gen)"

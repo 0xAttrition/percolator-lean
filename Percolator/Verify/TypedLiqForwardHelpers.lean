@@ -1180,18 +1180,23 @@ theorem mode0_bundle_checks {c metas sg ix pid} (b : TxSlotBundle c metas sg ix 
 theorem mode0_bundle_vault {c metas sg ix pid} (b : TxSlotBundle c metas sg ix pid 7)
     (nd : ∀ j, b.nonDup j = true) {D : Dex} (rd : Dex.read b.sPre (b.dataPtr 0) = D)
     (mint : D.quoteMint = b.key 4) (vault : D.vaultPda = b.key 5)
-    (token : b.key 6 = LeanSVM.Verify.splTokenProgId) :
+    (token : b.key 6 = LeanSVM.Verify.splTokenProgId)
+    (mintOwner : (b.acct 4).owner = b.key 6) (vaultOwner : (b.acct 5).owner = b.key 6) :
     checkDexVaultAndMint (b.dataPtr 0) (b.slotPtr 4) (b.slotPtr 5) (b.slotPtr 6) b.sPre = .ok () b.sPre := by
   have key (j : Fin 7) := b.lift_read_keyPtr (i := j) (nd j)
   unfold checkDexVaultAndMint
   refine bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨(b.slot_info (nd 6)).2.2.1, rfl⟩) ?_
   refine bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨(b.slot_info (nd 4)).2.2.1, rfl⟩) ?_
   refine bind_step ((AccountView.requireNonDup_ok_iff ..).mpr ⟨(b.slot_info (nd 5)).2.2.1, rfl⟩) ?_
-  refine bind_step ((TypedVaultSpecs.kernel_checkToken_iff ..).mpr ⟨(key 6).trans token, rfl⟩) ?_
-  exact bind_step ((requireKeyEq_ok_iff ..).mpr
+  refine bind_step ((TypedVaultSpecs.kernel_checkToken_iff ..).mpr ⟨Or.inl ((key 6).trans token), rfl⟩) ?_
+  refine bind_step ((requireKeyEq_ok_iff ..).mpr
     ⟨(key 4).trans (mint.symm.trans (congrArg Dex.quoteMint rd).symm), rfl⟩)
+    (bind_step ((requireKeyEq_ok_iff ..).mpr
+      ⟨(key 5).trans (vault.symm.trans (congrArg Dex.vaultPda rd).symm), rfl⟩) ?_)
+  exact bind_step ((requireKeyEq_ok_iff ..).mpr
+    ⟨(b.slot_info (nd 4)).2.2.2.2.1.trans (mintOwner.trans (key 6).symm), rfl⟩)
     ((requireKeyEq_ok_iff ..).mpr
-      ⟨(key 5).trans (vault.symm.trans (congrArg Dex.vaultPda rd).symm), rfl⟩)
+      ⟨(b.slot_info (nd 5)).2.2.2.2.1.trans (vaultOwner.trans (key 6).symm), rfl⟩)
 
 /-- Lift the liquidation footprint into the three changed data slots of a seven-account bundle. -/
 theorem mode0_wall_slots {c metas sg ix pid} (b : TxSlotBundle c metas sg ix pid 7)

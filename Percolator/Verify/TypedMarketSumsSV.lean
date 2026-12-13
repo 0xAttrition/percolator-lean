@@ -12,15 +12,16 @@ theorem vault_preserves_marketSums {o : LiveOp}
       .claimReward, .depositBuffer, .withdrawBuffer])
     (inv : w.Inv c) (h : MarketSums w.progId c w.dexKey) (bounds : AgaveTxBounds c metas signers ix)
     (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (run : o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost) :
     MarketSums w.progId (commitTx c metas signers sPost) w.dexKey := by
   cases o
   all_goals simp at scope
   case' depositCollateral =>
-    obtain ⟨b, _, _, _, _, pre, out, _, _⟩ := handleDepositCollateral_complete_noWrap bounds policy run
+    obtain ⟨b, _, _, _, _, pre, out, _, _⟩ := handleDepositCollateral_complete_noWrap bounds policy w.hProgNe2022 run
     have out := out.1
   case' withdrawCollateral =>
-    obtain ⟨b, _, _, _, _, _, pre, out, _, _, _⟩ := handleWithdrawCollateral_complete bounds policy run
+    obtain ⟨b, _, _, _, _, _, pre, out, _, _, _⟩ := handleWithdrawCollateral_complete bounds policy w.hProgNe2022 run
     have out := out.1
   case' depositCollateral | withdrawCollateral =>
     apply preserve h
@@ -29,26 +30,26 @@ theorem vault_preserves_marketSums {o : LiveOp}
       · subst k
         obtain ⟨a, ha, _, hs, _⟩ := out.stateCommit
         exact sized pre.stPresent ha pre.stSize (hs.trans pre.stSize) (by decide)
-      · exact vault_frame pre out k eq
+      · exact vault_frame h22 pre out k eq
     · exact vault_capital inv pre out (by decide) (fun _ => rfl)
   case' depositInsurance =>
-    obtain ⟨b, auth, _, link, _, _, pre, out, _⟩ := handleDepositInsurance_gen_noWrap bounds policy run
+    obtain ⟨b, auth, _, link, _, _, pre, out, _⟩ := handleDepositInsurance_gen_noWrap bounds policy w.hProgNe2022 run
   case' depositBuffer =>
-    obtain ⟨b, auth, _, link, _, _, pre, out⟩ := handleDepositBuffer_gen bounds policy run
+    obtain ⟨b, auth, _, link, _, _, pre, out⟩ := handleDepositBuffer_gen bounds policy w.hProgNe2022 run
   case' withdrawInsurance =>
     obtain ⟨b, _, link, _, _, _, enough, _, vaultEnough, pre, out⟩ :=
-      handleWithdrawInsurance_gen bounds policy run
+      handleWithdrawInsurance_gen bounds policy w.hProgNe2022 run
   case' withdrawBuffer =>
     obtain ⟨b, _, link, _, _, _, enough, _, vaultEnough, pre, out⟩ :=
-      handleWithdrawBuffer_gen bounds policy run
+      handleWithdrawBuffer_gen bounds policy w.hProgNe2022 run
   case' claimReward =>
     obtain ⟨b, _, link, _, _, _, enough, _, vaultEnough, pre, out, _⟩ :=
-      handleClaimReward_complete bounds policy run
+      handleClaimReward_complete bounds policy w.hProgNe2022 run
   all_goals
     have link' : (mktOf (b.acct 1)).dex = b.key 0 := (congrArg Market.dex pre.stRead).trans link
-    apply vault_market inv h pre out link' (fun _ => ⟨rfl, rfl⟩)
+    apply vault_market h22 inv h pre out link' (fun _ => ⟨rfl, rfl⟩)
     intro eq
-    obtain ⟨d, v, hd, _, vault, conserved, hv, _, _, _, _, backed, _⟩ := inv
+    obtain ⟨d, v, hd, _, vault, conserved, hv, hvI, _, _, _, backed, _⟩ := inv
     have rd : b.acct 0 = d := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← eq, hd]
     have oldCon : Conserves (dexOf (b.acct 0)) := rd ▸ conserved
     obtain ⟨da, _, _, _, dr⟩ := out.dexCommit
@@ -65,7 +66,9 @@ theorem vault_preserves_marketSums {o : LiveOp}
     have vk : b.key 5 = w.vaultKey := auth.vault.trans
       ((congrArg Dex.vaultPda pre.dexRead.symm).trans (rd ▸ vault))
     have rv : b.acct 5 = v := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, vk, hv]
-    obtain ⟨_, _, _, _, _, _, _, _, tokenBound, _⟩ := out.dstCommit
+    have hTok1 : b.key 6 = splTokenProgId :=
+      (auth.vaultOwner.symm.trans (congrArg (·.owner) rv)).trans hvI.1
+    obtain ⟨_, _, _, _, _, _, _, _, tokenBound, _⟩ := (out.spl hTok1).dstCommit
     rw [rv] at tokenBound
     have vb : (dexOf (b.acct 0)).vaultBalance.toNat + (byteArrayReadU64 ix 1).toNat < 2 ^ 64 := by
       rw [rd]
@@ -90,11 +93,12 @@ theorem simple_preserves_marketSums {o : LiveOp}
       .resolveMarket, .closeAccount, .setPortfolioMatcher])
     (inv : w.Inv c) (h : MarketSums w.progId c w.dexKey) (bounds : AgaveTxBounds c metas signers ix)
     (policy : CpiPolicyAgave w.progId hCpi)
+    (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (run : o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost) :
     MarketSums w.progId (commitTx c metas signers sPost) w.dexKey := by
   by_cases init : o = .initDex
   · subst o
-    exact initDex_sums inv h bounds policy run
+    exact initDex_sums inv h bounds policy h22 run
   · obtain ⟨t, run, commit⟩ := simple_default_run (by simpa [List.mem_cons, init] using scope) run
     rw [← commit]
     cases o
