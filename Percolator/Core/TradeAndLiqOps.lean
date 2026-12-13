@@ -180,9 +180,9 @@ def handleTrade (input : Ptr) : SolanaM Unit := do
 
 /-- Fair, transparent $O(1)$ liquidation supporting:
     - Partial OR full liquidation (`reqQty = 0` → full leg; `reqQty > 0` → partial `min(reqQty, rawB)`),
-    - Gradual deficit-scaled liquidation fee (`min(maxFee, max(maxFee/4, deficit))`, strictly above `otherMm`),
+    - Flat capped fee (`min(maxFee, freeCap + legLock)`, inside target leg's firewall, `0` on bankruptcy),
     - `mode = 1`: Transparent Percolator Vault / counterparty position takeover (9 accs, **ZERO ADL!**),
-    - `mode = 0`: Proportional OI-reduction + capped `I_m` draw + derived ADL fallback (7 accs). -/
+    - `mode = 0`: Bad-debt `buffer` charge (in settle) + proportional OI-reduction & ADL/wind-down (`0` `I_m` draw). -/
 def handleLiquidate (input : Ptr) : SolanaM Unit := do
   let (dex, mkt, pfl, liqTok, mint, vaultPda, tokProg, ix, progId) ← LiquidateBaseAccs.unpack input
   let n ← numAccounts input
@@ -293,9 +293,9 @@ def handleLiquidate (input : Ptr) : SolanaM Unit := do
     tokenTransferCheckedSigned tokProg vaultPda mint liqTok vaultPda liqFee dec
       TAG_DEX_VAULT (AccountView.keyPtr dex) bump
 
-  -- Pure ADL on bankruptcy (`0` direct `I_m` bankruptcy draw!):
-  -- Any unrecoverable bankruptcy shortfall (`shortfall > 0`) goes 100% to exact proportional ADL
-  -- (`deriveAdlU64`), while solvent liquidations (`shortfall == 0`) MUST use `mode = 1` takeover!
+  -- Market bad-debt `buffer` + Pure ADL on bankruptcy (`0` direct `I_m` bankruptcy draw!):
+  -- `settleAndRefreshLeg` charges `buffer` first and returns `shortfall > 0`, which routes to
+  -- proportional ADL (`deriveAdlU64`) or wind-down, while `shortfall == 0` MUST use `mode = 1`!
 
   if mode == 1 then
     -- Tier 1/2 Transparent Percolator Vault / Counterparty Takeover (**ZERO ADL, SOLVENT LIQUIDATIONS ONLY!**)
