@@ -107,13 +107,18 @@ theorem liq_prefix_exact_mpq {input : Ptr} {s sPost : SvmState} (hSp : StackRoom
       (mode side : UInt8) (n reqQty rawB slotIdx curSlot mid shortfall freshCtx liqFee : UInt64)
       (sIn sSettle sFresh sFeeIn sFee : SvmState),
       LiquidateBaseAccs.unpack input s = .ok (dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid) s ∧
-      Input.numAccounts input s = .ok n s ∧ checkDMP dex mkt victim pid s = .ok () s ∧
+      Input.numAccounts input s = .ok n s ∧
+      loadOptU8 slice.ptr slice.len 1 s = .ok mode s ∧
+      loadOptU64 slice.ptr slice.len 2 s = .ok reqQty s ∧
+      checkDMP dex mkt victim pid s = .ok () s ∧
       Market.require_dex (AccountView.dataPtr mkt) (AccountView.keyPtr dex) PErr.dexMismatch s = .ok () s ∧
       PortfolioHeader.require_dex (AccountView.dataPtr victim) (AccountView.keyPtr dex) PErr.dexMismatch s = .ok () s ∧
       checkDexVaultAndMint (AccountView.dataPtr dex) mint vault tokProg s = .ok () s ∧
       mode ≤ 1 ∧ slotIdx.toNat < 8 ∧
       side = (Leg.read sIn (legPtrAt (AccountView.dataPtr victim) slotIdx)).side ∧
       rawB = (Leg.read sIn (legPtrAt (AccountView.dataPtr victim) slotIdx)).rawBasis ∧
+      Core.Kernels.getClockSlot s = .ok curSlot sIn ∧
+      Market.get_marketId (AccountView.dataPtr mkt) sIn = .ok mid sIn ∧
       Stk s sIn 40 ∧ findLegLoop (AccountView.dataPtr victim) mid 0 sIn = .ok slotIdx sIn ∧
       settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt) (AccountView.dataPtr victim)
         slotIdx curSlot (mode == 0) sIn = .ok shortfall sSettle ∧
@@ -141,9 +146,9 @@ theorem liq_prefix_exact_mpq {input : Ptr} {s sPost : SvmState} (hSp : StackRoom
   unfold handleLiquidate at h
   obtain ⟨⟨dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid⟩, hParse, h⟩ := bind_pureM_ok (liqUnpack_pure _) h
   obtain ⟨n, hn, h⟩ := bind_pureM_ok (PureM.numAccounts _) h
-  obtain ⟨mode, _, h⟩ := bind_pureM_ok (loadOptU8_pure _ _ _) h
+  obtain ⟨mode, hModeLd, h⟩ := bind_pureM_ok (loadOptU8_pure _ _ _) h
   obtain ⟨hMode, h⟩ := bind_require_ok h
-  obtain ⟨reqQty, _, h⟩ := bind_pureM_ok (loadOptU64_pure _ _ _) h
+  obtain ⟨reqQty, hReqLd, h⟩ := bind_pureM_ok (loadOptU64_pure _ _ _) h
   obtain ⟨⟨⟩, hDMP, h⟩ := bind_pureM_ok (checkDMP_pure dex mkt victim pid) h
   iterate 2 obtain ⟨⟨⟩, linked, h⟩ := bind_pureM_ok (PureM.requireKeyEq _ _ _) h
   have pf := hPF dex mkt victim liqTok mint vault tokProg slice pid hParse hDMP ‹_› ‹_›
@@ -154,7 +159,7 @@ theorem liq_prefix_exact_mpq {input : Ptr} {s sPost : SvmState} (hSp : StackRoom
   obtain ⟨cm, cs, _⟩ := getClockSlot_stk (hSp.mono (by omega)) hClock
   have hSpIn := cs.room_after (need := 2008) hSp
   obtain ⟨⟨⟩, _, h⟩ := bind_pureM_ok (oracleFresh_pure _ _) h
-  obtain ⟨mid, _, h⟩ := SvmPeel.bind_pureM_ok h
+  obtain ⟨mid, hMidL, h⟩ := SvmPeel.bind_pureM_ok h
   obtain ⟨slotIdx, hLoc, h⟩ := bind_pureM_ok (findLegLoop_pureM _ _ _) h
   obtain ⟨hIndex, h⟩ := bind_require_ok h
   obtain ⟨⟨⟩, _, h⟩ := bind_pureM_ok (legRequireMarket_pure _ _ _) h
@@ -186,8 +191,9 @@ theorem liq_prefix_exact_mpq {input : Ptr} {s sPost : SvmState} (hSp : StackRoom
       unfold Leg.get_rawBasis at hRawL
       exact ((loadU64_ok_iff ..).mp hRawL).1
     exact ⟨dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid, mode, side, n, reqQty, rawB, slotIdx,
-      curSlot, mid, shortfall, ctx, fee, sIn, sSettle, u, feeIn, feeOut, hParse, hn, hDMP, ‹_›, ‹_›, hVM,
-      of_decide_eq_true hMode, hi, hSideEq, hRawEq, ⟨cm, cs⟩, hLoc, hSettle, total, steps, mathStep,
+      curSlot, mid, shortfall, ctx, fee, sIn, sSettle, u, feeIn, feeOut, hParse, hn, hModeLd, hReqLd, hDMP,
+      ‹_›, ‹_›, hVM, of_decide_eq_true hMode, hi, hSideEq, hRawEq, hClock, hMidL, ⟨cm, cs⟩, hLoc, hSettle,
+      total, steps, mathStep,
       (((MPq.of_pres mp_clock pp_clock hClock).trans
         (MPq.of_pres (mp_settle _ _ _ _ _ _) (pp_settle _ _ _ _ _ _) hSettle)).trans metadata).trans meta',
       hTrig, hFeeEq, hBound, hFeeRun, hTailRun⟩

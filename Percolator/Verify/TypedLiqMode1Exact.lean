@@ -67,7 +67,10 @@ theorem mode1Rest_exact {dex mkt victim keeper : AccountView} {side : UInt8}
     (hiV : slotIdx.toNat < 8) (hRoom : StackRoom sFee 600)
     (hRun : mode1Rest dex mkt victim keeper side rawClose curSlot mid freshCtx slotIdx oiSide sFee =
       .ok () sPost) :
-    ∃ (keeperSlot : UInt64) (sKSet : SvmState),
+    ∃ (keeperSlot : UInt64) (sKAlloc sKSet : SvmState),
+      findOrAllocLegSlot (AccountView.dataPtr keeper) (AccountView.keyPtr mkt) mid sFee = .ok keeperSlot sKAlloc ∧
+      settleAndRefreshLeg (AccountView.dataPtr dex) (AccountView.dataPtr mkt)
+        (AccountView.dataPtr keeper) keeperSlot curSlot false sKAlloc = .ok 0 sKSet ∧
       Mode1RestResult (AccountView.dataPtr mkt) (AccountView.dataPtr victim)
         (AccountView.dataPtr keeper) side rawClose sFee sPost keeperSlot sKSet ∧
       legEquityState sPost (AccountView.dataPtr victim) slotIdx =
@@ -227,7 +230,8 @@ theorem mode1Rest_exact {dex mkt victim keeper : AccountView} {side : UInt8}
         exact UInt64.toNat_inj.mp (by omega)
       · exact congrArg Leg.posPnl (hFreeOth i hi hEqI)
     exact hFreePnl.trans (hDebPnl.trans (congrArg Leg.posPnl hVPre))
-  refine ⟨liqSlot, sKSet, ⟨hFreePort.trans (hDebPort.trans (hVicIm.2.2.1.trans (hVicKCred.2.2.1.trans
+  refine ⟨liqSlot, sAlloc, sKSet, hAlloc, hKSet,
+    ⟨hFreePort.trans (hDebPort.trans (hVicIm.2.2.1.trans (hVicKCred.2.2.1.trans
       (hVicKSet.2.2.1.trans hVicAlloc.2.2.1)))),
     hVPnlAll, hMktAll, hiK, hKSide, hKRaw, hKEk, hKPostPort, hKPostLeg,
     ⟨?_, ?_⟩, ⟨?_, ?_⟩⟩,

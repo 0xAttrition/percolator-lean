@@ -16,6 +16,108 @@ open Percolator.Verify.TypedOpenStepMatcherLoop Percolator.Verify.TypedOpenStepR
 open Percolator.Verify.TypedOpenStepLiqHelpers Percolator.Verify.TypedOpenStepLiqTail
 open Percolator.Verify.TypedOpenStepSettleMm Percolator.Verify.TypedOpenStepLiqPrefix
 
+/-- Optional `UInt8` instruction byte read matching `loadOptU8` at byte offset `off`. -/
+def ixOptU8 (ix : ByteArray) (off : Nat) : UInt8 :=
+  if off + 1 ≤ ix.size then byteArrayRead ix off else 0
+
+/-- Optional `UInt64` little-endian instruction read matching `loadOptU64` at byte offset `off`. -/
+def ixOptU64 (ix : ByteArray) (off : Nat) : UInt64 :=
+  if off + 8 ≤ ix.size then byteArrayReadU64 ix off else 0
+
+/-- Deterministic data pointer of transaction account slot `j` under standard Agave serialization. -/
+abbrev txDataPtr (c : AccountDb) (metas : List TxAccMeta) (signers : List Pubkey) (j : Nat) : Ptr :=
+  AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
+
+theorem liqUnpack_ixSlice {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} {cpi : VerifyCpiHandler}
+    {dex mkt pfl tok mint vault spl : AccountView} {slice : LeanSVM.ByteSlice} {pid : Ptr}
+    (bounds : AgaveTxBounds c metas signers ix)
+    (unpack : LiquidateBaseAccs.unpack ACC_MEM_LO (serializeTxWithCpi c metas signers ix progId cpi) =
+      .ok (dex, mkt, pfl, tok, mint, vault, spl, slice, pid)
+        (serializeTxWithCpi c metas signers ix progId cpi)) :
+    slice.ptr = afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 ∧
+    slice.len = UInt64.ofNat ix.size := by
+  have hv := serializeTxWithCpi_valid_input_of_bounds c metas signers ix progId cpi bounds
+  unfold LiquidateBaseAccs.unpack unpack7 at unpack
+  obtain ⟨⟨_, _, _, _, _, _, _, sl, _⟩, s1, hp7, hrest⟩ := (bind_ok_iff ..).mp unpack
+  obtain ⟨rfl, _, _, _, _, _, _, _, _, hSl, _, _⟩ := hv.parseStrict7_ok hp7
+  obtain ⟨hEq, _⟩ := (pure_ok_iff ..).mp hrest
+  have hSlEq : sl = slice := by
+    injection hEq with _ h1
+    injection h1 with _ h2
+    injection h2 with _ h3
+    injection h3 with _ h4
+    injection h4 with _ h5
+    injection h5 with _ h6
+    injection h6 with _ h7
+    injection h7 with h8 _
+    exact h8.symm
+  rw [← hSlEq, hSl]
+  exact ⟨rfl, rfl⟩
+
+theorem loadOptU8_ix_eq {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} {cpi : VerifyCpiHandler} {off : Nat} {v : UInt8}
+    (bounds : AgaveTxBounds c metas signers ix) (hOff : off + 1 < 2 ^ 64)
+    (h : loadOptU8 (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8)
+      (UInt64.ofNat ix.size) (UInt64.ofNat off)
+      (serializeTxWithCpi c metas signers ix progId cpi) =
+      .ok v (serializeTxWithCpi c metas signers ix progId cpi)) :
+    v = ixOptU8 ix off := by
+  have hB2 := bounds.2.2
+  have hLenN : (UInt64.ofNat ix.size).toNat = ix.size := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  have hOffN : (UInt64.ofNat off).toNat = off := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  unfold loadOptU8 at h
+  unfold ixOptU8
+  by_cases hgt : UInt64.ofNat ix.size > UInt64.ofNat off
+  · have hLe : off + 1 ≤ ix.size := by
+      have := UInt64.lt_iff_toNat_lt.mp hgt
+      omega
+    rw [ite_eq_left hgt] at h
+    rw [ite_eq_left hLe]
+    have hVal := ((loadU8_ok_iff ..).mp h).1
+    rw [serializeTxWithCpi_readU8] at hVal
+    exact hVal.trans (ChainLiveness.serializeTx_ix_readU8 c metas signers ix progId bounds off (by omega))
+  · have hNot : ¬ (off + 1 ≤ ix.size) := fun hLe =>
+      hgt (UInt64.lt_iff_toNat_lt.mpr (by omega))
+    rw [ite_eq_right hgt] at h
+    rw [ite_eq_right hNot]
+    exact ((pure_ok_iff ..).mp h).1
+
+theorem loadOptU64_ix_eq {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} {cpi : VerifyCpiHandler} {off : Nat} {v : UInt64}
+    (bounds : AgaveTxBounds c metas signers ix) (hOff : off + 8 < 2 ^ 64)
+    (h : loadOptU64 (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8)
+      (UInt64.ofNat ix.size) (UInt64.ofNat off)
+      (serializeTxWithCpi c metas signers ix progId cpi) =
+      .ok v (serializeTxWithCpi c metas signers ix progId cpi)) :
+    v = ixOptU64 ix off := by
+  have hB2 := bounds.2.2
+  have hLenN : (UInt64.ofNat ix.size).toNat = ix.size := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  have hOffN : (UInt64.ofNat off).toNat = off := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  have hOff8N : (UInt64.ofNat off + 8).toNat = off + 8 := by
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    rw [UInt64.toNat_add, hOffN, h8, Nat.mod_eq_of_lt hOff]
+  unfold loadOptU64 at h
+  unfold ixOptU64
+  by_cases hge : UInt64.ofNat ix.size ≥ UInt64.ofNat off + 8
+  · have hLe : off + 8 ≤ ix.size := by
+      have := UInt64.le_iff_toNat_le.mp hge
+      omega
+    rw [ite_eq_left hge] at h
+    rw [ite_eq_left hLe]
+    have hVal := ((loadU64_ok_iff ..).mp h).1
+    rw [serializeTxWithCpi_readU64] at hVal
+    exact hVal.trans (serializeTx_ix_readU64 bounds (fun _ _ => rfl) hLe)
+  · have hNot : ¬ (off + 8 ≤ ix.size) := fun hLe =>
+      hge (UInt64.le_iff_toNat_le.mpr (by omega))
+    rw [ite_eq_right hge] at h
+    rw [ite_eq_right hNot]
+    exact ((pure_ok_iff ..).mp h).1
+
 private theorem liqRawClose_le (sf cap lock req rawB : UInt64) :
     (liqRawClose sf cap lock req rawB).toNat ≤ rawB.toNat := by
   unfold liqRawClose
@@ -40,9 +142,9 @@ attribute [local irreducible] MarkSettleEquityRule
 /-- **Issue #132 (step-indexed compiled `handleLiquidate` value theorem):**
 Indexed directly by the real step `(c, metas, signers, ix, w.progId, cpi)` with the market read
 from `c` at `metas[1].key`. Non-target open portfolios have `owner` and `data` unchanged, and the
-liquidated victim settles against the real mark (`sf ≤ markLossNat`), was either bankrupt or
-strictly below `newMarginNat (legOf pre i) mkt mkt.mmBps`, pays the exact `liqFeeExact`, and has
-both `portfolioEquity` and `legEquity` drop by exactly `liqFee` after mark settlement. -/
+liquidated victim's mode (`ixOptU8 ix 1`), requested qty (`ixOptU64 ix 2`), settled state
+(`sIn`, `sSettle`), close qty (`liqRawClose`), shortfall (`sf`), fee base (`capital + lockedMm`),
+and exact fee (`liqFeeExact`) are all pinned directly to the compiled execution and instruction bytes. -/
 theorem handleLiquidate_step_equity
     {w : TypedWorld} {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey}
     {ix : ByteArray} {ownerKey pKey : Pubkey} {pre : ChainAcct} {post : SvmState}
@@ -53,44 +155,63 @@ theorem handleLiquidate_step_equity
     (run : handleLiquidate ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId cpi) = .ok () post) :
     ∃ after : ChainAcct, (commitTx c metas signers post).accts pKey = some after ∧
       ((after.owner = pre.owner ∧ after.data = pre.data) ∨
-        ∃ (hM7 : 7 ≤ metas.length) (i : Nat) (_ : i < 8) (mode : UInt8) (rawClose sf liqFee : UInt64)
-          (eqSettle legEqSettle feeBase : Nat),
-          pKey = (metas.get ⟨2, by omega⟩).key ∧
+        ∃ (hM7 : 7 ≤ metas.length) (slotIdx curSlot sf liqFee : UInt64) (sIn sSettle : SvmState),
           let mkt := mktOf (c.acctOrEmpty (metas.get ⟨1, by omega⟩).key)
+          let mode := ixOptU8 ix 1
+          let reqQty := ixOptU64 ix 2
+          let rawClose := liqRawClose sf (PortfolioHeader.read sSettle (txDataPtr c metas signers 2)).capital
+            (Leg.read sSettle (legPtrAt (txDataPtr c metas signers 2) slotIdx)).lockedMm
+            reqQty (legOf pre slotIdx.toNat).rawBasis
+          let eqSettle := portfolioEquityState sSettle (txDataPtr c metas signers 2)
+          let legEqSettle := legEquityState sSettle (txDataPtr c metas signers 2) slotIdx
+          let feeBase := (PortfolioHeader.read sSettle (txDataPtr c metas signers 2)).capital.toNat +
+            (Leg.read sSettle (legPtrAt (txDataPtr c metas signers 2) slotIdx)).lockedMm.toNat
+          slotIdx.toNat < 8 ∧
+          pKey = (metas.get ⟨2, by omega⟩).key ∧
+          Core.Kernels.getClockSlot (serializeTxWithCpi c metas signers ix w.progId cpi) = .ok curSlot sIn ∧
+          findLegLoop (txDataPtr c metas signers 2) mkt.marketId 0 sIn = .ok slotIdx sIn ∧
+          settleAndRefreshLeg (txDataPtr c metas signers 0) (txDataPtr c metas signers 1)
+            (txDataPtr c metas signers 2) slotIdx curSlot (mode == 0) sIn = .ok sf sSettle ∧
           (mode = 0 ∨ mode = 1) ∧
-          sf.toNat ≤ markLossNat mkt (legOf pre i) ∧
-          rawClose.toNat ≤ (legOf pre i).rawBasis.toNat ∧
+          sf.toNat ≤ markLossNat mkt (legOf pre slotIdx.toNat) ∧
+          rawClose.toNat ≤ (legOf pre slotIdx.toNat).rawBasis.toNat ∧
           feeBase ≤ legEqSettle ∧
-          MarkSettleEquityRule mkt (legOf pre i) sf (portfolioEquity pre) eqSettle ∧
-          MarkSettleEquityRule mkt (legOf pre i) sf (legEquity pre i) legEqSettle ∧
-          (0 < sf.toNat ∨ legEqSettle < newMarginNat (legOf pre i) mkt mkt.mmBps) ∧
-          liqFee.toNat = liqFeeExact (sideEffQtyNat mkt (legOf pre i).side rawClose)
+          MarkSettleEquityRule mkt (legOf pre slotIdx.toNat) sf (portfolioEquity pre) eqSettle ∧
+          MarkSettleEquityRule mkt (legOf pre slotIdx.toNat) sf (legEquity pre slotIdx.toNat) legEqSettle ∧
+          (0 < sf.toNat ∨ legEqSettle < newMarginNat (legOf pre slotIdx.toNat) mkt mkt.mmBps) ∧
+          liqFee.toNat = liqFeeExact (sideEffQtyNat mkt (legOf pre slotIdx.toNat).side rawClose)
             mkt.markPrice.toNat mkt.liqFeeBps.toNat feeBase ∧
           portfolioEquity after + liqFee.toNat = eqSettle ∧
-          legEquity after i + liqFee.toNat = legEqSettle ∧
-          (mode = 1 → sf = 0 ∧ legEqSettle < newMarginNat (legOf pre i) mkt mkt.mmBps) ∧
+          legEquity after slotIdx.toNat + liqFee.toNat = legEqSettle ∧
+          (mode = 1 → sf = 0 ∧ legEqSettle < newMarginNat (legOf pre slotIdx.toNat) mkt mkt.mmBps) ∧
           (PortfolioInactiveZeroPnl pre → PortfolioInactiveZeroPnl after)) := by
   have room0 := TypedCommitAndSplBridge.serializeTxWithCpi_stackRoom c metas signers ix w.progId cpi
     (k := 2048) (by decide)
   obtain ⟨dex, mkt, victim, liqTok, mint, vault, tokProg, slice, pid, mode, side, n, reqQty, rawB, idx,
     cur, mid, sf, fresh, liqFee, sIn, sSettle, sFresh, feeIn, feeOut,
-    unpack, num, checks, md, pd, vm, hModeLe, hi, hSideIn, hRawIn, input, loc, settle, refresh, steps,
+    unpack, num, hModeLd, hReqLd, checks, md, pd, vm, hModeLe, hi, hSideIn, hRawIn,
+    hClock, hMidL, input, loc, settle, refresh, steps,
     feeStep, metadata, hTrig, hFeeEq, bound, feeRun, tailRun⟩ := liq_prefix_exact_mpq room0
       (fun _ _ _ _ _ _ _ _ _ hu hc hm hp =>
         (liquidation_accounts bounds cpi hu hc hm hp).choose_spec.choose_spec.1) run
+  obtain ⟨hSlPtr, hSlLen⟩ := liqUnpack_ixSlice bounds unpack
+  rw [hSlPtr, hSlLen] at hModeLd hReqLd
+  have hModeIx : mode = ixOptU8 ix 1 := loadOptU8_ix_eq bounds (by decide) hModeLd
+  have hReqIx : reqQty = ixOptU64 ix 2 := loadOptU64_ix_eq bounds (by decide) hReqLd
+  subst hModeIx hReqIx
   obtain ⟨b, P, pf0, hnd, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, _⟩ :=
     liquidation_accounts bounds cpi unpack checks md pd
   have pf : PFrame (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 2) := pf0
   change side = (Leg.read sIn (legPtrAt (b.dataPtr 2) idx)).side at hSideIn
   change rawB = (Leg.read sIn (legPtrAt (b.dataPtr 2) idx)).rawBasis at hRawIn
   change settleAndRefreshLeg (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 2)
-    idx cur (mode == 0) sIn = .ok sf sSettle at settle
+    idx cur (ixOptU8 ix 1 == 0) sIn = .ok sf sSettle at settle
   change 0 < sf.toNat ∨ legEquityState sSettle (b.dataPtr 2) idx <
     (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).cachedMm.toNat at hTrig
   change liqFee.toNat = liqFeeExact
     (sideEffQtyNat (Market.read sFresh (b.dataPtr 1)) side
       (liqRawClose sf (PortfolioHeader.read sSettle (b.dataPtr 2)).capital
-        (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).lockedMm reqQty rawB))
+        (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).lockedMm (ixOptU64 ix 2) rawB))
     (Market.read sFresh (b.dataPtr 1)).markPrice.toNat
     (Market.read sFresh (b.dataPtr 1)).liqFeeBps.toNat
     ((PortfolioHeader.read sSettle (b.dataPtr 2)).capital.toNat +
@@ -107,9 +228,9 @@ theorem handleLiquidate_step_equity
     (congrArg PortfolioHeader.capital hEFeeIn.1) (congrArg Leg.lockedMm (hEFeeIn.2.1 idx hi)) metadata bound vm feeRun
   have hSAct : (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).active ≠ 0 := by
     obtain ⟨hLoss, hWin⟩ := TypedCommitAndSplBridge.settleAndRefreshLeg_hSF_hRW_discharge
-      (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 2) idx (mode == 0)
+      (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 2) idx (ixOptU8 ix 1 == 0)
     obtain ⟨⟨_, _, _, _, _, _, _, _, _, ctx, _, _, _, _, _, move, _⟩, _⟩ :=
-      settleAndRefreshLeg_core pf hi cur (mode == 0) sIn sSettle sf rfl rfl rfl rfl roomIn hLoss hWin settle
+      settleAndRefreshLeg_core pf hi cur (ixOptU8 ix 1 == 0) sIn sSettle sf rfl rfl rfl rfl roomIn hLoss hWin settle
     have ids := move.identity
     simp only [Prod.mk.injEq] at ids
     rw [(congrArg Leg.active ctx.rl).trans ids.2.2]
@@ -165,15 +286,20 @@ theorem handleLiquidate_step_equity
       rw [hMIn, ← hMktPre]
       exact (congrArg (fun k => mktOf (c.acctOrEmpty k))
         (congrArg TxAccMeta.key (congrArg metas.get (Fin.ext rfl)))).symm
+    have hMidVal : mid =
+        (mktOf (c.acctOrEmpty (metas.get ⟨1, Nat.lt_of_lt_of_le (by decide) b.hLen⟩).key)).marketId := by
+      unfold Market.get_marketId at hMidL
+      exact ((loadU64_ok_iff ..).mp hMidL).1.trans (congrArg Market.marketId hMktEq)
     have hLegEq : Leg.read sIn (legPtrAt (b.dataPtr 2) idx) = legOf pre idx.toNat := by
       rw [hLegsPre idx.toNat hi, hIdxOf, hPIn.2.1 idx hi]
+    have hRawEq : rawB = (legOf pre idx.toNat).rawBasis := hRawIn.trans (congrArg Leg.rawBasis hLegEq)
     have hEq1 : portfolioEquityState sIn (b.dataPtr 2) = portfolioEquity pre := by rw [hPIn.2.2.1, ← hEqPre]
     have hLEq1 : legEquityState sIn (b.dataPtr 2) idx = legEquity pre idx.toNat := by
       rw [hPIn.2.2.2, hLegEqPre idx.toNat hi, hIdxOf]
-    have hModeOr : mode = 0 ∨ mode = 1 := by
+    have hModeOr : ixOptU8 ix 1 = 0 ∨ ixOptU8 ix 1 = 1 := by
       have h1 := UInt8.le_iff_toNat_le.mp hModeLe
       have h0 : (1 : UInt8).toNat = 1 := rfl
-      by_cases hm0 : mode.toNat = 0
+      by_cases hm0 : (ixOptU8 ix 1).toNat = 0
       · exact Or.inl (UInt8.toNat_inj.mp hm0)
       · exact Or.inr (UInt8.toNat_inj.mp (by omega))
     have hSfLe : sf.toNat ≤ markLossNat
@@ -182,10 +308,8 @@ theorem handleLiquidate_step_equity
       rw [← hMktEq, ← hLegEq]
       exact hSfLe0
     let rawC := liqRawClose sf (PortfolioHeader.read sSettle (b.dataPtr 2)).capital
-      (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).lockedMm reqQty rawB
-    have hRawLe : rawC.toNat ≤ (legOf pre idx.toNat).rawBasis.toNat := by
-      rw [← hLegEq, ← hRawIn]
-      exact liqRawClose_le sf _ _ reqQty rawB
+      (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).lockedMm (ixOptU64 ix 2) (legOf pre idx.toNat).rawBasis
+    have hRawLe : rawC.toNat ≤ (legOf pre idx.toNat).rawBasis.toNat := liqRawClose_le sf _ _ _ _
     have hBaseLe : (PortfolioHeader.read sSettle (b.dataPtr 2)).capital.toNat +
         (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).lockedMm.toNat ≤ legEquityState sSettle (b.dataPtr 2) idx := by
       unfold legEquityState
@@ -203,25 +327,36 @@ theorem handleLiquidate_step_equity
         (mktOf (c.acctOrEmpty (metas.get ⟨1, Nat.lt_of_lt_of_le (by decide) b.hLen⟩).key)).liqFeeBps.toNat
         ((PortfolioHeader.read sSettle (b.dataPtr 2)).capital.toNat +
           (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).lockedMm.toNat) := by
-      rw [hFeeEq, ← hMktEq, ← hLegEq, ← hSideIn, hMFresh, sideEffQtyNat_congr hSEq.2.2.2.2.1,
+      rw [hFeeEq, hRawEq, ← hMktEq, ← hLegEq, ← hSideIn, hMFresh, sideEffQtyNat_congr hSEq.2.2.2.2.1,
         hSEq.2.2.2.2.1.2.2.2.2.2.2.2.2, hBpsSet]
+      dsimp only [rawC]
+      rw [hLegEq]
     have hPostP : portfolioEquity after + liqFee.toNat = portfolioEquityState sSettle (b.dataPtr 2) := by
       rw [hEqPost, hTailP, hFeeP, hEFeeIn.2.2.1]
     have hPostL : legEquity after idx.toNat + liqFee.toNat = legEquityState sSettle (b.dataPtr 2) idx := by
       rw [hLegEqPost idx.toNat hi, hIdxOf, hTailL, hFeeL, hEFeeIn.2.2.2]
     have hClean : PortfolioInactiveZeroPnl pre → PortfolioInactiveZeroPnl after := fun hc => by
       have hCIn : InactiveLegsZeroPnl sIn (b.dataPtr 2) := (hCleanPre.mp hc).of_legs_eq hPIn.2.1
-      have hCSet : InactiveLegsZeroPnl sSettle (b.dataPtr 2) := fun j hj ha => by
-        by_cases hji : j = idx
-        · exact absurd (hji ▸ ha) hSAct
-        · rw [hSEq.2.2.2.2.2.2.2 j hj hji] at ha ⊢
-          exact hCIn j hj ha
+      have hCSet : InactiveLegsZeroPnl sSettle (b.dataPtr 2) :=
+        ⟨fun j hj ha => by
+          by_cases hji : j = idx
+          · exact absurd (hji ▸ ha) hSAct
+          · rw [hSEq.2.2.2.2.2.2.2 j hj hji] at ha ⊢
+            exact hCIn.1 j hj ha,
+         fun j hj ha hr => by
+          by_cases hji : j = idx
+          · subst hji
+            rw [hSEq.2.2.2.2.2.1]
+            rw [hSEq.2.2.2.2.2.2.1] at hr
+            exact hCIn.2 j hj active hr
+          · rw [hSEq.2.2.2.2.2.2.2 j hj hji] at ha hr ⊢
+            exact hCIn.2 j hj ha hr⟩
       exact hCleanPost.mpr (hTailCl (hFeeCl (hCSet.of_legs_eq hEFeeIn.2.1)))
-    exact ⟨after, hTgt ▸ hLk, Or.inr ⟨b.hLen, idx.toNat, hi, mode, rawC, sf, liqFee,
-      portfolioEquityState sSettle (b.dataPtr 2), legEquityState sSettle (b.dataPtr 2) idx,
-      (PortfolioHeader.read sSettle (b.dataPtr 2)).capital.toNat +
-        (Leg.read sSettle (legPtrAt (b.dataPtr 2) idx)).lockedMm.toNat,
-      hTgt, hModeOr, hSfLe, hRawLe, hBaseLe,
+    have hLocMid : findLegLoop (b.dataPtr 2)
+        (mktOf (c.acctOrEmpty (metas.get ⟨1, Nat.lt_of_lt_of_le (by decide) b.hLen⟩).key)).marketId 0 sIn =
+        .ok idx sIn := hMidVal ▸ loc
+    exact ⟨after, hTgt ▸ hLk, Or.inr ⟨b.hLen, idx, cur, sf, liqFee, sIn, sSettle,
+      hi, hTgt, hClock, hLocMid, settle, hModeOr, hSfLe, hRawLe, hBaseLe,
       markSettle_rw hMktEq hLegEq hEq1 rfl hSEq.1,
       markSettle_rw hMktEq hLegEq hLEq1 rfl hSEq.2.1,
       hTrigM, hFeeExact, hPostP, hPostL,
@@ -233,6 +368,9 @@ theorem handleLiquidate_step_equity
 
 end
 
+#print axioms liqUnpack_ixSlice
+#print axioms loadOptU8_ix_eq
+#print axioms loadOptU64_ix_eq
 #print axioms handleLiquidate_step_equity
 end Percolator.Verify.TypedOpenStepLiqTx
 

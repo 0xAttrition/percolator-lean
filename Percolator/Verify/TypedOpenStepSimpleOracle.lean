@@ -12,19 +12,20 @@ open TypedCoreExactRules TypedOpenOwnerScopedNi TypedOpenEquityKernels
 owner did not sign: either every portfolio byte and runtime owner is unchanged (preserving
 `portfolioEquity` and every `legEquity` identically), or an unsigned positive collateral deposit
 increases `capital` (and therefore `portfolioEquity` and every `legEquity`) by exactly `amount`. -/
-inductive SimpleVaultDelta : ChainAcct → ChainAcct → Prop where
+inductive SimpleVaultDelta (op : LiveOp) (ix : ByteArray) : ChainAcct → ChainAcct → Prop where
   | dataUnchanged {before after : ChainAcct}
       (hOwn : after.owner = before.owner) (hData : after.data = before.data) :
-      SimpleVaultDelta before after
-  | unsignedDeposit {before after : ChainAcct} (amount : UInt64)
-      (hCredit : PositiveCollateralDelta before after amount) :
-      SimpleVaultDelta before after
+      SimpleVaultDelta op ix before after
+  | unsignedDeposit {before after : ChainAcct}
+      (hOp : op = .depositCollateral)
+      (hCredit : PositiveCollateralDelta before after (byteArrayReadU64 ix 1)) :
+      SimpleVaultDelta op ix before after
 
 theorem SimpleVaultDelta.preserves_open {progId dexKey ownerKey : Pubkey} {c c' : AccountDb}
-    {pKey : Pubkey} {before after : ChainAcct}
+    {op : LiveOp} {ix : ByteArray} {pKey : Pubkey} {before after : ChainAcct}
     (hOpen : OpenPortfolioAt progId dexKey ownerKey c pKey)
     (hPre : c.accts pKey = some before) (hPost : c'.accts pKey = some after)
-    (hDelta : SimpleVaultDelta before after) :
+    (hDelta : SimpleVaultDelta op ix before after) :
     OpenPortfolioAt progId dexKey ownerKey c' pKey := by
   cases hDelta with
   | dataUnchanged hOwn hData =>
@@ -35,8 +36,8 @@ theorem SimpleVaultDelta.preserves_open {progId dexKey ownerKey : Pubkey} {c c' 
   | unsignedDeposit _ hCredit =>
     exact hOpen.of_positiveCollateralDelta hPre hPost hCredit
 
-theorem SimpleVaultDelta.equity_rule {before after : ChainAcct}
-    (hDelta : SimpleVaultDelta before after) :
+theorem SimpleVaultDelta.equity_rule {op : LiveOp} {ix : ByteArray} {before after : ChainAcct}
+    (hDelta : SimpleVaultDelta op ix before after) :
     (portfolioEquity after = portfolioEquity before ∧
       ∀ j : Fin 8, legEquity after j = legEquity before j) ∨
     ∃ amount : UInt64, 0 < amount.toNat ∧
@@ -50,7 +51,7 @@ theorem SimpleVaultDelta.equity_rule {before after : ChainAcct}
     dsimp only at hData
     subst hData
     exact ⟨rfl, fun _ => rfl⟩
-  | unsignedDeposit amount hCredit =>
+  | unsignedDeposit _ hCredit =>
     right
     obtain ⟨hPos, _, _, hHdr, hCapNat, hLegs⟩ := hCredit
     have hTot : (pflOf after).totalLockedMm = (pflOf before).totalLockedMm := by
@@ -58,7 +59,7 @@ theorem SimpleVaultDelta.equity_rule {before after : ChainAcct}
     have hSum : sumLegPosPnl after = sumLegPosPnl before :=
       congrArg List.sum (List.map_congr_left fun j hj =>
         congrArg (fun l => l.posPnl.toNat) (hLegs ⟨j, List.mem_range.mp hj⟩))
-    refine ⟨amount, hPos, ?_, fun j => ?_⟩
+    refine ⟨byteArrayReadU64 ix 1, hPos, ?_, fun j => ?_⟩
     · unfold portfolioEquity
       rw [hCapNat, hTot, hSum]
       omega
@@ -66,13 +67,13 @@ theorem SimpleVaultDelta.equity_rule {before after : ChainAcct}
       rw [hCapNat, hLegs j]
       omega
 
-private theorem kept_unchanged {c : AccountDb} {metas : List TxAccMeta}
+private theorem kept_unchanged {op : LiveOp} {ix : ByteArray} {c : AccountDb} {metas : List TxAccMeta}
     {signers : List Pubkey} {pflKey : Pubkey} {pre : ChainAcct} {sPost : SvmState}
     (hPre : c.accts pflKey = some pre)
     (keep : ∀ a, c.accts pflKey = some a → ∃ a',
       (commitTx c metas signers sPost).accts pflKey = some a' ∧ a'.owner = a.owner ∧ a'.data = a.data) :
     ∃ after, (commitTx c metas signers sPost).accts pflKey = some after ∧
-      SimpleVaultDelta pre after := by
+      SimpleVaultDelta op ix pre after := by
   obtain ⟨a', ha', ho, hd⟩ := keep pre hPre
   exact ⟨a', ha', .dataUnchanged ho hd⟩
 
@@ -86,14 +87,14 @@ private theorem sized_ne {w : TypedWorld} {c : AccountDb} {metas : List TxAccMet
   have read : b.acct i = a := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← eq, ha]
   exact sz (read ▸ live.2.1)
 
-private theorem framed_unchanged {w : TypedWorld} {c : AccountDb} {metas : List TxAccMeta}
+private theorem framed_unchanged {op : LiveOp} {w : TypedWorld} {c : AccountDb} {metas : List TxAccMeta}
     {signers : List Pubkey} {ix : ByteArray} {pflKey : Pubkey} {pre : ChainAcct}
     {sPost : SvmState} {W : Ptr → Prop}
     (hPre : c.accts pflKey = some pre) (bounds : AgaveTxBounds c metas signers ix)
     (mem : MemStackOr (serializeTx c metas signers ix w.progId) sPost W)
     (avoid : SlotsAvoid c metas signers (· ≠ pflKey) W) :
     ∃ after, (commitTx c metas signers sPost).accts pflKey = some after ∧
-      SimpleVaultDelta pre after := by
+      SimpleVaultDelta op ix pre after := by
   obtain ⟨a', hp, ho, hd, _⟩ := (accountFrame_of_avoid bounds rfl mem avoid).present pflKey pre (by simp) hPre
   exact ⟨a', hp, .dataUnchanged ho hd⟩
 
@@ -110,7 +111,7 @@ private theorem span_avoid_open {w : TypedWorld} {c : AccountDb} {metas : List T
     (congrArg b.key (Fin.ext (List.mem_singleton.mp hj))).symm ▸
       (sized_ne b i hOpen (read ▸ hs ▸ ne)).symm).mono fun _ => in_slot_dirty nd (by simp) ha hs
 
-private theorem vault_others_open {w : TypedWorld} {c : AccountDb} {metas : List TxAccMeta}
+private theorem vault_others_open {op : LiveOp} {w : TypedWorld} {c : AccountDb} {metas : List TxAccMeta}
     {signers : List Pubkey} {ix : ByteArray} {ownerKey pflKey : Pubkey} {pre : ChainAcct}
     {sPost : SvmState} {hCpi : VerifyCpiHandler} {α : Type} {codec : TypedStructCodec α}
     {b : TxSlotBundle c metas signers ix w.progId 7} {sz magic src dst mint amount du su}
@@ -118,7 +119,7 @@ private theorem vault_others_open {w : TypedWorld} {c : AccountDb} {metas : List
     (hP : PreGen codec b sz magic) (post : PostGen codec b src dst mint amount du su hCpi sPost)
     (ne : pflKey ≠ b.key 1) :
     ∃ after, (commitTx c metas signers sPost).accts pflKey = some after ∧
-      SimpleVaultDelta pre after := by
+      SimpleVaultDelta op ix pre after := by
   rcases post.tokProg with hTok1 | hTok22
   · let spl := post.spl hTok1
     exact kept_unchanged hPre fun a ha =>
@@ -156,10 +157,12 @@ theorem open_simple_and_vault_step_delta {w : TypedWorld} {c : AccountDb} {metas
     (h22 : TypedToken2022Guard.Token2022NoOwnerEscalation w.progId hCpi)
     (hRun : o.handler ACC_MEM_LO (serializeTxWithCpi c metas signers ix w.progId hCpi) = .ok () sPost) :
     ∃ after, (commitTx c metas signers sPost).accts pflKey = some after ∧
-      SimpleVaultDelta pre after := by
+      SimpleVaultDelta o ix pre after := by
   have other {b : TxSlotBundle c metas signers ix w.progId 7} {src dst mint amount du su}
       (hP : PreGen (svm_codec Market) b Market.size MAGIC_MARKET)
-      (post : PostGen (svm_codec Market) b src dst mint amount du su hCpi sPost) :=
+      (post : PostGen (svm_codec Market) b src dst mint amount du su hCpi sPost) :
+      ∃ after, (commitTx c metas signers sPost).accts pflKey = some after ∧
+        SimpleVaultDelta o ix pre after :=
     vault_others_open hOpen hPre hP post (sized_ne b 1 hOpen (hP.stSize ▸ by decide))
   cases o
   all_goals simp at scope
@@ -283,7 +286,7 @@ theorem open_simple_and_vault_step_delta {w : TypedWorld} {c : AccountDb} {metas
         exact AgaveAuto.acctOrEmpty_eq_of_lookup hPre
       rw [hKeyEq, ← eq] at hPost
       rw [hAcctEq] at hCred
-      exact ⟨after, hPost, .unsignedDeposit (byteArrayReadU64 ix 1) hCred⟩
+      exact ⟨after, hPost, .unsignedDeposit rfl hCred⟩
     · exact vault_others_open hOpen hPre hP post.1 eq
 
 #print axioms SimpleVaultDelta.equity_rule

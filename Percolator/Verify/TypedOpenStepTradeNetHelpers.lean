@@ -79,10 +79,12 @@ theorem netted_sub_eq {d m f1 f2 sub : Ptr} (qf : QuadFrame d m f1 f2)
       tradeCore d m f1 f2 sub >>= k) s = .ok () t) :
     ∃ s', k () s' = .ok () t ∧
       (InactiveLegsZeroPnl s f1 →
-        TradeFillEquityRule (Market.read s m) px cl q.toNat (portfolioEquityState s f1) (portfolioEquityState s' f1) ∧
+        TradeFillEquityRule (Market.read s m) px cl 1 q.toNat
+          (PortfolioSnap.ofState s f1) (PortfolioSnap.ofState s' f1) ∧
         InactiveLegsZeroPnl s' f1) ∧
       (InactiveLegsZeroPnl s f2 →
-        TradeFillEquityRule (Market.read s m) px cl q.toNat (portfolioEquityState s f2) (portfolioEquityState s' f2) ∧
+        TradeFillEquityRule (Market.read s m) px cl 1 q.toNat
+          (PortfolioSnap.ofState s f2) (PortfolioSnap.ofState s' f2) ∧
         InactiveLegsZeroPnl s' f2) ∧
       MktPriceBpsKEq (Market.read s' m) (Market.read s m) ∧
       MemStackOr s s' (QuadWall d m f1 f2) ∧ StackStep s s' 1056 ∧
@@ -95,7 +97,7 @@ theorem netted_sub_eq {d m f1 f2 sub : Ptr} (qf : QuadFrame d m f1 f2)
       change SymExec.MemBelowBoundOr _ _ _ _
       svm_frame_close
     exact hM.to_memStackOr (Nat.le_refl _)
-  obtain ⟨hE1, hE2, hMk, hL1, hL2⟩ := pure_step_quad qf hSubMem
+  obtain ⟨_, _, _, _, hMk, hL1, hL2, hSnap1, hSnap2⟩ := pure_step_quad qf hSubMem
   have hW0 : MemStackOr s s₂ (QuadWall d m f1 f2) := hSubMem.weaken fun _ b => b.elim
   have hSpEq : s₂.stackSp = s.stackSp := UInt64.toNat_inj.mp (by
     have h1 := hstack.1
@@ -115,11 +117,11 @@ theorem netted_sub_eq {d m f1 f2 sub : Ptr} (qf : QuadFrame d m f1 f2)
   have hSubPx' : (TradeArgs.read s' sub).execPrice = px :=
     (tradeCore_preserves_subPx qf hRm2 (hSpEq ▸ hSubLo) hSubHi hc).trans hPx2
   have hCore : (InactiveLegsZeroPnl s₂ f1 →
-        TradeFillEquityRule (Market.read s₂ m) px true q.toNat
-          (portfolioEquityState s₂ f1) (portfolioEquityState s' f1) ∧ InactiveLegsZeroPnl s' f1) ∧
+        TradeFillEquityRule (Market.read s₂ m) px true 1 q.toNat
+          (PortfolioSnap.ofState s₂ f1) (PortfolioSnap.ofState s' f1) ∧ InactiveLegsZeroPnl s' f1) ∧
       (InactiveLegsZeroPnl s₂ f2 →
-        TradeFillEquityRule (Market.read s₂ m) px true q.toNat
-          (portfolioEquityState s₂ f2) (portfolioEquityState s' f2) ∧ InactiveLegsZeroPnl s' f2) ∧
+        TradeFillEquityRule (Market.read s₂ m) px true 1 q.toNat
+          (PortfolioSnap.ofState s₂ f2) (PortfolioSnap.ofState s' f2) ∧ InactiveLegsZeroPnl s' f2) ∧
       MktPriceBpsKEq (Market.read s' m) (Market.read s₂ m) ∧
       MemStackOr s₂ s' (QuadWall d m f1 f2) ∧ StackStep s₂ s' 1056 := by
     rcases hMd with rfl | h23
@@ -131,8 +133,8 @@ theorem netted_sub_eq {d m f1 f2 sub : Ptr} (qf : QuadFrame d m f1 f2)
       rw [hPx2, hQ2] at h23'
       exact h23'
   obtain ⟨hF1, hF2, hM', hW', hStk'⟩ := hCore
-  rw [hMk, hE1] at hF1
-  rw [hMk, hE2] at hF2
+  rw [hMk, hSnap1] at hF1
+  rw [hMk, hSnap2] at hF2
   exact ⟨s', hK, fun hc => ⟨TradeFillEquityRule.of_clamp_true (hF1 (hc.of_legs_eq hL1)).1, (hF1 (hc.of_legs_eq hL1)).2⟩,
     fun hc => ⟨TradeFillEquityRule.of_clamp_true (hF2 (hc.of_legs_eq hL2)).1, (hF2 (hc.of_legs_eq hL2)).2⟩,
     hMk ▸ hM', hW0.trans_same hW', ⟨hSpEq ▸ hStk'.1, hSpEq ▸ hStk'.2⟩, hSubPx'⟩
@@ -145,11 +147,11 @@ theorem netted_sub_m1 {d m fB fS sub : Ptr} (qf : QuadFrame d m fB fS)
       TradeArgs.set_qty sub q >>= fun _ => tradeCore d m fS fB sub >>= k) s = .ok () t) :
     ∃ s', k () s' = .ok () t ∧
       (InactiveLegsZeroPnl s fB →
-        TradeFillEquityRule (Market.read s m) px (aw == 0) q.toNat
-          (portfolioEquityState s fB) (portfolioEquityState s' fB) ∧ InactiveLegsZeroPnl s' fB) ∧
+        TradeFillEquityRule (Market.read s m) px (aw == 0) 1 q.toNat
+          (PortfolioSnap.ofState s fB) (PortfolioSnap.ofState s' fB) ∧ InactiveLegsZeroPnl s' fB) ∧
       (InactiveLegsZeroPnl s fS →
-        TradeFillEquityRule (Market.read s m) px (aw == 0) q.toNat
-          (portfolioEquityState s fS) (portfolioEquityState s' fS) ∧ InactiveLegsZeroPnl s' fS) ∧
+        TradeFillEquityRule (Market.read s m) px (aw == 0) 1 q.toNat
+          (PortfolioSnap.ofState s fS) (PortfolioSnap.ofState s' fS) ∧ InactiveLegsZeroPnl s' fS) ∧
       MktPriceBpsKEq (Market.read s' m) (Market.read s m) ∧
       MemStackOr s s' (QuadWall d m fB fS) ∧ StackStep s s' 1056 ∧
       (TradeArgs.read s' sub).execPrice = px := by
@@ -161,7 +163,7 @@ theorem netted_sub_m1 {d m fB fS sub : Ptr} (qf : QuadFrame d m fB fS)
       change SymExec.MemBelowBoundOr _ _ _ _
       svm_frame_close
     exact hM.to_memStackOr (Nat.le_refl _)
-  obtain ⟨hEB, hES, hMk, hLB, hLS⟩ := pure_step_quad qf hSubMem
+  obtain ⟨_, _, _, _, hMk, hLB, hLS, hSnapB, hSnapS⟩ := pure_step_quad qf hSubMem
   have hW0 : MemStackOr s s₃ (QuadWall d m fB fS) := hSubMem.weaken fun _ b => b.elim
   have hSpEq : s₃.stackSp = s.stackSp := UInt64.toNat_inj.mp (by
     have h1 := hstack.1
@@ -184,8 +186,8 @@ theorem netted_sub_m1 {d m fB fS sub : Ptr} (qf : QuadFrame d m fB fS)
   have hSubPx' : (TradeArgs.read s' sub).execPrice = px :=
     (tradeCore_preserves_subPx qf.swap hRm3 (hSpEq ▸ hSubLo) hSubHi hc).trans hPx3
   obtain ⟨hFS, hFB, hMc, hWcs, hStkc⟩ := tradeCore_mode1_equity qf.swap (hRm3.mono (by omega)) hMd3 hc
-  rw [hPx3, hAw3, hQ3, hMk, hEB] at hFB
-  rw [hPx3, hAw3, hQ3, hMk, hES] at hFS
+  rw [hPx3, hAw3, hQ3, hMk, hSnapB] at hFB
+  rw [hPx3, hAw3, hQ3, hMk, hSnapS] at hFS
   exact ⟨s', hK, fun hc => hFB (hc.of_legs_eq hLB), fun hc => hFS (hc.of_legs_eq hLS),
     hMk ▸ hMc, hW0.trans_same (quadWall_swap hWcs), ⟨hSpEq ▸ hStkc.1, hSpEq ▸ hStkc.2⟩, hSubPx'⟩
 

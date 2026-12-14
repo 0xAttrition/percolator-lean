@@ -5,8 +5,47 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.MathSpecs LeanSVM.Math
 open Percolator Percolator.Core.Kernels Percolator.Core.Kernels.Specs Percolator.Core.TradeAndLiqOps
 open Percolator.Verify.TypedChainComposition Percolator.Verify.TypedKernelInvPfl
 open Percolator.Verify.TypedTradeWire3 Percolator.Verify.TypedOpenOwnerScopedNi
-open Percolator.Verify.TypedOpenEquityKernels Percolator.Verify.TypedOpenStepTradeM01
-open Percolator.Verify.TypedOpenStepMatcherLoop
+open Percolator.Verify.TypedOpenEquityKernels Percolator.Verify.TypedOpenStepTradeDefs
+open Percolator.Verify.TypedOpenStepTradeM01 Percolator.Verify.TypedOpenStepMatcherLoop
+
+theorem pre_portfolio_snap {c metas signers ix pid n}
+    (b : TxSlotBundle c metas signers ix pid n) {i : Fin n}
+    (nd : b.nonDup i = true) (hFit : PflOff.size.toNat ≤ (b.acct i).data.size) :
+    PortfolioSnap.ofAcct (b.acct i) = PortfolioSnap.ofState b.sPre (b.dataPtr i.val) := by
+  have hFit' : portfolioLayout.totalSize.toNat ≤ (b.acct i).data.size := by
+    simpa only [portfolioLayout_totalSize] using hFit
+  obtain ⟨hHdr, hLegs, _⟩ := portfolioLayout.readBytes_pre b nd hFit'
+  have hHdr' : pflOf (b.acct i) = PortfolioHeader.read b.sPre (b.dataPtr i.val) := hHdr
+  have hLegs' : ∀ j : Nat, j < 8 →
+      legOf (b.acct i) j = Leg.read b.sPre (legPtrAt (b.dataPtr i.val) (UInt64.ofNat j)) := hLegs
+  have hLegsFun : (fun j : Fin 8 => legOf (b.acct i) j.val) =
+      (fun j : Fin 8 => Leg.read b.sPre (legPtrAt (b.dataPtr i.val) (UInt64.ofNat j.val))) :=
+    funext fun j => hLegs' j.val j.isLt
+  unfold PortfolioSnap.ofAcct PortfolioSnap.ofState
+  rw [hHdr', hLegsFun]
+
+theorem commit_portfolio_snap {c metas signers ix pid n}
+    (b : TxSlotBundle c metas signers ix pid n) {i : Fin n} {sPost : SvmState}
+    (nd : b.nonDup i = true) (wr : metaIsWritable metas (b.key i) = true)
+    (hFit : PflOff.size.toNat ≤ (b.acct i).data.size)
+    (hHdr : AccMemUnchanged b.sPre sPost (b.slotPtr i.val) 88) :
+    ∃ a : ChainAcct,
+      (commitTx c metas signers sPost).accts (b.key i) = some a ∧
+      PortfolioSnap.ofAcct a = PortfolioSnap.ofState sPost (b.dataPtr i.val) ∧
+      (PortfolioInactiveZeroPnl a ↔ InactiveLegsZeroPnl sPost (b.dataPtr i.val)) := by
+  have hFit' : portfolioLayout.totalSize.toNat ≤ (b.acct i).data.size := by
+    simpa only [portfolioLayout_totalSize] using hFit
+  have hr := (TxCommitFrame.readback_of_header ⟨nd, wr⟩ hHdr).1
+  obtain ⟨hPost, hLegs⟩ := hr.readArray portfolioLayout hFit'
+  have hPost' : pflOf _ = PortfolioHeader.read sPost (b.dataPtr i.val) := hPost
+  have hLegs' : ∀ j : Nat, j < 8 →
+      legOf _ j = Leg.read sPost (legPtrAt (b.dataPtr i.val) (UInt64.ofNat j)) := hLegs
+  have hLegsFun : (fun j : Fin 8 => legOf _ j.val) =
+      (fun j : Fin 8 => Leg.read sPost (legPtrAt (b.dataPtr i.val) (UInt64.ofNat j.val))) :=
+    funext fun j => hLegs' j.val j.isLt
+  refine ⟨_, hr.lookup, ?_, PortfolioInactiveZeroPnl.iff_state fun j => hLegs' j.val j.isLt⟩
+  unfold PortfolioSnap.ofAcct PortfolioSnap.ofState
+  rw [hPost', hLegsFun]
 
 theorem pre_portfolio_read {c metas signers ix pid n}
     (b : TxSlotBundle c metas signers ix pid n) {i : Fin n}

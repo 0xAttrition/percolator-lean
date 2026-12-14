@@ -35,10 +35,10 @@ private theorem refresh_probe_equity {d m p slotIdx slot : Ptr} {s post : SvmSta
   all_goals
     have hM1 := leg_meta_write_pres pf.vp hi (by decide)
       (hs₂ ▸ leg_writeU8_memStackOr pf.vp hi (by decide : Leg.bankruptMarkOff.toNat + 1 ≤ Leg.size.toNat))
-      (by decide) (by decide) (by decide)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
     have hM2 := leg_meta_write_pres pf.vp hi (by decide)
       (hs₃ ▸ leg_writeU64_memStackOr pf.vp hi (by decide : Leg.lastRefreshSlotOff.toNat + 8 ≤ Leg.size.toNat))
-      (by decide) (by decide) (by decide)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
     have hPr := equity_eq_of_memStackOr pf.vp hi (hF₁.to_memStackOr afterHigh) (fun _ _ b => b)
     refine ⟨by rw [hM2.1, hM1.1, hPr.2.2.1], fun j hj => ?_, fun hc => hM2.2.2 (hM1.2.2 (hc.of_legs_eq hPr.2.1))⟩
     rw [hM2.2.1 j hj, hM1.2.1 j hj]
@@ -62,11 +62,20 @@ private theorem refresh_settle_equity {d m p slotIdx slot : Ptr} {s post : SvmSt
   have hSAct : (Leg.read settled (legPtrAt p slotIdx)).active ≠ 0 :=
     (settleAndRefreshLeg_pres pf hi slot hAct (hRm.mono (by omega)) hSettle).2.2.2.1 ▸ hAct
   have hFrEq := freeLegIfEmpty_equity pf hi hFree
-  have hSetClean : InactiveLegsZeroPnl s p → InactiveLegsZeroPnl settled p := fun hC j hj ha => by
-    by_cases hji : j = slotIdx
-    · exact absurd (hji ▸ ha) hSAct
-    · rw [hSEq.2.2.2.2.2.2.2 j hj hji] at ha ⊢
-      exact hC j hj ha
+  have hSetClean : InactiveLegsZeroPnl s p → InactiveLegsZeroPnl settled p := fun hC =>
+    ⟨fun j hj ha => by
+      by_cases hji : j = slotIdx
+      · exact absurd (hji ▸ ha) hSAct
+      · rw [hSEq.2.2.2.2.2.2.2 j hj hji] at ha ⊢
+        exact hC.1 j hj ha,
+     fun j hj ha hr => by
+      by_cases hji : j = slotIdx
+      · subst hji
+        rw [hSEq.2.2.2.2.2.1]
+        rw [hSEq.2.2.2.2.2.2.1] at hr
+        exact hC.2 j hj hAct hr
+      · rw [hSEq.2.2.2.2.2.2.2 j hj hji] at ha hr ⊢
+        exact hC.2 j hj ha hr⟩
   refine ⟨?_, ?_, fun hc => freeLegIfEmpty_preserves_clean pf hi hFree (hSetClean hc)⟩
   · have h1 := hSEq.1
     rwa [hSf0, ← hFrEq.1] at h1

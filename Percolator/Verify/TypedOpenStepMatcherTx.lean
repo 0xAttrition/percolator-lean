@@ -7,8 +7,8 @@ open Percolator Percolator.Core.Kernels Percolator.Core.Kernels.Specs Percolator
 open Percolator.Verify.TypedChainComposition Percolator.Verify.TypedKernelInvPfl
 open Percolator.Verify.TypedTradeWire3 Percolator.Verify.TypedOpenOwnerScopedNi
 open Percolator.Verify.TypedOpenEquityKernels Percolator.Verify.TypedLiqMode1Helpers2
-open Percolator.Verify.TypedOpenStepTradeM01 Percolator.Verify.TypedOpenStepMatcherLoop
-open Percolator.Verify.TypedOpenStepReadback
+open Percolator.Verify.TypedOpenStepTradeDefs Percolator.Verify.TypedOpenStepTradeM01
+open Percolator.Verify.TypedOpenStepMatcherLoop Percolator.Verify.TypedOpenStepReadback
 
 theorem handleTradeWithMatcher_step_equity
     {w : TypedWorld} {c : AccountDb} {metas : List TxAccMeta} {signers : List Pubkey}
@@ -27,7 +27,7 @@ theorem handleTradeWithMatcher_step_equity
           pKey = (metas.get ⟨3, by omega⟩).key ∧
           (pflOf pre).matcherCtx ≠ Pubkey.zero ∧
           (PortfolioInactiveZeroPnl pre →
-            MatcherBasketEquityRule c metas ix k 0 (portfolioEquity pre) (portfolioEquity after) ∧
+            MatcherBasketEquityRule c metas ix k 0 (PortfolioSnap.ofAcct pre) (PortfolioSnap.ofAcct after) ∧
             PortfolioInactiveZeroPnl after)) := by
   have hAuth := TypedTradeAndLiqSpecs.handleTradeWithMatcher_auth_spec hB hCpi hRun
   have valid : ValidSerializedInput (serializeTxWithCpi c metas signers ix w.progId hCpi) ACC_MEM_LO
@@ -172,9 +172,10 @@ theorem handleTradeWithMatcher_step_equity
       exact AgaveAuto.acctOrEmpty_eq_of_lookup (hKey ▸ lookup)
     have hLpHdr : AccMemUnchanged b.sPre sPost (b.slotPtr 3) 88 :=
       hdr_unchanged_of_memStackOr_dirtyDataSlots b (hSettleMemPre.trans_union hLoopStack) lp.nd (by simp)
-    obtain ⟨after, hLk, _, _, _, _, hEqPost, _, hCleanPost⟩ := commit_portfolio_read b lp.nd lp.wr lp.fits hLpHdr
-    obtain ⟨_, _, hEqPre, _, hCleanPre⟩ := pre_portfolio_read b lp.nd lp.fits
-    have hSettleEq : portfolioEquityState settlePre (b.dataPtr 3) = portfolioEquityState b.sPre (b.dataPtr 3) ∧
+    obtain ⟨after, hLk, hSnapPost, hCleanPost⟩ := commit_portfolio_snap b lp.nd lp.wr lp.fits hLpHdr
+    have hSnapPre := pre_portfolio_snap b lp.nd lp.fits
+    obtain ⟨_, _, _, _, hCleanPre⟩ := pre_portfolio_read b lp.nd lp.fits
+    have hSettleEq : PortfolioSnap.ofState settlePre (b.dataPtr 3) = PortfolioSnap.ofState b.sPre (b.dataPtr 3) ∧
         (InactiveLegsZeroPnl settlePre (b.dataPtr 3) ↔ InactiveLegsZeroPnl b.sPre (b.dataPtr 3)) := by
       have hAgree : ∀ x, inSpan (b.dataPtr 3) PflOff.size x → settlePre.mem x = b.sPre.mem x :=
         fun x hx => cleanSlotData b hSettleMemPre lp.nd (by simp) lp.fits hx
@@ -194,13 +195,8 @@ theorem handleTradeWithMatcher_step_equity
           exact Specs.legLayout.elemSpan_valid (owned_valid' lp) hj
         exact Leg.read_eq_of_mem_agree hVL fun x hx =>
           (hAgree x (Specs.legLayout.elemSpan_sub_totalSpan (owned_valid' lp) hj ((legLayout_ptr _ _).symm ▸ hx))).symm
-      have hSumEq : sumPosPnl settlePre (b.dataPtr 3) = sumPosPnl b.sPre (b.dataPtr 3) := by
-        unfold sumPosPnl Specs.legSum
-        exact congrArg List.sum (List.map_congr_left fun j hj =>
-          congrArg (fun l => l.posPnl.toNat) (hLegsEq _ (Specs.ofNat_lt8 (List.mem_range.mp hj))))
-      refine ⟨?_, ⟨fun hc => hc.of_legs_eq fun j hj => (hLegsEq j hj).symm, fun hc => hc.of_legs_eq hLegsEq⟩⟩
-      unfold portfolioEquityState
-      rw [hHdrEq, hSumEq]
+      exact ⟨PortfolioSnap.ofState_eq_of_parts hHdrEq hLegsEq,
+        ⟨fun hc => hc.of_legs_eq fun j hj => (hLegsEq j hj).symm, fun hc => hc.of_legs_eq hLegsEq⟩⟩
     obtain ⟨bAuth, _, _, _, _, _, ⟨lpA, hLpAOld, _, _, hEn⟩, _⟩ := hAuth
     have hEnPre : (pflOf pre).matcherCtx ≠ Pubkey.zero := by
       have hKeyA : bAuth.key 3 = pKey := hTgt.symm
@@ -211,7 +207,7 @@ theorem handleTradeWithMatcher_step_equity
     refine ⟨after, hTgt.symm ▸ hLk, Or.inr ⟨hM7, hkNatEq ▸ hk1Nat, hkNatEq ▸ hk8Nat, hkNatEq ▸ hMLen,
       hTgt, hEnPre, fun hC => ?_⟩⟩
     obtain ⟨hRule, hCEnd⟩ := hLpLoop (hSettleEq.2.mpr (hCleanPre.mp (hLpPreEq ▸ hC)))
-    rw [hSettleEq.1, ← hEqPre, hLpPreEq, ← hEqPost, hkNatEq] at hRule
+    rw [hSettleEq.1, ← hSnapPre, hLpPreEq, ← hSnapPost, hkNatEq] at hRule
     exact ⟨hRule, hCleanPost.mpr hCEnd⟩
   · have hTotMem : MemStackOr b.sPre sPost
         (b.inDirtySlots (5 :: 0 :: 1 :: 3 :: (List.range k8.toUInt64.toNat).map (6 + ·))) :=

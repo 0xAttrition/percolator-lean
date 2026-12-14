@@ -7,8 +7,8 @@ open Percolator.Verify.TypedChainComposition Percolator.Verify.TypedKernelInvPfl
 open Percolator.Verify.TypedTradeWire3 Percolator.Verify.TypedCoreExactRules
 open Percolator.Verify.TypedOpenEquityKernels Percolator.Verify.TypedOpenSettleEquity
 open Percolator.Verify.TypedLiqMode1Helpers2 Percolator.Verify.TypedOpenStepTradeDefs
-open Percolator.Verify.TypedOpenStepSpread Percolator.Verify.TypedOpenStepTradeCore
-open Percolator.Verify.TypedOpenStepTradeM01
+open Percolator.Verify.TypedOpenStepSpread Percolator.Verify.TypedOpenStepTradeFields
+open Percolator.Verify.TypedOpenStepTradeCore Percolator.Verify.TypedOpenStepTradeM01
 
 /-- All 8 leg slots of portfolio `p` are unchanged between `s` and `t`. -/
 abbrev LegsEq (s t : SvmState) (p : Ptr) : Prop :=
@@ -30,16 +30,21 @@ theorem quad_of_setCapL {d m fL fS : Ptr} (qf : QuadFrame d m fL fS) {c : UInt64
     {s t : SvmState} (h : PortfolioHeader.set_capital fL c s = .ok () t) :
     portfolioEquityState t fL = c.toNat + (PortfolioHeader.read s fL).totalLockedMm.toNat + sumPosPnl s fL ∧
     portfolioEquityState t fS = portfolioEquityState s fS ∧
+    (∀ j : UInt64, j.toNat < 8 →
+      legEquityState t fL j = c.toNat + (Leg.read s (legPtrAt fL j)).lockedMm.toNat +
+        (Leg.read s (legPtrAt fL j)).posPnl.toNat) ∧
+    (∀ j : UInt64, j.toNat < 8 → legEquityState t fS j = legEquityState s fS j) ∧
     Market.read t m = Market.read s m ∧
     MemStackOr s t (QuadWall d m fL fS) ∧ t.stackSp = s.stackSp ∧
     LegsEq s t fL ∧ LegsEq s t fS := by
-  obtain ⟨hEqL, hW, hSp, _⟩ := set_capital_equity qf.pfL.vp h
-  have hS := equity_eq_of_memStackOr qf.pfS.vp (i := 0) (by decide) hW
+  obtain ⟨hEqL, hLgL, hW, hSp, _⟩ := set_capital_equity qf.pfL.vp h
+  have hS (j : UInt64) (hj : j.toNat < 8) := equity_eq_of_memStackOr qf.pfS.vp hj hW
     (fun _ hx => not_inSpan_of_spansDisjoint qf.disjLS hx)
   have hM := Market.read_eq_of_memStackOr qf.pfL.vm hW
     (fun _ hx => not_inSpan_of_spansDisjoint (spansDisjoint_symm qf.pfL.mp) hx)
-  exact ⟨hEqL, hS.2.2.1, hM, hW.weaken fun _ hx => Or.inr (Or.inr (Or.inl hx)), hSp,
-    set_capital_legs_eq qf.pfL.vp h, hS.2.1⟩
+  exact ⟨hEqL, (hS 0 (by decide)).2.2.1, hLgL, fun j hj => (hS j hj).2.2.2, hM,
+    hW.weaken fun _ hx => Or.inr (Or.inr (Or.inl hx)), hSp,
+    set_capital_legs_eq qf.pfL.vp h, (hS 0 (by decide)).2.1⟩
 
 theorem mkt6_equity {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
     {a1 a2 a3 a4 a5 a6 : UInt64} {s t : SvmState}
@@ -51,6 +56,8 @@ theorem mkt6_equity {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
              Market.set_adlShort m a6) s = .ok () t) :
     portfolioEquityState t fL = portfolioEquityState s fL ∧
     portfolioEquityState t fS = portfolioEquityState s fS ∧
+    (∀ j : UInt64, j.toNat < 8 → legEquityState t fL j = legEquityState s fL j) ∧
+    (∀ j : UInt64, j.toNat < 8 → legEquityState t fS j = legEquityState s fS j) ∧
     MktPriceBpsKEq (Market.read t m) (Market.read s m) ∧
     MemStackOr s t (QuadWall d m fL fS) ∧ t.stackSp = s.stackSp ∧
     LegsEq s t fL ∧ LegsEq s t fS := by
@@ -72,9 +79,9 @@ theorem mkt6_equity {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
       (MemStackOr.weaken (fun _ => inFieldSpans_inSpan qf.pfL.vm (by decide)) hW4)).trans_same
       ((MemStackOr.weaken (fun _ => inFieldSpans_inSpan qf.pfL.vm (by decide)) hW5).trans_same
         (MemStackOr.weaken (fun _ => inFieldSpans_inSpan qf.pfL.vm (by decide)) hW6)))
-  have hL := equity_eq_of_memStackOr qf.pfL.vp (i := 0) (by decide) hMktW
+  have hL (j : UInt64) (hj : j.toNat < 8) := equity_eq_of_memStackOr qf.pfL.vp hj hMktW
     (fun _ hx => not_inSpan_of_spansDisjoint qf.pfL.mp hx)
-  have hS := equity_eq_of_memStackOr qf.pfS.vp (i := 0) (by decide) hMktW
+  have hS (j : UInt64) (hj : j.toNat < 8) := equity_eq_of_memStackOr qf.pfS.vp hj hMktW
     (fun _ hx => not_inSpan_of_spansDisjoint qf.pfS.mp hx)
   have hSp : t.stackSp = s.stackSp := by
     simp only [Market.set_oiLong, Market.set_oiShort, Market.set_rawBasisLong,
@@ -83,17 +90,28 @@ theorem mkt6_equity {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
   have hMkt : MktPriceBpsKEq (Market.read t m) (Market.read s m) := by
     rw [hR6, hR5, hR4, hR3, hR2, hR1]
     exact MktPriceBpsKEq.refl _
-  exact ⟨hL.2.2.1, hS.2.2.1, hMkt, hMktW.weaken fun _ hx => Or.inr (Or.inl hx), hSp, hL.2.1, hS.2.1⟩
+  exact ⟨(hL 0 (by decide)).2.2.1, (hS 0 (by decide)).2.2.1,
+    fun j hj => (hL j hj).2.2.2, fun j hj => (hS j hj).2.2.2,
+    hMkt, hMktW.weaken fun _ hx => Or.inr (Or.inl hx), hSp, (hL 0 (by decide)).2.1, (hS 0 (by decide)).2.1⟩
 
 theorem pure_step_quad {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
     {s t : SvmState} (hM : MemStackOr s t (fun _ => False)) :
     portfolioEquityState t fL = portfolioEquityState s fL ∧
     portfolioEquityState t fS = portfolioEquityState s fS ∧
+    (∀ j : UInt64, j.toNat < 8 → legEquityState t fL j = legEquityState s fL j) ∧
+    (∀ j : UInt64, j.toNat < 8 → legEquityState t fS j = legEquityState s fS j) ∧
     Market.read t m = Market.read s m ∧
-    LegsEq s t fL ∧ LegsEq s t fS := by
-  have hL := equity_eq_of_memStackOr qf.pfL.vp (i := 0) (by decide) hM (fun _ _ b => b)
-  have hS := equity_eq_of_memStackOr qf.pfS.vp (i := 0) (by decide) hM (fun _ _ b => b)
-  exact ⟨hL.2.2.1, hS.2.2.1, Market.read_eq_of_memStackOr qf.pfL.vm hM (fun _ _ b => b), hL.2.1, hS.2.1⟩
+    LegsEq s t fL ∧ LegsEq s t fS ∧
+    PortfolioSnap.ofState t fL = PortfolioSnap.ofState s fL ∧
+    PortfolioSnap.ofState t fS = PortfolioSnap.ofState s fS := by
+  have hL (j : UInt64) (hj : j.toNat < 8) := equity_eq_of_memStackOr qf.pfL.vp hj hM (fun _ _ b => b)
+  have hS (j : UInt64) (hj : j.toNat < 8) := equity_eq_of_memStackOr qf.pfS.vp hj hM (fun _ _ b => b)
+  exact ⟨(hL 0 (by decide)).2.2.1, (hS 0 (by decide)).2.2.1,
+    fun j hj => (hL j hj).2.2.2, fun j hj => (hS j hj).2.2.2,
+    Market.read_eq_of_memStackOr qf.pfL.vm hM (fun _ _ b => b),
+    (hL 0 (by decide)).2.1, (hS 0 (by decide)).2.1,
+    PortfolioSnap.ofState_eq_of_parts (hL 0 (by decide)).1 (hL 0 (by decide)).2.1,
+    PortfolioSnap.ofState_eq_of_parts (hS 0 (by decide)).1 (hS 0 (by decide)).2.1⟩
 
 theorem quadWall_swap {d m fL fS : Ptr} {s t : SvmState}
     (h : MemStackOr s t (QuadWall d m fS fL)) : MemStackOr s t (QuadWall d m fL fS) :=
@@ -139,6 +157,8 @@ theorem mode0_fee_pos_block {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
     ∃ s1, k () s1 = .ok () t ∧
       portfolioEquityState s1 fL + fee.toNat = portfolioEquityState s fL ∧
       portfolioEquityState s1 fS + fee.toNat = portfolioEquityState s fS ∧
+      (∀ j : UInt64, j.toNat < 8 → legEquityState s1 fL j + fee.toNat = legEquityState s fL j) ∧
+      (∀ j : UInt64, j.toNat < 8 → legEquityState s1 fS j + fee.toNat = legEquityState s fS j) ∧
       MktPriceBpsKEq (Market.read s1 m) (Market.read s m) ∧
       MemStackOr s s1 (QuadWall d m fL fS) ∧ StackStep s s1 48 ∧
       LegsEq s s1 fL ∧ LegsEq s s1 fS := by
@@ -164,10 +184,10 @@ theorem mode0_fee_pos_block {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
   have hTail : (do creditTradeFee d m (fee + fee)
                    updatePremiumEwma m qty px markP maxOi) s4 = .ok () s7 :=
     (bind_ok_iff ..).mpr ⟨(), s6, hCr, hEw⟩
-  obtain ⟨hL3, hS3, hM3, hW3, hSp3, hCL3, hCS3⟩ := quad_of_setCapL qf hSetL
-  obtain ⟨hS4, hL4, hM4, hW4s, hSp4, hCS4, hCL4⟩ := quad_of_setCapL qf.swap hSetS
+  obtain ⟨hL3, hS3, hLL3e, hLS3e, hM3, hW3, hSp3, hCL3, hCS3⟩ := quad_of_setCapL qf hSetL
+  obtain ⟨hS4, hL4, hLS4e, hLL4e, hM4, hW4s, hSp4, hCS4, hCL4⟩ := quad_of_setCapL qf.swap hSetS
   have hRm4 : StackRoom s4 48 := StackRoom.of_sp_eq hSp (hSp4.trans hSp3)
-  obtain ⟨hL5, hS5, hM5, hW5, hStk5⟩ := feeRoute_and_ewma_equity qf hRm4 hTail
+  obtain ⟨hL5, hS5, hLL5e, hLS5e, hM5, hW5, hStk5⟩ := feeRoute_and_ewma_equity qf hRm4 hTail
   have hSubL := MathAuto.toNat_sub_eq (UInt64.le_iff_toNat_le.mp hGe.1)
   have hSubS := MathAuto.toNat_sub_eq (UInt64.le_iff_toNat_le.mp hGe.2)
   have hEqL : portfolioEquityState s7 fL + fee.toNat = portfolioEquityState s fL := by
@@ -177,10 +197,18 @@ theorem mode0_fee_pos_block {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
     unfold portfolioEquityState
     have := UInt64.le_iff_toNat_le.mp hGe.1
     omega
+  have hLgL : ∀ j : UInt64, j.toNat < 8 → legEquityState s7 fL j + fee.toNat = legEquityState s fL j := by
+    intro j hj
+    rw [hLL5e j hj, hLL4e j hj, hLL3e j hj]
+    change ((PortfolioHeader.read s fL).capital - fee).toNat + _ + _ + fee.toNat = _
+    rw [hSubL]
+    unfold legEquityState
+    have := UInt64.le_iff_toNat_le.mp hGe.1
+    omega
+  have hSw := (set_capital_equity qf.pfL.vp hSetL).2.2.1
+  have hEqS3 := equity_eq_of_memStackOr qf.pfS.vp (i := 0) (by decide) hSw
+    (fun _ hx => not_inSpan_of_spansDisjoint qf.disjLS hx)
   have hEqS : portfolioEquityState s7 fS + fee.toNat = portfolioEquityState s fS := by
-    have hSw := (set_capital_equity qf.pfL.vp hSetL).2.1
-    have hEqS3 := equity_eq_of_memStackOr qf.pfS.vp (i := 0) (by decide) hSw
-      (fun _ hx => not_inSpan_of_spansDisjoint qf.disjLS hx)
     have hTotS3 : (PortfolioHeader.read s3 fS).totalLockedMm = (PortfolioHeader.read s fS).totalLockedMm :=
       congrArg PortfolioHeader.totalLockedMm hEqS3.1
     have hPnlS3 : sumPosPnl s3 fS = sumPosPnl s fS := by
@@ -196,12 +224,20 @@ theorem mode0_fee_pos_block {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
     unfold portfolioEquityState
     have := UInt64.le_iff_toNat_le.mp hGe.2
     omega
+  have hLgS : ∀ j : UInt64, j.toNat < 8 → legEquityState s7 fS j + fee.toNat = legEquityState s fS j := by
+    intro j hj
+    rw [hLS5e j hj, hLS4e j hj, hCS3 j hj]
+    change ((PortfolioHeader.read s fS).capital - fee).toNat + _ + _ + fee.toNat = _
+    rw [hSubS]
+    unfold legEquityState
+    have := UInt64.le_iff_toNat_le.mp hGe.2
+    omega
   have hDM5 := feeRoute_and_ewma_dm_wall qf hTail
   have hCL5 := (equity_eq_of_memStackOr qf.pfL.vp (i := 0) (by decide) hDM5 fun _ hx hw =>
     hw.elim (not_inSpan_of_spansDisjoint qf.pfL.dp hx) (not_inSpan_of_spansDisjoint qf.pfL.mp hx)).2.1
   have hCS5 := (equity_eq_of_memStackOr qf.pfS.vp (i := 0) (by decide) hDM5 fun _ hx hw =>
     hw.elim (not_inSpan_of_spansDisjoint qf.pfS.dp hx) (not_inSpan_of_spansDisjoint qf.pfS.mp hx)).2.1
-  exact ⟨s7, hK, hEqL, hEqS, hM5.trans (hM4 ▸ hM3 ▸ MktPriceBpsKEq.refl _),
+  exact ⟨s7, hK, hEqL, hEqS, hLgL, hLgS, hM5.trans (hM4 ▸ hM3 ▸ MktPriceBpsKEq.refl _),
     (hW3.trans_same (quadWall_swap hW4s)).trans_same hW5,
     ⟨(hSp4.trans hSp3) ▸ hStk5.1, (hSp4.trans hSp3) ▸ hStk5.2⟩,
     (hCL3.trans hCL4).trans hCL5, (hCS3.trans hCS4).trans hCS5⟩
@@ -218,6 +254,8 @@ theorem mode23_fee_pos_block {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
     ∃ s1, k () s1 = .ok () t ∧
       portfolioEquityState s1 fL = portfolioEquityState s fL ∧
       portfolioEquityState s1 fS + fee.toNat = portfolioEquityState s fS ∧
+      (∀ j : UInt64, j.toNat < 8 → legEquityState s1 fL j = legEquityState s fL j) ∧
+      (∀ j : UInt64, j.toNat < 8 → legEquityState s1 fS j + fee.toNat = legEquityState s fS j) ∧
       MktPriceBpsKEq (Market.read s1 m) (Market.read s m) ∧
       MemStackOr s s1 (QuadWall d m fL fS) ∧ StackStep s s1 48 ∧
       LegsEq s s1 fL ∧ LegsEq s s1 fS := by
@@ -234,9 +272,9 @@ theorem mode23_fee_pos_block {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
   have hTail : (do creditTradeFee d m fee
                    updatePremiumEwma m qty px markP oiSide) s2 = .ok () s4 :=
     (bind_ok_iff ..).mpr ⟨(), s3, hCr, hEw⟩
-  obtain ⟨hS2, hL2, hM2, hW2s, hSp2, hCS2, hCL2⟩ := quad_of_setCapL qf.swap hSetS
+  obtain ⟨hS2, hL2, hLS2e, hLL2e, hM2, hW2s, hSp2, hCS2, hCL2⟩ := quad_of_setCapL qf.swap hSetS
   have hRm2 : StackRoom s2 48 := StackRoom.of_sp_eq hSp hSp2
-  obtain ⟨hL3, hS3, hM3, hW3, hStk3⟩ := feeRoute_and_ewma_equity qf hRm2 hTail
+  obtain ⟨hL3, hS3, hLL3e, hLS3e, hM3, hW3, hStk3⟩ := feeRoute_and_ewma_equity qf hRm2 hTail
   have hSubS := MathAuto.toNat_sub_eq (UInt64.le_iff_toNat_le.mp hGe)
   have hEqS : portfolioEquityState s4 fS + fee.toNat = portfolioEquityState s fS := by
     rw [hS3, hS2]
@@ -245,12 +283,21 @@ theorem mode23_fee_pos_block {d m fL fS : Ptr} (qf : QuadFrame d m fL fS)
     unfold portfolioEquityState
     have := UInt64.le_iff_toNat_le.mp hGe
     omega
+  have hLgS : ∀ j : UInt64, j.toNat < 8 → legEquityState s4 fS j + fee.toNat = legEquityState s fS j := by
+    intro j hj
+    rw [hLS3e j hj, hLS2e j hj]
+    change ((PortfolioHeader.read s fS).capital - fee).toNat + _ + _ + fee.toNat = _
+    rw [hSubS]
+    unfold legEquityState
+    have := UInt64.le_iff_toNat_le.mp hGe
+    omega
   have hDM3 := feeRoute_and_ewma_dm_wall qf hTail
   have hCL3 := (equity_eq_of_memStackOr qf.pfL.vp (i := 0) (by decide) hDM3 fun _ hx hw =>
     hw.elim (not_inSpan_of_spansDisjoint qf.pfL.dp hx) (not_inSpan_of_spansDisjoint qf.pfL.mp hx)).2.1
   have hCS3 := (equity_eq_of_memStackOr qf.pfS.vp (i := 0) (by decide) hDM3 fun _ hx hw =>
     hw.elim (not_inSpan_of_spansDisjoint qf.pfS.dp hx) (not_inSpan_of_spansDisjoint qf.pfS.mp hx)).2.1
-  exact ⟨s4, hK, hL3.trans hL2, hEqS, hM3.trans (hM2 ▸ MktPriceBpsKEq.refl _),
+  exact ⟨s4, hK, hL3.trans hL2, hEqS, fun j hj => (hLL3e j hj).trans (hLL2e j hj), hLgS,
+    hM3.trans (hM2 ▸ MktPriceBpsKEq.refl _),
     (quadWall_swap hW2s).trans_same hW3, ⟨hSp2 ▸ hStk3.1, hSp2 ▸ hStk3.2⟩,
     hCL2.trans hCL3, hCS2.trans hCS3⟩
 

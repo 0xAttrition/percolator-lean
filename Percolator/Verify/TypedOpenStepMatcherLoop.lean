@@ -14,28 +14,44 @@ open Percolator.Verify.TypedOpenStepTradeMode0Helpers Percolator.Verify.TypedOpe
 open Percolator.Verify.TypedOpenStepTradeMode23Helpers Percolator.Verify.TypedOpenStepTradeMode23
 open Percolator.Verify.TypedOpenStepTradeNetHelpers Percolator.Verify.TypedOpenStepTradeAll
 
-/-- Chain-account formulation of `InactiveLegsZeroPnl`: inactive leg slots hold zero `posPnl`. -/
+/-- Chain-account formulation of `InactiveLegsZeroPnl`: inactive leg slots hold zero `posPnl`,
+and active legs with zero `rawBasis` have `SIDE_FLAT`. -/
 def PortfolioInactiveZeroPnl (a : ChainAcct) : Prop :=
-  ∀ j : Fin 8, (legOf a j).active = 0 → (legOf a j).posPnl = 0
+  (∀ j : Fin 8, (legOf a j).active = 0 → (legOf a j).posPnl = 0) ∧
+  (∀ j : Fin 8, (legOf a j).active ≠ 0 → (legOf a j).rawBasis = 0 → (legOf a j).side = SIDE_FLAT)
 
 theorem PortfolioInactiveZeroPnl.iff_state {a : ChainAcct} {s : SvmState} {p : Ptr}
     (hLegs : ∀ j : Fin 8, legOf a j = Leg.read s (legPtrAt p (UInt64.ofNat j.val))) :
     PortfolioInactiveZeroPnl a ↔ InactiveLegsZeroPnl s p := by
   constructor
-  · intro h j hj ha
-    have hEq := hLegs ⟨j.toNat, hj⟩
-    have hjEq : UInt64.ofNat j.toNat = j := UInt64.toNat_inj.mp (by
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)])
-    rw [hjEq] at hEq
-    rw [← hEq] at ha ⊢
-    exact h ⟨j.toNat, hj⟩ ha
-  · intro h j ha
-    have hEq := hLegs j
-    have hjLt : (UInt64.ofNat j.val).toNat < 8 := by
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      exact j.isLt
-    rw [hEq] at ha ⊢
-    exact h (UInt64.ofNat j.val) hjLt ha
+  · intro h
+    refine ⟨fun j hj ha => ?_, fun j hj ha hr => ?_⟩
+    · have hEq := hLegs ⟨j.toNat, hj⟩
+      have hjEq : UInt64.ofNat j.toNat = j := UInt64.toNat_inj.mp (by
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)])
+      rw [hjEq] at hEq
+      rw [← hEq] at ha ⊢
+      exact h.1 ⟨j.toNat, hj⟩ ha
+    · have hEq := hLegs ⟨j.toNat, hj⟩
+      have hjEq : UInt64.ofNat j.toNat = j := UInt64.toNat_inj.mp (by
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)])
+      rw [hjEq] at hEq
+      rw [← hEq] at ha hr ⊢
+      exact h.2 ⟨j.toNat, hj⟩ ha hr
+  · intro h
+    refine ⟨fun j ha => ?_, fun j ha hr => ?_⟩
+    · have hEq := hLegs j
+      have hjLt : (UInt64.ofNat j.val).toNat < 8 := by
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+        exact j.isLt
+      rw [hEq] at ha ⊢
+      exact h.1 (UInt64.ofNat j.val) hjLt ha
+    · have hEq := hLegs j
+      have hjLt : (UInt64.ofNat j.val).toNat < 8 := by
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+        exact j.isLt
+      rw [hEq] at ha hr ⊢
+      exact h.2 (UInt64.ofNat j.val) hjLt ha hr
 
 /-- Decoded `(mode, takerIsLong, maxQty, limitPrice)` for leg `j` of a `TradeWithMatcher` ix. -/
 def ixMatcherLeg (ix : ByteArray) (j : Nat) : UInt8 × UInt8 × UInt64 × UInt64 :=
@@ -50,20 +66,23 @@ def MatcherLegLimitBound (mode takerIsLong : UInt8) (maxQty limitPrice execPrice
   let takerBuying := (mode != 1 && takerIsLong != 0) || (mode == 1 && takerIsLong == 0)
   (limitPrice > 0 → (takerBuying = true → execPrice ≤ limitPrice) ∧ (takerBuying = false → limitPrice ≤ execPrice))
 
-/-- Basket-level value rule for `handleTradeWithMatcher` indexed by the real `(c, metas, ix)`
-and reading each leg's market directly from `c` at `metas[6 + j].pubkey`. When `limitPrice = 0`,
-`clampClose = true` enforces every fill sub-step inside the `imBps - mmBps` mark-price band. -/
+/-- Basket-level value rule for `handleTradeWithMatcher` over full `PortfolioSnap` (tracking
+both `portfolioEquity` and every slot's `legEquity` and `Leg` state), indexed by the real
+`(c, metas, ix)` and reading each leg's market from `c` at `metas[6 + j].pubkey`. Each basket
+leg has an explicit step budget (`3` for netted mode 4, `1` for direct modes 0-3) and positive
+fill quantities. -/
 inductive MatcherBasketEquityRule (c : AccountDb) (metas : List TxAccMeta) (ix : ByteArray) (k : Nat) :
-    Nat → Nat → Nat → Prop where
-  | done {i e : Nat} (hDone : k ≤ i) : MatcherBasketEquityRule c metas ix k i e e
-  | leg {i e0 e1 e2 : Nat} (hi : i < k) (hLen : 6 + i < metas.length) {execPrice fillQty : UInt64}
+    Nat → PortfolioSnap → PortfolioSnap → Prop where
+  | done {i : Nat} {p : PortfolioSnap} (hDone : k ≤ i) : MatcherBasketEquityRule c metas ix k i p p
+  | leg {i : Nat} {p0 p1 p2 : PortfolioSnap} (hi : i < k) (hLen : 6 + i < metas.length)
+      {execPrice fillQty : UInt64}
       (hLim : let d := ixMatcherLeg ix i
         MatcherLegLimitBound d.1 d.2.1 d.2.2.1 d.2.2.2 execPrice fillQty)
       (hFill : let d := ixMatcherLeg ix i
         TradeFillEquityRule (mktOf (c.acctOrEmpty (metas.get ⟨6 + i, hLen⟩).key))
-          execPrice (d.2.2.2 == 0) fillQty.toNat e0 e1)
-      (hRest : MatcherBasketEquityRule c metas ix k (i + 1) e1 e2) :
-      MatcherBasketEquityRule c metas ix k i e0 e2
+          execPrice (d.2.2.2 == 0) (if d.1 == 4 then 3 else 1) fillQty.toNat p0 p1)
+      (hRest : MatcherBasketEquityRule c metas ix k (i + 1) p1 p2) :
+      MatcherBasketEquityRule c metas ix k i p0 p2
 
 theorem owned_valid' {c metas signers ix pid n}
     {b : TxSlotBundle c metas signers ix pid n} {i : Fin n} {size : UInt64} {magic : UInt32}
@@ -106,11 +125,11 @@ theorem settleMatcherOffersLoop_equity
     (hOk : settleMatcherOffersLoop (b.dataPtr 0) (b.dataPtr 1) (b.dataPtr 3) ctxBuf i s = .ok () sEnd) :
     (InactiveLegsZeroPnl s (b.dataPtr 1) →
       MatcherBasketEquityRule c metas ix k.toNat i.toNat
-        (portfolioEquityState s (b.dataPtr 1)) (portfolioEquityState sEnd (b.dataPtr 1)) ∧
+        (PortfolioSnap.ofState s (b.dataPtr 1)) (PortfolioSnap.ofState sEnd (b.dataPtr 1)) ∧
       InactiveLegsZeroPnl sEnd (b.dataPtr 1)) ∧
     (InactiveLegsZeroPnl s (b.dataPtr 3) →
       MatcherBasketEquityRule c metas ix k.toNat i.toNat
-        (portfolioEquityState s (b.dataPtr 3)) (portfolioEquityState sEnd (b.dataPtr 3)) ∧
+        (PortfolioSnap.ofState s (b.dataPtr 3)) (PortfolioSnap.ofState sEnd (b.dataPtr 3)) ∧
       InactiveLegsZeroPnl sEnd (b.dataPtr 3)) ∧
     MemBelowBoundOr (argsBuf.toNat + 32) s sEnd
       (b.inDirtyDataSlots (0 :: 1 :: 3 :: (List.range k.toNat).map (6 + ·))) := by
@@ -177,7 +196,7 @@ theorem settleMatcherOffersLoop_equity
       have qfBase := dataSlots_frame' dex market taker lp (by simp +arith) (by simp) (by simp) (by simp +arith)
         (by simp +arith) (by simp)
       have hPreM : MemStackOr s s₅ (fun _ => False) := hPreMem16.to_memStackOr hArgs32Lt
-      obtain ⟨hET0, hEL0, hMk0, hLT0, hLL0⟩ := pure_step_quad qfBase hPreM
+      obtain ⟨_, _, _, _, hMk0, hLT0, hLL0, hSnapT0, hSnapL0⟩ := pure_step_quad qfBase hPreM
       have hAw5 : (TradeArgs.read s₅ argsBuf).allowWideClose = (if d.2.2.2 != 0 then 1 else 0) := by
         change s₅.readU8 (argsBuf + TradeArgs.allowWideCloseOff) = _
         svm_frame_close
@@ -201,8 +220,8 @@ theorem settleMatcherOffersLoop_equity
       have hRm5 : StackRoom s₅ 5600 := ⟨by omega, by omega⟩
       obtain ⟨hFT, hFL, _, _, hStkC⟩ := tradeDispatch_equity_both (d.2.1 != 0) qfBase hRm5 run
       have hTs := (tradeDispatch_spec (d.2.1 != 0) qfBase (hRm5.mono (by omega)) run).1
-      rw [hPx5, hAw5, hClEq, hQ5, hMk0, hMktPre i.toNat hikNat (Nat.le_refl _), hET0] at hFT
-      rw [hPx5, hAw5, hClEq, hQ5, hMk0, hMktPre i.toNat hikNat (Nat.le_refl _), hEL0] at hFL
+      rw [hPx5, hAw5, hClEq, hQ5, hMk0, hMktPre i.toNat hikNat (Nat.le_refl _), hSnapT0] at hFT
+      rw [hPx5, hAw5, hClEq, hQ5, hMk0, hMktPre i.toNat hikNat (Nat.le_refl _), hSnapL0] at hFL
       have hSpNext : 5600 + (8 - (i + 1).toNat) * 3368 ≤ s₅.stackSp.toNat - 3368 := by
         rw [hI1, Nat.sub_add_eq, Nat.sub_one_mul, hSp16]
         omega
