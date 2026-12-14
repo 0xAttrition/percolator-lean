@@ -95,7 +95,7 @@ The build script defines **13 ELF targets: Core, ten companions and two test fix
 
 **Worst case:** A bug in `insurance_module.so` can lose or lock capital across insurance/buffer pools governed by this program ID or misallocate their shares. Runtime ownership and PDA signing strictly isolate it from unrelated trading portfolios, vaults, governance escrow and incentives mint authority; the implemented handler checks also bind each pool to its own market authority. Core-held insurance and buffers also depend on Core. Fronting and bankruptcy can cause the specified pool losses without a module bug.
 
-**Proof boundary:** [Pool binding](Percolator/Verify/TypedFrozenAndGenesis.lean#L230) · [Buffer authority binding](Percolator/Verify/TypedFrozenAndGenesis.lean#L241) · [Compiled share ledger](Percolator/Verify/TypedShareLedgerInsWithdraw.lean#L1972) · [Core/pool interleavings and loss accounting](Percolator/Verify/TypedCorePoolNavComplete.lean#L1771) · [Core insurance payment discharge](Percolator/Verify/TypedCoreCpiDischarge.lean#L5646).
+**Proof boundary:** [Pool binding](Percolator/Verify/TypedFrozenAndGenesis.lean#L230) · [Buffer authority binding](Percolator/Verify/TypedFrozenAndGenesis.lean#L241) · [Compiled share ledger](Percolator/Verify/TypedShareLedgerInsWithdraw.lean#L1972) · [Core/pool interleavings and loss accounting](Percolator/Verify/TypedCorePoolNavComplete.lean#L1771) · [Core insurance payment discharge](Percolator/Verify/TypedCoreCpiDischarge.lean#L3929).
 
 ### 9. Fee auction — `reward_module.so`
 
@@ -235,7 +235,7 @@ The build script defines **13 ELF targets: Core, ten companions and two test fix
 
 **Limits:** The first 1,000 shares remain locked; pre-existing value can add unallocated shares. Deposits stop during wind-down or excessive fronting. Set minimum shares to limit rounding loss. Exiting with advances outstanding forfeits your portion of those advances. Deposit cooldowns remain even with zero queue delay; delayed exits cap upside while retaining downside. Resolution can write off outstanding fronting.
 
-**Proofs:** [Deposit floor](Percolator/Verify/TypedInsuranceSpecs.lean#L959) · [Slippage bound](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L76) · [Payment formula](Percolator/Verify/TypedInsuranceSpecs.lean#L1412) · [Linked Core execution (#101)](Percolator/Verify/TypedCoreCpiDischarge.lean#L5646) · [Full payment witness](Percolator/Verify/TypedVaultCpiDischarge.lean#L3866) · [Loss-aware interleavings (#107)](Percolator/Verify/TypedCorePoolNavComplete.lean#L1771).
+**Proofs:** [Deposit floor](Percolator/Verify/TypedInsuranceSpecs.lean#L959) · [Slippage bound](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L76) · [Payment formula](Percolator/Verify/TypedInsuranceSpecs.lean#L1412) · [Linked Core execution (#101)](Percolator/Verify/TypedCoreCpiDischarge.lean#L3929) · [Full payment witness](Percolator/Verify/TypedVaultCpiDischarge.lean#L3866) · [Loss-aware interleavings (#107)](Percolator/Verify/TypedCorePoolNavComplete.lean#L1771).
 
 ### 13. Can I share collateral across markets?
 
@@ -332,7 +332,7 @@ The newly closed user-story obligations #100–#104, #106, #108, #112 and #114/#
 | Work item | Verified result and practical boundary |
 |---|---|
 | #100 | [Genesis accounting sums](Percolator/Verify/TypedMarketSumsTrace.lean#L136) and [full flat exit](Percolator/Verify/TypedGenesisFlatExit.lean#L95) remove the old endpoint-sums gap for covered histories. |
-| #101 | [Insurance Core discharge](Percolator/Verify/TypedCoreCpiDischarge.lean#L5646), [vault/Core composition](Percolator/Verify/TypedVaultCpiDischarge.lean#L1634) and [payment witness](Percolator/Verify/TypedVaultCpiDischarge.lean#L3884) retain concrete wire, balance and deployment conditions. |
+| #101 | [Insurance Core discharge](Percolator/Verify/TypedCoreCpiDischarge.lean#L3929), [vault/Core composition](Percolator/Verify/TypedVaultCpiDischarge.lean#L1634) and [payment witness](Percolator/Verify/TypedVaultCpiDischarge.lean#L3884) retain concrete wire, balance and deployment conditions. |
 | #102 | [Mixed wind-down exit](Percolator/Verify/TypedWindDownLosingComplete.lean#L413) and [all-claimant sequence](Percolator/Verify/TypedWindDownMulti.lean#L452) cover their specified settlement/claim states. |
 | #103 | [Multi-leg liquidation completeness](Percolator/Verify/TypedLiqMultiLegComplete.lean#L1574) requires synced coherent portfolios and supplied per-leg resources. |
 | #104 | [Off-mark matcher/Core reducing execution](Percolator/Verify/TypedReduceOnlyOffMark.lean#L3472) retains explicit price, inventory and paying-side admission conditions. |
