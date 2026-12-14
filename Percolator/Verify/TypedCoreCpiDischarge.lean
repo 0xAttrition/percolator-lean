@@ -363,7 +363,7 @@ private theorem memReadU64_eq_of_8bytes {m1 m2 : UInt64 → UInt8} {p : UInt64}
 /-- Exact readback of `commitCpiCalleeWritable` on any writable non-duplicate slot `i`, regardless of owner. -/
 theorem commitCpiCalleeWritable_slot_readback {calleeProgId : Pubkey} {origMem : UInt64 → UInt8}
     {inv : CpiInvocation} {cs cs' : SvmState} {resolved : List CpiAccountInfo} {views : List AccountView}
-    (_hM : marshalCpiCalleeState calleeProgId origMem inv = some cs)
+    (hM : marshalCpiCalleeState calleeProgId origMem inv = some cs)
     (hRes : resolveCpiInfos origMem inv = some resolved)
     (hLenV : resolved.length = views.length)
     (hNd : (resolved.map (cpiInfoKey origMem)).Nodup)
@@ -387,6 +387,7 @@ theorem commitCpiCalleeWritable_slot_readback {calleeProgId : Pubkey} {origMem :
       cs'.mem (slot + ABI.accOwnerOffset + UInt64.ofNat k)) ∧
     (∀ off : Nat, off < info.dataLen.toNat →
       prop (info.dataPtr + UInt64.ofNat off) = cs'.mem (AccountView.dataPtr slot + UInt64.ofNat off)) := by
+  let _ := hM
   have hSpecOf : cpiCalleeAccSpecs origMem inv = cpiCalleeAccSpecsOf origMem inv resolved := by
     simp [cpiCalleeAccSpecs, hRes]
   have shI := hSh i hi
