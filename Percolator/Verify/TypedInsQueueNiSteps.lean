@@ -194,9 +194,91 @@ theorem ins_queue_dispatch_preserves_nav {w : TypedWorld} {t : Tracking w}
       ⟨rec, ra, hR, hS, fr⟩
   · exact sameChain (exec.trans (ins_compiled_invalid_eq bounds (Or.inr hHi)))
 
+/-- Program-owner separation (`AgaveExternalIxStep.ownerRule`) for a Core step
+with `t.moduleId ≠ w.progId` derives BOTH unchanged insurance shares AND
+unchanged buffer shares directly from the serialized `PoolBound` accounts. -/
+theorem core_ownerRule_preserves_pool_shares {w : TypedWorld} {t : Tracking w}
+    {a b : Snapshot t} (hDisj : t.moduleId ≠ w.progId)
+    (hExt : AgaveExternalIxStep w.progId w.isOffCurve (fun k => k = w.vaultKey)
+      w.allowedSigners a.chain b.chain) :
+    b.nav.insuranceShares = a.nav.insuranceShares ∧
+      b.nav.buffer.totalShares = a.nav.buffer.totalShares := by
+  obtain ⟨pI, hpI, hOwnI, _, _, _, _, _, hShI⟩ := a.bound.insurancePool
+  obtain ⟨qI, hqI, _, _, _, _, _, _, hShI'⟩ := b.bound.insurancePool
+  obtain ⟨lamI, _, hEqI⟩ := hExt.ownerRule t.insPool pI hpI (hOwnI ▸ hDisj)
+  have hQIEq : qI = { pI with lamports := lamI } := Option.some.inj (hqI.symm.trans hEqI)
+  obtain ⟨pB, hpB, hOwnB, _, _, _, _, _, hShB⟩ := a.bound.bufferPool
+  obtain ⟨qB, hqB, _, _, _, _, _, _, hShB'⟩ := b.bound.bufferPool
+  obtain ⟨lamB, _, hEqB⟩ := hExt.ownerRule t.bufPool pB hpB (hOwnB ▸ hDisj)
+  have hQBEq : qB = { pB with lamports := lamB } := Option.some.inj (hqB.symm.trans hEqB)
+  exact ⟨by rw [← hShI', hQIEq, hShI], by rw [← hShB', hQBEq, hShB]⟩
+
+/-- Program-owner separation preserves every `ProtectedInsReceipt` across Core
+execution (owner and every serialized data byte are unchanged, and lamports only
+increase). -/
+theorem core_ownerRule_preserves_receipt {w : TypedWorld} {t : Tracking w}
+    {a b : Snapshot t} {pool rKey pOwner : Pubkey} {sh p unlock xCap lastDep : Nat}
+    (hDisj : t.moduleId ≠ w.progId)
+    (hExt : AgaveExternalIxStep w.progId w.isOffCurve (fun k => k = w.vaultKey)
+      w.allowedSigners a.chain b.chain)
+    (hRec : ProtectedInsReceipt a.chain t.moduleId pool rKey pOwner sh p unlock xCap lastDep) :
+    ProtectedInsReceipt b.chain t.moduleId pool rKey pOwner sh p unlock xCap lastDep := by
+  obtain ⟨acct, hGet, hOwn, hRest⟩ := hRec
+  obtain ⟨lam', _, hPost⟩ := hExt.ownerRule rKey acct hGet (hOwn ▸ hDisj)
+  exact ⟨{ acct with lamports := lam' }, hPost, hOwn, hRest⟩
+
+/-- Read-only buffer pool across a committed insurance tx derives
+`b.nav.buffer = a.nav.buffer` from `commitTx` + market buffer cash preservation
++ ghost counters. -/
+theorem ins_commit_derives_buf_eq {w : TypedWorld} {t : Tracking w}
+    {a b : Snapshot t} {metas : List TxAccMeta} {sg : List Pubkey} {post : SvmState}
+    (commit : b.chain = commitTx a.chain metas sg post)
+    (bufRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ t.bufPool)
+    (mktBufEq : acctMktBuffer b.nav.market = acctMktBuffer a.nav.market)
+    (counters : b.nav.buffer.cumIn = a.nav.buffer.cumIn ∧
+      b.nav.buffer.cumOut = a.nav.buffer.cumOut ∧
+      b.nav.buffer.cumCharged = a.nav.buffer.cumCharged) :
+    b.nav.buffer = a.nav.buffer := by
+  have hBufAcct : b.chain.accts t.bufPool = a.chain.accts t.bufPool :=
+    commit ▸ TypedWithdrawQueueNiAgave.receipt_readOnly_frame a.chain metas sg post bufRO
+  obtain ⟨p, hp, _, _, _, _, _, _, hSh⟩ := a.bound.bufferPool
+  obtain ⟨q, hq, _, _, _, _, _, _, hSh'⟩ := b.bound.bufferPool
+  have hQP : q = p := Option.some.inj (hq.symm.trans (hBufAcct.trans hp))
+  have hShares : b.nav.buffer.totalShares = a.nav.buffer.totalShares := by
+    rw [← hSh', hQP, hSh]
+  have hCash : b.nav.buffer.cash = a.nav.buffer.cash := by
+    rw [b.bound.cash, a.bound.cash, mktBufEq]
+  cases hb : b.nav.buffer
+  cases ha : a.nav.buffer
+  simp_all only
+
+/-- Read-only insurance pool across a committed buffer tx derives
+`b.nav.insurance = a.nav.insurance` from `commitTx` + market insurance fields. -/
+theorem buf_commit_derives_ins_eq {w : TypedWorld} {t : Tracking w}
+    {a b : Snapshot t} {metas : List TxAccMeta} {sg : List Pubkey} {post : SvmState}
+    (commit : b.chain = commitTx a.chain metas sg post)
+    (insRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ t.insPool)
+    (mktInsEq : acctMktInsurance b.nav.market = acctMktInsurance a.nav.market ∧
+      acctMktInsFronted b.nav.market = acctMktInsFronted a.nav.market ∧
+      acctMktStatus b.nav.market = acctMktStatus a.nav.market) :
+    b.nav.insurance = a.nav.insurance := by
+  have hInsAcct : b.chain.accts t.insPool = a.chain.accts t.insPool :=
+    commit ▸ TypedWithdrawQueueNiAgave.receipt_readOnly_frame a.chain metas sg post insRO
+  obtain ⟨p, hp, _, _, _, _, _, _, hSh⟩ := a.bound.insurancePool
+  obtain ⟨q, hq, _, _, _, _, _, _, hSh'⟩ := b.bound.insurancePool
+  have hQP : q = p := Option.some.inj (hq.symm.trans (hInsAcct.trans hp))
+  have hShares : b.nav.insuranceShares = a.nav.insuranceShares := by
+    rw [← hSh', hQP, hSh]
+  unfold PoolNavState.insurance
+  rw [hShares, mktInsEq.1, mktInsEq.2.1, mktInsEq.2.2]
+
 #print axioms poolInsuranceStep_cash_ratio
 #print axioms ins_rec_frame_preserves_nav
 #print axioms ins_queue_dispatch_preserves_nav
+#print axioms core_ownerRule_preserves_pool_shares
+#print axioms core_ownerRule_preserves_receipt
+#print axioms ins_commit_derives_buf_eq
+#print axioms buf_commit_derives_ins_eq
 
 end Percolator.Verify.TypedInsQueueNiSteps
 

@@ -7,29 +7,15 @@ import LeanSVM.Verify.Hygiene
 
 /-!
 # Compiled `PercolatorVault.dispatch` per-step lemmas for withdraw-queue NI
-
-Proves per-step NAV/share ratio monotonicity directly over the compiled
-`PercolatorVault.dispatch` handlers:
-- Op 2 (`DepositVault`) via `dispatch_spot_no_dilution` and compiled Core
-  `DepositCollateral` (`deposit_tail_portfolio_credit`)
-- Op 3 (`WithdrawVault`) via `vault_withdraw_entry`, `vault_withdraw_nav_execution`,
-  `queued_payout_le_live`, and `withdraw_b2_execution`
-- Op 5 (`RequestWithdrawVault`), Op 6 (`CancelWithdrawVault`), and invalid txs
-  via `vault_request_commit_effect`, `vault_cancel_commit_effect`, and
-  `vault_compiled_invalid_eq`
 -/
 
 namespace Percolator.Verify.TypedVaultQueueNiSteps
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.SymExec Percolator PercolatorVault
-open Percolator.Verify.TypedShareLedgerTrace
-open Percolator.Verify.TypedShareLedgerVault
-open Percolator.Verify.TypedShareLedgerVaultWithdraw
-open Percolator.Verify.TypedShareLedgerVaultWithdrawCommit
-open Percolator.Verify.TypedVaultDepositNoDilution
-open Percolator.Verify.TypedVaultDepositNavPost
-open Percolator.Verify.TypedVaultWithdrawSpotSafety
-open Percolator.Verify.TypedQueueNiMath
+open Percolator.Verify.TypedShareLedgerTrace Percolator.Verify.TypedShareLedgerVault
+open Percolator.Verify.TypedShareLedgerVaultWithdraw Percolator.Verify.TypedShareLedgerVaultWithdrawCommit
+open Percolator.Verify.TypedVaultDepositNoDilution Percolator.Verify.TypedVaultDepositNavPost
+open Percolator.Verify.TypedVaultWithdrawSpotSafety Percolator.Verify.TypedQueueNiMath
 
 /-- On-chain serialized vault realized NAV `capital + totalLockedMm` read from
 `vaultPfl` on `c : Chain`. Matches `loadFreshPvNav`'s first return value. -/
@@ -103,6 +89,7 @@ theorem withdraw_b1_payout_bound
       DEAD_PV_SHARES.toNat ≤ tot.toNat - burn.toNat ∧
       payout.toNat ≤ burn.toNat * cap.toNat / tot.toNat ∧
       u.readU64 (a.vault.dataPtr + PvOff.totalShares) = tot - burn ∧
+      u.cpiHandler = s.cpiHandler ∧
       Percolator.Verify.TypedVaultWithdrawExists.hwB2 a burn cur payout mk nm u = .ok () t := by
   unfold Percolator.Verify.TypedVaultWithdrawExists.hwB1 at run
   svm_symexec run 4
@@ -121,8 +108,9 @@ theorem withdraw_b1_payout_bound
     have hD := UInt64.le_iff_toNat_le.mp hreq.2
     rw [u64_sub_toNat_noWrap (UInt64.le_iff_toNat_le.mp hBurnTot)] at hD
     exact hD
-  have ⟨live, sL, hLFr, hLSt, hLiveLe, hB1b⟩ : ∃ (live : UInt64) (sL : SvmState),
+  have ⟨live, sL, hLFr, hLSt, hLCpi, hLiveLe, hB1b⟩ : ∃ (live : UInt64) (sL : SvmState),
       SymFrame (fun _ => False) s sL ∧ MathSpecs.StackStep s sL 8 ∧
+      sL.cpiHandler = s.cpiHandler ∧
       live.toNat ≤ (s.readU64 (ix.ptr + 1)).toNat * cap.toNat /
         (s.readU64 (a.vault.dataPtr + PvOff.totalShares)).toNat ∧
       Percolator.Verify.TypedVaultWithdrawExists.hwB1b a slot (s.readU64 (ix.ptr + 1))
@@ -133,12 +121,16 @@ theorem withdraw_b1_payout_bound
       obtain ⟨lv, sL, hPure, hTail⟩ := (bind_ok_iff ..).mp run
       obtain ⟨hLv, hEqS⟩ := (pure_ok_iff ..).mp hPure
       rw [hLv, hEqS] at hTail
-      exact ⟨0, s, .refl _ _, .refl _ _, Nat.zero_le _, hTail⟩
+      exact ⟨0, s, .refl _ _, .refl _ _, rfl, Nat.zero_le _, hTail⟩
     · have hBeq : (cap == 0) = false := beq_false_of_ne hCap0
       simp only [hBeq, Bool.false_eq_true, ↓reduceIte] at run
       have hRm : MathSpecs.StackRoom s 8 := ⟨by omega, hi⟩
       svm_symexec run
-      exact ⟨_, _, hframe, hstack.mono (by decide), Nat.le_of_eq hmulDiv_2, run⟩
+      exact ⟨_, _, hframe, hstack.mono (by decide), by
+        rcases MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ hmulDiv with hE | hE
+        · rw [hE]
+        · rw [hE]
+          rfl, Nat.le_of_eq hmulDiv_2, run⟩
   unfold Percolator.Verify.TypedVaultWithdrawExists.hwB1b at hB1b
   obtain ⟨delay, sD, hDel, hB1b⟩ := (bind_ok_iff ..).mp hB1b
   obtain ⟨hDelEq, hSDEq⟩ := (loadU64_ok_iff ..).mp hDel
@@ -151,23 +143,31 @@ theorem withdraw_b1_payout_bound
   have hRmL : MathSpecs.StackRoom sL 16 := by
     have := hLSt.1
     exact ⟨by omega, Nat.le_trans hLSt.2 hi⟩
-  have hQFrame : SymFrame (fun _ => False) sL sP ∧ MathSpecs.StackStep sL sP 16 := by
+  have hQFrame : SymFrame (fun _ => False) sL sP ∧ MathSpecs.StackStep sL sP 16 ∧
+      sP.cpiHandler = sL.cpiHandler := by
     unfold pvQueuedPayout pvExitCapLimit at hQ
     svm_symexec +split hQ
-    all_goals exact ⟨by svm_frame_close,
-      by first | exact hstack.mono (by decide) | exact hpost ▸ MathSpecs.StackStep.refl _ _⟩
+    all_goals
+      refine ⟨by svm_frame_close,
+        by first | exact hstack.mono (by decide) | exact hpost ▸ MathSpecs.StackStep.refl _ _, ?_⟩
+      first
+      | exact hpost ▸ rfl
+      | rcases MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ hmulDiv with hE | hE
+        · exact hE ▸ rfl
+        · exact hE ▸ rfl
   have hHiP : sP.stackSp.toNat ≤ STACK_MEM_HI.toNat :=
-    Nat.le_trans hQFrame.2.2 (Nat.le_trans hLSt.2 hi)
+    Nat.le_trans hQFrame.2.1.2 (Nat.le_trans hLSt.2 hi)
   unfold accruePvReceipt at hB1b
   svm_symexec +split hB1b
   all_goals
-    refine ⟨payout, _, ?_, ?_, hBurnPos, hBurnCur, hCurTot, hDead, hPayLe, ?_, hB1b⟩
+    refine ⟨payout, _, ?_, ?_, hBurnPos, hBurnCur, hCurTot, hDead, hPayLe, ?_, ?_, hB1b⟩
     · have h1 : MemStackOr s sP (fun _ => False) :=
         ((hLFr.trans hQFrame.1).to_memStackOr hi).weaken (fun _ h => h.elim id id)
       refine (h1.trans_union ?_).weaken (fun _ h => h.elim False.elim id)
       svm_frame_close
-    · exact ((hLSt.trans hQFrame.2).trans hstack).mono (by decide)
+    · exact ((hLSt.trans hQFrame.2.1).trans hstack).mono (by decide)
     · svm_pres_close
+    · simp_all only [writeU64_cpiHandler]
 
 /-- Op 5 (`RequestWithdrawVault`), Op 6 (`CancelWithdrawVault`), or invalid/short
 `PercolatorVault.dispatch` preserves `VaultLive`, `vaultTotalShares`, and

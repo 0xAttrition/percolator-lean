@@ -316,6 +316,9 @@ import Percolator.Verify.TypedVaultQueueNiWithdraw
 import Percolator.Verify.TypedVaultQueueNiCommit
 import Percolator.Verify.TypedVaultQueueNiTrace
 import Percolator.Verify.TypedVaultQueueNiWitness
+import Percolator.Verify.TypedVaultQueueNiReadback
+import Percolator.Verify.TypedVaultQueueNiDepositCommit
+import Percolator.Verify.TypedVaultQueueNiWithdrawCfg
 import Percolator.Verify.TypedVaultLpNavMath
 import Percolator.Verify.TypedVaultLpVaultGates
 import Percolator.Verify.TypedVaultLpCoreFrame

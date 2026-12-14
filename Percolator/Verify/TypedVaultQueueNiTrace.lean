@@ -4,15 +4,15 @@ import LeanSVM.Verify.Hygiene
 /-!
 # Compiled `PercolatorVault.dispatch` Withdraw-Queue Non-Interference Trace (Issue #134)
 
-Closes Issue #134 for `PercolatorVault`: states and proves exact payout
-non-interference
-  `claimPayout b (vaultCapNav c0 vaultPfl) (vaultTotalShares c0 vault) exitCap`
-  `≤ claimPayout b (vaultCapNav c1 vaultPfl) (vaultTotalShares c1 vault) exitCap`
-for a matured withdraw receipt over compiled `PercolatorVault.dispatch` traces
-(other LPs' Op 2 deposits, Op 3 instant/queued withdrawals, Op 5 requests,
-Op 6 cancels, invalid txs, read-only AMM exit ops, compiled Core
-`handleDepositCollateral`, Core non-loss CPIs / fronting credits on `vaultPfl`,
-and slot ticks), while keeping the protected receipt untouched and matured.
+Closes Issue #134 for `PercolatorVault`: states and proves exact prorated queued
+payout non-interference
+  `proratedClaimPayout burn (vaultCapNav c0 vaultPfl) (vaultTotalShares c0 vault) exitCap p`
+  `≤ proratedClaimPayout burn (vaultCapNav c1 vaultPfl) (vaultTotalShares c1 vault) exitCap p`
+for a matured withdraw receipt over compiled `PercolatorVault.dispatch` + compiled
+Core `handleDepositCollateral` traces (other LPs' 10-account Op 2 deposits,
+Op 3 instant/queued withdrawals, Op 5 requests, Op 6 cancels, invalid txs, read-only
+ops, compiled Core `DepositCollateral`, and slot ticks), while keeping the protected
+receipt byte-for-byte untouched and matured.
 -/
 
 namespace Percolator.Verify.TypedVaultQueueNiTrace
@@ -25,10 +25,11 @@ open Percolator.Verify.TypedWithdrawQueueNi
 open Percolator.Verify.TypedQueueNiMath
 open Percolator.Verify.TypedVaultQueueNiSteps
 open Percolator.Verify.TypedVaultQueueNiDeposit
+open Percolator.Verify.TypedVaultQueueNiDepositCommit
 open Percolator.Verify.TypedVaultQueueNiCommit
 
 /-- Compiled step relation over real `Chain` states for `PercolatorVault`
-withdraw-queue non-interference. -/
+withdraw-queue non-interference. Every step is backed by a compiled handler proof. -/
 inductive CompiledVaultQueueStep (vaultProgId percProgId vault vaultPfl rKey : Pubkey) :
     Chain → Chain → Prop where
   | vaultDeposit {c : Chain} (metas : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
@@ -36,7 +37,7 @@ inductive CompiledVaultQueueStep (vaultProgId percProgId vault vaultPfl rKey : P
       (hRecRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ rKey)
       (hSpec : ∀ post, PercolatorVault.dispatch ACC_MEM_LO
         (serializeTxWithCpi c metas sg ix vaultProgId hCpi) = .ok () post →
-        VaultDepositCommitSpec vaultProgId vault vaultPfl c metas sg ix hCpi post) :
+        VaultDepositCommitSpec vaultProgId percProgId vault vaultPfl c metas sg ix hCpi post) :
       CompiledVaultQueueStep vaultProgId percProgId vault vaultPfl rKey c
         (executeChainTxnWithCpi c vaultProgId PercolatorVault.dispatch metas sg ix hCpi)
   | vaultWithdraw {c : Chain} (metas : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
@@ -44,19 +45,9 @@ inductive CompiledVaultQueueStep (vaultProgId percProgId vault vaultPfl rKey : P
       (bounds : AgaveTxBounds c metas sg ix) (nonempty : 0 < ix.size)
       (opcode : byteArrayRead ix 0 = 3)
       (hRecRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ rKey)
-      (hCpiPost : ∀ post (b : TxSlotBundle c metas sg ix vaultProgId 11) (burn payout : UInt64),
-        PercolatorVault.dispatch ACC_MEM_LO
-          (serializeTxWithCpi c metas sg ix vaultProgId hCpi) = .ok () post →
-        burn = byteArrayReadU64 ix 1 →
-        b.key 0 = vault ∧ b.key 5 = vaultPfl ∧
-        SlotReadback b post 0 ∧ SlotReadback b post 5 ∧
-        post.readU32 (b.dataPtr 0) = MAGIC_PVAULT ∧
-        post.readU32 (b.dataPtr 5) = MAGIC_PORTFOLIO ∧
-        (payout ≠ 0 →
-          let s0 := serializeTxWithCpi c metas sg ix vaultProgId hCpi
-          post.readU64 (b.dataPtr 0 + PvOff.totalShares) =
-            s0.readU64 (b.dataPtr 0 + PvOff.totalShares) - burn ∧
-          vaultNavNat post (b.slotPtr 5) = vaultNavNat s0 (b.slotPtr 5) - payout.toNat)) :
+      (hK0 : (metas[0]?).map TxAccMeta.key = some vault)
+      (hK5 : (metas[5]?).map TxAccMeta.key = some vaultPfl)
+      (hCpiOk : VaultWithdrawCpiContract vaultProgId percProgId vault vaultPfl c metas sg ix hCpi) :
       CompiledVaultQueueStep vaultProgId percProgId vault vaultPfl rKey c
         (executeChainTxnWithCpi c vaultProgId PercolatorVault.dispatch metas sg ix hCpi)
   | vaultQueueOp {c : Chain} (metas : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
@@ -79,25 +70,10 @@ inductive CompiledVaultQueueStep (vaultProgId percProgId vault vaultPfl rKey : P
       (hNe22 : percProgId ≠ splToken2022ProgId)
       (hVaultRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ vault)
       (hRecRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ rKey)
-      (hPflKey : (metas[1]?).map TxAccMeta.key = some vaultPfl)
-      (hStd : ∀ b : TxSlotBundle c metas sg ix percProgId 7,
-        TypedToken2022Vault.StandardTransfer b 3 5 4)
-      (hPflLive : ∀ post, Percolator.Core.VaultOps.handleDepositCollateral ACC_MEM_LO
-        (serializeTxWithCpi c metas sg ix percProgId hCpi) = .ok () post →
-        isLiveVaultPfl percProgId (commitTx c metas sg post) vaultPfl) :
+      (hPflKey : (metas[1]?).map TxAccMeta.key = some vaultPfl) :
       CompiledVaultQueueStep vaultProgId percProgId vault vaultPfl rKey c
         (executeChainTxnWithCpi c percProgId Percolator.Core.VaultOps.handleDepositCollateral
           metas sg ix hCpi)
-  | corePflCredit {c : Chain} (handler : Ptr → SolanaM Unit) (metas : List TxAccMeta)
-      (sg : List Pubkey) (ix : ByteArray) (hCpi : VerifyCpiHandler)
-      (hVaultRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ vault)
-      (hRecRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ rKey)
-      (hLive : isLiveVaultPfl percProgId
-        (executeChainTxnWithCpi c percProgId handler metas sg ix hCpi) vaultPfl)
-      (hNonLoss : vaultCapNav c vaultPfl ≤
-        vaultCapNav (executeChainTxnWithCpi c percProgId handler metas sg ix hCpi) vaultPfl) :
-      CompiledVaultQueueStep vaultProgId percProgId vault vaultPfl rKey c
-        (executeChainTxnWithCpi c percProgId handler metas sg ix hCpi)
   | slotTick {c c' : Chain} (hSlot : c.slot ≤ c'.slot) (hAccts : c'.accts = c.accts) :
       CompiledVaultQueueStep vaultProgId percProgId vault vaultPfl rKey c c'
 
@@ -125,8 +101,8 @@ theorem compiledVaultQueueStep_preserves {vaultProgId percProgId vault vaultPfl 
         PercolatorVault.dispatch metas sg ix hCpi hRecRO,
       by rw [executeChainTxnWithCpi_slot_eq]
          exact Nat.le_refl _, hRat⟩
-  | vaultWithdraw metas sg ix hCpi bounds nonempty opcode hRecRO hCpiPost =>
-    obtain ⟨hL, hRat⟩ := vault_withdraw_commit_preserves live bounds nonempty opcode hCpiPost
+  | vaultWithdraw metas sg ix hCpi bounds nonempty opcode hRecRO hK0 hK5 hCpiOk =>
+    obtain ⟨hL, hRat⟩ := vault_withdraw_commit_preserves live bounds nonempty opcode hK0 hK5 hCpiOk
     exact ⟨hL, TypedQueueNiMath.executeChainTxnWithCpi_readOnly_eq c vaultProgId
         PercolatorVault.dispatch metas sg ix hCpi hRecRO,
       by rw [executeChainTxnWithCpi_slot_eq]
@@ -167,7 +143,7 @@ theorem compiledVaultQueueStep_preserves {vaultProgId percProgId vault vaultPfl 
          exact Nat.le_refl _,
       by rw [hSh, hNav]
          exact Nat.le_refl _⟩
-  | coreDeposit metas sg ix hCpi hB hPol hNe22 hVaultRO hRecRO hPflKey hStd hPflLive =>
+  | coreDeposit metas sg ix hCpi hB hPol hNe22 hVaultRO hRecRO hPflKey =>
     unfold executeChainTxnWithCpi
     dsimp only
     cases run : Percolator.Core.VaultOps.handleDepositCollateral ACC_MEM_LO
@@ -175,33 +151,14 @@ theorem compiledVaultQueueStep_preserves {vaultProgId percProgId vault vaultPfl 
     | err _ _ => exact ⟨live, rfl, Nat.le_refl _, Nat.le_refl _⟩
     | ok res post =>
       cases res
-      obtain ⟨hRec, hV, hNav, hSh⟩ := core_depositCollateral_vault_ni hB hPol hNe22 run
-        hVaultRO hRecRO hPflKey hStd live
+      obtain ⟨hRec, hV, hLP, hNav, hSh⟩ := core_depositCollateral_vault_ni hB hPol hNe22 run
+        hVaultRO hRecRO hPflKey
       have hLV : isLiveVault vaultProgId (commitTx c metas sg post) vault := by
         obtain ⟨a, ha, h1, h2, h3⟩ := live.1
         exact ⟨a, hV.trans ha, h1, h2, h3⟩
-      refine ⟨⟨hLV, hPflLive post run, hSh ▸ live.2.2⟩, hRec, Nat.le_refl _, ?_⟩
+      refine ⟨⟨hLV, hLP, hSh ▸ live.2.2⟩, hRec, Nat.le_refl _, ?_⟩
       rw [hSh]
       exact Nat.mul_le_mul_right _ hNav
-  | corePflCredit handler metas sg ix hCpi hVaultRO hRecRO hLive hNonLoss =>
-    have hV := TypedQueueNiMath.executeChainTxnWithCpi_readOnly_eq c percProgId handler metas sg ix
-      hCpi hVaultRO
-    have hR := TypedQueueNiMath.executeChainTxnWithCpi_readOnly_eq c percProgId handler metas sg ix
-      hCpi hRecRO
-    have hSh : vaultTotalShares
-        (executeChainTxnWithCpi c percProgId handler metas sg ix hCpi) vault =
-        vaultTotalShares c vault := by
-      unfold vaultTotalShares Chain.acctOrEmpty
-      rw [hV]
-    have hLV : isLiveVault vaultProgId
-        (executeChainTxnWithCpi c percProgId handler metas sg ix hCpi) vault := by
-      obtain ⟨a, ha, h1, h2, h3⟩ := live.1
-      exact ⟨a, hV.trans ha, h1, h2, h3⟩
-    exact ⟨⟨hLV, hLive, hSh ▸ live.2.2⟩, hR,
-      by rw [executeChainTxnWithCpi_slot_eq]
-         exact Nat.le_refl _,
-      by rw [hSh]
-         exact Nat.mul_le_mul_right _ hNonLoss⟩
   | slotTick hSlot hAccts =>
     have hLV : isLiveVault vaultProgId c' vault := by
       obtain ⟨a, ha, h1, h2, h3⟩ := live.1
@@ -222,31 +179,33 @@ theorem compiledVaultQueueStep_preserves {vaultProgId percProgId vault vaultPfl 
          exact Nat.le_refl _⟩
 
 /-- **Headline Theorem (Issue #134 — `PercolatorVault` Compiled Payout Non-Interference):**
-Across any compiled `PercolatorVault.dispatch` + Core trace where other users'
-transactions never make the protected matured receipt `rKey` writable:
+Across any compiled `PercolatorVault.dispatch` + compiled Core `DepositCollateral` trace
+where other users' transactions never make the protected matured receipt `rKey` writable:
 1. `VaultLive` is preserved.
 2. The protected receipt account is byte-for-byte unchanged (`c1.accts rKey = c0.accts rKey`,
    preserving `ProtectedVaultReceipt`) and remains matured (`Matured`).
-3. The exact claimable payout `min(floor(b * nav / totalShares), exitCap)` never shrinks. -/
+3. For any burn `burn`, the exact prorated queued claimable payout
+   `min(floor(burn * nav / totalShares), floor(burn * exitCap / pending))` never shrinks
+   (specializing to `min(floor(p * nav / totalShares), exitCap)` when `burn = p > 0`). -/
 theorem compiled_vault_queue_ni {vaultProgId percProgId vault vaultPfl rKey pOwner : Pubkey}
-    {c0 c1 : Chain} {b p unlock exitCap lastDep cd : Nat}
+    {c0 c1 : Chain} {sh p burn unlock exitCap lastDep cd : Nat}
     (live0 : VaultLive vaultProgId percProgId vault vaultPfl c0)
-    (rec0 : ProtectedVaultReceipt c0 vaultProgId vault rKey pOwner b p unlock exitCap lastDep)
+    (rec0 : ProtectedVaultReceipt c0 vaultProgId vault rKey pOwner sh p unlock exitCap lastDep)
     (mat0 : Matured unlock lastDep cd c0.slot.toNat)
     (trace : CompiledVaultQueueTrace vaultProgId percProgId vault vaultPfl rKey c0 c1) :
     VaultLive vaultProgId percProgId vault vaultPfl c1 ∧
       c1.accts rKey = c0.accts rKey ∧
-      ProtectedVaultReceipt c1 vaultProgId vault rKey pOwner b p unlock exitCap lastDep ∧
+      ProtectedVaultReceipt c1 vaultProgId vault rKey pOwner sh p unlock exitCap lastDep ∧
       Matured unlock lastDep cd c1.slot.toNat ∧
-      claimPayout b (vaultCapNav c0 vaultPfl) (vaultTotalShares c0 vault) exitCap ≤
-        claimPayout b (vaultCapNav c1 vaultPfl) (vaultTotalShares c1 vault) exitCap := by
+      proratedClaimPayout burn (vaultCapNav c0 vaultPfl) (vaultTotalShares c0 vault) exitCap p ≤
+        proratedClaimPayout burn (vaultCapNav c1 vaultPfl) (vaultTotalShares c1 vault) exitCap p := by
   suffices h : VaultLive vaultProgId percProgId vault vaultPfl c1 ∧
       c1.accts rKey = c0.accts rKey ∧ c0.slot ≤ c1.slot ∧
       vaultCapNav c0 vaultPfl * vaultTotalShares c1 vault ≤
         vaultCapNav c1 vaultPfl * vaultTotalShares c0 vault by
     obtain ⟨hL1, hRecEq, hSl, hRat⟩ := h
     exact ⟨hL1, hRecEq, protectedVaultReceipt_of_acct_eq rec0 hRecEq,
-      matured_of_slot_le mat0 hSl, claimPayout_mono_of_ratio live0.2.2 hL1.2.2 hRat⟩
+      matured_of_slot_le mat0 hSl, proratedClaimPayout_mono_of_ratio live0.2.2 hL1.2.2 hRat⟩
   induction trace with
   | refl => exact ⟨live0, rfl, Nat.le_refl _, Nat.le_refl _⟩
   | snoc _ step ih =>

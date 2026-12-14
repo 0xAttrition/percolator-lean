@@ -3,10 +3,6 @@ import LeanSVM.Verify.Hygiene
 
 /-!
 # Compiled `PercolatorVault.dispatch` Op 3 (`WithdrawVault`) ratio non-interference
-
-Proves directly from compiled `PercolatorVault.dispatch` (Op 3, instant or queued)
-that every successful withdrawal burns `0 < burn ≤ totalShares` leaving `≥ DEAD_PV_SHARES`,
-pays `≤ floor(burn * vaultNavNat / totalShares)`, and preserves `vaultNavNat / totalShares`.
 -/
 
 namespace Percolator.Verify.TypedVaultQueueNiWithdraw
@@ -52,7 +48,7 @@ private theorem withdraw_nav_stack_facts
       MemStackOr s aligned (inSpan (a.vault.dataPtr + PvOff.totalPendingShares) 8) ∧
       192 ≤ u.stackSp.toNat ∧ u.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
       loadFreshPvNav a.vault.dataPtr a.vaultPfl a.percProg ctx slot 0 u = .ok (cap, nav) v ∧
-      MathSpecs.StackStep s aligned 2296 ∧
+      MathSpecs.StackStep s aligned 2296 ∧ aligned.cpiHandler = s.cpiHandler ∧
       Percolator.Verify.TypedVaultWithdrawExists.hwB1 a ix slot cap mkt nm aligned = .ok () t := by
   unfold Percolator.Verify.TypedVaultWithdrawExists.hwNav
     Percolator.Verify.TypedVaultWithdrawExists.hwN2 at run
@@ -85,7 +81,13 @@ private theorem withdraw_nav_stack_facts
           have h2 := Nat.le_trans (Nat.sub_le_sub_right h1 2080) spotEff.2.1
           rwa [Nat.sub_sub, Nat.sub_sub] at h2,
        Nat.le_trans spotEff.2.2 (Nat.le_trans navEff.2.2 hHi)⟩
-    refine ⟨_, _, cap, nav, _, _, v, aligned, ?_, ?_, by omega, by omega, navRun, hAlSt, tail⟩
+    have hAlCpi : aligned.cpiHandler = s.cpiHandler :=
+      (Percolator.Verify.TypedVaultQueueNiWithdrawCfg.spotAligned_cpi
+        (by have := navEff.2.1
+            omega) spotRun).trans
+        ((Percolator.Verify.TypedVaultQueueNiWithdrawCfg.loadFreshPvNav_cpi navRun).trans
+          (by simp_all only [SymExec.withStackSp, writeU64_cpiHandler]))
+    refine ⟨_, _, cap, nav, _, _, v, aligned, ?_, ?_, by omega, by omega, navRun, hAlSt, hAlCpi, tail⟩
     · svm_frame_close
     · have hNAl : MemStackOr _ aligned (fun _ => False) :=
         ((navEff.1.trans spotEff.1).to_memStackOr (by omega)).weaken (fun _ h => h.elim id id)
@@ -93,33 +95,33 @@ private theorem withdraw_nav_stack_facts
         svm_frame_close).trans_union hNAl).weaken (fun _ h => h.elim id False.elim)
 
 /-- Compiled `PercolatorVault.dispatch` Op 3 (`WithdrawVault`) on a serialized
-chain transaction: extracts the exact share burn (`≥ DEAD_PV_SHARES` remaining)
-and bounded payout (`payout ≤ floor(burn * nav / totalShares)`), yielding ratio
-monotonicity on both zero-payout and Core `WithdrawCollateral` CPI paths. -/
+chain transaction: extracts the exact canonical 11-slot bundle, share burn
+(`≥ DEAD_PV_SHARES` remaining), bounded payout (`≤ floor(burn * nav / totalShares)`),
+and pre-CPI state `uB2` feeding `hwCpi a payout mk nm uB2 = .ok () post`. -/
 theorem vault_withdraw_dispatch_ratio_mono {vaultProgId : Pubkey} {c : Chain}
     {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {hCpi : VerifyCpiHandler}
     {post : SvmState} (bounds : AgaveTxBounds c metas sg ix)
     (nonempty : 0 < ix.size) (opcode : byteArrayRead ix 0 = 3)
     (run : PercolatorVault.dispatch ACC_MEM_LO
       (serializeTxWithCpi c metas sg ix vaultProgId hCpi) = .ok () post) :
-    ∃ (b : TxSlotBundle c metas sg ix vaultProgId 11) (burn payout : UInt64),
+    ∃ (b : TxSlotBundle c metas sg ix vaultProgId 11)
+      (a : Percolator.Verify.TypedVaultWithdrawExists.Accs)
+      (burn payout mk nm : UInt64) (uB2 : SvmState),
       let s0 := serializeTxWithCpi c metas sg ix vaultProgId hCpi
-      (∀ i, b.nonDup i = true) ∧ burn = byteArrayReadU64 ix 1 ∧ 0 < burn.toNat ∧
+      (∀ i, b.nonDup i = true) ∧ WritableSlot b 0 ∧
+      a.vault = b.slotPtr 0 ∧ a.vaultPfl = b.slotPtr 5 ∧
+      burn = byteArrayReadU64 ix 1 ∧ 0 < burn.toNat ∧
       burn.toNat ≤ (s0.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat ∧
       DEAD_PV_SHARES.toNat ≤ (s0.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat - burn.toNat ∧
       payout.toNat ≤ burn.toNat * vaultNavNat s0 (b.slotPtr 5) /
         (s0.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat ∧
-      (payout = 0 →
-        post.readU64 (b.dataPtr 0 + PvOff.totalShares) =
-          s0.readU64 (b.dataPtr 0 + PvOff.totalShares) - burn ∧
-        vaultNavNat post (b.slotPtr 5) = vaultNavNat s0 (b.slotPtr 5)) ∧
-      ((post.readU64 (b.dataPtr 0 + PvOff.totalShares) =
-          s0.readU64 (b.dataPtr 0 + PvOff.totalShares) - burn ∧
-        vaultNavNat post (b.slotPtr 5) = vaultNavNat s0 (b.slotPtr 5) - payout.toNat) →
-        0 < (post.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat ∧
-        vaultNavNat s0 (b.slotPtr 5) * (post.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat ≤
-          vaultNavNat post (b.slotPtr 5) *
-            (s0.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat) := by
+      Percolator.Verify.TypedVaultWithdrawExists.hwCpi a payout mk nm uB2 = .ok () post ∧
+      uB2.readU64 (b.dataPtr 0 + PvOff.totalShares) =
+        s0.readU64 (b.dataPtr 0 + PvOff.totalShares) - burn ∧
+      vaultNavNat uB2 (b.slotPtr 5) = vaultNavNat s0 (b.slotPtr 5) ∧
+      MemStackOr b.sPre uB2 (BelowSlot3 b) ∧
+      AccMemUnchanged b.sPre uB2 (b.slotPtr 0) 92 ∧
+      uB2.cpiHandler = hCpi := by
   let s0 := serializeTxWithCpi c metas sg ix vaultProgId hCpi
   have hV := serializeTxWithCpi_valid_input_of_bounds c metas sg ix vaultProgId hCpi bounds
   have parsed := hV.parseIxOnly_valid
@@ -146,7 +148,7 @@ theorem vault_withdraw_dispatch_ratio_mono {vaultProgId : Pubkey} {c : Chain}
     have h2 : 2296 ≤ STACK_MEM_HI.toNat - 40 := by decide
     omega
   obtain ⟨mkt, ctx, cap, nav, nm, uPend, vNav, aligned, hPendFr, hAlFr, hUpLo, hUpHi,
-      hNavOk, hAlSt, hB1Run⟩ :=
+      hNavOk, hAlSt, hAlCpi, hB1Run⟩ :=
     withdraw_nav_stack_facts (UInt64.le_iff_toNat_le.mp entry.enough.1)
       hCountLe hSpLo hClkFr.2.1 hNavRun
   have hInitFr : MemStackOr b.sPre s0 (fun _ => False) := fun _ _ => rfl
@@ -194,8 +196,7 @@ theorem vault_withdraw_dispatch_ratio_mono {vaultProgId : Pubkey} {c : Chain}
         exact hEq.trans (serializeTxWithCpi_readU64 ..).symm
     unfold vaultNavNat
     rw [hRd PflOff.capital (by decide), hRd PflOff.totalLockedMm (by decide)]
-  have hCapEq : cap.toNat = vaultNavNat uPend a.vaultPfl :=
-    loadFreshPvNav_totCap hUpLo hUpHi (epfl ▸ hPflSpan) hNavOk
+  have hCapEq := loadFreshPvNav_totCap hUpLo hUpHi (epfl ▸ hPflSpan) hNavOk
   have hAlSp : 32 ≤ aligned.stackSp.toNat ∧ aligned.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
     have hLo : 2368 ≤ STACK_MEM_HI.toNat := by decide
     have := hAlSt.1
@@ -203,7 +204,8 @@ theorem vault_withdraw_dispatch_ratio_mono {vaultProgId : Pubkey} {c : Chain}
     have := hClkFr.1
     have := hClkFr.2.1
     exact ⟨by omega, by omega⟩
-  obtain ⟨payout, uB1, hB1Fr, hB1St, hBurnPos, hBurnCur, hCurTot, hDead, hPayLe, hTot1, hB2Run⟩ :=
+  obtain ⟨payout, uB1, hB1Fr, hB1St, hBurnPos, hBurnCur, hCurTot, hDead, hPayLe, hTot1,
+      hB1Cpi, hB2Run⟩ :=
     withdraw_b1_payout_bound (ev ▸ hVSpan) (er ▸ hRSpan) hAlSp.1 hAlSp.2 hB1Run
   have hNavPend := hPflNavOf hPendB3
   have hPtrEq : entry.slice.ptr = afterAccsPtr ACC_MEM_LO b.specs + 8 :=
@@ -266,25 +268,26 @@ theorem vault_withdraw_dispatch_ratio_mono {vaultProgId : Pubkey} {c : Chain}
       vaultNavNat s0 (b.slotPtr 5) / (s0.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat := by
     rw [← hBurnEq, ← hTotEq, ← evD, ← hNavPend, ← epfl, ← hCapEq]
     exact hPayLe
-  refine ⟨b, s0.readU64 (entry.slice.ptr + 1), payout, hNd, hBurnS0,
-    by simpa only [hBurnEq] using hBurnPos, hBurnLe, hDead', hPayLe', ?_, ?_⟩
-  · intro hPay0
-    subst hPay0
-    have hZero := withdraw_zero_payout_post hNd ev er eo hSz0 hSz1 hVSpan hAlB3 hB1Fr
+  have hWrt0 : WritableSlot b 0 := ⟨hNd 0, metaIsWritable_of_slot_writable c metas sg ix
+    vaultProgId b.hB (Nat.lt_of_lt_of_le (0 : Fin 11).isLt b.hLen) (b.hNonDup 0 (hNd 0)) (by
+      have hw := entry.vaultWritable
+      rw [ev] at hw
+      exact hw)⟩
+  have hFrAlPre : MemStackOr b.sPre aligned (inSpan (b.dataPtr 0 + PvOff.totalPendingShares) 8) :=
+    (hInitFr.trans_union hFrAl).weaken (fun _ h => h.elim False.elim id)
+  obtain ⟨uB2, hCpiRun, hSh2, hB2B3, hHdr0, hB2Cpi⟩ :=
+    withdraw_pre_cpi_post hNd ev er eo hSz0 hSz1 hVSpan hFrAlPre hB1Fr
       (by have := hB1St.1
           omega) (by have := hB1St.2
                      omega) (hBurnEq ▸ hB2Run) (by rw [hTot1, evD, hTotEq, hBurnEq])
-    exact ⟨hZero.1, hPflNavOf hZero.2⟩
-  · rintro ⟨hShP, hNavP⟩
-    have hDeadPos : 0 < DEAD_PV_SHARES.toNat := by decide
-    have hTotPos : 0 < (s0.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat := by omega
-    have hShPNat : (post.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat =
-        (s0.readU64 (b.dataPtr 0 + PvOff.totalShares)).toNat -
-          (s0.readU64 (entry.slice.ptr + 1)).toNat := by
-      rw [hShP, u64_sub_toNat_noWrap hBurnLe]
-    exact ⟨by omega, by
-      rw [hShPNat, hNavP]
-      exact (withdraw_ratio_mono (F := 0) hTotPos hBurnLe hPayLe').1⟩
+  have hU2Cpi : uB2.cpiHandler = hCpi :=
+    hB2Cpi.trans (hB1Cpi.trans (hAlCpi.trans
+      (Percolator.Verify.TypedVaultQueueNiWithdrawCfg.getClockSlot_cpi
+        (by change 40 ≤ STACK_MEM_HI.toNat
+            decide) hClk)))
+  exact ⟨b, a, s0.readU64 (entry.slice.ptr + 1), payout, mkt, nm, uB2, hNd, hWrt0, ev, epfl,
+    hBurnS0, by simpa only [hBurnEq] using hBurnPos, hBurnLe, hDead', hPayLe',
+    hCpiRun, hSh2, hPflNavOf hB2B3, hB2B3, hHdr0, hU2Cpi⟩
 
 #print axioms vault_withdraw_dispatch_ratio_mono
 

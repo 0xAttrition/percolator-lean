@@ -1,13 +1,8 @@
-import Percolator.Verify.TypedVaultQueueNiSteps
+import Percolator.Verify.TypedVaultQueueNiWithdrawCfg
 import LeanSVM.Verify.Hygiene
 
 /-!
 # Slot geometry and pre-CPI frame helpers for `PercolatorVault.dispatch` Op 3
-
-Provides fast, non-unfolding `TxSlotBundle` geometry lemmas for 11-slot
-`WithdrawVault` executions: every pre-CPI write (stack, slot 0 vault, slot 1
-receipt, slot 2 owner) lies strictly below `b.slotPtr 3`, leaving `vaultPfl`
-(slot 5) and `ix` byte-for-byte identical to serialized input.
 -/
 
 namespace Percolator.Verify.TypedVaultQueueNiWithdrawAux
@@ -34,13 +29,13 @@ theorem slot_lt_three_end {progId : Pubkey} {c : Chain} {metas : List TxAccMeta}
   have hOrd : (b.slotPtr j.val).toNat ≤ (b.slotPtr 3).toNat := by
     change (accPtr ACC_MEM_LO b.specs j.val).toNat ≤ (accPtr ACC_MEM_LO b.specs 3).toNat
     rw [valid.accPtr_toNat (by omega), valid.accPtr_toNat (by omega)]
-    have hM := accOffsetNat_mono (accs := b.specs) (by omega : j.val ≤ 3) (by omega)
+    have := accOffsetNat_mono (accs := b.specs) (by omega : j.val ≤ 3) (by omega)
     omega
-  have hD := slotDisjoint (b := b) (i := j) (j := 3) (fun eq => by
-    have := congrArg Fin.val eq
-    omega) (hNd j) (hNd 3)
-  change (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + 10240 ≤ (b.slotPtr 3).toNat ∨
-    (b.slotPtr 3).toNat + 88 + (b.acct 3).data.size + 10240 ≤ (b.slotPtr j.val).toNat at hD
+  have hD : (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + 10240 ≤ (b.slotPtr 3).toNat ∨
+      (b.slotPtr 3).toNat + 88 + (b.acct 3).data.size + 10240 ≤ (b.slotPtr j.val).toNat :=
+    slotDisjoint (b := b) (i := j) (j := 3) (fun eq => by
+      have := congrArg Fin.val eq
+      omega) (hNd j) (hNd 3)
   omega
 
 /-- Every slot `j ≥ 3` starts at or above `b.slotPtr 3`. -/
@@ -52,11 +47,10 @@ theorem slot_ge_three {progId : Pubkey} {c : Chain} {metas : List TxAccMeta}
     simpa only [TxSlotBundle.specs, txAccSpecs_length] using b.hLen
   change (accPtr ACC_MEM_LO b.specs 3).toNat ≤ (accPtr ACC_MEM_LO b.specs j.val).toNat
   rw [valid.accPtr_toNat (by omega), valid.accPtr_toNat (by omega)]
-  have hM := accOffsetNat_mono (accs := b.specs) hj (by omega)
+  have := accOffsetNat_mono (accs := b.specs) hj (by omega)
   omega
 
-/-- A `MemStackOr b.sPre u (BelowSlot3 b)` frame preserves every byte at or
-above `b.slotPtr 3`. -/
+/-- A `MemStackOr b.sPre u (BelowSlot3 b)` frame preserves bytes at/above `b.slotPtr 3`. -/
 theorem belowSlot3_mem_ge {progId : Pubkey} {c : Chain} {metas : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} (b : TxSlotBundle c metas sg ix progId 11)
     (hNd : ∀ i, b.nonDup i = true) {u : SvmState}
@@ -64,11 +58,9 @@ theorem belowSlot3_mem_ge {progId : Pubkey} {c : Chain} {metas : List TxAccMeta}
     (hGe : (b.slotPtr 3).toNat ≤ x.toNat) : u.mem x = b.sPre.mem x := by
   have hLo3 : ACC_MEM_LO.toNat ≤ (b.slotPtr 3).toNat := (b.slot_info (hNd 3)).1
   have hStk : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  apply hFr x
-  rintro (hS | hB)
-  · omega
-  · unfold BelowSlot3 at hB
-    omega
+  exact hFr x fun h => h.elim (by omega) (fun hB => by
+    unfold BelowSlot3 at hB
+    omega)
 
 /-- Read a `u64` at/above `b.slotPtr 3` across a `BelowSlot3` frame. -/
 theorem belowSlot3_readU64 {progId : Pubkey} {c : Chain} {metas : List TxAccMeta}
@@ -88,19 +80,16 @@ theorem data_belowSlot3 {progId : Pubkey} {c : Chain} {metas : List TxAccMeta}
     {off len : UInt64} {x : Ptr} (hFit : off.toNat + len.toNat ≤ (b.acct j).data.size)
     (hx : inSpan (b.dataPtr j.val + off) len x) : BelowSlot3 b x := by
   have hEnd := slot_lt_three_end b hNd hj
-  have hHi : (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + 10240 < 2 ^ 64 :=
-    (b.slot_info (hNd j)).2.1
+  have hHi := (b.slot_info (hNd j)).2.1
   have hDP : (b.dataPtr j.val).toNat = (b.slotPtr j.val).toNat + 88 :=
     dataPtr_toNat_of_lt (a := b.slotPtr j.val) (by omega)
-  have hAdd : (b.dataPtr j.val + off).toNat = (b.dataPtr j.val).toNat + off.toNat :=
-    u64_add_toNat_noWrap (by omega)
+  have hAdd := u64_add_toNat_noWrap (a := b.dataPtr j.val) (b := off) (by omega)
   unfold inSpan at hx
   rw [hAdd, hDP] at hx
   unfold BelowSlot3
   omega
 
-/-- Any slot `j < 3` prefix span `[slotPtr j, slotPtr j + w)` with
-`w ≤ 88 + data.size` lies in `BelowSlot3 b`. -/
+/-- Any slot `j < 3` prefix span `[slotPtr j, slotPtr j + w)` lies in `BelowSlot3 b`. -/
 theorem slot_prefix_belowSlot3 {progId : Pubkey} {c : Chain} {metas : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} (b : TxSlotBundle c metas sg ix progId 11)
     (hNd : ∀ i, b.nonDup i = true) {j : Fin 11} (hj : j.val < 3)
@@ -116,9 +105,8 @@ theorem slot_data_spanValid {progId : Pubkey} {c : Chain} {metas : List TxAccMet
     {sg : List Pubkey} {ix : ByteArray} (b : TxSlotBundle c metas sg ix progId 11)
     (hNd : ∀ i, b.nonDup i = true) (i : Fin 11) {sz : UInt64}
     (hFit : sz.toNat ≤ (b.acct i).data.size) : SpanValid (b.dataPtr i.val) sz := by
-  have hLo : ACC_MEM_LO.toNat ≤ (b.slotPtr i.val).toNat := (b.slot_info (hNd i)).1
-  have hHi : (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + 10240 < 2 ^ 64 :=
-    (b.slot_info (hNd i)).2.1
+  have hLo := (b.slot_info (hNd i)).1
+  have hHi := (b.slot_info (hNd i)).2.1
   have hStk : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have hDP : (b.dataPtr i.val).toNat = (b.slotPtr i.val).toNat + 88 :=
     dataPtr_toNat_of_lt (a := b.slotPtr i.val) (by omega)
@@ -172,118 +160,137 @@ theorem applyWithdraw_frame {receipt owner : AccountView} {rem burn : UInt64}
     change receipt.toNat ≤ x.toNat ∧ x.toNat < receipt.toNat + 240
     omega
 
-/-- Zero-payout `hwB2` branch preserves `vault.totalShares` and stays in `BelowSlot3`. -/
-theorem withdraw_zero_payout_post {vaultProgId : Pubkey} {c : Chain}
+/-- Any `hwB2` branch (zero or positive `payout`) reaches a pre-CPI state `uB2`
+with `hwCpi a payout mk nm uB2 = .ok () post`, updated `vault.totalShares`,
+all writes strictly inside `BelowSlot3 b`, and slot 0 header + magic untouched. -/
+theorem withdraw_pre_cpi_post {vaultProgId : Pubkey} {c : Chain}
     {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {hCpi : VerifyCpiHandler}
     {a : Percolator.Verify.TypedVaultWithdrawExists.Accs}
     {b : TxSlotBundle c metas sg ix vaultProgId 11}
-    {aligned uB1 post : SvmState} {burn cur mk nm : UInt64}
+    {aligned uB1 post : SvmState} {burn cur payout mk nm : UInt64}
     (hNd : ∀ i, b.nonDup i = true) (ev : a.vault = b.slotPtr 0)
     (er : a.receipt = b.slotPtr 1) (eo : a.owner = b.slotPtr 2)
     (hSz0 : (b.acct 0).data.size = PvOff.size.toNat)
     (hSz1 : (b.acct 1).data.size = PvRecOff.size.toNat)
     (hVSpan : SpanValid (b.dataPtr 0) PvOff.size)
-    (hAlB3 : MemStackOr b.sPre aligned (BelowSlot3 b))
+    (hFrAl : MemStackOr b.sPre aligned (inSpan (b.dataPtr 0 + PvOff.totalPendingShares) 8))
     (hB1Fr : MemStackOr aligned uB1 (fun x =>
       inSpan (a.vault.dataPtr + PvOff.totalShares) 8 x ∨
       inSpan (a.receipt.dataPtr + PvRecOff.cumShareSlots) 16 x))
     (hRoom : 8 ≤ uB1.stackSp.toNat) (hHi : uB1.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hB2Run : Percolator.Verify.TypedVaultWithdrawExists.hwB2 a burn cur 0 mk nm uB1 = .ok () post)
+    (hB2Run : Percolator.Verify.TypedVaultWithdrawExists.hwB2 a burn cur payout mk nm uB1 = .ok () post)
     (hTot1 : uB1.readU64 (a.vault.dataPtr + PvOff.totalShares) =
       (serializeTxWithCpi c metas sg ix vaultProgId hCpi).readU64 (b.dataPtr 0 + PvOff.totalShares) -
         burn) :
-    post.readU64 (b.dataPtr 0 + PvOff.totalShares) =
-      (serializeTxWithCpi c metas sg ix vaultProgId hCpi).readU64 (b.dataPtr 0 + PvOff.totalShares) -
-        burn ∧ MemStackOr b.sPre post (BelowSlot3 b) := by
-  have hLo1 : ACC_MEM_LO.toNat ≤ (b.slotPtr 1).toNat := (b.slot_info (hNd 1)).1
-  have hHi1 : (b.slotPtr 1).toNat + 88 + (b.acct 1).data.size + 10240 < 2 ^ 64 :=
-    (b.slot_info (hNd 1)).2.1
-  have hLo2 : ACC_MEM_LO.toNat ≤ (b.slotPtr 2).toNat := (b.slot_info (hNd 2)).1
-  have hHi2 : (b.slotPtr 2).toNat + 88 + (b.acct 2).data.size + 10240 < 2 ^ 64 :=
-    (b.slot_info (hNd 2)).2.1
+    ∃ uB2 : SvmState,
+      Percolator.Verify.TypedVaultWithdrawExists.hwCpi a payout mk nm uB2 = .ok () post ∧
+      uB2.readU64 (b.dataPtr 0 + PvOff.totalShares) =
+        (serializeTxWithCpi c metas sg ix vaultProgId hCpi).readU64
+          (b.dataPtr 0 + PvOff.totalShares) - burn ∧
+      MemStackOr b.sPre uB2 (BelowSlot3 b) ∧
+      AccMemUnchanged b.sPre uB2 (b.slotPtr 0) 92 ∧
+      uB2.cpiHandler = uB1.cpiHandler := by
+  have hLo0 := (b.slot_info (hNd 0)).1
+  have hHi0 := (b.slot_info (hNd 0)).2.1
+  have hLo1 := (b.slot_info (hNd 1)).1
+  have hHi1 := (b.slot_info (hNd 1)).2.1
+  have hLo2 := (b.slot_info (hNd 2)).1
+  have hHi2 := (b.slot_info (hNd 2)).2.1
+  have hS0 : (b.acct 0).data.size = 304 := hSz0
+  have hS1 : (b.acct 1).data.size = 152 := hSz1
   have hStkHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have hD12 := slotDisjoint (b := b) (i := 1) (j := 2) (by decide) (hNd 1) (hNd 2)
-  change (b.slotPtr 1).toNat + 88 + (b.acct 1).data.size + 10240 ≤ (b.slotPtr 2).toNat ∨
-    (b.slotPtr 2).toNat + 88 + (b.acct 2).data.size + 10240 ≤ (b.slotPtr 1).toNat at hD12
-  rw [hSz1] at hD12 hHi1
-  change (b.slotPtr 1).toNat + 88 + 152 + 10240 ≤ (b.slotPtr 2).toNat ∨
-    (b.slotPtr 2).toNat + 88 + (b.acct 2).data.size + 10240 ≤ (b.slotPtr 1).toNat at hD12
-  change (b.slotPtr 1).toNat + 88 + 152 + 10240 < 2 ^ 64 at hHi1
-  have hRODisj : spansDisjoint a.receipt 240 a.owner 88 := by
-    rw [er, eo]
-    unfold spansDisjoint
-    change (b.slotPtr 1).toNat + 240 ≤ (b.slotPtr 2).toNat ∨
-      (b.slotPtr 2).toNat + 88 ≤ (b.slotPtr 1).toNat
+  have hDisj (i j : Fin 11) (hij : i ≠ j) :
+      (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size ≤ (b.slotPtr j.val).toNat ∨
+      (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size ≤ (b.slotPtr i.val).toNat := by
+    have h : (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + 10240 ≤ (b.slotPtr j.val).toNat ∨
+        (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + 10240 ≤ (b.slotPtr i.val).toNat :=
+      slotDisjoint (b := b) (i := i) (j := j) hij (hNd i) (hNd j)
     omega
+  have hD12 := hDisj 1 2 (by decide)
+  have hD01 := hDisj 0 1 (by decide)
+  have hD02 := hDisj 0 2 (by decide)
+  dsimp only [Fin.val_zero, Fin.val_one, Fin.val_two] at hLo0 hHi0 hLo1 hHi1 hLo2 hHi2 hD12 hD01 hD02
   unfold Percolator.Verify.TypedVaultWithdrawExists.hwB2 at hB2Run
   obtain ⟨_, uB2, hApply, hCpiRun⟩ := (bind_ok_iff ..).mp hB2Run
-  obtain rfl := vault_withdraw_zero_cpi_state hCpiRun
-  have hRSp : SpanValid a.receipt 240 := by
-    rw [er]
-    exact ⟨by omega, by change (b.slotPtr 1).toNat + 240 < 2 ^ 64
-                        omega⟩
-  have hOSp : SpanValid a.owner 88 := by
-    rw [eo]
-    exact ⟨by omega, by change (b.slotPtr 2).toNat + 88 < 2 ^ 64
-                        omega⟩
-  have hAppFr := applyWithdraw_frame hRSp hOSp hRODisj hRoom hHi hApply
-  have hB2B3 : MemStackOr b.sPre post (BelowSlot3 b) := by
-    have hB1' : MemStackOr aligned uB1 (BelowSlot3 b) :=
-      hB1Fr.weaken (fun x h => by
-        rcases h with hW0 | hW1
-        · rw [ev] at hW0
-          exact data_belowSlot3 b hNd (j := 0) (by decide) (by rw [hSz0]
-                                                               decide) hW0
-        · rw [er] at hW1
-          exact data_belowSlot3 b hNd (j := 1) (by decide) (by rw [hSz1]
-                                                               decide) hW1)
-    have hApp' : MemStackOr uB1 post (BelowSlot3 b) :=
-      hAppFr.weaken (fun x h => by
-        rcases h with hR | hO
-        · rw [er] at hR
-          exact slot_prefix_belowSlot3 b hNd (j := 1) (by decide) (by rw [hSz1]
-                                                                      decide) hR
-        · rw [eo] at hO
-          exact slot_prefix_belowSlot3 b hNd (j := 2) (by decide) (by change 88 ≤ 88 + _
-                                                                      omega) hO)
-    exact ((hAlB3.trans_union hB1').weaken (fun _ h => h.elim id id) |>.trans_union hApp').weaken
+  have hAppFr := applyWithdraw_frame
+    (by rw [er]
+        exact ⟨by omega, by change (b.slotPtr 1).toNat + 240 < 2 ^ 64
+                            omega⟩)
+    (by rw [eo]
+        exact ⟨by omega, by change (b.slotPtr 2).toNat + 88 < 2 ^ 64
+                            omega⟩)
+    (by rw [er, eo]
+        change (b.slotPtr 1).toNat + 240 ≤ _ ∨ (b.slotPtr 2).toNat + 88 ≤ _
+        omega) hRoom hHi hApply
+  have hB2B3 : MemStackOr b.sPre uB2 (BelowSlot3 b) := by
+    have h0 := hFrAl.weaken (fun _ h => data_belowSlot3 b hNd (j := 0) (by decide)
+      (by change 304 ≤ _
+          omega) h)
+    have h1 := hB1Fr.weaken (fun _ h => h.elim
+      (fun hW => data_belowSlot3 b hNd (j := 0) (by decide) (by change 160 ≤ _
+                                                                omega) (ev ▸ hW))
+      (fun hW => data_belowSlot3 b hNd (j := 1) (by decide) (by change 152 ≤ _
+                                                                omega) (er ▸ hW)))
+    have h2 := hAppFr.weaken (fun _ h => h.elim
+      (fun hR => slot_prefix_belowSlot3 b hNd (j := 1) (by decide) (by change 240 ≤ 88 + _
+                                                                       omega) (er ▸ hR))
+      (fun hO => slot_prefix_belowSlot3 b hNd (j := 2) (by decide) (by change 88 ≤ 88 + _
+                                                                       omega) (eo ▸ hO)))
+    exact ((h0.trans_union h1).weaken (fun _ h => h.elim id id) |>.trans_union h2).weaken
       (fun _ h => h.elim id id)
-  have hD01 := slotDisjoint (b := b) (i := 0) (j := 1) (by decide) (hNd 0) (hNd 1)
-  have hD02 := slotDisjoint (b := b) (i := 0) (j := 2) (by decide) (hNd 0) (hNd 2)
-  change (b.slotPtr 0).toNat + 88 + (b.acct 0).data.size + 10240 ≤ (b.slotPtr 1).toNat ∨
-    (b.slotPtr 1).toNat + 88 + (b.acct 1).data.size + 10240 ≤ (b.slotPtr 0).toNat at hD01
-  change (b.slotPtr 0).toNat + 88 + (b.acct 0).data.size + 10240 ≤ (b.slotPtr 2).toNat ∨
-    (b.slotPtr 2).toNat + 88 + (b.acct 2).data.size + 10240 ≤ (b.slotPtr 0).toNat at hD02
-  rw [hSz0, hSz1] at hD01
-  rw [hSz0] at hD02
-  change (b.slotPtr 0).toNat + 88 + 304 + 10240 ≤ (b.slotPtr 1).toNat ∨
-    (b.slotPtr 1).toNat + 88 + 152 + 10240 ≤ (b.slotPtr 0).toNat at hD01
-  change (b.slotPtr 0).toNat + 88 + 304 + 10240 ≤ (b.slotPtr 2).toNat ∨
-    (b.slotPtr 2).toNat + 88 + (b.acct 2).data.size + 10240 ≤ (b.slotPtr 0).toNat at hD02
-  have hHi0 : (b.slotPtr 0).toNat + 88 + (b.acct 0).data.size + 10240 < 2 ^ 64 :=
-    (b.slot_info (hNd 0)).2.1
   have hDP0 : (b.dataPtr 0).toNat = (b.slotPtr 0).toNat + 88 :=
     dataPtr_toNat_of_lt (a := b.slotPtr 0) (by omega)
+  have hDP1 : (b.dataPtr 1).toNat = (b.slotPtr 1).toNat + 88 :=
+    dataPtr_toNat_of_lt (a := b.slotPtr 1) (by omega)
   have hF0 := hVSpan.field_noWrap (by decide : PvOff.totalShares.toNat + 8 ≤ PvOff.size.toNat)
-  have hShEq := hAppFr.readU64_outside hVSpan (off := PvOff.totalShares) (by decide) (fun x hx hw => by
+  have hFP := hVSpan.field_noWrap (by decide : PvOff.totalPendingShares.toNat + 8 ≤ PvOff.size.toNat)
+  have hRSpan : SpanValid (b.dataPtr 1) PvRecOff.size :=
+    slot_data_spanValid b hNd 1 (Nat.le_of_eq hSz1.symm)
+  have hFC := hRSpan.field_noWrap (by decide : PvRecOff.cumShareSlots.toNat + 16 ≤ PvRecOff.size.toNat)
+  have hNot12 (x : Ptr) (hx : (b.slotPtr 0).toNat ≤ x.toNat ∧ x.toNat < (b.slotPtr 0).toNat + 392)
+      (hw : inSpan a.receipt 240 x ∨ inSpan a.owner 88 x) : False := by
     rw [er, eo] at hw
+    rcases hw with hW | hW
+    · change (b.slotPtr 1).toNat ≤ _ ∧ _ < (b.slotPtr 1).toNat + 240 at hW
+      omega
+    · change (b.slotPtr 2).toNat ≤ _ ∧ _ < (b.slotPtr 2).toNat + 88 at hW
+      omega
+  have hShEq := hAppFr.readU64_outside hVSpan (off := PvOff.totalShares) (by decide) (fun x hx hw => by
     unfold inSpan at hx
     rw [hF0.1, hDP0] at hx
-    change (b.slotPtr 0).toNat + 88 + 152 ≤ x.toNat ∧
-      x.toNat < (b.slotPtr 0).toNat + 88 + 152 + 8 at hx
-    rcases hw with hW1 | hW2
-    · unfold inSpan at hW1
-      change (b.slotPtr 1).toNat ≤ x.toNat ∧ x.toNat < (b.slotPtr 1).toNat + 240 at hW1
-      omega
-    · unfold inSpan at hW2
-      change (b.slotPtr 2).toNat ≤ x.toNat ∧ x.toNat < (b.slotPtr 2).toNat + 88 at hW2
+    change (b.slotPtr 0).toNat + 88 + 152 ≤ _ ∧ _ < (b.slotPtr 0).toNat + 88 + 152 + 8 at hx
+    exact hNot12 x (by omega) hw)
+  have evD : a.vault.dataPtr = b.dataPtr 0 := congrArg AccountView.dataPtr ev
+  have erD : a.receipt.dataPtr = b.dataPtr 1 := congrArg AccountView.dataPtr er
+  have hHdr0 : AccMemUnchanged b.sPre uB2 (b.slotPtr 0) 92 := fun x hx => by
+    change (b.slotPtr 0).toNat ≤ x.toNat ∧ x.toNat < (b.slotPtr 0).toNat + 92 at hx
+    have hE1 : aligned.mem x = b.sPre.mem x := hFrAl x (fun h => h.elim (by omega) fun hW => by
+      unfold inSpan at hW
+      rw [hFP.1, hDP0] at hW
+      change _ + 88 + 296 ≤ _ ∧ _ at hW
       omega)
+    have hE2 : uB1.mem x = aligned.mem x := hB1Fr x (fun h => h.elim (by omega) fun hW => hW.elim
+      (fun h0 => by
+        rw [evD] at h0
+        unfold inSpan at h0
+        rw [hF0.1, hDP0] at h0
+        change _ + 88 + 152 ≤ _ ∧ _ at h0
+        omega)
+      (fun h1 => by
+        rw [erD] at h1
+        unfold inSpan at h1
+        rw [hFC.1, hDP1] at h1
+        change _ + 88 + 136 ≤ _ ∧ _ < _ + 88 + 136 + 16 at h1
+        omega))
+    have hE3 : uB2.mem x = uB1.mem x := hAppFr x (fun h => h.elim (by omega) (hNot12 x (by omega)))
+    exact (hE3.trans (hE2.trans hE1)).symm
   rw [ev] at hTot1
-  exact ⟨hShEq.trans hTot1, hB2B3⟩
+  exact ⟨uB2, hCpiRun, hShEq.trans hTot1, hB2B3, hHdr0,
+    Percolator.Verify.TypedVaultQueueNiWithdrawCfg.applyWithdraw_cpi hApply⟩
 
 #print axioms belowSlot3_readU64
 #print axioms applyWithdraw_frame
-#print axioms withdraw_zero_payout_post
+#print axioms withdraw_pre_cpi_post
 
 end Percolator.Verify.TypedVaultQueueNiWithdrawAux
 

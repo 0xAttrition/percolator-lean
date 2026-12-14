@@ -66,7 +66,12 @@ theorem vault_deposit_dispatch_ratio_mono
     0 < (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat ∧
       0 < (s1.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat ∧
       vaultNavNat s T.pfl * (s1.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat ≤
-        vaultNavNat s1 T.pfl * (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat := by
+        vaultNavNat s1 T.pfl * (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat ∧
+      s1.readU32 T.pfl.dataPtr = MAGIC_PORTFOLIO ∧
+      (SpanValid T.pfl 88 → s1.readU64 (T.pfl + ABI.accDataLenOffset) = PflOff.size) ∧
+      (SpanValid T.pfl 88 → SpanValid T.perc 88 → accOwner s1 T.pfl = accKey s1 T.perc) ∧
+      depositTransferTail T.perc T.dex T.pfl T.depositor T.token T.mint T.dexVault T.tokProg
+        (s.readU64 (T.ix.ptr + 1)) sPost = .ok () s1 := by
   obtain ⟨_, after, _, hPostEval, hSup, hCap, hNoOver, _, _⟩ :=
     dispatch_spot_no_dilution_final_nav T op run layout count room shares mul applyRun
       supplyLayout linked geometry scan beforeRoom afterRoom cursors nav fit
@@ -78,39 +83,45 @@ theorem vault_deposit_dispatch_ratio_mono
         rw [hPre]
         exact h0
       exact shares (UInt64.toNat_inj.mp h0')
+  unfold evalFreshPvNav at hPostEval
+  obtain ⟨mCtx, sCtx, hCtx, hNavRun⟩ := (bind_ok_iff ..).mp hPostEval
+  have hCtxFr : MemStackOr s1 sCtx (fun _ => False) ∧ MathSpecs.StackStep s1 sCtx 24 := by
+    unfold freshNavContext at hCtx
+    have hRm : MathSpecs.StackRoom s1 24 := ⟨by have := afterRoom.1
+                                                omega, afterRoom.2⟩
+    svm_symexec hCtx
+    refine ⟨?_, hstack.mono (by decide)⟩
+    have below (off : UInt64) (hOff : off.toNat + 8 ≤ 24) {x : Ptr}
+        (hw : WSpan (ctx + off) 8 x) : x.toNat < STACK_MEM_HI.toNat := by
+      have h1 := afterRoom.1
+      have h2 := afterRoom.2
+      have hMax : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+      have hC : ctx.toNat + 24 ≤ STACK_MEM_HI.toNat := by omega
+      have hAdd1 : (ctx + off).toNat = ctx.toNat + off.toNat := u64_add_toNat_noWrap (by omega)
+      have hIn : inSpan (ctx + off) 8 x := by
+        rw [← WSpan.iff_inSpan]
+        · exact hw
+        · rw [hAdd1]
+          change ctx.toNat + off.toNat + 8 ≤ 2 ^ 64
+          omega
+      unfold inSpan at hIn
+      rw [hAdd1] at hIn
+      change ctx.toNat + off.toNat ≤ x.toNat ∧ x.toNat < ctx.toNat + off.toNat + 8 at hIn
+      omega
+    intro x hx
+    apply hframe.mem x
+    rintro (hLo | ((h0 | h1) | h2))
+    · exact hx (Or.inl (Nat.lt_of_lt_of_le hLo afterRoom.2))
+    · exact hx (Or.inl (below 0 (by decide) h0))
+    · exact hx (Or.inl (below 8 (by decide) h1))
+    · exact hx (Or.inl (below 16 (by decide) h2))
+  have hNavGuards : sCtx.readU64 (T.pfl + ABI.accDataLenOffset) = PflOff.size ∧
+      accOwner sCtx T.pfl = accKey sCtx T.perc ∧ sCtx.readU32 T.pfl.dataPtr = MAGIC_PORTFOLIO := by
+    have hRun := hNavRun
+    unfold loadFreshPvNav at hRun
+    svm_symexec hRun 10
+    exact ⟨hreq_2, hreq_1, by simpa only [PflOff.magic, PortfolioHeader.magicOff, u64_add_0] using hreq_3⟩
   have hPostNav : vaultNavNat s1 T.pfl = vaultNavNat s T.pfl + (s.readU64 (T.ix.ptr + 1)).toNat := by
-    unfold evalFreshPvNav at hPostEval
-    obtain ⟨mCtx, sCtx, hCtx, hNavRun⟩ := (bind_ok_iff ..).mp hPostEval
-    have hCtxFr : MemStackOr s1 sCtx (fun _ => False) ∧ MathSpecs.StackStep s1 sCtx 24 := by
-      unfold freshNavContext at hCtx
-      have hRm : MathSpecs.StackRoom s1 24 := ⟨by have := afterRoom.1
-                                                  omega, afterRoom.2⟩
-      svm_symexec hCtx
-      refine ⟨?_, hstack.mono (by decide)⟩
-      have below (off : UInt64) (hOff : off.toNat + 8 ≤ 24) {x : Ptr}
-          (hw : WSpan (ctx + off) 8 x) : x.toNat < STACK_MEM_HI.toNat := by
-        have h1 := afterRoom.1
-        have h2 := afterRoom.2
-        have hMax : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-        have hC : ctx.toNat + 24 ≤ STACK_MEM_HI.toNat := by omega
-        have hAdd1 : (ctx + off).toNat = ctx.toNat + off.toNat := u64_add_toNat_noWrap (by omega)
-        have hIn : inSpan (ctx + off) 8 x := by
-          rw [← WSpan.iff_inSpan]
-          · exact hw
-          · rw [hAdd1]
-            change ctx.toNat + off.toNat + 8 ≤ 2 ^ 64
-            omega
-        unfold inSpan at hIn
-        rw [hAdd1] at hIn
-        change ctx.toNat + off.toNat ≤ x.toNat ∧ x.toNat < ctx.toNat + off.toNat + 8 at hIn
-        omega
-      intro x hx
-      apply hframe.mem x
-      rintro (hLo | ((h0 | h1) | h2))
-      · exact hx (Or.inl (Nat.lt_of_lt_of_le hLo afterRoom.2))
-      · exact hx (Or.inl (below 0 (by decide) h0))
-      · exact hx (Or.inl (below 8 (by decide) h1))
-      · exact hx (Or.inl (below 16 (by decide) h2))
     have hCap1 := loadFreshPvNav_totCap (by have := hCtxFr.2.1
                                             have := afterRoom.1
                                             omega) (Nat.le_trans hCtxFr.2.2 afterRoom.2)
@@ -122,7 +133,9 @@ theorem vault_deposit_dispatch_ratio_mono
       unfold vaultNavNat
       rw [hRd PflOff.capital (by decide), hRd PflOff.totalLockedMm (by decide)]
     rw [← hNavEqCtx, ← hCap1, u64_add_toNat_noWrap fit, nav]
-  have hAddNW : (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat + minted.toNat < 2 ^ 64 := by
+  have hAddAndTail : (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat + minted.toNat < 2 ^ 64 ∧
+      depositTransferTail T.perc T.dex T.pfl T.depositor T.token T.mint T.dexVault T.tokProg
+        (s.readU64 (T.ix.ptr + 1)) sPost = .ok () s1 := by
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
       hp', c0', c1', c2', c3', c4', c5', c6', c7', c8',
       hR', hCl', hCn', _, hCt', hNv', hSp', _, _, hAm', hTt', hAr'⟩ :=
@@ -163,35 +176,52 @@ theorem vault_deposit_dispatch_ratio_mono
     cases hnv2
     obtain ⟨_, hsp2⟩ := SvmStep.ok.inj (T.spotRun.symm.trans hSp')
     cases hsp2
-    obtain ⟨m', tot', _, _, _, _, _, _, hAr⟩ := hAr' room
+    obtain ⟨m', tot', sPre', sPost', hApp', hTail', _, _, hAr⟩ := hAr' room
     obtain ⟨hMul', _, hTot', _, _, _, _⟩ := hAr (hTt' ▸ shares)
     rw [hAm', hTt'] at hMul'
     cases hMul'.symm.trans mul
     rw [hTt', hPre] at hTot'
     have hLt := tot'.toNat_lt
-    omega
+    have hTotEq : tot' = s.readU64 (T.vault.dataPtr + PvOff.totalShares) + minted := by
+      apply UInt64.toNat_inj.mp
+      rw [u64_add_toNat_noWrap (by omega), ← hTot']
+    rw [hAm', hTotEq] at hApp'
+    rw [hAm'] at hTail'
+    cases (SvmStep.ok.inj (hApp'.symm.trans applyRun)).2
+    exact ⟨by omega, hTail'⟩
   have hS1Nat : (s1.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat =
       (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat + minted.toNat := by
-    rw [hSup, u64_add_toNat_noWrap hAddNW]
-  refine ⟨hS0Pos, by omega, ?_⟩
-  rw [hS1Nat, hPostNav]
-  calc vaultNavNat s T.pfl *
-        ((s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat + minted.toNat)
-      = vaultNavNat s T.pfl * (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat +
-          minted.toNat * vaultNavNat s T.pfl := by
-        rw [Nat.mul_add, Nat.mul_comm (vaultNavNat s T.pfl) minted.toNat]
-    _ ≤ vaultNavNat s T.pfl * (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat +
-          (s.readU64 (T.ix.ptr + 1)).toNat *
+    rw [hSup, u64_add_toNat_noWrap hAddAndTail.1]
+  refine ⟨hS0Pos, by omega, ?_, ?_, ?_, ?_, hAddAndTail.2⟩
+  · rw [hS1Nat, hPostNav]
+    calc vaultNavNat s T.pfl *
+          ((s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat + minted.toNat)
+        = vaultNavNat s T.pfl * (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat +
+            minted.toNat * vaultNavNat s T.pfl := by
+          rw [Nat.mul_add, Nat.mul_comm (vaultNavNat s T.pfl) minted.toNat]
+      _ ≤ vaultNavNat s T.pfl * (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat +
+            (s.readU64 (T.ix.ptr + 1)).toNat *
+              (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat :=
+          Nat.add_le_add_left hNoOver _
+      _ = (vaultNavNat s T.pfl + (s.readU64 (T.ix.ptr + 1)).toNat) *
             (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat :=
-        Nat.add_le_add_left hNoOver _
-    _ = (vaultNavNat s T.pfl + (s.readU64 (T.ix.ptr + 1)).toNat) *
-          (s.readU64 (T.vault.dataPtr + PvOff.totalShares)).toNat :=
-        (Nat.add_mul _ _ _).symm
+          (Nat.add_mul _ _ _).symm
+  · have hM := hCtxFr.1.readU32_outside layout.portfolioValid (off := 0) (by decide) (fun _ _ h => h)
+    rw [u64_add_0] at hM
+    exact hM.symm.trans hNavGuards.2.2
+  · intro hSpP
+    have hL := hCtxFr.1.readU64_outside hSpP (off := ABI.accDataLenOffset) (by decide) (fun _ _ h => h)
+    exact hL.symm.trans hNavGuards.1
+  · intro hSpP hSpC
+    have hO := hCtxFr.1.readPubkey_outside hSpP (off := ABI.accOwnerOffset) (by decide) (fun _ _ h => h)
+    have hK := hCtxFr.1.readPubkey_outside hSpC (off := ABI.accKeyOffset) (by decide) (fun _ _ h => h)
+    exact hO.symm.trans (hNavGuards.2.1.trans hK)
 
 /-- Compiled Core `handleDepositCollateral` crediting `vaultPfl` increases
-`vaultCapNav` without wrapping and leaves read-only `vault` and `rKey` intact. -/
+`vaultCapNav` without wrapping, preserves `isLiveVaultPfl`, and leaves read-only
+`vault` and `rKey` intact. -/
 theorem core_depositCollateral_vault_ni
-    {vaultProgId percProgId vault vaultPfl rKey : Pubkey} {c : Chain}
+    {percProgId vault vaultPfl rKey : Pubkey} {c : Chain}
     {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {hCpi : VerifyCpiHandler}
     {post : SvmState} (hB : AgaveTxBounds c metas sg ix)
     (hPol : CpiPolicyAgave percProgId hCpi) (hNe22 : percProgId ≠ splToken2022ProgId)
@@ -199,27 +229,29 @@ theorem core_depositCollateral_vault_ni
       (serializeTxWithCpi c metas sg ix percProgId hCpi) = .ok () post)
     (hVaultRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ vault)
     (hRecRO : ∀ m ∈ metas, m.isWritable = true → m.key ≠ rKey)
-    (hPflKey : (metas[1]?).map TxAccMeta.key = some vaultPfl)
-    (hStd : ∀ b : TxSlotBundle c metas sg ix percProgId 7,
-      TypedToken2022Vault.StandardTransfer b 3 5 4)
-    (live : VaultLive vaultProgId percProgId vault vaultPfl c) :
+    (hPflKey : (metas[1]?).map TxAccMeta.key = some vaultPfl) :
     let c' := commitTx c metas sg post
-    c'.accts rKey = c.accts rKey ∧
-      c'.accts vault = c.accts vault ∧
+    c'.accts rKey = c.accts rKey ∧ c'.accts vault = c.accts vault ∧
+      isLiveVaultPfl percProgId c' vaultPfl ∧
       vaultCapNav c vaultPfl ≤ vaultCapNav c' vaultPfl ∧
       vaultTotalShares c' vault = vaultTotalShares c vault := by
-  obtain ⟨b, auth, _, _, _, _, facts, _, hNW⟩ :=
+  obtain ⟨b, _, _, _, _, hPre, facts, _, hNW⟩ :=
     handleDepositCollateral_complete_noWrap hB hPol hNe22 run
-  have hVP := facts.2 (auth.vaultOwner.symm.trans (hStd b).destination.1)
   have hKey1 : b.key 1 = vaultPfl := by
     simpa [TxSlotBundle.key, TxSlotBundle.accMeta,
       List.getElem?_eq_getElem (Nat.lt_of_lt_of_le (by decide : 1 < 7) b.hLen)] using hPflKey
-  obtain ⟨a', ha', hHdrEq⟩ := hVP.stateCommit
+  obtain ⟨a', ha', hOwn', hSz', hHdrEq⟩ := facts.1.stateCommit
   rw [hKey1] at ha'
   have hPreEq : (b.acct 1).data = (c.acctOrEmpty vaultPfl).data := by
     simp only [TxSlotBundle.acct, hKey1]
   have hCap := congrArg PortfolioHeader.capital hHdrEq
   have hLock := congrArg PortfolioHeader.totalLockedMm hHdrEq
+  have hMag : byteArrayReadU32 a'.data 0 = MAGIC_PORTFOLIO := by
+    have hM := congrArg PortfolioHeader.magic hHdrEq
+    change byteArrayReadU32 a'.data 0 = byteArrayReadU32 (b.acct 1).data 0 at hM
+    exact hM.trans hPre.stMagic
+  have hLivePfl : isLiveVaultPfl percProgId (commitTx c metas sg post) vaultPfl :=
+    ⟨a', ha', hOwn'.trans hPre.stOwner, hSz'.trans hPre.stSize, hMag⟩
   have hCapPre : (PortfolioHeader.readBytes (b.acct 1).data).capital =
       byteArrayReadU64 (c.acctOrEmpty vaultPfl).data PflOff.capital.toNat := by
     change byteArrayReadU64 (b.acct 1).data PortfolioHeader.capitalOff.toNat =
@@ -233,10 +265,7 @@ theorem core_depositCollateral_vault_ni
           byteArrayReadU64 ix 1 := by
       change (PortfolioHeader.readBytes a'.data).capital = _
       rw [hCap, hCapPre]
-    have hNW' : (byteArrayReadU64 (c.acctOrEmpty vaultPfl).data PflOff.capital.toNat).toNat +
-        (byteArrayReadU64 ix 1).toNat < 2 ^ 64 := by
-      simpa [hCapPre] using hNW
-    rw [hCapPost, u64_add_toNat_noWrap hNW']
+    rw [hCapPost, u64_add_toNat_noWrap (by simpa [hCapPre] using hNW)]
   have hLock' : byteArrayReadU64 a'.data PflOff.totalLockedMm.toNat =
       byteArrayReadU64 (c.acctOrEmpty vaultPfl).data PflOff.totalLockedMm.toNat := by
     change (PortfolioHeader.readBytes a'.data).totalLockedMm =
@@ -247,8 +276,7 @@ theorem core_depositCollateral_vault_ni
   have hShEq : vaultTotalShares (commitTx c metas sg post) vault = vaultTotalShares c vault := by
     unfold vaultTotalShares Chain.acctOrEmpty
     rw [hVEq]
-  have _ := live
-  refine ⟨hRecEq, hVEq, ?_, hShEq⟩
+  refine ⟨hRecEq, hVEq, hLivePfl, ?_, hShEq⟩
   unfold vaultCapNav
   rw [AgaveAuto.acctOrEmpty_eq_of_lookup ha', hCap', hLock']
   omega

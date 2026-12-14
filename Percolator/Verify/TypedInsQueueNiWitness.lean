@@ -5,10 +5,10 @@ import LeanSVM.Verify.Hygiene
 # Concrete Compiled `InsuranceModule.dispatch` Non-Vacuity Witness (Issue #134)
 
 Executes compiled `InsuranceModule.dispatch` Op 5 (`CancelWithdraw`) by another
-LP on a real serialized chain (`b.chain ≠ a.chain`), instantiating BOTH
-`compiled_ins_queue_ni_fronting_allowed` and `compiled_ins_buf_queue_ni_exact`
-while keeping a protected matured receipt untouched and preserving exact payouts
-for both insurance (`1000`) and buffer (`800`).
+LP on a real serialized chain (`b.chain ≠ a.chain`) with `withdrawDelaySlots = 10`
+matching queued pending shares, instantiating BOTH `compiled_ins_queue_ni_fronting_allowed`
+and `compiled_ins_buf_queue_ni_exact` with explicit protected matured insurance AND
+buffer receipts and partial prorated burns (`burn = 200 ≤ 400`).
 -/
 
 namespace Percolator.Verify.TypedInsQueueNiWitness
@@ -40,34 +40,42 @@ private def iInsPool : Pubkey := wKey 502
 private def iBufPool : Pubkey := wKey 503
 private def iOtherRec : Pubkey := wKey 505
 private def iOtherOwn : Pubkey := wKey 506
-private def iProtRec : Pubkey := wKey 507
+private def iProtInsRec : Pubkey := wKey 507
 private def iProtOwn : Pubkey := wKey 508
+private def iProtBufRec : Pubkey := wKey 509
 
 private def iMktData : ByteArray :=
   wU32 MAGIC_MARKET ++ ByteArray.mk #[0, 0, u64Byte 2000 0, u64Byte 2000 1] ++
     wWord 7 ++ wZeros 168 ++ wWord 6000 ++ wZeros 168 ++ wWord 0 ++
     wPub iInsPool ++ wWord 4000 ++ wPub iBufPool ++ wZeros 24
 
+/-- 168-byte pool with `cooldownSlots = 5`, `totalShares = 2000`, `market = iMktKey`,
+`withdrawDelaySlots = 10` (matching the queued pending shares), `marketId = 7`. -/
 private def iPoolData (kind : UInt8) : ByteArray :=
   wU32 MAGIC_INS_POOL ++ ByteArray.mk #[0, kind, 0, 0] ++
-    wWord 5 ++ wWord 2000 ++ wZeros 64 ++ wPub iMktKey ++ wZeros 40 ++ wWord 7
+    wWord 5 ++ wWord 2000 ++ wZeros 64 ++ wPub iMktKey ++ wZeros 32 ++ wWord 10 ++ wWord 7
 
 private def iOtherRecData : ByteArray :=
   wWord MAGIC_INS_RECPT.toUInt64 ++ wWord 1 ++ wPub iInsPool ++ wPub iOtherOwn ++
     wWord 0 ++ wWord 1 ++ wWord 1 ++ wZeros 32
 
-private def iProtRecData : ByteArray :=
+private def iProtInsRecData : ByteArray :=
   wWord MAGIC_INS_RECPT.toUInt64 ++ wWord 400 ++ wPub iInsPool ++ wPub iProtOwn ++
     wWord 0 ++ wWord 400 ++ wWord 5 ++ wWord 0 ++ wWord 0 ++ wWord 1000 ++ wWord 400
+
+private def iProtBufRecData : ByteArray :=
+  wWord MAGIC_INS_RECPT.toUInt64 ++ wWord 400 ++ wPub iBufPool ++ wPub iProtOwn ++
+    wWord 0 ++ wWord 400 ++ wWord 5 ++ wWord 0 ++ wWord 0 ++ wWord 800 ++ wWord 400
 
 private def iMktAcct : ChainAcct := wAcct iMktKey concreteTypedWorld.progId iMktData
 private def iInsAcct : ChainAcct := wAcct iInsPool iModProg (iPoolData 0)
 private def iBufAcct : ChainAcct := wAcct iBufPool iModProg (iPoolData 1)
-private def iProtAcct : ChainAcct := wAcct iProtRec iModProg iProtRecData
+private def iProtInsAcct : ChainAcct := wAcct iProtInsRec iModProg iProtInsRecData
+private def iProtBufAcct : ChainAcct := wAcct iProtBufRec iModProg iProtBufRecData
 
 private def iAccts : List ChainAcct :=
   [iMktAcct, iInsAcct, iBufAcct, wAcct iOtherRec iModProg iOtherRecData,
-    wAcct iOtherOwn iModProg .empty, iProtAcct]
+    wAcct iOtherOwn iModProg .empty, iProtInsAcct, iProtBufAcct]
 
 private def iChain0 : Chain where
   accts := fun k => iAccts.find? (fun a => a.key == k)
@@ -117,12 +125,21 @@ private theorem iLookupBuf : iChain0.accts iBufPool = some iBufAcct := by
   apply List.find?_cons_of_pos
   decide +kernel
 
-private theorem iLookupProt : iChain0.accts iProtRec = some iProtAcct := by
-  change iAccts.find? (fun a => a.key == iProtRec) = some iProtAcct
+private theorem iLookupProtIns : iChain0.accts iProtInsRec = some iProtInsAcct := by
+  change iAccts.find? (fun a => a.key == iProtInsRec) = some iProtInsAcct
   unfold iAccts
   rw [List.find?_cons_of_neg (by decide +kernel), List.find?_cons_of_neg (by decide +kernel),
     List.find?_cons_of_neg (by decide +kernel), List.find?_cons_of_neg (by decide +kernel),
     List.find?_cons_of_neg (by decide +kernel)]
+  apply List.find?_cons_of_pos
+  decide +kernel
+
+private theorem iLookupProtBuf : iChain0.accts iProtBufRec = some iProtBufAcct := by
+  change iAccts.find? (fun a => a.key == iProtBufRec) = some iProtBufAcct
+  unfold iAccts
+  rw [List.find?_cons_of_neg (by decide +kernel), List.find?_cons_of_neg (by decide +kernel),
+    List.find?_cons_of_neg (by decide +kernel), List.find?_cons_of_neg (by decide +kernel),
+    List.find?_cons_of_neg (by decide +kernel), List.find?_cons_of_neg (by decide +kernel)]
   apply List.find?_cons_of_pos
   decide +kernel
 
@@ -153,42 +170,60 @@ private theorem iBound1 : Bound iTrack iChain1 iNav :=
     ⟨p, (iRO (by decide +kernel)).trans hp, hrest⟩, iBound0.cash⟩
 
 /-- Concrete state-changing compiled `InsuranceModule.dispatch` witness proving
-non-vacuity of `compiled_ins_queue_ni_fronting_allowed` and `compiled_ins_buf_queue_ni_exact`. -/
+non-vacuity of `compiled_ins_queue_ni_fronting_allowed` and
+`compiled_ins_buf_queue_ni_exact` with realistic `withdrawDelaySlots = 10`, explicit
+protected matured insurance AND buffer receipts, and partial prorated burn `200 ≤ 400`. -/
 theorem compiled_ins_queue_ni_witness :
     ∃ (a b : Snapshot iTrack) (log : List (Snapshot iTrack × Snapshot iTrack)),
-      CompiledInsBufQueueTrace iTrack iProtRec a log b ∧
-      b.chain ≠ a.chain ∧ b.chain.accts iProtRec = a.chain.accts iProtRec ∧
-      ProtectedInsReceipt b.chain iModProg iInsPool iProtRec iProtOwn 400 400 5 1000 0 ∧
+      CompiledInsBufQueueTrace iTrack iProtInsRec iProtBufRec a log b ∧
+      b.chain ≠ a.chain ∧
+      fieldNat (a.chain.acctOrEmpty iInsPool) InsPoolOff.withdrawDelaySlots = 10 ∧
+      fieldNat (a.chain.acctOrEmpty iBufPool) InsPoolOff.withdrawDelaySlots = 10 ∧
+      b.chain.accts iProtInsRec = a.chain.accts iProtInsRec ∧
+      ProtectedInsReceipt b.chain iModProg iInsPool iProtInsRec iProtOwn 400 400 5 1000 0 ∧
       Matured 5 0 5 b.chain.slot.toNat ∧
-      claimPayout 400 6000 2000 1000 ≤
-        claimPayout 400 (acctMktInsurance b.nav.market).toNat b.nav.insuranceShares 1000 ∧
-      claimPayout 400 4000 2000 1000 ≤
-        claimPayout 400 b.nav.buffer.cash b.nav.buffer.totalShares 1000 := by
+      b.chain.accts iProtBufRec = a.chain.accts iProtBufRec ∧
+      ProtectedInsReceipt b.chain iModProg iBufPool iProtBufRec iProtOwn 400 400 5 800 0 ∧
+      Matured 5 0 5 b.chain.slot.toNat ∧
+      proratedClaimPayout 200 6000 2000 1000 400 ≤
+        proratedClaimPayout 200 (acctMktInsurance b.nav.market).toNat
+          b.nav.insuranceShares 1000 400 ∧
+      proratedClaimPayout 200 4000 2000 800 400 ≤
+        proratedClaimPayout 200 b.nav.buffer.cash b.nav.buffer.totalShares 800 400 := by
   let a : Snapshot iTrack := ⟨iChain0, iNav, iBound0⟩
   let b : Snapshot iTrack := ⟨iChain1, iNav, iBound1⟩
   have hBnd : AgaveTxBounds iChain0 iMetas [iOtherOwn] iIx := by
     unfold AgaveTxBounds
     decide +kernel
-  have hStep : CompiledInsBufQueueStep iTrack iProtRec a b :=
+  have hStep : CompiledInsBufQueueStep iTrack iProtInsRec iProtBufRec a b :=
     .insQueueOp hBnd (Or.inr (Or.inr (Or.inr (Or.inl (by decide +kernel))))) rfl
       ⟨rfl, rfl, rfl⟩ (by
         intro m hm hw
         simp only [iMetas, List.mem_cons, List.not_mem_nil, or_false] at hm
         rcases hm with rfl | rfl
-        · decide +kernel
+        · exact ⟨by decide +kernel, by decide +kernel⟩
         · contradiction)
-  have hTr : CompiledInsBufQueueTrace iTrack iProtRec a [(a, b)] b := .snoc (.refl _) hStep
+  have hTr : CompiledInsBufQueueTrace iTrack iProtInsRec iProtBufRec a [(a, b)] b :=
+    .snoc (.refl _) hStep
   have hGood : a.nav.Good :=
     ⟨fun _ => by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
-  have hProt0 : ProtectedInsReceipt iChain0 iModProg iInsPool iProtRec iProtOwn
+  have hProtIns0 : ProtectedInsReceipt iChain0 iModProg iInsPool iProtInsRec iProtOwn
       400 400 5 1000 0 :=
-    ⟨iProtAcct, iLookupProt, rfl, by decide +kernel, by decide +kernel, by decide +kernel,
+    ⟨iProtInsAcct, iLookupProtIns, rfl, by decide +kernel, by decide +kernel, by decide +kernel,
+      by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+      by decide +kernel, by decide +kernel⟩
+  have hProtBuf0 : ProtectedInsReceipt iChain0 iModProg iBufPool iProtBufRec iProtOwn
+      400 400 5 800 0 :=
+    ⟨iProtBufAcct, iLookupProtBuf, rfl, by decide +kernel, by decide +kernel, by decide +kernel,
       by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
       by decide +kernel, by decide +kernel⟩
   have hMat0 : Matured 5 0 5 a.chain.slot.toNat := ⟨by decide +kernel, by decide +kernel⟩
-  obtain ⟨hRecEq, hProt1, hMat1, _, hInsPay, _⟩ := compiled_ins_queue_ni_fronting_allowed hTr hGood
-    hProt0 hMat0 (by decide +kernel) (by decide +kernel)
-  obtain ⟨_, _, _, hBufPay⟩ := compiled_ins_buf_queue_ni_exact hTr hGood
+  obtain ⟨hRecIEq, hProtIns1, hMatI1, _, hInsPay, _⟩ :=
+    compiled_ins_queue_ni_fronting_allowed (burn := 200) hTr hGood hProtIns0 hMat0
+      (by decide +kernel) (by decide +kernel)
+  obtain ⟨_, _, _, hRecBEq, hProtBuf1, hMatB1, _, hBufPay⟩ :=
+    compiled_ins_buf_queue_ni_exact (burnI := 200) (burnB := 200) hTr hGood
+      hProtIns0 hMat0 hProtBuf0 hMat0
   have hNe : b.chain ≠ a.chain := by
     have h0 : fieldNat (iChain0.acctOrEmpty iOtherRec) InsRecOff.pendingWithdrawShares = 1 := by
       decide +kernel
@@ -201,15 +236,18 @@ theorem compiled_ins_queue_ni_witness :
     omega
   have hIns0 : (acctMktInsurance a.nav.market).toNat = 6000 := by decide +kernel
   have hF0 : (acctMktInsFronted b.nav.market).toNat = 0 := by decide +kernel
-  have hIP : claimPayout 400 6000 2000 1000 ≤
-      claimPayout 400 (acctMktInsurance b.nav.market).toNat b.nav.insuranceShares 1000 :=
-    Nat.le_trans (Nat.le_of_eq (congrArg (fun x => claimPayout 400 x 2000 1000) hIns0.symm))
+  have hIP : proratedClaimPayout 200 6000 2000 1000 400 ≤
+      proratedClaimPayout 200 (acctMktInsurance b.nav.market).toNat
+        b.nav.insuranceShares 1000 400 :=
+    Nat.le_trans
+      (Nat.le_of_eq (congrArg (fun x => proratedClaimPayout 200 x 2000 1000 400) hIns0.symm))
       (hInsPay hF0)
   have hBP := hBufPay (by
     intro e he
     simp only [List.mem_singleton] at he
     rw [he])
-  exact ⟨a, b, [(a, b)], hTr, hNe, hRecEq, hProt1, hMat1, hIP, hBP⟩
+  exact ⟨a, b, [(a, b)], hTr, hNe, by decide +kernel, by decide +kernel,
+    hRecIEq, hProtIns1, hMatI1, hRecBEq, hProtBuf1, hMatB1, hIP, hBP⟩
 
 #print axioms compiled_ins_queue_ni_witness
 

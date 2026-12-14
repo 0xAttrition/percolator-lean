@@ -26,6 +26,18 @@ used by insurance pools (`cash = I`), buffer pools (`cash = B`), and
 def claimPayout (b cash totalShares exitCap : Nat) : Nat :=
   min (b * cash / totalShares) exitCap
 
+/-- Exact prorated queued withdrawal payout for any partial or full burn
+`0 < burn ≤ pending`: `min(floor(burn * cash / totalShares), floor(burn * exitCap / pending))`. -/
+def proratedClaimPayout (burn cash totalShares exitCap pending : Nat) : Nat :=
+  claimPayout burn cash totalShares (burn * exitCap / pending)
+
+/-- On a full burn `burn = pending > 0`, `proratedClaimPayout` reduces to `claimPayout`. -/
+theorem proratedClaimPayout_full {cash totalShares exitCap pending : Nat} (hP : 0 < pending) :
+    proratedClaimPayout pending cash totalShares exitCap pending =
+      claimPayout pending cash totalShares exitCap := by
+  unfold proratedClaimPayout
+  rw [Nat.mul_div_cancel_left exitCap hP]
+
 /-- Monotonicity of `claimPayout` from non-decreasing cash-per-share ratio. -/
 theorem claimPayout_mono_of_ratio {b cash0 S0 cash1 S1 exitCap : Nat}
     (hS0 : 0 < S0) (hS1 : 0 < S1) (hRatio : cash0 * S1 ≤ cash1 * S0) :
@@ -41,6 +53,13 @@ theorem claimPayout_mono_of_ratio {b cash0 S0 cash1 S1 exitCap : Nat}
       _ = b * cash1 * S0 := by ac_rfl
   unfold claimPayout
   omega
+
+/-- Monotonicity of `proratedClaimPayout` for any partial or full burn `burn`. -/
+theorem proratedClaimPayout_mono_of_ratio {burn cash0 S0 cash1 S1 exitCap pending : Nat}
+    (hS0 : 0 < S0) (hS1 : 0 < S1) (hRatio : cash0 * S1 ≤ cash1 * S0) :
+    proratedClaimPayout burn cash0 S0 exitCap pending ≤
+      proratedClaimPayout burn cash1 S1 exitCap pending :=
+  claimPayout_mono_of_ratio hS0 hS1 hRatio
 
 /-- Floor-minted deposit preserves both cash-per-share and combined-NAV-per-share
 ratios, even when `cash ≤ nav` (e.g., active insurance fronting `F > 0`). -/
@@ -258,6 +277,8 @@ theorem matured_of_slot_le {u d cd : Nat} {c0 c1 : Chain}
   matured_mono hM (UInt64.le_iff_toNat_le.mp hLe)
 
 #print axioms claimPayout_mono_of_ratio
+#print axioms proratedClaimPayout_full
+#print axioms proratedClaimPayout_mono_of_ratio
 #print axioms deposit_ratio_mono
 #print axioms withdraw_ratio_mono
 #print axioms insPoolStep_cash_ratio_of_no_fronting
