@@ -84,7 +84,12 @@ structure CoreVaultCpiPremises (s : SvmState)
   offCurve : ConcreteIsOffCurvePda (accKey s vault)
 
 
-private theorem cpi7_vault_spl_token_data {s u : SvmState}
+private theorem dataPtr_add_toNat {a off : UInt64} (h : a.toNat + 88 + off.toNat < 2 ^ 64) :
+    (AccountView.dataPtr a + off).toNat = a.toNat + 88 + off.toNat := by
+  have hD := dataPtr_toNat_of_lt (a := a) (by omega)
+  rw [u64_add_toNat_noWrap (by omega), hD]
+
+private theorem cpi7_vault_slot_reads {s u : SvmState}
     {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
     {percProg dex mkt pool destTok mint vault tokProg : AccountView} {amount : UInt64} {cs : SvmState}
     (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -92,137 +97,27 @@ private theorem cpi7_vault_spl_token_data {s u : SvmState}
     (wire : CpiInvokeSpec s u call percProg ix
       [(dex, 1, 0), (mkt, 1, 0), (pool, 0, 1), (destTok, 1, 0), (mint, 0, 0), (vault, 1, 0), (tokProg, 0, 0)]
       [dex, mkt, pool, destTok, mint, vault, tokProg])
-    (hPriv : cpiPrivilegesValid u.mem (call.inv u) = true)
-    (hM : marshalCpiCalleeState (accKey s percProg) u.mem (call.inv u) = some cs) :
-    let specs := cpiCalleeAccSpecs u.mem (call.inv u)
-    let c0 := accPtr ACC_MEM_LO specs 0
-    let c3 := accPtr ACC_MEM_LO specs 3
-    let c4 := accPtr ACC_MEM_LO specs 4
-    let c5 := accPtr ACC_MEM_LO specs 5
-    cs.mem (AccountView.dataPtr c4 + 45) = 1 ∧
-    cs.mem (AccountView.dataPtr c4 + 44) = cs.mem (AccountView.dataPtr c0 + DexOff.decimals) ∧
-    cs.mem (AccountView.dataPtr c5 + 108) = 1 ∧
-    cs.mem (AccountView.dataPtr c3 + 108) = 1 ∧
-    readPubkey cs (AccountView.dataPtr c5) = accKey cs c4 ∧
-    readPubkey cs (AccountView.dataPtr c3) = accKey cs c4 ∧
-    cs.readU32 (AccountView.dataPtr c5 + 109) = 0 ∧
-    cs.readU32 (AccountView.dataPtr c3 + 109) = 0 ∧
-    readPubkey cs (AccountView.dataPtr c5 + 32) = accKey cs c5 ∧
-    (cs.readU32 (AccountView.dataPtr c5 + 72) ≠ 1 ∨
-      readPubkey cs (AccountView.dataPtr c5 + 76) ≠ accKey cs c5) ∧
-    amount.toNat ≤ (cs.readU64 (AccountView.dataPtr c5 + SPL_TOKEN_AMOUNT_OFF)).toNat ∧
-    (cs.readU64 (AccountView.dataPtr c3 + SPL_TOKEN_AMOUNT_OFF)).toNat + amount.toNat < 2 ^ 64 := by
-  intro specs c0 c3 c4 c5
-  have hWins : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg], AccWindow a := fun a ha =>
-    AccWindow.of_inAccMem88 (P.mems a ha)
-  obtain ⟨_, _, _, _, hInfos⟩ := cpi7_resolve_positional wire hHi hWins P.nodup
-  have hIAll : (call.inv u).infos[0]? = some (expectedCpiInfo s call.infosPtr dex) ∧
-      (call.inv u).infos[1]? = some (expectedCpiInfo s (call.infosPtr + 56) mkt) ∧
-      (call.inv u).infos[2]? = some (expectedCpiInfo s (call.infosPtr + 56 + 56) pool) ∧
-      (call.inv u).infos[3]? = some (expectedCpiInfo s (call.infosPtr + 56 + 56 + 56) destTok) ∧
-      (call.inv u).infos[4]? = some (expectedCpiInfo s (call.infosPtr + 56 + 56 + 56 + 56) mint) ∧
-      (call.inv u).infos[5]? = some (expectedCpiInfo s (call.infosPtr + 56 + 56 + 56 + 56 + 56) vault) ∧
-      (call.inv u).infos[6]? = some (expectedCpiInfo s (call.infosPtr + 56 + 56 + 56 + 56 + 56 + 56) tokProg) := by
-    rw [hInfos]
-    exact expectedInfos_get
-  obtain ⟨_, hKeys, _, _, _, _, _, _, _, _, _, _⟩ := cpi7_valid_slot_meta wire hHi hWins P.nodup hPriv hM
-  have hDsz : DexOff.size.toNat = 136 := rfl
-  have hDM : dex.dataPtr.toNat + 136 ≤ 2 ^ 64 := by
-    have := (P.lens dex (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    rw [P.dexLen] at this
-    omega
-  have hMV : vault.dataPtr.toNat + 165 ≤ 2 ^ 64 := by
-    have := (P.lens vault (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    rw [P.vaultSz] at this
-    omega
-  have hMMt : mint.dataPtr.toNat + 82 ≤ 2 ^ 64 := by
-    have := (P.lens mint (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    rw [P.mintSz] at this
-    omega
-  have hMD : destTok.dataPtr.toNat + 165 ≤ 2 ^ 64 := by
-    have := (P.lens destTok (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    rw [P.destSz] at this
-    omega
-  have hDexDec1 : DexOff.decimals.toNat + 1 ≤ 136 := by decide
-  have hSplAmt : SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ 165 := by decide
-  have h45 : (45 : UInt64).toNat = 45 := rfl
-  have h44 : (44 : UInt64).toNat = 44 := rfl
-  have h108 : (108 : UInt64).toNat = 108 := rfl
-  have h72 : (72 : UInt64).toNat = 72 := rfl
-  have h76 : (76 : UInt64).toNat = 76 := rfl
-  have h109 : (109 : UInt64).toNat = 109 := rfl
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have h0 : (0 : UInt64).toNat = 0 := rfl
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · exact (cpi7_data_byte wire hHi P.mems P.nodup hM 4 (by decide) rfl hIAll.2.2.2.2.1
-      (by
-          rw [P.mintSz]
-          decide) (by omega)).trans P.mintInit
-  · exact (cpi7_data_byte wire hHi P.mems P.nodup hM 4 (by decide) rfl hIAll.2.2.2.2.1
-      (by
-          rw [P.mintSz]
-          decide) (by omega)).trans (P.mintDec.trans
-      (cpi7_data_byte wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-        (by
-            rw [P.dexLen]
-            decide) (by omega)).symm)
-  · exact (cpi7_data_byte wire hHi P.mems P.nodup hM 5 (by decide) rfl hIAll.2.2.2.2.2.1
-      (by
-          rw [P.vaultSz]
-          decide) (by omega)).trans P.vaultInit
-  · exact (cpi7_data_byte wire hHi P.mems P.nodup hM 3 (by decide) rfl hIAll.2.2.2.1
-      (by
-          rw [P.destSz]
-          decide) (by omega)).trans P.destInit
-  · have hVM := cpi7_readPubkey_data wire hHi P.mems P.nodup hM 5 (by decide) rfl hIAll.2.2.2.2.2.1
-      (off := 0) (by
-          rw [P.vaultSz]
-          decide) (by omega)
-    rw [UInt64.add_zero, UInt64.add_zero] at hVM
-    exact hVM.trans (P.vaultMint.trans hKeys.2.2.2.2.1.symm)
-  · have hDMt := cpi7_readPubkey_data wire hHi P.mems P.nodup hM 3 (by decide) rfl hIAll.2.2.2.1
-      (off := 0) (by
-          rw [P.destSz]
-          decide) (by omega)
-    rw [UInt64.add_zero, UInt64.add_zero] at hDMt
-    exact hDMt.trans (P.destMint.trans hKeys.2.2.2.2.1.symm)
-  · exact (cpi7_readU32_data wire hHi P.mems P.nodup hM 5 (by decide) rfl hIAll.2.2.2.2.2.1
-      (by
-          rw [P.vaultSz]
-          decide) (by omega)).trans P.vaultNN
-  · exact (cpi7_readU32_data wire hHi P.mems P.nodup hM 3 (by decide) rfl hIAll.2.2.2.1
-      (by
-          rw [P.destSz]
-          decide) (by omega)).trans P.destNN
-  · exact (cpi7_readPubkey_data wire hHi P.mems P.nodup hM 5 (by decide) rfl hIAll.2.2.2.2.2.1
-      (by
-          rw [P.vaultSz]
-          decide) (by omega)).trans (P.vaultAuth.trans hKeys.2.2.2.2.2.1.symm)
-  · rw [cpi7_readU32_data wire hHi P.mems P.nodup hM 5 (by decide) rfl hIAll.2.2.2.2.2.1
-      (by
-          rw [P.vaultSz]
-          decide) (by omega),
-      cpi7_readPubkey_data wire hHi P.mems P.nodup hM 5 (by decide) rfl hIAll.2.2.2.2.2.1
-      (by
-          rw [P.vaultSz]
-          decide) (by omega), hKeys.2.2.2.2.2.1]
-    exact P.noDel
-  · change amount.toNat ≤ (cs.readU64 (AccountView.dataPtr c5 + SPL_TOKEN_AMOUNT_OFF)).toNat
-    rw [cpi7_readU64_data wire hHi P.mems P.nodup hM 5 (by decide) rfl hIAll.2.2.2.2.2.1
-      (by
-          rw [P.vaultSz]
-          decide) (by omega)]
-    exact P.debit
-  · change (cs.readU64 (AccountView.dataPtr c3 + SPL_TOKEN_AMOUNT_OFF)).toNat + amount.toNat < 2 ^ 64
-    rw [cpi7_readU64_data wire hHi P.mems P.nodup hM 3 (by decide) rfl hIAll.2.2.2.1
-      (by
-          rw [P.destSz]
-          decide) (by omega)]
-    exact P.credit
+    (hM : marshalCpiCalleeState (accKey s percProg) u.mem (call.inv u) = some cs)
+    (k : Nat) (hk : k < 7) {v : AccountView} {pInfo len : Ptr}
+    (hVk : [dex, mkt, pool, destTok, mint, vault, tokProg][k]? = some v)
+    (hIk : (call.inv u).infos[k]? = some (expectedCpiInfo s pInfo v))
+    (hLen : s.readU64 (v + ABI.accDataLenOffset) = len) :
+    let ck := accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem (call.inv u)) k
+    (∀ (off : UInt64), off.toNat + 1 ≤ len.toNat →
+      cs.mem (AccountView.dataPtr ck + off) = s.mem (AccountView.dataPtr v + off)) ∧
+    (∀ (off : UInt64), off.toNat + 4 ≤ len.toNat →
+      cs.readU32 (AccountView.dataPtr ck + off) = s.readU32 (AccountView.dataPtr v + off)) ∧
+    (∀ (off : UInt64), off.toNat + 8 ≤ len.toNat →
+      cs.readU64 (AccountView.dataPtr ck + off) = s.readU64 (AccountView.dataPtr v + off)) ∧
+    (∀ (off : UInt64), off.toNat + 32 ≤ len.toNat →
+      readPubkey cs (AccountView.dataPtr ck + off) = readPubkey s (AccountView.dataPtr v + off)) := by
+  have hNW := (P.lens v (List.mem_of_getElem? hVk)).1
+  rw [hLen] at hNW
+  exact ⟨
+    fun off hF => cpi7_data_byte wire hHi P.mems P.nodup hM k hk hVk hIk (hLen.symm ▸ hF) (by omega),
+    fun off hF => cpi7_readU32_data wire hHi P.mems P.nodup hM k hk hVk hIk (hLen.symm ▸ hF) (by omega),
+    fun off hF => cpi7_readU64_data wire hHi P.mems P.nodup hM k hk hVk hIk (hLen.symm ▸ hF) (by omega),
+    fun off hF => cpi7_readPubkey_data wire hHi P.mems P.nodup hM k hk hVk hIk (hLen.symm ▸ hF) (by omega)⟩
 
 private theorem cpi7_vault_spl_facts {s u : SvmState}
     {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
@@ -246,92 +141,41 @@ private theorem cpi7_vault_spl_facts {s u : SvmState}
   obtain ⟨hND, hKeys, hOwns, hLens, _, _, _, _, _, hCW3, hCW5, hSlotCaller⟩ :=
     cpi7_valid_slot_meta wire hHi hWins P.nodup hPriv hM
   have hFields := marshalCpiCalleeState_fields hM
-  let c0 := accPtr ACC_MEM_LO specs 0
   let c3 := accPtr ACC_MEM_LO specs 3
-  let c4 := accPtr ACC_MEM_LO specs 4
   let c5 := accPtr ACC_MEM_LO specs 5
-  let c6 := accPtr ACC_MEM_LO specs 6
-  have hZero88 : ∀ (k : Nat) (hk : k < 7), (88 + (0 : UInt64).toNat) ≤ (specs[k]'(by
-      rw [hSLen]
-      exact hk)).stride.toNat :=
-    fun k hk => hStr88 k hk
-  have hS0 : 88 + DexOff.size.toNat ≤ (specs[0]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 0 (by decide) dex DexOff.size rfl P.dexLen
-  have hS3 : 88 + (165 : UInt64).toNat ≤ (specs[3]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 3 (by decide) destTok 165 rfl P.destSz
-  have hS4 : 88 + (82 : UInt64).toNat ≤ (specs[4]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 4 (by decide) mint 82 rfl P.mintSz
-  have hS5 : 88 + (165 : UInt64).toNat ≤ (specs[5]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 5 (by decide) vault 165 rfl P.vaultSz
-  have hSp0 : inAccMem c0 224 := hSlotSpan 0 (by decide) DexOff.size hS0
+  have hS0 := hSlotStr 0 (by decide) dex DexOff.size rfl P.dexLen
+  have hS3 := hSlotStr 3 (by decide) destTok 165 rfl P.destSz
+  have hS4 := hSlotStr 4 (by decide) mint 82 rfl P.mintSz
+  have hS5 := hSlotStr 5 (by decide) vault 165 rfl P.vaultSz
   have hSp3 : inAccMem c3 253 := hSlotSpan 3 (by decide) 165 hS3
-  have hSp4 : inAccMem c4 170 := hSlotSpan 4 (by decide) 82 hS4
   have hSp5 : inAccMem c5 253 := hSlotSpan 5 (by decide) 165 hS5
-  have hSp6 : inAccMem c6 88 := hSlotSpan 6 (by decide) 0 (hZero88 6 (by decide))
   have hDjBal : spansDisjoint (AccountView.dataPtr c5 + 64) 8 (AccountView.dataPtr c3 + 64) 8 := by
-    have hV2 := hSp5.2
-    have hD2 := hSp3.2
-    have hVD := dataPtr_toNat_of_lt (a := c5) (by omega)
-    have hDD := dataPtr_toNat_of_lt (a := c3) (by omega)
     have h64 : (64 : UInt64).toNat = 64 := rfl
     have h8 : (8 : UInt64).toNat = 8 := rfl
-    have hV64 : (AccountView.dataPtr c5 + 64).toNat = c5.toNat + 152 := by
-      rw [u64_add_toNat_noWrap (by
-          rw [hVD, h64]
-          omega), hVD, h64]
-    have hD64 : (AccountView.dataPtr c3 + 64).toNat = c3.toNat + 152 := by
-      rw [u64_add_toNat_noWrap (by
-          rw [hDD, h64]
-          omega), hDD, h64]
+    have hV64 := dataPtr_add_toNat (a := c5) (off := 64) (by
+      have := hSp5.2
+      omega)
+    have hD64 := dataPtr_add_toNat (a := c3) (off := 64) (by
+      have := hSp3.2
+      omega)
     have hDj53 := hDisjSlot (by decide : 5 < 7) (by decide : 3 < 7) (by decide) hS5 hS3
     unfold spansDisjoint at hDj53 ⊢
-    have h88_165 : (88 + (165 : UInt64)).toNat = 253 := rfl
-    rw [h88_165] at hDj53
+    have h253 : (88 + (165 : UInt64)).toNat = 253 := rfl
+    rw [h253] at hDj53
+    dsimp only [c5, c3, specs] at hV64 hD64 ⊢
     rw [hV64, hD64, h8]
-    dsimp only [c5, c3, specs] at hV64 hD64 hVD hDD hDj53
-    dsimp only [c5, c3, specs]
     rcases hDj53 with hl | hr
-    · left
-      omega
-    · right
-      omega
+    · exact Or.inl (by omega)
+    · exact Or.inr (by omega)
   have hNodupS := P.nodup
   simp only [List.map_cons, List.map_nil, List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at hNodupS
-  have hDsz : DexOff.size.toNat = 136 := rfl
-  have hDM : dex.dataPtr.toNat + 136 ≤ 2 ^ 64 := by
-    have := (P.lens dex (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    rw [P.dexLen] at this
-    omega
-  have hDexQm32 : DexOff.quoteMint.toNat + 32 ≤ 136 := by decide
-  have hDexVp32 : DexOff.vaultPda.toNat + 32 ≤ 136 := by decide
-  have hDexDec1 : DexOff.decimals.toNat + 1 ≤ 136 := by decide
-  have hDexVb1 : DexOff.vaultBump.toNat + 1 ≤ 136 := by decide
-  have hSplAmt : SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ 165 := by decide
-  have hMV : vault.dataPtr.toNat + 165 ≤ 2 ^ 64 := by
-    have := (P.lens vault (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    rw [P.vaultSz] at this
-    omega
-  have hMMt : mint.dataPtr.toNat + 82 ≤ 2 ^ 64 := by
-    have := (P.lens mint (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    rw [P.mintSz] at this
-    omega
-  have hMD : destTok.dataPtr.toNat + 165 ≤ 2 ^ 64 := by
-    have := (P.lens destTok (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    rw [P.destSz] at this
-    omega
-  have hTkData := cpi7_vault_spl_token_data hHi P wire hPriv hM
+  obtain ⟨dx8, _, _, dxPk⟩ := cpi7_vault_slot_reads hHi P wire hM 0 (by decide) rfl hIAll.1 P.dexLen
+  obtain ⟨dt8, dt32, dt64, dtPk⟩ := cpi7_vault_slot_reads hHi P wire hM 3 (by decide) rfl hIAll.2.2.2.1 P.destSz
+  obtain ⟨mt8, _, _, _⟩ := cpi7_vault_slot_reads hHi P wire hM 4 (by decide) rfl hIAll.2.2.2.2.1 P.mintSz
+  obtain ⟨vl8, vl32, vl64, vlPk⟩ := cpi7_vault_slot_reads hHi P wire hM 5 (by decide) rfl hIAll.2.2.2.2.2.1 P.vaultSz
+  have hVM := vlPk 0 (by decide)
+  have hDMt := dtPk 0 (by decide)
+  rw [UInt64.add_zero, UInt64.add_zero] at hVM hDMt
   exact
     { handler := hFields.2.2.2.2.2
       budget := by
@@ -347,60 +191,54 @@ private theorem cpi7_vault_spl_facts {s u : SvmState}
         rw [this]
         decide
       callerLen := by
-          rw [hFields.2.2.2.1]
-          simp [pubkeyToBytes, u64ToLeBytes]
-      dexSpan := hSp0, tokSpan := hSp6, vaultSpan := hSp5, mintSpan := hSp4, destSpan := hSp3
+        rw [hFields.2.2.2.1]
+        simp [pubkeyToBytes, u64ToLeBytes]
+      dexSpan := hSlotSpan 0 (by decide) DexOff.size hS0
+      tokSpan := hSlotSpan 6 (by decide) 0 (hStr88 6 (by decide))
+      vaultSpan := hSp5, mintSpan := hSlotSpan 4 (by decide) 82 hS4, destSpan := hSp3
       disjDV := hDisjSlot (by decide) (by decide) (by decide) hS0 hS5
       disjDM := hDisjSlot (by decide) (by decide) (by decide) hS0 hS4
       disjDD := hDisjSlot (by decide) (by decide) (by decide) hS0 hS3
-      disjDT := hDisjSlot (by decide) (by decide) (by decide) hS0 (hZero88 6 (by decide))
+      disjDT := hDisjSlot (by decide) (by decide) (by decide) hS0
+        (show 88 + (0 : UInt64).toNat ≤ _ from hStr88 6 (by decide))
       disjVD := hDisjSlot (by decide) (by decide) (by decide) hS5 hS3
       disjVM := hDisjSlot (by decide) (by decide) (by decide) hS5 hS4
       disjDMt := hDisjSlot (by decide) (by decide) (by decide) hS3 hS4
       disjBal := hDjBal
-      tokNonDup := (hND 6).1
-      mintNonDup := (hND 4).1
-      vaultNonDup := (hND 5).1
+      tokNonDup := (hND 6).1, mintNonDup := (hND 4).1, vaultNonDup := (hND 5).1
       tokKey := hKeys.2.2.2.2.2.2.trans P.tokId
-      dexMint := (hKeys.2.2.2.2.1.trans P.dexMint).trans
-        (cpi7_readPubkey_data wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-          (by
-              rw [P.dexLen]
-              decide) (by omega)).symm
-      dexVault := (hKeys.2.2.2.2.2.1.trans P.dexVault).trans
-        (cpi7_readPubkey_data wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-          (by
-              rw [P.dexLen]
-              decide) (by omega)).symm
-      destNeVault := fun he => by
-        rw [hKeys.2.2.2.1, hKeys.2.2.2.2.2.1] at he
-        exact hNodupS.2.2.2.1.2.1 he
-      mintNeDest := fun he => by
-        rw [hKeys.2.2.2.2.1, hKeys.2.2.2.1] at he
-        exact hNodupS.2.2.2.1.1 he.symm
-      vaultNeMint := fun he => by
-        rw [hKeys.2.2.2.2.2.1, hKeys.2.2.2.2.1] at he
-        exact hNodupS.2.2.2.2.1.1 he.symm
+      dexMint := (hKeys.2.2.2.2.1.trans P.dexMint).trans (dxPk DexOff.quoteMint (by decide)).symm
+      dexVault := (hKeys.2.2.2.2.2.1.trans P.dexVault).trans (dxPk DexOff.vaultPda (by decide)).symm
+      destNeVault := fun he => hNodupS.2.2.2.1.2.1 ((hKeys.2.2.2.1.symm.trans he).trans hKeys.2.2.2.2.2.1)
+      mintNeDest := fun he => hNodupS.2.2.2.1.1 ((hKeys.2.2.2.2.1.symm.trans he).trans hKeys.2.2.2.1).symm
+      vaultNeMint := fun he => hNodupS.2.2.2.2.1.1 ((hKeys.2.2.2.2.2.1.symm.trans he).trans hKeys.2.2.2.2.1).symm
       vaultOwn := hOwns.2.2.2.2.trans P.vaultOwn
       mintOwn := hOwns.2.2.2.1.trans P.mintOwn
       destOwn := hOwns.2.2.1.trans P.destOwn
       vaultSz := hLens.2.2.2.2.trans P.vaultSz
       mintSz := hLens.2.2.2.1.trans P.mintSz
       destSz := hLens.2.2.1.trans P.destSz
-      vaultWritable := hCW5
-      destWritable := hCW3
-      mintInit := hTkData.1
-      mintDec := hTkData.2.1
-      vaultInit := hTkData.2.2.1
-      destInit := hTkData.2.2.2.1
-      vaultMint := hTkData.2.2.2.2.1
-      destMint := hTkData.2.2.2.2.2.1
-      vaultNN := hTkData.2.2.2.2.2.2.1
-      destNN := hTkData.2.2.2.2.2.2.2.1
-      vaultAuth := hTkData.2.2.2.2.2.2.2.2.1
-      noDel := hTkData.2.2.2.2.2.2.2.2.2.1
-      debit := hTkData.2.2.2.2.2.2.2.2.2.2.1
-      credit := hTkData.2.2.2.2.2.2.2.2.2.2.2
+      vaultWritable := hCW5, destWritable := hCW3
+      mintInit := (mt8 45 (by decide)).trans P.mintInit
+      mintDec := (mt8 44 (by decide)).trans (P.mintDec.trans (dx8 DexOff.decimals (by decide)).symm)
+      vaultInit := (vl8 108 (by decide)).trans P.vaultInit
+      destInit := (dt8 108 (by decide)).trans P.destInit
+      vaultMint := hVM.trans (P.vaultMint.trans hKeys.2.2.2.2.1.symm)
+      destMint := hDMt.trans (P.destMint.trans hKeys.2.2.2.2.1.symm)
+      vaultNN := (vl32 109 (by decide)).trans P.vaultNN
+      destNN := (dt32 109 (by decide)).trans P.destNN
+      vaultAuth := (vlPk 32 (by decide)).trans (P.vaultAuth.trans hKeys.2.2.2.2.2.1.symm)
+      noDel := by
+        rw [vl32 72 (by decide), vlPk 76 (by decide), hKeys.2.2.2.2.2.1]
+        exact P.noDel
+      debit := by
+        change amount.toNat ≤ (cs.readU64 (AccountView.dataPtr c5 + SPL_TOKEN_AMOUNT_OFF)).toNat
+        rw [vl64 SPL_TOKEN_AMOUNT_OFF (by decide)]
+        exact P.debit
+      credit := by
+        change (cs.readU64 (AccountView.dataPtr c3 + SPL_TOKEN_AMOUNT_OFF)).toNat + amount.toNat < 2 ^ 64
+        rw [dt64 SPL_TOKEN_AMOUNT_OFF (by decide)]
+        exact P.credit
       slots := fun a ha => by
         simp only [List.mem_cons, List.mem_nil_iff, or_false] at ha
         rcases ha with rfl | rfl | rfl
@@ -408,47 +246,27 @@ private theorem cpi7_vault_spl_facts {s u : SvmState}
         · exact hSlotCaller ⟨4, by decide⟩
         · exact hSlotCaller ⟨3, by decide⟩
       pda := by
-        rw [hFields.2.2.2.1, hKeys.1, hKeys.2.2.2.2.2.1,
-          cpi7_data_byte wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-            (by
-                rw [P.dexLen]
-                decide) (by omega)]
+        rw [hFields.2.2.2.1, hKeys.1, hKeys.2.2.2.2.2.1, dx8 DexOff.vaultBump (by decide)]
         exact P.pda
-      offCurve := by
-        rw [hKeys.2.2.2.2.2.1]
-        exact P.offCurve }
+      offCurve := hKeys.2.2.2.2.2.1.symm ▸ P.offCurve }
 
 private theorem cpi7_vault_hdr_keep {calleeId : Pubkey} {u : SvmState} {inv : CpiInvocation}
     {cs cs' : SvmState} {mCashOff dTotOff : UInt64}
     (hM : marshalCpiCalleeState calleeId u.mem inv = some cs)
     (hSLen : (cpiCalleeAccSpecs u.mem inv).length = 7)
     (hStr88 : ∀ k (hk : k < 7),
-      88 ≤ ((cpiCalleeAccSpecs u.mem inv)[k]'(by
-          rw [hSLen]
-          exact hk)).stride.toNat)
+      88 ≤ ((cpiCalleeAccSpecs u.mem inv)[k]'(hSLen.symm ▸ hk)).stride.toNat)
     (hDisjSlot : ∀ {i j : Nat} (hi : i < 7) (hj : j < 7) (_hne : i ≠ j) {lenI lenJ : UInt64},
-      88 + lenI.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[i]'(by
-          rw [hSLen]
-          exact hi)).stride.toNat →
-      88 + lenJ.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[j]'(by
-          rw [hSLen]
-          exact hj)).stride.toNat →
+      88 + lenI.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[i]'(hSLen.symm ▸ hi)).stride.toNat →
+      88 + lenJ.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[j]'(hSLen.symm ▸ hj)).stride.toNat →
       spansDisjoint (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) i) (88 + lenI)
         (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) j) (88 + lenJ))
-    (hS0 : 88 + DexOff.size.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[0]'(by
-        rw [hSLen]
-        decide)).stride.toNat)
-    (hS1 : 88 + PflOff.size.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[1]'(by
-        rw [hSLen]
-        decide)).stride.toNat)
-    (hS3 : 88 + (165 : UInt64).toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[3]'(by
-        rw [hSLen]
-        decide)).stride.toNat)
-    (hS5 : 88 + (165 : UInt64).toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[5]'(by
-        rw [hSLen]
-        decide)).stride.toNat)
-    (hm1 : 88 ≤ mCashOff.toNat) (hm2 : mCashOff.toNat + 8 ≤ PflOff.size.toNat)
-    (hd1 : 88 ≤ dTotOff.toNat) (hd2 : dTotOff.toNat + 8 ≤ DexOff.size.toNat)
+    (hS0 : 88 + DexOff.size.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[0]'(hSLen.symm ▸ (by decide))).stride.toNat)
+    (hS1 : 88 + PflOff.size.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[1]'(hSLen.symm ▸ (by decide))).stride.toNat)
+    (hS3 : 88 + (165 : UInt64).toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[3]'(hSLen.symm ▸ (by decide))).stride.toNat)
+    (hS5 : 88 + (165 : UInt64).toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[5]'(hSLen.symm ▸ (by decide))).stride.toNat)
+    (_hm1 : 88 ≤ mCashOff.toNat) (hm2 : mCashOff.toNat + 8 ≤ PflOff.size.toNat)
+    (_hd1 : 88 ≤ dTotOff.toNat) (hd2 : dTotOff.toNat + 8 ≤ DexOff.size.toNat)
     (hFr : MemStackOr cs cs' (fun x =>
       inSpan (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 1) + mCashOff) 8 x ∨
       inSpan (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 0) + dTotOff) 8 x ∨
@@ -464,204 +282,63 @@ private theorem cpi7_vault_hdr_keep {calleeId : Pubkey} {u : SvmState} {inv : Cp
   intro k hk slot
   have hv := marshalCpiCalleeState_valid_input hM
   have hNoW := hv.noWrap
-  have hSlotSpan : ∀ (j : Nat) (hj : j < 7) (len : UInt64),
-      88 + len.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[j]'(by
-          rw [hSLen]
-          exact hj)).stride.toNat →
-      inAccMem (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) j) (88 + len.toNat) := fun j hj len hLe => by
-    have hjS : j < (cpiCalleeAccSpecs u.mem inv).length := by
-        rw [hSLen]
-        exact hj
-    have hP : (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) j).toNat =
-        ACC_MEM_LO.toNat + 8 + accOffsetNat (cpiCalleeAccSpecs u.mem inv) j :=
-      hv.accPtr_toNat (Nat.le_of_lt hjS)
-    have hTot := accOffsetNat_add_stride_le_total hjS
-    have hLim : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-    exact ⟨by omega, by omega⟩
-  have hkS : k < (cpiCalleeAccSpecs u.mem inv).length := by
-      rw [hSLen]
-      exact hk
-  have hPk : (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) k).toNat =
-      ACC_MEM_LO.toNat + 8 + accOffsetNat (cpiCalleeAccSpecs u.mem inv) k :=
-    hv.accPtr_toNat (Nat.le_of_lt hkS)
-  have hTk : accOffsetNat (cpiCalleeAccSpecs u.mem inv) k +
-      ((cpiCalleeAccSpecs u.mem inv)[k]'hkS).stride.toNat ≤ totalAccsBytes (cpiCalleeAccSpecs u.mem inv) :=
-    accOffsetNat_add_stride_le_total hkS
-  have hSk := hStr88 k hk
-  have hLimLo : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have hSlotNW : slot.toNat + 88 < 2 ^ 64 := by
-    dsimp only [slot]
-    omega
-  have hSlotLo : STACK_MEM_HI.toNat ≤ slot.toNat := by
-    dsimp only [slot]
-    omega
-  have h0Sp : inAccMem (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 0) 224 :=
-    hSlotSpan 0 (by decide) DexOff.size hS0
-  have h1Sp : inAccMem (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 1) 1064 :=
-    hSlotSpan 1 (by decide) PflOff.size hS1
-  have h3Sp : inAccMem (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 3) 253 :=
-    hSlotSpan 3 (by decide) 165 hS3
-  have h5Sp : inAccMem (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 5) 253 :=
-    hSlotSpan 5 (by decide) 165 hS5
-  have hD0 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 0) (by
-      have := h0Sp.2
-      omega)
-  have hD1 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 1) (by
-      have := h1Sp.2
-      omega)
-  have hD3 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 3) (by
-      have := h3Sp.2
-      omega)
-  have hD5 := dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 5) (by
-      have := h5Sp.2
-      omega)
-  have h64 : (64 : UInt64).toNat = 64 := rfl
+  have hLim : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have h8 : (8 : UInt64).toNat = 8 := rfl
-  have h40 : ABI.accOwnerOffset.toNat = 40 := rfl
-  have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
-  have h80 : ABI.accDataLenOffset.toNat = 80 := rfl
   have h88 : (88 : UInt64).toNat = 88 := rfl
-  have hVb : DexOff.vaultBalance.toNat = 88 := rfl
-  have hDsz : DexOff.size.toNat = 136 := rfl
-  have hMsz : PflOff.size.toNat = 976 := rfl
-  have hP53 : (253 : UInt64).toNat = 253 := rfl
-  have hP24 : (224 : UInt64).toNat = 224 := rfl
-  have hMcNW : (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 1) + mCashOff).toNat =
-      (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 1).toNat + 88 + mCashOff.toNat := by
-    rw [u64_add_toNat_noWrap (by
-        have := h1Sp.2
-        omega), hD1]
-  have hDtNW : (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 0) + dTotOff).toNat =
-      (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 0).toNat + 88 + dTotOff.toNat := by
-    rw [u64_add_toNat_noWrap (by
-        have := h0Sp.2
-        omega), hD0]
-  have hVbNW : (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 0) + DexOff.vaultBalance).toNat =
-      (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 0).toNat + 176 := by
-    rw [u64_add_toNat_noWrap (by
-        have := h0Sp.2
-        omega), hD0, hVb]
-  have h5NW : (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 5) + 64).toNat =
-      (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 5).toNat + 152 := by
-    rw [u64_add_toNat_noWrap (by
-        have := h5Sp.2
-        omega), hD5, h64]
-  have h3NW : (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 3) + 64).toNat =
-      (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 3).toNat + 152 := by
-    rw [u64_add_toNat_noWrap (by
-        have := h3Sp.2
-        omega), hD3, h64]
-  have h88_0 : (88 + (0 : UInt64)).toNat = 88 := rfl
-  have hDj0 : k = 0 ∨ spansDisjoint slot 88 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 0) 224 := by
-    by_cases h0 : k = 0
-    · exact Or.inl h0
-    · right
-      have hd := hDisjSlot hk (by decide : 0 < 7) h0 (show 88 + (0 : UInt64).toNat ≤ _ from hStr88 k hk) hS0
-      unfold spansDisjoint at hd ⊢
-      rw [h88_0, show (88 + DexOff.size).toNat = 224 from by decide] at hd
-      dsimp only [slot]
-      rcases hd with hl | hr
-      · left
+  have hSlotMem : ∀ (j : Nat) (hj : j < 7) (len : UInt64),
+      88 + len.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[j]'(hSLen.symm ▸ hj)).stride.toNat →
+      inAccMem (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) j) (88 + len.toNat) := fun j hj len hLe => by
+    have hP := hv.accPtr_toNat (Nat.le_of_lt (hSLen.symm ▸ hj))
+    have hTot := accOffsetNat_add_stride_le_total (hSLen.symm ▸ hj)
+    exact ⟨by omega, by omega⟩
+  have hSlotK := hSlotMem k hk 0 (hStr88 k hk)
+  have hAvData : ∀ (j : Nat) (hj : j < 7) (len off : UInt64),
+      88 + len.toNat ≤ ((cpiCalleeAccSpecs u.mem inv)[j]'(hSLen.symm ▸ hj)).stride.toNat →
+      off.toNat + 8 ≤ len.toNat →
+      ∀ x : Ptr, slot.toNat ≤ x.toNat → x.toNat < slot.toNat + 88 →
+        ¬ inSpan (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) j) + off) 8 x :=
+    fun j hj len off hSj hFit x hx1 hx2 hw => by
+      have hJ := hSlotMem j hj len hSj
+      have hOff := dataPtr_add_toNat (a := accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) j) (off := off) (by
+        have := hJ.2
+        omega)
+      unfold inSpan at hw
+      by_cases hEq : k = j
+      · subst hEq
+        dsimp only [slot] at hx1 hx2
         omega
-      · right
-        omega
-  have hDj1 : k = 1 ∨ spansDisjoint slot 88 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 1) (88 + PflOff.size) := by
-    by_cases h1 : k = 1
-    · exact Or.inl h1
-    · right
-      have hd := hDisjSlot hk (by decide : 1 < 7) h1 (show 88 + (0 : UInt64).toNat ≤ _ from hStr88 k hk) hS1
-      unfold spansDisjoint at hd ⊢
-      rw [h88_0] at hd
-      have h1064 : (88 + PflOff.size).toNat = 1064 := by decide
-      rw [h1064]
-      dsimp only [slot]
-      rcases hd with hl | hr
-      · left
-        omega
-      · right
-        omega
-  have hDj3 : k = 3 ∨ spansDisjoint slot 88 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 3) 253 := by
-    by_cases h3 : k = 3
-    · exact Or.inl h3
-    · right
-      have hd := hDisjSlot hk (by decide : 3 < 7) h3 (show 88 + (0 : UInt64).toNat ≤ _ from hStr88 k hk) hS3
-      unfold spansDisjoint at hd ⊢
-      rw [h88_0, show (88 + (165 : UInt64)).toNat = 253 from by decide] at hd
-      dsimp only [slot]
-      rcases hd with hl | hr
-      · left
-        omega
-      · right
-        omega
-  have hDj5 : k = 5 ∨ spansDisjoint slot 88 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem inv) 5) 253 := by
-    by_cases h5 : k = 5
-    · exact Or.inl h5
-    · right
-      have hd := hDisjSlot hk (by decide : 5 < 7) h5 (show 88 + (0 : UInt64).toNat ≤ _ from hStr88 k hk) hS5
-      unfold spansDisjoint at hd ⊢
-      rw [h88_0, show (88 + (165 : UInt64)).toNat = 253 from by decide] at hd
-      dsimp only [slot]
-      rcases hd with hl | hr
-      · left
-        omega
-      · right
-        omega
+      · have hd := hDisjSlot hk hj hEq (show 88 + (0 : UInt64).toNat ≤ _ from hStr88 k hk) hSj
+        have hEqL : (88 + len).toNat = 88 + len.toNat := u64_add_toNat_noWrap (by
+          have := hJ.2
+          omega)
+        have hEq0 : (88 + (0 : UInt64)).toNat = 88 := rfl
+        unfold spansDisjoint at hd
+        rw [hEq0, hEqL] at hd
+        dsimp only [slot] at hx1 hx2
+        rcases hd with hl | hr
+        all_goals omega
   have hAvHdr : ∀ x : Ptr, slot.toNat ≤ x.toNat → x.toNat < slot.toNat + 88 →
       cs'.mem x = cs.mem x := fun x hx1 hx2 => by
-    dsimp only [slot] at hx1 hx2
     refine hFr x fun hSR => ?_
-    unfold stackOrRegion at hSR
-    rcases hSR with hStk | hW
-    · omega
-    · rcases hW with hw | hw | hw | hw
-      · unfold inSpan at hw
-        rcases hDj1 with rfl | hd
-        · omega
-        · unfold spansDisjoint at hd
-          have h1064 : (88 + PflOff.size).toNat = 1064 := by decide
-          rw [h1064] at hd
-          dsimp only [slot] at hd
-          rcases hd with hl | hr
-          · omega
-          · omega
-      · unfold inSpan at hw
-        rcases hDj0 with rfl | hd
-        · omega
-        · unfold spansDisjoint at hd
-          dsimp only [slot] at hd
-          rcases hd with hl | hr
-          · omega
-          · omega
-      · unfold inSpan at hw
-        rcases hDj0 with rfl | hd
-        · omega
-        · unfold spansDisjoint at hd
-          dsimp only [slot] at hd
-          rcases hd with hl | hr
-          · omega
-          · omega
-      · unfold transferBalanceWrites inSpan at hw
-        rcases hw with hw | hw
-        · rcases hDj5 with rfl | hd
-          · omega
-          · unfold spansDisjoint at hd
-            dsimp only [slot] at hd
-            rcases hd with hl | hr
-            · omega
-            · omega
-        · rcases hDj3 with rfl | hd
-          · omega
-          · unfold spansDisjoint at hd
-            dsimp only [slot] at hd
-            rcases hd with hl | hr
-            · omega
-            · omega
-  have hS72 : (slot + ABI.accLamportsOffset).toNat = slot.toNat + 72 :=
-    u64_add_toNat_noWrap (by omega)
-  have hS80 : (slot + ABI.accDataLenOffset).toNat = slot.toNat + 80 :=
-    u64_add_toNat_noWrap (by omega)
-  have hS40 : (slot + ABI.accOwnerOffset).toNat = slot.toNat + 40 :=
-    u64_add_toNat_noWrap (by omega)
+    rcases hSR with hStk | (hw | hw | hw | (hw | hw))
+    · have := hSlotK.1
+      dsimp only [slot] at hx1
+      omega
+    · exact hAvData 1 (by decide) PflOff.size mCashOff hS1 hm2 x hx1 hx2 hw
+    · exact hAvData 0 (by decide) DexOff.size dTotOff hS0 hd2 x hx1 hx2 hw
+    · exact hAvData 0 (by decide) DexOff.size DexOff.vaultBalance hS0 (by decide) x hx1 hx2 hw
+    · exact hAvData 5 (by decide) 165 64 hS5 (by decide) x hx1 hx2 hw
+    · exact hAvData 3 (by decide) 165 64 hS3 (by decide) x hx1 hx2 hw
+  have hSlotNW : slot.toNat + 88 < 2 ^ 64 := hSlotK.2
+  have hS72 : (slot + ABI.accLamportsOffset).toNat = slot.toNat + 72 := u64_add_toNat_noWrap (by
+    have : ABI.accLamportsOffset.toNat = 72 := rfl
+    omega)
+  have hS80 : (slot + ABI.accDataLenOffset).toNat = slot.toNat + 80 := u64_add_toNat_noWrap (by
+    have : ABI.accDataLenOffset.toNat = 80 := rfl
+    omega)
+  have hS40 : (slot + ABI.accOwnerOffset).toNat = slot.toNat + 40 := u64_add_toNat_noWrap (by
+    have : ABI.accOwnerOffset.toNat = 40 := rfl
+    omega)
   refine ⟨?_, ?_, fun m hm => ?_⟩
   · refine readU64_eq_of_memEqRange (by omega) fun x hx => ?_
     unfold inSpan at hx
@@ -672,7 +349,6 @@ private theorem cpi7_vault_hdr_keep {calleeId : Pubkey} {u : SvmState} {inv : Cp
   · have hSm : (slot + ABI.accOwnerOffset + UInt64.ofNat m).toNat = slot.toNat + 40 + m := by
       rw [u64_add_ofNat_toNat_noWrap (by omega), hS40]
     exact hAvHdr _ (by omega) (by omega)
-
 
 private theorem cpi7_vault_dispatch {s u : SvmState}
     {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
@@ -714,179 +390,85 @@ private theorem cpi7_vault_dispatch {s u : SvmState}
   let specs := cpiCalleeAccSpecs u.mem inv
   let c0 := accPtr ACC_MEM_LO specs 0
   let c1 := accPtr ACC_MEM_LO specs 1
-  let c2 := accPtr ACC_MEM_LO specs 2
   let c3 := accPtr ACC_MEM_LO specs 3
-  let c4 := accPtr ACC_MEM_LO specs 4
   let c5 := accPtr ACC_MEM_LO specs 5
-  let c6 := accPtr ACC_MEM_LO specs 6
   have hWins : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg], AccWindow a := fun a ha =>
     AccWindow.of_inAccMem88 (P.mems a ha)
   have hv := marshalCpiCalleeState_valid_input hM
   obtain ⟨hSLen, hIAll, hSlotSpan, hSlotStr, hDisjSlot, hStr88⟩ :=
     cpi7_slot_str_disj hHi hWins P.nodup hM wire
-  obtain ⟨hND, hKeys, hOwns, hLens, hW0, hW1, hW3, hW5, hSg2, _, _, _⟩ :=
+  obtain ⟨hND, hKeys, hOwns, hLens, hW0, hW1, _, _, hSg2, _, _, _⟩ :=
     cpi7_valid_slot_meta wire hHi hWins P.nodup hPriv hM
   obtain ⟨hPix, _, hUnp⟩ := valid7_parse_and_unpack hv hSLen (fun k => (hND k).2)
   have hInvLen : (call.inv u).dataLen = 9 := wire.dataLen.trans hIxLen
   rw [hInvLen] at hPix hUnp
-  obtain ⟨hOp, hAmt⟩ := cpi7_ix_read wire (by rw [wire.dataLen, hIxLen]) hBytes hM
+  obtain ⟨hOp, hAmt⟩ := cpi7_ix_read wire hInvLen hBytes hM
   have hFields := marshalCpiCalleeState_fields hM
-  have hDM : dex.dataPtr.toNat + 136 ≤ 2 ^ 64 := by
-    have := (P.lens dex (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    have hDsz : DexOff.size.toNat = 136 := rfl
-    rw [P.dexLen] at this
-    omega
-  have hMM : mkt.dataPtr.toNat + 976 ≤ 2 ^ 64 := by
-    have := (P.lens mkt (by simp)).1
-    have hMP : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-    have hMsz : PflOff.size.toNat = 976 := rfl
-    rw [P.mktLen] at this
-    omega
-  have hDexMag4 : DexOff.magic.toNat + 4 ≤ 136 := by decide
-  have hDexQm32 : DexOff.quoteMint.toNat + 32 ≤ 136 := by decide
-  have hDexVp32 : DexOff.vaultPda.toNat + 32 ≤ 136 := by decide
-  have hDexVb8 : DexOff.vaultBalance.toNat + 8 ≤ 136 := by decide
-  have hMktMag4 : PflOff.magic.toNat + 4 ≤ 976 := by decide
-  have hMktDx32 : PflOff.dex.toNat + 32 ≤ 976 := by decide
+  obtain ⟨_, dx32, dx64, dxPk⟩ := cpi7_vault_slot_reads hHi P wire hM 0 (by decide) rfl hIAll.1 P.dexLen
+  obtain ⟨pf8, pf32, pf64, pfPk⟩ := cpi7_vault_slot_reads hHi P wire hM 1 (by decide) rfl hIAll.2.1 P.mktLen
   have hPidEq : readPubkey cs (afterAccsPtr ACC_MEM_LO specs + 8 + 9) = accKey s percProg := by
     have h := marshalCpiCalleeState_progId hM
     rwa [wire.dataLen, hIxLen] at h
-  have hS0 : 88 + DexOff.size.toNat ≤ (specs[0]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 0 (by decide) dex DexOff.size rfl P.dexLen
-  have hS1 : 88 + PflOff.size.toNat ≤ (specs[1]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 1 (by decide) mkt PflOff.size rfl P.mktLen
-  have hS3 : 88 + (165 : UInt64).toNat ≤ (specs[3]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 3 (by decide) destTok 165 rfl P.destSz
-  have hS4 : 88 + (82 : UInt64).toNat ≤ (specs[4]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 4 (by decide) mint 82 rfl P.mintSz
-  have hS5 : 88 + (165 : UInt64).toNat ≤ (specs[5]'(by
-      rw [hSLen]
-      decide)).stride.toNat :=
-    hSlotStr 5 (by decide) vault 165 rfl P.vaultSz
-  have hZero88 : ∀ (k : Nat) (hk : k < 7), (88 + (0 : UInt64).toNat) ≤ (specs[k]'(by
-      rw [hSLen]
-      exact hk)).stride.toNat :=
-    fun k hk => hStr88 k hk
+  have hS0 := hSlotStr 0 (by decide) dex DexOff.size rfl P.dexLen
+  have hS1 := hSlotStr 1 (by decide) mkt PflOff.size rfl P.mktLen
+  have hS3 := hSlotStr 3 (by decide) destTok 165 rfl P.destSz
+  have hS4 := hSlotStr 4 (by decide) mint 82 rfl P.mintSz
+  have hS5 := hSlotStr 5 (by decide) vault 165 rfl P.vaultSz
   have hSp1 : inAccMem c1 (88 + PflOff.size.toNat) := hSlotSpan 1 (by decide) PflOff.size hS1
-  have hBaseOk : CoreBaselineOk cs c0 c1 PflOff.size :=
-    cpi7_baseline_ok wire hHi hWins P.nodup hPriv hM P.dexOwn P.mktOwn P.dexLen P.mktLen (by decide)
-  have ownerFit : PflOff.owner.toNat + 32 ≤ 976 := by decide
-  have totFit : DexOff.totalCapital.toNat + 8 ≤ 136 := by decide
-  have rdP (off : UInt64) (fit : off.toNat + 8 ≤ 976) :
-      cs.readU64 (AccountView.dataPtr c1 + off) = s.readU64 (AccountView.dataPtr mkt + off) :=
-    cpi7_readU64_data wire hHi P.mems P.nodup hM 1 (by decide) rfl hIAll.2.1
-      (by rw [P.mktLen]
-          exact fit) (by omega)
-  have hH : CoreCollateralHyps cs ACC_MEM_LO c0 c1 c2 c3 c4 c5 c6
-      (accPtr ACC_MEM_LO specs 7) 0 ⟨afterAccsPtr ACC_MEM_LO specs + 8, 9⟩
-      (afterAccsPtr ACC_MEM_LO specs + 8 + 9) amount := by
-    exact
-      { spl := hSpl
-        parse := hUnp
-        pflSpan := hSp1
-        disjDP := hDisjSlot (by decide) (by decide) (by decide) hS0 hS1
-        disjPV := hDisjSlot (by decide) (by decide) (by decide) hS1 hS5
-        disjPM := hDisjSlot (by decide) (by decide) (by decide) hS1 hS4
-        disjPD := hDisjSlot (by decide) (by decide) (by decide) hS1 hS3
-        disjPT := hDisjSlot (by decide) (by decide) (by decide) hS1 (hZero88 6 (by decide))
-        ixLen := UInt64.le_refl 9
-        amtLoad := hAmt
-        amtPos := P.amtPos
-        ownerSig := hSg2
-        dexWr := hW0
-        pflWr := hW1
-        dexOwn := (hOwns.1.trans P.dexOwn).trans hPidEq.symm
-        dexLen := hLens.1.trans P.dexLen
-        dexMagic := (cpi7_readU32_data wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-          (by
-              rw [P.dexLen]
-              decide) (by omega)).trans P.dexMagic
-        pflOwn := (hOwns.2.1.trans P.mktOwn).trans hPidEq.symm
-        pflLen := hLens.2.1.trans P.mktLen
-        pflMagic := (cpi7_readU32_data wire hHi P.mems P.nodup hM 1 (by decide) rfl hIAll.2.1
-          (by
-              rw [P.mktLen]
-              decide) (by omega)).trans P.mktMagic
-        pflDex := (hKeys.1.trans P.mktDex).trans
-          (cpi7_readPubkey_data wire hHi P.mems P.nodup hM 1 (by decide) rfl hIAll.2.1
-            (by
-                rw [P.mktLen]
-                decide) (by omega)).symm
-        pflOwner := (hKeys.2.2.1.trans P.authEq).trans
-          (cpi7_readPubkey_data wire hHi P.mems P.nodup hM 1 (by decide) rfl hIAll.2.1
-            (by rw [P.mktLen]
-                decide) (by omega)).symm
-        tokND := (hND 6).1, mintND := (hND 4).1, vaultND := (hND 5).1
-        tokId := hKeys.2.2.2.2.2.2.trans P.tokId
-        dexMint := (hKeys.2.2.2.2.1.trans P.dexMint).trans
-          (cpi7_readPubkey_data wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-            (by
-                rw [P.dexLen]
-                decide) (by omega)).symm
-        dexVault := (hKeys.2.2.2.2.2.1.trans P.dexVault).trans
-          (cpi7_readPubkey_data wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-            (by
-                rw [P.dexLen]
-                decide) (by omega)).symm
-        destNeVault := hSpl.destNeVault
-        capGe := by
-          rw [rdP PflOff.capital (by decide)]
-          exact P.capGe
-        noOvTot := by
-          rw [rdP PflOff.capital (by decide), rdP PflOff.totalLockedMm (by decide), P.lockedZero]
-          have := UInt64.toNat_lt (s.readU64 (AccountView.dataPtr mkt + PflOff.capital))
-          simp only [UInt64.toNat_zero]
-          omega
-        imOk := by
-          rw [rdP PflOff.totalIm (by decide), P.imZero]
-          exact Nat.zero_le _
-        totCapGe := by
-          rw [cpi7_readU64_data wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-            (by rw [P.dexLen]
-                decide) (by omega)]
-          exact P.totGe
-        vBalGe := by
-          rw [cpi7_readU64_data wire hHi P.mems P.nodup hM 0 (by decide) rfl hIAll.1
-            (by
-                rw [P.dexLen]
-                decide) (by omega)]
-          exact P.vBalGe
-        room := ⟨by
-            rw [hFields.2.2.1]
-            decide, by
-            rw [hFields.2.2.1]
-            exact Nat.le_refl _⟩
-        align := by rw [hFields.2.2.1]
-                    decide
-        baseOk := hBaseOk }
+  have hH : CoreCollateralHyps cs ACC_MEM_LO c0 c1 (accPtr ACC_MEM_LO specs 2) c3 (accPtr ACC_MEM_LO specs 4)
+      c5 (accPtr ACC_MEM_LO specs 6) (accPtr ACC_MEM_LO specs 7) 0
+      ⟨afterAccsPtr ACC_MEM_LO specs + 8, 9⟩ (afterAccsPtr ACC_MEM_LO specs + 8 + 9) amount :=
+    { spl := hSpl, parse := hUnp, pflSpan := hSp1
+      disjDP := hDisjSlot (by decide) (by decide) (by decide) hS0 hS1
+      disjPV := hDisjSlot (by decide) (by decide) (by decide) hS1 hS5
+      disjPM := hDisjSlot (by decide) (by decide) (by decide) hS1 hS4
+      disjPD := hDisjSlot (by decide) (by decide) (by decide) hS1 hS3
+      disjPT := hDisjSlot (by decide) (by decide) (by decide) hS1
+        (show 88 + (0 : UInt64).toNat ≤ _ from hStr88 6 (by decide))
+      ixLen := UInt64.le_refl 9, amtLoad := hAmt, amtPos := P.amtPos
+      ownerSig := hSg2, dexWr := hW0, pflWr := hW1
+      dexOwn := (hOwns.1.trans P.dexOwn).trans hPidEq.symm, dexLen := hLens.1.trans P.dexLen
+      dexMagic := (dx32 DexOff.magic (by decide)).trans P.dexMagic
+      pflOwn := (hOwns.2.1.trans P.mktOwn).trans hPidEq.symm, pflLen := hLens.2.1.trans P.mktLen
+      pflMagic := (pf32 PflOff.magic (by decide)).trans P.mktMagic
+      pflDex := (hKeys.1.trans P.mktDex).trans (pfPk PflOff.dex (by decide)).symm
+      pflOwner := (hKeys.2.2.1.trans P.authEq).trans (pfPk PflOff.owner (by decide)).symm
+      tokND := (hND 6).1, mintND := (hND 4).1, vaultND := (hND 5).1
+      tokId := hKeys.2.2.2.2.2.2.trans P.tokId
+      dexMint := (hKeys.2.2.2.2.1.trans P.dexMint).trans (dxPk DexOff.quoteMint (by decide)).symm
+      dexVault := (hKeys.2.2.2.2.2.1.trans P.dexVault).trans (dxPk DexOff.vaultPda (by decide)).symm
+      destNeVault := hSpl.destNeVault
+      capGe := (pf64 PflOff.capital (by decide)).symm ▸ P.capGe
+      noOvTot := by
+        rw [pf64 PflOff.capital (by decide), pf64 PflOff.totalLockedMm (by decide), P.lockedZero]
+        have := UInt64.toNat_lt (s.readU64 (AccountView.dataPtr mkt + PflOff.capital))
+        simp only [UInt64.toNat_zero]
+        omega
+      imOk := by
+        rw [pf64 PflOff.totalIm (by decide), P.imZero]
+        exact Nat.zero_le _
+      totCapGe := (dx64 DexOff.totalCapital (by decide)).symm ▸ P.totGe
+      vBalGe := (dx64 DexOff.vaultBalance (by decide)).symm ▸ P.vBalGe
+      room := ⟨by
+          rw [hFields.2.2.1]
+          decide, hFields.2.2.1.symm ▸ Nat.le_refl _⟩
+      align := hFields.2.2.1.symm ▸ (by decide : STACK_MEM_HI.toNat % 8 = 0)
+      baseOk := cpi7_baseline_ok wire hHi hWins P.nodup hPriv hM P.dexOwn P.mktOwn P.dexLen P.mktLen (by decide) }
   have hFlat : ∀ j : UInt64, j.toNat < 8 →
       cs.mem (Core.Kernels.legPtrAt (AccountView.dataPtr c1) j + LegOff.active) = 0 ∨
-      cs.mem (Core.Kernels.legPtrAt (AccountView.dataPtr c1) j + LegOff.side) = SIDE_FLAT := by
-    intro j hj
+      cs.mem (Core.Kernels.legPtrAt (AccountView.dataPtr c1) j + LegOff.side) = SIDE_FLAT := fun j hj => by
     left
     have jEq : UInt64.ofNat j.toNat = j := UInt64.ofNat_toNat
-    have offFit : (144 + j * 104 : UInt64).toNat < 976 := by
-      simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.reduceToNat]
-      have mulLt : j.toNat * 104 < 2 ^ 64 := by omega
-      rw [Nat.mod_eq_of_lt mulLt, Nat.mod_eq_of_lt (by omega)]
+    have hMsz : PflOff.size.toNat = 976 := rfl
+    have offFit : (144 + j * 104 : UInt64).toNat + 1 ≤ PflOff.size.toNat := by
+      simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.reduceToNat, hMsz]
+      rw [Nat.mod_eq_of_lt (by omega : j.toNat * 104 < 2 ^ 64), Nat.mod_eq_of_lt (by omega)]
       omega
     have eq1 : Core.Kernels.legPtrAt (AccountView.dataPtr c1) j + LegOff.active =
         AccountView.dataPtr c1 + (144 + j * 104) := by
       simp [Core.Kernels.legPtrAt, slotAddr, PortfolioHeader.size, Leg.size, LegOff.active, u64_add_assoc]
-    rw [eq1, cpi7_data_byte wire hHi P.mems P.nodup hM 1 (by decide) rfl hIAll.2.1
-      (by rw [P.mktLen]
-          exact offFit) (by omega)]
-    have hp := P.flat ⟨j.toNat, hj⟩
-    simpa only [jEq, u64_add_assoc] using hp
+    rw [eq1, pf8 _ offFit]
+    simpa only [jEq, u64_add_assoc] using P.flat ⟨j.toNat, hj⟩
   obtain ⟨cs', run, cap, _, _, vb, db, fr, bs⟩ := core_dispatch_withdrawCollateral_flat hPix hOp hH hFlat
   have hdr := cpi7_vault_hdr_keep hM hSLen hStr88
     (fun {_ _} hi hj hne {_ _} hLI hLJ => hDisjSlot hi hj hne hLI hLJ)
@@ -899,29 +481,21 @@ private theorem cpi7_vault_dispatch {s u : SvmState}
     have ts : inAccMem c3 253 := hSpl.destSpan
     have pLo := hSp1.1
     have pHi := hSp1.2
-    have pDat := dataPtr_toNat_of_lt (a := c1) (by omega)
-    have dp := hH.disjDP
-    have pv := hH.disjPV
-    have pd := hH.disjPD
-    change spansDisjoint c0 224 c1 1064 at dp
-    change spansDisjoint c1 1064 c5 253 at pv
-    change spansDisjoint c1 1064 c3 253 at pd
-    have dLo := ds.1
     have dHi := ds.2
-    have vLo := vs.1
     have vHi := vs.2
-    have tLo := ts.1
     have tHi := ts.2
+    have pDat := dataPtr_toNat_of_lt (a := c1) (by omega)
     have dDat := dataPtr_toNat_of_lt (a := c0) (by omega)
     have vDat := dataPtr_toNat_of_lt (a := c5) (by omega)
     have tDat := dataPtr_toNat_of_lt (a := c3) (by omega)
+    have dp : spansDisjoint c0 224 c1 1064 := hH.disjDP
+    have pv : spansDisjoint c1 1064 c5 253 := hH.disjPV
+    have pd : spansDisjoint c1 1064 c3 253 := hH.disjPD
     have kept (off : UInt64) (ho : off = PflOff.totalIm ∨ off = PflOff.totalLockedMm) :
         cs'.readU64 (AccountView.dataPtr c1 + off) = cs.readU64 (AccountView.dataPtr c1 + off) := by
       apply readU64_outside_writes fr
       · rcases ho with rfl | rfl
-        all_goals
-          exact inAccMem_sub (show inAccMem (AccountView.dataPtr c1) 976 from ⟨by omega, by omega⟩)
-            (by decide)
+        all_goals exact inAccMem_sub (show inAccMem (AccountView.dataPtr c1) 976 from ⟨by omega, by omega⟩) (by decide)
       · intro x hx hw
         rcases ho with rfl | rfl
         all_goals
@@ -929,18 +503,15 @@ private theorem cpi7_vault_dispatch {s u : SvmState}
             inSpan (AccountView.dataPtr c0 + DexOff.totalCapital) 8 x ∨
             inSpan (AccountView.dataPtr c0 + DexOff.vaultBalance) 8 x ∨
             transferBalanceWrites c5 c3 x at hw
-          simp only [transferBalanceWrites] at hw
-          simp only [inSpan, PflOff.capital, PflOff.totalIm, PflOff.totalLockedMm,
+          simp only [transferBalanceWrites, inSpan, PflOff.capital, PflOff.totalIm, PflOff.totalLockedMm,
             DexOff.totalCapital, DexOff.vaultBalance, PortfolioHeader.capitalOff, PortfolioHeader.totalImOff,
             PortfolioHeader.totalLockedMmOff, Dex.totalCapitalOff, Dex.vaultBalanceOff,
-            UInt64.reduceToNat] at hx hw dp pv pd
-          simp only [UInt64.toNat_add, UInt64.reduceToNat, pDat, dDat, vDat, tDat,
-            spansDisjoint] at hx hw dp pv pd
+            UInt64.toNat_add, UInt64.reduceToNat, pDat, dDat, vDat, tDat, spansDisjoint] at hx hw dp pv pd
           omega
     have im : cs'.readU64 (AccountView.dataPtr c1 + PflOff.totalIm) = 0 :=
-      (kept _ (Or.inl rfl)).trans ((rdP _ (by decide)).trans P.imZero)
+      (kept _ (Or.inl rfl)).trans ((pf64 _ (by decide)).trans P.imZero)
     have lm : cs'.readU64 (AccountView.dataPtr c1 + PflOff.totalLockedMm) = 0 :=
-      (kept _ (Or.inr rfl)).trans ((rdP _ (by decide)).trans P.lockedZero)
+      (kept _ (Or.inr rfl)).trans ((pf64 _ (by decide)).trans P.lockedZero)
     refine ⟨Or.inl im, ?_⟩
     rw [lm]
     simp only [UInt64.toNat_zero, Nat.add_zero]
@@ -982,8 +553,7 @@ theorem committed_word {s u cs cs' : SvmState} {call : CpiCallArgs} {ix : LeanSV
     (by simpa using len) nd sh dj ki iw).2.2.2.2
   have ve : [dex, pfl, auth, destTok, mint, vault, tokProg][k]'hk = v :=
     Option.some.inj ((List.getElem?_eq_getElem hk).symm.trans idx)
-  have dp : ((call.inv u).infos[k]'ki).dataPtr = v.dataPtr := by
-    rw [(sh k ki).dataEq, ve]
+  have dp : ((call.inv u).infos[k]'ki).dataPtr = v.dataPtr := by rw [(sh k ki).dataEq, ve]
   have dl : ((call.inv u).infos[k]'ki).dataLen = s.readU64 (v + ABI.accDataLenOffset) := by
     have get := (List.getElem?_eq_getElem ki).symm.trans (congrArg (·[k]?) infos)
     rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 by omega) with
@@ -1017,10 +587,8 @@ theorem wire_word {s u : SvmState} {call : CpiCallArgs} {program : AccountView} 
 
 private theorem vault_commit_tail {s u : SvmState} {call : CpiCallArgs} {ix : LeanSVM.ByteSlice}
     {percProg dex mkt pool destTok mint vault tokProg : AccountView}
-    {fallback : VerifyCpiHandler}
-    {cs cs' : SvmState}
-    (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hProgMem : inAccMem percProg 88)
+    {fallback : VerifyCpiHandler} {cs cs' : SvmState}
+    (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (hProgMem : inAccMem percProg 88)
     (hHandler : s.cpiHandler = calleeLinkedProgramCpiHandler (accKey s percProg) Core.dispatch fallback)
     (hTxAlloc : s.txDataAllocated ≤ MAX_TX_DATA_ALLOC)
     (hMems : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg], inAccMem a 88)
@@ -1052,37 +620,21 @@ private theorem vault_commit_tail {s u : SvmState} {call : CpiCallArgs} {ix : Le
       prop = commitCpiCalleeWritable u.mem (call.inv u) cs' := by
   have hWins : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg], AccWindow a := fun a ha =>
     AccWindow.of_inAccMem88 (hMems a ha)
-  have hLenMax : ∀ a ∈ [dex, mkt, pool, destTok, mint, vault, tokProg],
-      s.readU64 (a + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN := fun a ha => (hLens a ha).2
   obtain ⟨hRes, hLenI, hSpecs, hNdI, hInfos⟩ := cpi7_resolve_positional wire hHi hWins hNodup
   obtain ⟨hND, _, _, _, _, _, _, _, _, _, _, _⟩ := cpi7_valid_slot_meta wire hHi hWins hNodup hPriv hM
-  have hInfoMax : ∀ info ∈ (call.inv u).infos, info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := by
-    intro info hMem
+  have hInfoMax : ∀ info ∈ (call.inv u).infos, info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := fun info hMem => by
     have hIn : info ∈ expectedCpiInfosList s call.infosPtr
         [dex, mkt, pool, destTok, mint, vault, tokProg] := hInfos ▸ hMem
     simp only [expectedCpiInfosList, List.mem_cons, List.mem_nil_iff, or_false] at hIn
     rcases hIn with rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    · exact hLenMax dex (by simp)
-    · exact hLenMax mkt (by simp)
-    · exact hLenMax pool (by simp)
-    · exact hLenMax destTok (by simp)
-    · exact hLenMax mint (by simp)
-    · exact hLenMax vault (by simp)
-    · exact hLenMax tokProg (by simp)
-  have hDiff : cpiDirectDiffValid (cs'.cpiBaselineMem.getD cs.mem) cs'.mem
-      (pubkeyToBytes (accKey s percProg)) cs.cpiBaselineSlots = true :=
-    cpi7_diff_ok hM hRes hLenI hSpecs (fun k => (hND k).2) hInfoMax hBs fun k hk => (hUnch k hk).2.1
+    all_goals exact (hLens _ (by simp)).2
+  have hDiff := cpi7_diff_ok hM hRes hLenI hSpecs (fun k => (hND k).2) hInfoMax hBs fun k hk => (hUnch k hk).2.1
   have hCalOk := cpi7_callee_succeeds hHi hProgMem hHandler wire hPriv hM hDisp hDiff
   obtain ⟨hSh, hDisjViews, hOrigLen⟩ := cpi7_views_geom hHi hMems hLens hSlotsDisj wire hLenI hInfos
-  have hUnch' := cpi7_unch_adapt hM hRes hLenI hSpecs (fun k => (hND k).2) hUnch
-  let views := [dex, mkt, pool, destTok, mint, vault, tokProg]
-  let prop := commitCpiCalleeWritable u.mem (call.inv u) cs'
-  obtain ⟨hDataLens, hWbOk, hZeroInc⟩ :=
-    agave_commit_checks_ok (views := views) hM hRes rfl (by
-        change (call.inv u).infos.length = 7
-        exact hLenI)
-      hNdI hSh hDisjViews hOrigLen hUnch'
-  refine ⟨prop, hDataLens, hCalOk, fun _ => hWbOk, ?_, ?_, rfl⟩
+  obtain ⟨hDataLens, hWbOk, hZeroInc⟩ := agave_commit_checks_ok
+    (views := [dex, mkt, pool, destTok, mint, vault, tokProg]) hM hRes rfl hLenI hNdI hSh hDisjViews hOrigLen
+    (cpi7_unch_adapt hM hRes hLenI hSpecs (fun k => (hND k).2) hUnch)
+  refine ⟨commitCpiCalleeWritable u.mem (call.inv u) cs', hDataLens, hCalOk, fun _ => hWbOk, ?_, ?_, rfl⟩
   · rw [hZeroInc, UInt64.add_zero]
     exact UInt64.le_refl _
   · rw [hZeroInc, UInt64.add_zero]
@@ -1099,70 +651,44 @@ theorem core_discharges_CoreVaultWithdrawPaymentContract {s : SvmState}
   intro u tx wire bytes priv
   have wins : ∀ a ∈ [dex, pfl, auth, destTok, mint, vault, tokProg], AccWindow a :=
     fun a ha => AccWindow.of_inAccMem88 (P.mems a ha)
-  obtain ⟨cs, hm⟩ := cpi7_marshal_some wire hi wins P.nodup (fun a ha => (P.lens a ha).2) rfl
-    (accKey s percProg)
+  obtain ⟨cs, hm⟩ := cpi7_marshal_some wire hi wins P.nodup (fun a ha => (P.lens a ha).2) rfl (accKey s percProg)
   have spl := cpi7_vault_spl_facts hi P tx wire priv hm
   obtain ⟨cs', run, _, vb, db, gate, bs, hdr⟩ := cpi7_vault_dispatch hi P rfl wire bytes priv hm spl
-  obtain ⟨prop, lens, hand, wb, allocLo, allocHi, pe⟩ :=
+  obtain ⟨prop, lens, hand, wb, allocLo, allocHi, rfl⟩ :=
     vault_commit_tail hi pm handler P.txAlloc P.mems P.nodup P.lens P.slotsDisj wire priv hm run bs hdr
-  subst prop
   have readback := committed_word (cs' := cs') hi P wire hm priv
   obtain ⟨_, _, _, _, infos⟩ := cpi7_resolve_positional wire hi wins P.nodup
-  have rd (k : Nat) (hk : k < 7) (a : AccountView)
-      (idxV : [dex, pfl, auth, destTok, mint, vault, tokProg][k]? = some a) (p : Ptr)
-      (idx : ((VL s dex pfl auth destTok mint vault tokProg).call.inv u).infos[k]? =
-        some (expectedCpiInfo s p a)) (off : UInt64)
-      (fit : off.toNat + 8 ≤ (s.readU64 (a + ABI.accDataLenOffset)).toNat)
-      (nw : a.dataPtr.toNat + off.toNat + 8 ≤ 2 ^ 64) :
-      cs.readU64 (AccountView.dataPtr
-        (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem
-          ((VL s dex pfl auth destTok mint vault tokProg).call.inv u)) k) + off) =
-        s.readU64 (a.dataPtr + off) :=
-    cpi7_readU64_data wire hi P.mems P.nodup hm k hk idxV idx fit nw
-  have idx1 := congrArg (·[1]?) infos
   have idx3 := congrArg (·[3]?) infos
   have idx5 := congrArg (·[5]?) infos
-  have fit3 : SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ (s.readU64 (destTok + ABI.accDataLenOffset)).toNat := by
-    rw [P.destSz]
-    decide
-  have fit5 : SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ (s.readU64 (vault + ABI.accDataLenOffset)).toNat := by
-    rw [P.vaultSz]
-    decide
-  have nw (a : AccountView) (ha : a ∈ [dex, pfl, auth, destTok, mint, vault, tokProg])
-      (off : UInt64) (fit : off.toNat + 8 ≤ (s.readU64 (a + ABI.accDataLenOffset)).toNat) :
-      a.dataPtr.toNat + off.toNat + 8 ≤ 2 ^ 64 := by
-    have := (P.lens a ha).1
-    omega
+  obtain ⟨_, _, dt64, _⟩ := cpi7_vault_slot_reads hi P wire hm 3 (by decide) rfl idx3 P.destSz
+  obtain ⟨_, _, vl64, _⟩ := cpi7_vault_slot_reads hi P wire hm 5 (by decide) rfl idx5 P.vaultSz
   have wm (a : AccountView) (ha : a ∈ [dex, pfl, auth, destTok, mint, vault, tokProg])
       (off : UInt64) (fit : off.toNat + 8 ≤ (s.readU64 (a + ABI.accDataLenOffset)).toNat) :
       memReadU64 u.mem (a.dataPtr + off) = s.readU64 (a.dataPtr + off) := by
     apply wire_word hi wire
     have geom := (P.lens a ha).1
     have h := inAccMem_dataPtr_ge (P.mems a ha)
-    have nw1 := nw a ha off fit
     have add := u64_add_toNat_noWrap (a := a.dataPtr) (b := off) (by omega)
     exact ⟨by omega, by omega⟩
+  have fit3 : SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ (s.readU64 (destTok + ABI.accDataLenOffset)).toNat :=
+    P.destSz.symm ▸ (by decide)
+  have fit5 : SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ (s.readU64 (vault + ABI.accDataLenOffset)).toNat :=
+    P.vaultSz.symm ▸ (by decide)
   have rb3 := readback 3 (by decide) destTok rfl (Or.inr (Or.inr (Or.inl rfl))) _ fit3
   have rb5 := readback 5 (by decide) vault rfl (Or.inr (Or.inr (Or.inr rfl))) _ fit5
-  have r3 := rd 3 (by decide) destTok rfl _ idx3 _ fit3 (nw _ (by simp) _ fit3)
-  have r5 := rd 5 (by decide) vault rfl _ idx5 _ fit5 (nw _ (by simp) _ fit5)
-  have gfit (off : UInt64) (fit : off.toNat + 8 ≤ PflOff.size.toNat) :
-      off.toNat + 8 ≤ (s.readU64 (pfl + ABI.accDataLenOffset)).toNat := by
-    rw [P.mktLen]
-    exact fit
   have rg (off : UInt64) (fit : off.toNat + 8 ≤ PflOff.size.toNat) :=
-    readback 1 (by decide) pfl rfl (Or.inr (Or.inl rfl)) off (gfit off fit)
+    readback 1 (by decide) pfl rfl (Or.inr (Or.inl rfl)) off (P.mktLen.symm ▸ fit)
   refine ⟨_, lens, hand, wb, allocLo, allocHi, ?_, ?_, ?_, ?_, ?_⟩
   · rw [rb3]
     change splBalance cs' _ = _
     rw [db]
     change cs.readU64 _ + amount = _
-    rw [r3, wm _ (by simp) _ fit3]
+    rw [dt64 SPL_TOKEN_AMOUNT_OFF (by decide), wm _ (by simp) _ fit3]
   · rw [rb5]
     change splBalance cs' _ = _
     rw [vb]
     change cs.readU64 _ - amount = _
-    rw [r5, wm _ (by simp) _ fit5]
+    rw [vl64 SPL_TOKEN_AMOUNT_OFF (by decide), wm _ (by simp) _ fit5]
   · rw [wm _ (by simp) _ fit3]
     exact P.credit
   · rw [wm _ (by simp) _ fit5]
@@ -1170,7 +696,6 @@ theorem core_discharges_CoreVaultWithdrawPaymentContract {s : SvmState}
   · unfold GateWords at gate ⊢
     rw [rg _ (by decide), rg _ (by decide), rg _ (by decide)]
     exact gate
-
 
 /-- Initial account spans read by Core avoid the vault's share and receipt writes. -/
 def CoreClear (a : Accs) : Prop :=
@@ -1200,21 +725,56 @@ theorem corePremises_frame {a : Accs} {s t : SvmState} {pay : UInt64}
     rpk v hv ABI.accKeyOffset (by decide)
   have own (v : AccountView) (hv : v ∈ Seven a ++ [a.percProg]) : accOwner t v = accOwner s v :=
     rpk v hv ABI.accOwnerOffset (by decide)
+  have bal (v : AccountView) (hv : v ∈ Seven a ++ [a.percProg]) : splBalance t v = splBalance s v := by
+    simpa only [splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd] using
+      r64 v hv (88 + SPL_TOKEN_AMOUNT_OFF) (by decide)
+  have h88 : (88 : UInt64).toNat = 88 := rfl
+  have d64 (v : AccountView) (hv : v ∈ Seven a ++ [a.percProg]) (off : UInt64) (fit : off.toNat + 8 ≤ 976) :
+      t.readU64 (AccountView.dataPtr v + off) = s.readU64 (AccountView.dataPtr v + off) := by
+    have fit' : (88 + off).toNat + 8 ≤ 1064 := by
+      rw [u64_add_toNat_noWrap (by omega)]
+      omega
+    simpa only [AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc] using r64 v hv (88 + off) fit'
+  have d32 (v : AccountView) (hv : v ∈ Seven a ++ [a.percProg]) (off : UInt64) (fit : off.toNat + 4 ≤ 976) :
+      t.readU32 (AccountView.dataPtr v + off) = s.readU32 (AccountView.dataPtr v + off) := by
+    have fit' : (88 + off).toNat + 4 ≤ 1064 := by
+      rw [u64_add_toNat_noWrap (by omega)]
+      omega
+    simpa only [AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc] using r32 v hv (88 + off) fit'
+  have d8 (v : AccountView) (hv : v ∈ Seven a ++ [a.percProg]) (off : UInt64)
+      (fit : off.toNat + 1 ≤ 976) : t.mem (AccountView.dataPtr v + off) = s.mem (AccountView.dataPtr v + off) := by
+    have fit' : (88 + off).toNat + 1 ≤ 1064 := by
+      rw [u64_add_toNat_noWrap (by omega)]
+      omega
+    simpa only [AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc] using r8 v hv (88 + off) fit'
+  have dpk (v : AccountView) (hv : v ∈ Seven a ++ [a.percProg]) (off : UInt64)
+      (fit : off.toNat + 32 ≤ 976) :
+      readPubkey t (AccountView.dataPtr v + off) = readPubkey s (AccountView.dataPtr v + off) := by
+    have fit' : (88 + off).toNat + 32 ≤ 1064 := by
+      rw [u64_add_toNat_noWrap (by omega)]
+      omega
+    simpa only [AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc] using rpk v hv (88 + off) fit'
+  have dpk0 (v : AccountView) (hv : v ∈ Seven a ++ [a.percProg]) :
+      readPubkey t (AccountView.dataPtr v) = readPubkey s (AccountView.dataPtr v) :=
+    rpk v hv ABI.accDataOffset (by decide)
   have keys : (Seven a).map (accKey t) = (Seven a).map (accKey s) :=
     List.map_congr_left (fun x hx => key x (List.mem_append_left _ hx))
   have tx : t.txDataAllocated = s.txDataAllocated := by
     obtain ⟨m, sp, rfl⟩ := pl
     rfl
+  have hD : a.dex ∈ Seven a ++ [a.percProg] := by simp [Seven]
+  have hP : a.vaultPfl ∈ Seven a ++ [a.percProg] := by simp [Seven]
+  have hA : a.vaultAuthPda ∈ Seven a ++ [a.percProg] := by simp [Seven]
+  have hDt : a.destTok ∈ Seven a ++ [a.percProg] := by simp [Seven]
+  have hMt : a.mint ∈ Seven a ++ [a.percProg] := by simp [Seven]
+  have hV : a.dexVault ∈ Seven a ++ [a.percProg] := by simp [Seven]
+  have hT : a.tokProg ∈ Seven a ++ [a.percProg] := by simp [Seven]
+  have hPr : a.percProg ∈ Seven a ++ [a.percProg] := by simp [Seven]
   refine {
-    txAlloc := by
-      rw [tx]
-      exact H.txAlloc
-    mems := by
-      exact H.mems
-    nodup := by
-      exact keys.symm ▸ H.nodup
-    lens := by
-      intro v hv
+    txAlloc := tx.symm ▸ H.txAlloc
+    mems := H.mems
+    nodup := keys.symm ▸ H.nodup
+    lens := fun v hv => by
       rw [r64 v (List.mem_append_left _ hv) _ (by decide)]
       exact H.lens v hv
     slotsDisj := by
@@ -1236,242 +796,56 @@ theorem corePremises_frame {a : Accs} {s t : SvmState} {pay : UInt64}
           rw [eq x (mem x (by simp)), eq y (mem y (by simp [hy]))]
           exact h.1 y hy
       exact pair (Seven a) (fun _ h => h) H.slotsDisj
-    dexOwn := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.dexOwn
-    dexLen := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.dexLen
-    dexMagic := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.dexMagic
-    dexMint := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.dexMint
-    dexVault := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.dexVault
-    mktOwn := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.mktOwn
-    mktLen := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.mktLen
-    mktMagic := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.mktMagic
-    mktDex := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.mktDex
-    authEq := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.authEq
-    amtPos := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.amtPos
-    capGe := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.capGe
-    totGe := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.totGe
-    flat := by
-      intro j
-      have fit : (88 + 144 + UInt64.ofNat j.val * 104 : UInt64).toNat + 1 ≤ 1064 := by
-        have hj := j.isLt
+    dexOwn := (own _ hD).trans (H.dexOwn.trans (key _ hPr).symm)
+    dexLen := (r64 _ hD _ (by decide)).trans H.dexLen
+    dexMagic := (d32 _ hD _ (by decide)).trans H.dexMagic
+    dexMint := (key _ hMt).trans (H.dexMint.trans (dpk _ hD _ (by decide)).symm)
+    dexVault := (key _ hV).trans (H.dexVault.trans (dpk _ hD _ (by decide)).symm)
+    mktOwn := (own _ hP).trans (H.mktOwn.trans (key _ hPr).symm)
+    mktLen := (r64 _ hP _ (by decide)).trans H.mktLen
+    mktMagic := (d32 _ hP _ (by decide)).trans H.mktMagic
+    mktDex := (key _ hD).trans (H.mktDex.trans (dpk _ hP _ (by decide)).symm)
+    authEq := (key _ hA).trans (H.authEq.trans (dpk _ hP _ (by decide)).symm)
+    amtPos := H.amtPos
+    capGe := (d64 _ hP PflOff.capital (by decide)).symm ▸ H.capGe
+    totGe := (d64 _ hD DexOff.totalCapital (by decide)).symm ▸ H.totGe
+    flat := fun j => by
+      have hj := j.isLt
+      have fit : (144 + UInt64.ofNat j.val * 104 : UInt64).toNat + 1 ≤ 976 := by
         simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]
-        rw [Nat.mod_eq_of_lt (by omega : j.val < 2 ^ 64)]
-        have mulLt : j.val * 104 < 2 ^ 64 := by omega
-        rw [Nat.mod_eq_of_lt mulLt, Nat.mod_eq_of_lt (by omega)]
+        rw [Nat.mod_eq_of_lt (by omega : j.val < 2 ^ 64), Nat.mod_eq_of_lt (by omega : j.val * 104 < 2 ^ 64),
+          Nat.mod_eq_of_lt (by omega)]
         omega
-      have eq := r8 a.vaultPfl (by simp [Seven]) (88 + 144 + UInt64.ofNat j.val * 104) fit
-      simpa only [AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd] using
-        eq.trans (by
-          simpa only [AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd] using H.flat j)
-    imZero := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.imZero
-    lockedZero := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.lockedZero
-    vBalGe := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.vBalGe
-    tokId := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.tokId
-    vaultSz := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.vaultSz
-    mintSz := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.mintSz
-    destSz := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.destSz
-    vaultOwn := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.vaultOwn
-    mintOwn := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.mintOwn
-    destOwn := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.destOwn
-    mintInit := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.mintInit
-    mintDec := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.mintDec
-    vaultInit := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.vaultInit
-    destInit := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.destInit
-    vaultMint := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.vaultMint
-    destMint := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.destMint
-    vaultNN := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.vaultNN
-    destNN := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.destNN
-    vaultAuth := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.vaultAuth
+      simpa only [u64_add_assoc] using
+        (d8 _ hP (144 + UInt64.ofNat j.val * 104) fit).trans (by simpa only [u64_add_assoc] using H.flat j)
+    imZero := (d64 _ hP _ (by decide)).trans H.imZero
+    lockedZero := (d64 _ hP _ (by decide)).trans H.lockedZero
+    vBalGe := (d64 _ hD DexOff.vaultBalance (by decide)).symm ▸ H.vBalGe
+    tokId := (key _ hT).trans H.tokId
+    vaultSz := (r64 _ hV _ (by decide)).trans H.vaultSz
+    mintSz := (r64 _ hMt _ (by decide)).trans H.mintSz
+    destSz := (r64 _ hDt _ (by decide)).trans H.destSz
+    vaultOwn := (own _ hV).trans H.vaultOwn
+    mintOwn := (own _ hMt).trans H.mintOwn
+    destOwn := (own _ hDt).trans H.destOwn
+    mintInit := (d8 _ hMt _ (by decide)).trans H.mintInit
+    mintDec := (d8 _ hMt _ (by decide)).trans (H.mintDec.trans (d8 _ hD _ (by decide)).symm)
+    vaultInit := (d8 _ hV _ (by decide)).trans H.vaultInit
+    destInit := (d8 _ hDt _ (by decide)).trans H.destInit
+    vaultMint := (dpk0 _ hV).trans (H.vaultMint.trans (key _ hMt).symm)
+    destMint := (dpk0 _ hDt).trans (H.destMint.trans (key _ hMt).symm)
+    vaultNN := (d32 _ hV _ (by decide)).trans H.vaultNN
+    destNN := (d32 _ hDt _ (by decide)).trans H.destNN
+    vaultAuth := (dpk _ hV _ (by decide)).trans (H.vaultAuth.trans (key _ hV).symm)
     noDel := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.noDel
-    debit := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.debit
-    credit := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.credit
+      rw [d32 _ hV _ (by decide), dpk _ hV _ (by decide), key _ hV]
+      exact H.noDel
+    debit := (bal _ hV).symm ▸ H.debit
+    credit := (bal _ hDt).symm ▸ H.credit
     pda := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.pda
-    offCurve := by
-      simpa (disch := first | assumption | decide | simp [Seven]) only [accKey, accOwner, AccountView.keyPtr,
-        AccountView.ownerPtr,
-        splBalance, AccountView.dataPtr, ABI.accDataOffset, u64_add_assoc, UInt64.reduceAdd,
-        r64, r32,
-        r8, rpk] using H.offCurve
-  }
+      rw [key _ hD, d8 _ hD _ (by decide), key _ hPr, key _ hV]
+      exact H.pda
+    offCurve := (key _ hV).symm ▸ H.offCurve }
 
 /-- Pure serialized input and the eleven concrete account positions. -/
 def VaultInput (input : Ptr) (a : Accs) (ix : LeanSVM.ByteSlice) (progId : Ptr) (s : SvmState) : Prop :=
@@ -1521,69 +895,32 @@ structure VaultHeaderChecks (a : Accs) (ix : LeanSVM.ByteSlice) (progId : Ptr) (
   g26 : decide (readPubkey s (a.receipt.dataPtr + PvRecOff.vault) = readPubkey s a.vault.keyPtr) = true
   g27 : decide (readPubkey s (a.receipt.dataPtr + PvRecOff.owner) = readPubkey s a.owner.keyPtr) = true
 
-
 private theorem vaultInput_header {input : Ptr} {a : Accs} {ix : LeanSVM.ByteSlice} {progId : Ptr}
     {s : SvmState} (wire : VaultInput input a ix progId s) (checks : VaultHeaderChecks a ix progId s) :
     Hdr input a ix progId s := by
   obtain ⟨specs, valid, len, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, ptr, pid⟩ := wire
-  refine {
-    hp := by
-      have pe : ix.ptr + ix.len = progId := by rw [ptr, pid]
-      have h := valid.parseIxOnly_valid
-      have eta : LeanSVM.ByteSlice.mk ix.ptr ix.len = ix := by
-        cases ix
-        rfl
-      have num : UInt64.ofNat 11 = (11 : UInt64) := by decide
-      simpa only [len, ← a0, ← ptr, pe, eta, num] using h
-    c1 := by
-      simpa only [← a0, ← a1] using valid.nextCursor_at (k := 0) (by omega)
-    c2 := by
-      simpa only [← a1, ← a2] using valid.nextCursor_at (k := 1) (by omega)
-    c3 := by
-      simpa only [← a2, ← a3] using valid.nextCursor_at (k := 2) (by omega)
-    c4 := by
-      simpa only [← a3, ← a4] using valid.nextCursor_at (k := 3) (by omega)
-    c5 := by
-      simpa only [← a4, ← a5] using valid.nextCursor_at (k := 4) (by omega)
-    c6 := by
-      simpa only [← a5, ← a6] using valid.nextCursor_at (k := 5) (by omega)
-    c7 := by
-      simpa only [← a6, ← a7] using valid.nextCursor_at (k := 6) (by omega)
-    c8 := by
-      simpa only [← a7, ← a8] using valid.nextCursor_at (k := 7) (by omega)
-    c9 := by
-      simpa only [← a8, ← a9] using valid.nextCursor_at (k := 8) (by omega)
-    c10 := by
-      simpa only [← a9, ← a10] using valid.nextCursor_at (k := 9) (by omega)
-    g0 := checks.g0
-    g1 := checks.g1
-    g2 := checks.g2
-    g3 := checks.g3
-    g4 := checks.g4
-    g5 := checks.g5
-    g6 := checks.g6
-    g7 := checks.g7
-    g8 := checks.g8
-    g9 := checks.g9
-    g10 := checks.g10
-    g11 := checks.g11
-    g12 := checks.g12
-    g13 := checks.g13
-    g14 := checks.g14
-    g15 := checks.g15
-    g16 := checks.g16
-    g17 := checks.g17
-    g18 := checks.g18
-    g19 := checks.g19
-    g20 := checks.g20
-    g21 := checks.g21
-    g22 := checks.g22
-    g23 := checks.g23
-    g24 := checks.g24
-    g25 := checks.g25
-    g26 := checks.g26
-    g27 := checks.g27
-  }
+  have hp : Input.parseIxOnly input s = .ok (11, a.vault, ix, progId) s := by
+    have pe : ix.ptr + ix.len = progId := by rw [ptr, pid]
+    have eta : LeanSVM.ByteSlice.mk ix.ptr ix.len = ix := by
+      cases ix
+      rfl
+    have num : UInt64.ofNat 11 = (11 : UInt64) := by decide
+    simpa only [len, ← a0, ← ptr, pe, eta, num] using valid.parseIxOnly_valid
+  exact ⟨hp,
+    by simpa only [← a0, ← a1] using valid.nextCursor_at (k := 0) (by omega),
+    by simpa only [← a1, ← a2] using valid.nextCursor_at (k := 1) (by omega),
+    by simpa only [← a2, ← a3] using valid.nextCursor_at (k := 2) (by omega),
+    by simpa only [← a3, ← a4] using valid.nextCursor_at (k := 3) (by omega),
+    by simpa only [← a4, ← a5] using valid.nextCursor_at (k := 4) (by omega),
+    by simpa only [← a5, ← a6] using valid.nextCursor_at (k := 5) (by omega),
+    by simpa only [← a6, ← a7] using valid.nextCursor_at (k := 6) (by omega),
+    by simpa only [← a7, ← a8] using valid.nextCursor_at (k := 7) (by omega),
+    by simpa only [← a8, ← a9] using valid.nextCursor_at (k := 8) (by omega),
+    by simpa only [← a9, ← a10] using valid.nextCursor_at (k := 9) (by omega),
+    checks.g0, checks.g1, checks.g2, checks.g3, checks.g4, checks.g5, checks.g6, checks.g7, checks.g8,
+    checks.g9, checks.g10, checks.g11, checks.g12, checks.g13, checks.g14, checks.g15, checks.g16,
+    checks.g17, checks.g18, checks.g19, checks.g20, checks.g21, checks.g22, checks.g23, checks.g24,
+    checks.g25, checks.g26, checks.g27⟩
 
 /-- Pure initial-state preconditions for the flat vault-to-Core-to-SPL withdrawal. -/
 structure EndToEndVaultHyps (input : Ptr) (a : Accs) (ix : LeanSVM.ByteSlice) (progId : Ptr)
@@ -1612,10 +949,8 @@ theorem handleWithdrawVault_end_to_end {input : Ptr} {a : Accs} {ix : LeanSVM.By
       TypedVaultWithdrawFinal.WithdrawPost a ix s v
         (fun x => Wall a x ∨ TypedVaultWithdrawCpi.CpiFoot s (Seven a) x) := by
   apply handleWithdrawVault_flat_exists input a ix progId s (vaultInput_header H.wire H.checks)
-    H.room H.align H.lay H.nav H.fresh H.burn
-    H.balances (fun _ => H.payment)
+    H.room H.align H.lay H.nav H.fresh H.burn H.balances (fun _ => H.payment)
   intro pos t fr pl step
-  have ct := corePremises_frame (H.core pos) H.clear fr pl
   have hi : t.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
     have := H.room.2
     unfold StackStep at step
@@ -1624,11 +959,10 @@ theorem handleWithdrawVault_end_to_end {input : Ptr} {a : Accs} {ix : LeanSVM.By
     rdPk fr ((H.clear a.percProg (by simp)).sub ABI.accKeyOffset 32 (by decide))
   obtain ⟨fb, handler⟩ := H.handler
   have ht : t.cpiHandler = calleeLinkedProgramCpiHandler (accKey t a.percProg) Core.dispatch fb := by
-    have cfg : t.cpiHandler = s.cpiHandler := by
-      obtain ⟨m, sp, rfl⟩ := pl
-      rfl
-    rw [cfg, pk, handler]
-  exact core_discharges_CoreVaultWithdrawPaymentContract hi (H.payment.mem _ (by simp [Hdrs])) ht ct
+    obtain ⟨m, sp, rfl⟩ := pl
+    rw [pk, handler]
+  exact core_discharges_CoreVaultWithdrawPaymentContract hi (H.payment.mem _ (by simp [Hdrs])) ht
+    (corePremises_frame (H.core pos) H.clear fr pl)
 
 /-- The compiled vault entrypoint dispatches op 3 to the discharged withdrawal. -/
 theorem vault_withdraw_dispatch_end_to_end {input : Ptr} {a : Accs} {ix : LeanSVM.ByteSlice} {progId : Ptr}
@@ -1647,7 +981,6 @@ theorem vault_withdraw_dispatch_end_to_end {input : Ptr} {a : Accs} {ix : LeanSV
     exact UInt64.le_trans (by decide : (1 : UInt64) ≤ 9) h.2
   refine bind_step (guard (decide_eq_true len)) ?_
   refine bind_step ((loadU8_ok_iff ..).mpr ⟨by simpa only [UInt64.add_zero] using op.symm, rfl⟩) ?_
-  change PercolatorVault.handleWithdrawVault input s = .ok () v
   exact run
 
 /-! Concrete positive-payout regression inputs. Account images are serialized exactly as runtime inputs. -/
@@ -1836,2032 +1169,750 @@ private abbrev pvIx : LeanSVM.ByteSlice := ⟨17179984888, 9⟩
 private abbrev pvPid : Ptr := 17179984897
 private def pvAccs : Accs :=
   ⟨pvAcc 0, pvAcc 1, pvAcc 2, pvAcc 3, pvAcc 4, pvAcc 5, pvAcc 6, pvAcc 7, pvAcc 8, pvAcc 9, pvAcc 10⟩
-private theorem ins0_coreFacts_txAlloc :
-    (insState 0).txDataAllocated ≤ MAX_TX_DATA_ALLOC := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mems :
-    ∀ a ∈ [(insAcc 0 3), (insAcc 0 4), (insAcc 0 0), (insAcc 0 5), (insAcc 0 6), (insAcc 0 7), (insAcc 0 8)],
-    inAccMem a 88 := by
-  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
-  decide +kernel
-
-private theorem ins0_coreFacts_nodup :
-    ([(insAcc 0 3), (insAcc 0 4), (insAcc 0 0), (insAcc 0 5), (insAcc 0 6), (insAcc 0 7), (insAcc 0 8)].map
-    (accKey (insState 0))).Nodup := by
-  decide +kernel
-
-private theorem ins0_coreFacts_lens :
-    ∀ a ∈ [(insAcc 0 3), (insAcc 0 4), (insAcc 0 0), (insAcc 0 5), (insAcc 0 6), (insAcc 0 7), (insAcc 0 8)],
-    a.dataPtr.toNat + ((insState 0).readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat
-    < 2 ^ 64 ∧ (insState 0).readU64 (a + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN := by
-  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
-  decide +kernel
-
-private theorem ins0_coreFacts_slotsDisj :
-    ([(insAcc 0 3), (insAcc 0 4), (insAcc 0 0), (insAcc 0 5), (insAcc 0 6), (insAcc 0 7), (insAcc 0 8)]).Pairwise
-    fun a b => a.toNat + 88 + ((insState 0).readU64 (a + ABI.accDataLenOffset)).toNat ≤ b.toNat ∨ b.toNat + 88 +
-    ((insState 0).readU64 (b + ABI.accDataLenOffset)).toNat ≤ a.toNat := by
-  decide +kernel
-
-private theorem ins0_coreFacts_dexOwn :
-    accOwner (insState 0) (insAcc 0 3) = accKey (insState 0) (insAcc 0 9) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_dexLen :
-    (insState 0).readU64 ((insAcc 0 3) + ABI.accDataLenOffset) = DexOff.size := by
-  decide +kernel
-
-private theorem ins0_coreFacts_dexMagic :
-    (insState 0).readU32 (AccountView.dataPtr (insAcc 0 3) + DexOff.magic) = MAGIC_DEX := by
-  decide +kernel
-
-private theorem ins0_coreFacts_dexMint :
-    accKey (insState 0) (insAcc 0 6) = readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 3) +
-    DexOff.quoteMint) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_dexVault :
-    accKey (insState 0) (insAcc 0 7) = readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 3) +
-    DexOff.vaultPda) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mktOwn :
-    accOwner (insState 0) (insAcc 0 4) = accKey (insState 0) (insAcc 0 9) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mktLen :
-    (insState 0).readU64 ((insAcc 0 4) + ABI.accDataLenOffset) = MktOff.size := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mktMagic :
-    (insState 0).readU32 (AccountView.dataPtr (insAcc 0 4) + MktOff.magic) = MAGIC_MARKET := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mktDex :
-    accKey (insState 0) (insAcc 0 3) = readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 4) + MktOff.dex) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_authNZ :
-    readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 4) + poolAuthOff 0) ≠ Pubkey.zero := by
-  decide +kernel
-
-private theorem ins0_coreFacts_authEq :
-    accKey (insState 0) (insAcc 0 0) = readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 4) + poolAuthOff 0) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_amtPos :
-    (1 : UInt64) > 0 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_cashGe :
-    (1 : UInt64).toNat ≤ ((insState 0).readU64 (AccountView.dataPtr (insAcc 0 4) + poolCashOff 0)).toNat := by
-  decide +kernel
-
-private theorem ins0_coreFacts_totGe :
-    (1 : UInt64).toNat ≤ ((insState 0).readU64 (AccountView.dataPtr (insAcc 0 3) + (if 0 == 0 then
-    DexOff.totalInsurance else
-    DexOff.totalBuffer))).toNat := by
-  decide +kernel
-
-private theorem ins0_coreFacts_vBalGe :
-    (1 : UInt64).toNat ≤ ((insState 0).readU64 (AccountView.dataPtr (insAcc 0 3) + DexOff.vaultBalance)).toNat := by
-  decide +kernel
-
-private theorem ins0_coreFacts_tokId :
-    accKey (insState 0) (insAcc 0 8) = splTokenProgId := by
-  decide +kernel
-
-private theorem ins0_coreFacts_vaultSz :
-    (insState 0).readU64 ((insAcc 0 7) + ABI.accDataLenOffset) = 165 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mintSz :
-    (insState 0).readU64 ((insAcc 0 6) + ABI.accDataLenOffset) = 82 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_destSz :
-    (insState 0).readU64 ((insAcc 0 5) + ABI.accDataLenOffset) = 165 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_vaultOwn :
-    accOwner (insState 0) (insAcc 0 7) = splTokenProgId := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mintOwn :
-    accOwner (insState 0) (insAcc 0 6) = splTokenProgId := by
-  decide +kernel
-
-private theorem ins0_coreFacts_destOwn :
-    accOwner (insState 0) (insAcc 0 5) = splTokenProgId := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mintInit :
-    (insState 0).mem (AccountView.dataPtr (insAcc 0 6) + 45) = 1 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_mintDec :
-    (insState 0).mem (AccountView.dataPtr (insAcc 0 6) + 44) = (insState 0).mem (AccountView.dataPtr (insAcc 0 3)
-    + DexOff.decimals) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_vaultInit :
-    (insState 0).mem (AccountView.dataPtr (insAcc 0 7) + 108) = 1 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_destInit :
-    (insState 0).mem (AccountView.dataPtr (insAcc 0 5) + 108) = 1 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_vaultMint :
-    readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 7)) = accKey (insState 0) (insAcc 0 6) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_destMint :
-    readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 5)) = accKey (insState 0) (insAcc 0 6) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_vaultNN :
-    (insState 0).readU32 (AccountView.dataPtr (insAcc 0 7) + 109) = 0 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_destNN :
-    (insState 0).readU32 (AccountView.dataPtr (insAcc 0 5) + 109) = 0 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_vaultAuth :
-    readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 7) + 32) = accKey (insState 0) (insAcc 0 7) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_noDel :
-    (insState 0).readU32 (AccountView.dataPtr (insAcc 0 7) + 72) ≠ 1 ∨ readPubkey (insState 0)
-    (AccountView.dataPtr (insAcc 0 7) + 76) ≠ accKey (insState 0) (insAcc 0 7) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_debit :
-    (1 : UInt64).toNat ≤ (splBalance (insState 0) (insAcc 0 7)).toNat := by
-  decide +kernel
-
-private theorem ins0_coreFacts_credit :
-    (splBalance (insState 0) (insAcc 0 5)).toNat + (1 : UInt64).toNat < 2 ^ 64 := by
-  decide +kernel
-
-private theorem ins0_coreFacts_pda :
-    pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (accKey (insState 0) (insAcc 0 3)) ((insState 0).mem
-    (AccountView.dataPtr (insAcc 0 3) + DexOff.vaultBump))) (pubkeyToBytes (accKey (insState 0) (insAcc 0 9))) =
-    pubkeyToBytes (accKey (insState 0) (insAcc 0 7)) := by
-  decide +kernel
-
-private theorem ins0_coreFacts_offCurve :
-    ConcreteIsOffCurvePda (accKey (insState 0) (insAcc 0 7)) := by
-  decide +kernel
-
-private theorem ins0_coreFacts : CorePoolCpiPremises 0 (insState 0) (insAcc 0 9) (insAcc 0 3) (insAcc 0 4)
-    (insAcc 0 0) (insAcc 0 5) (insAcc 0 6) (insAcc 0 7) (insAcc 0 8) 1 := by
-  exact {
-    txAlloc := ins0_coreFacts_txAlloc
-    mems := ins0_coreFacts_mems
-    nodup := ins0_coreFacts_nodup
-    lens := ins0_coreFacts_lens
-    slotsDisj := ins0_coreFacts_slotsDisj
-    dexOwn := ins0_coreFacts_dexOwn
-    dexLen := ins0_coreFacts_dexLen
-    dexMagic := ins0_coreFacts_dexMagic
-    dexMint := ins0_coreFacts_dexMint
-    dexVault := ins0_coreFacts_dexVault
-    mktOwn := ins0_coreFacts_mktOwn
-    mktLen := ins0_coreFacts_mktLen
-    mktMagic := ins0_coreFacts_mktMagic
-    mktDex := ins0_coreFacts_mktDex
-    authNZ := ins0_coreFacts_authNZ
-    authEq := ins0_coreFacts_authEq
-    amtPos := ins0_coreFacts_amtPos
-    cashGe := ins0_coreFacts_cashGe
-    totGe := ins0_coreFacts_totGe
-    vBalGe := ins0_coreFacts_vBalGe
-    tokId := ins0_coreFacts_tokId
-    vaultSz := ins0_coreFacts_vaultSz
-    mintSz := ins0_coreFacts_mintSz
-    destSz := ins0_coreFacts_destSz
-    vaultOwn := ins0_coreFacts_vaultOwn
-    mintOwn := ins0_coreFacts_mintOwn
-    destOwn := ins0_coreFacts_destOwn
-    mintInit := ins0_coreFacts_mintInit
-    mintDec := ins0_coreFacts_mintDec
-    vaultInit := ins0_coreFacts_vaultInit
-    destInit := ins0_coreFacts_destInit
-    vaultMint := ins0_coreFacts_vaultMint
-    destMint := ins0_coreFacts_destMint
-    vaultNN := ins0_coreFacts_vaultNN
-    destNN := ins0_coreFacts_destNN
-    vaultAuth := ins0_coreFacts_vaultAuth
-    noDel := ins0_coreFacts_noDel
-    debit := ins0_coreFacts_debit
-    credit := ins0_coreFacts_credit
-    pda := ins0_coreFacts_pda
-    offCurve := ins0_coreFacts_offCurve
-  }
-
-private theorem ins1_coreFacts_txAlloc :
-    (insState 1).txDataAllocated ≤ MAX_TX_DATA_ALLOC := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mems :
-    ∀ a ∈ [(insAcc 1 3), (insAcc 1 4), (insAcc 1 0), (insAcc 1 5), (insAcc 1 6), (insAcc 1 7), (insAcc 1 8)],
-    inAccMem a 88 := by
-  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
-  decide +kernel
-
-private theorem ins1_coreFacts_nodup :
-    ([(insAcc 1 3), (insAcc 1 4), (insAcc 1 0), (insAcc 1 5), (insAcc 1 6), (insAcc 1 7), (insAcc 1 8)].map
-    (accKey (insState 1))).Nodup := by
-  decide +kernel
-
-private theorem ins1_coreFacts_lens :
-    ∀ a ∈ [(insAcc 1 3), (insAcc 1 4), (insAcc 1 0), (insAcc 1 5), (insAcc 1 6), (insAcc 1 7), (insAcc 1 8)],
-    a.dataPtr.toNat + ((insState 1).readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat
-    < 2 ^ 64 ∧ (insState 1).readU64 (a + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN := by
-  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
-  decide +kernel
-
-private theorem ins1_coreFacts_slotsDisj :
-    ([(insAcc 1 3), (insAcc 1 4), (insAcc 1 0), (insAcc 1 5), (insAcc 1 6), (insAcc 1 7), (insAcc 1 8)]).Pairwise
-    fun a b => a.toNat + 88 + ((insState 1).readU64 (a + ABI.accDataLenOffset)).toNat ≤ b.toNat ∨ b.toNat + 88 +
-    ((insState 1).readU64 (b + ABI.accDataLenOffset)).toNat ≤ a.toNat := by
-  decide +kernel
-
-private theorem ins1_coreFacts_dexOwn :
-    accOwner (insState 1) (insAcc 1 3) = accKey (insState 1) (insAcc 1 9) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_dexLen :
-    (insState 1).readU64 ((insAcc 1 3) + ABI.accDataLenOffset) = DexOff.size := by
-  decide +kernel
-
-private theorem ins1_coreFacts_dexMagic :
-    (insState 1).readU32 (AccountView.dataPtr (insAcc 1 3) + DexOff.magic) = MAGIC_DEX := by
-  decide +kernel
-
-private theorem ins1_coreFacts_dexMint :
-    accKey (insState 1) (insAcc 1 6) = readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 3) +
-    DexOff.quoteMint) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_dexVault :
-    accKey (insState 1) (insAcc 1 7) = readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 3) +
-    DexOff.vaultPda) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mktOwn :
-    accOwner (insState 1) (insAcc 1 4) = accKey (insState 1) (insAcc 1 9) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mktLen :
-    (insState 1).readU64 ((insAcc 1 4) + ABI.accDataLenOffset) = MktOff.size := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mktMagic :
-    (insState 1).readU32 (AccountView.dataPtr (insAcc 1 4) + MktOff.magic) = MAGIC_MARKET := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mktDex :
-    accKey (insState 1) (insAcc 1 3) = readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 4) + MktOff.dex) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_authNZ :
-    readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 4) + poolAuthOff 1) ≠ Pubkey.zero := by
-  decide +kernel
-
-private theorem ins1_coreFacts_authEq :
-    accKey (insState 1) (insAcc 1 0) = readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 4) + poolAuthOff 1) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_amtPos :
-    (1 : UInt64) > 0 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_cashGe :
-    (1 : UInt64).toNat ≤ ((insState 1).readU64 (AccountView.dataPtr (insAcc 1 4) + poolCashOff 1)).toNat := by
-  decide +kernel
-
-private theorem ins1_coreFacts_totGe :
-    (1 : UInt64).toNat ≤ ((insState 1).readU64 (AccountView.dataPtr (insAcc 1 3) + (if 1 == 0 then
-    DexOff.totalInsurance else
-    DexOff.totalBuffer))).toNat := by
-  decide +kernel
-
-private theorem ins1_coreFacts_vBalGe :
-    (1 : UInt64).toNat ≤ ((insState 1).readU64 (AccountView.dataPtr (insAcc 1 3) + DexOff.vaultBalance)).toNat := by
-  decide +kernel
-
-private theorem ins1_coreFacts_tokId :
-    accKey (insState 1) (insAcc 1 8) = splTokenProgId := by
-  decide +kernel
-
-private theorem ins1_coreFacts_vaultSz :
-    (insState 1).readU64 ((insAcc 1 7) + ABI.accDataLenOffset) = 165 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mintSz :
-    (insState 1).readU64 ((insAcc 1 6) + ABI.accDataLenOffset) = 82 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_destSz :
-    (insState 1).readU64 ((insAcc 1 5) + ABI.accDataLenOffset) = 165 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_vaultOwn :
-    accOwner (insState 1) (insAcc 1 7) = splTokenProgId := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mintOwn :
-    accOwner (insState 1) (insAcc 1 6) = splTokenProgId := by
-  decide +kernel
-
-private theorem ins1_coreFacts_destOwn :
-    accOwner (insState 1) (insAcc 1 5) = splTokenProgId := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mintInit :
-    (insState 1).mem (AccountView.dataPtr (insAcc 1 6) + 45) = 1 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_mintDec :
-    (insState 1).mem (AccountView.dataPtr (insAcc 1 6) + 44) = (insState 1).mem (AccountView.dataPtr (insAcc 1 3)
-    + DexOff.decimals) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_vaultInit :
-    (insState 1).mem (AccountView.dataPtr (insAcc 1 7) + 108) = 1 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_destInit :
-    (insState 1).mem (AccountView.dataPtr (insAcc 1 5) + 108) = 1 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_vaultMint :
-    readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 7)) = accKey (insState 1) (insAcc 1 6) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_destMint :
-    readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 5)) = accKey (insState 1) (insAcc 1 6) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_vaultNN :
-    (insState 1).readU32 (AccountView.dataPtr (insAcc 1 7) + 109) = 0 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_destNN :
-    (insState 1).readU32 (AccountView.dataPtr (insAcc 1 5) + 109) = 0 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_vaultAuth :
-    readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 7) + 32) = accKey (insState 1) (insAcc 1 7) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_noDel :
-    (insState 1).readU32 (AccountView.dataPtr (insAcc 1 7) + 72) ≠ 1 ∨ readPubkey (insState 1)
-    (AccountView.dataPtr (insAcc 1 7) + 76) ≠ accKey (insState 1) (insAcc 1 7) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_debit :
-    (1 : UInt64).toNat ≤ (splBalance (insState 1) (insAcc 1 7)).toNat := by
-  decide +kernel
-
-private theorem ins1_coreFacts_credit :
-    (splBalance (insState 1) (insAcc 1 5)).toNat + (1 : UInt64).toNat < 2 ^ 64 := by
-  decide +kernel
-
-private theorem ins1_coreFacts_pda :
-    pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (accKey (insState 1) (insAcc 1 3)) ((insState 1).mem
-    (AccountView.dataPtr (insAcc 1 3) + DexOff.vaultBump))) (pubkeyToBytes (accKey (insState 1) (insAcc 1 9))) =
-    pubkeyToBytes (accKey (insState 1) (insAcc 1 7)) := by
-  decide +kernel
-
-private theorem ins1_coreFacts_offCurve :
-    ConcreteIsOffCurvePda (accKey (insState 1) (insAcc 1 7)) := by
-  decide +kernel
-
-private theorem ins1_coreFacts : CorePoolCpiPremises 1 (insState 1) (insAcc 1 9) (insAcc 1 3) (insAcc 1 4)
-    (insAcc 1 0) (insAcc 1 5) (insAcc 1 6) (insAcc 1 7) (insAcc 1 8) 1 := by
-  exact {
-    txAlloc := ins1_coreFacts_txAlloc
-    mems := ins1_coreFacts_mems
-    nodup := ins1_coreFacts_nodup
-    lens := ins1_coreFacts_lens
-    slotsDisj := ins1_coreFacts_slotsDisj
-    dexOwn := ins1_coreFacts_dexOwn
-    dexLen := ins1_coreFacts_dexLen
-    dexMagic := ins1_coreFacts_dexMagic
-    dexMint := ins1_coreFacts_dexMint
-    dexVault := ins1_coreFacts_dexVault
-    mktOwn := ins1_coreFacts_mktOwn
-    mktLen := ins1_coreFacts_mktLen
-    mktMagic := ins1_coreFacts_mktMagic
-    mktDex := ins1_coreFacts_mktDex
-    authNZ := ins1_coreFacts_authNZ
-    authEq := ins1_coreFacts_authEq
-    amtPos := ins1_coreFacts_amtPos
-    cashGe := ins1_coreFacts_cashGe
-    totGe := ins1_coreFacts_totGe
-    vBalGe := ins1_coreFacts_vBalGe
-    tokId := ins1_coreFacts_tokId
-    vaultSz := ins1_coreFacts_vaultSz
-    mintSz := ins1_coreFacts_mintSz
-    destSz := ins1_coreFacts_destSz
-    vaultOwn := ins1_coreFacts_vaultOwn
-    mintOwn := ins1_coreFacts_mintOwn
-    destOwn := ins1_coreFacts_destOwn
-    mintInit := ins1_coreFacts_mintInit
-    mintDec := ins1_coreFacts_mintDec
-    vaultInit := ins1_coreFacts_vaultInit
-    destInit := ins1_coreFacts_destInit
-    vaultMint := ins1_coreFacts_vaultMint
-    destMint := ins1_coreFacts_destMint
-    vaultNN := ins1_coreFacts_vaultNN
-    destNN := ins1_coreFacts_destNN
-    vaultAuth := ins1_coreFacts_vaultAuth
-    noDel := ins1_coreFacts_noDel
-    debit := ins1_coreFacts_debit
-    credit := ins1_coreFacts_credit
-    pda := ins1_coreFacts_pda
-    offCurve := ins1_coreFacts_offCurve
-  }
-
-private theorem pv_coreFacts_txAlloc :
-    pvState.txDataAllocated ≤ MAX_TX_DATA_ALLOC := by
-  decide +kernel
-
-private theorem pv_coreFacts_mems :
-    ∀ pvAccs ∈ [(pvAcc 4), (pvAcc 5), (pvAcc 6), (pvAcc 3), (pvAcc 7), (pvAcc 8), (pvAcc 9)], inAccMem pvAccs 88 := by
-  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
-  decide +kernel
-
-private theorem pv_coreFacts_nodup :
-    ([(pvAcc 4), (pvAcc 5), (pvAcc 6), (pvAcc 3), (pvAcc 7), (pvAcc 8), (pvAcc 9)].map (accKey pvState)).Nodup := by
-  decide +kernel
-
-private theorem pv_coreFacts_lens :
-    ∀ pvAccs ∈ [(pvAcc 4), (pvAcc 5), (pvAcc 6), (pvAcc 3), (pvAcc 7), (pvAcc 8), (pvAcc 9)], pvAccs.dataPtr.toNat
-    + (pvState.readU64 (pvAccs + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64 ∧
-    pvState.readU64 (pvAccs + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN := by
-  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
-  decide +kernel
-
-private theorem pv_coreFacts_slotsDisj :
-    ([(pvAcc 4), (pvAcc 5), (pvAcc 6), (pvAcc 3), (pvAcc 7), (pvAcc 8), (pvAcc 9)]).Pairwise fun pvAccs b =>
-    pvAccs.toNat + 88 + (pvState.readU64 (pvAccs + ABI.accDataLenOffset)).toNat ≤ b.toNat ∨ b.toNat + 88 +
-    (pvState.readU64 (b + ABI.accDataLenOffset)).toNat ≤ pvAccs.toNat := by
-  decide +kernel
-
-private theorem pv_coreFacts_dexOwn :
-    accOwner pvState (pvAcc 4) = accKey pvState (pvAcc 10) := by
-  decide +kernel
-
-private theorem pv_coreFacts_dexLen :
-    pvState.readU64 ((pvAcc 4) + ABI.accDataLenOffset) = DexOff.size := by
-  decide +kernel
-
-private theorem pv_coreFacts_dexMagic :
-    pvState.readU32 (AccountView.dataPtr (pvAcc 4) + DexOff.magic) = MAGIC_DEX := by
-  decide +kernel
-
-private theorem pv_coreFacts_dexMint :
-    accKey pvState (pvAcc 7) = readPubkey pvState (AccountView.dataPtr (pvAcc 4) + DexOff.quoteMint) := by
-  decide +kernel
-
-private theorem pv_coreFacts_dexVault :
-    accKey pvState (pvAcc 8) = readPubkey pvState (AccountView.dataPtr (pvAcc 4) + DexOff.vaultPda) := by
-  decide +kernel
-
-private theorem pv_coreFacts_mktOwn :
-    accOwner pvState (pvAcc 5) = accKey pvState (pvAcc 10) := by
-  decide +kernel
-
-private theorem pv_coreFacts_mktLen :
-    pvState.readU64 ((pvAcc 5) + ABI.accDataLenOffset) = PflOff.size := by
-  decide +kernel
-
-private theorem pv_coreFacts_mktMagic :
-    pvState.readU32 (AccountView.dataPtr (pvAcc 5) + PflOff.magic) = MAGIC_PORTFOLIO := by
-  decide +kernel
-
-private theorem pv_coreFacts_mktDex :
-    accKey pvState (pvAcc 4) = readPubkey pvState (AccountView.dataPtr (pvAcc 5) + PflOff.dex) := by
-  decide +kernel
-
-private theorem pv_coreFacts_authEq :
-    accKey pvState (pvAcc 6) = readPubkey pvState (AccountView.dataPtr (pvAcc 5) + PflOff.owner) := by
-  decide +kernel
-
-private theorem pv_coreFacts_amtPos :
-    (1 : UInt64) > 0 := by
-  decide +kernel
-
-private theorem pv_coreFacts_capGe :
-    (1 : UInt64).toNat ≤ (pvState.readU64 (AccountView.dataPtr (pvAcc 5) + PflOff.capital)).toNat := by
-  decide +kernel
-
-private theorem pv_coreFacts_totGe :
-    (1 : UInt64).toNat ≤ (pvState.readU64 (AccountView.dataPtr (pvAcc 4) + DexOff.totalCapital)).toNat := by
-  decide +kernel
-
-private theorem pv_coreFacts_flat :
-    ∀ j : Fin 8, pvState.mem (AccountView.dataPtr (pvAcc 5) + 144 + UInt64.ofNat j.val * 104) = 0 := by
-  decide +kernel
-
-private theorem pv_coreFacts_imZero :
-    pvState.readU64 (AccountView.dataPtr (pvAcc 5) + PflOff.totalIm) = 0 := by
-  decide +kernel
-
-private theorem pv_coreFacts_lockedZero :
-    pvState.readU64 (AccountView.dataPtr (pvAcc 5) + PflOff.totalLockedMm) = 0 := by
-  decide +kernel
-
-private theorem pv_coreFacts_vBalGe :
-    (1 : UInt64).toNat ≤ (pvState.readU64 (AccountView.dataPtr (pvAcc 4) + DexOff.vaultBalance)).toNat := by
-  decide +kernel
-
-private theorem pv_coreFacts_tokId :
-    accKey pvState (pvAcc 9) = splTokenProgId := by
-  decide +kernel
-
-private theorem pv_coreFacts_vaultSz :
-    pvState.readU64 ((pvAcc 8) + ABI.accDataLenOffset) = 165 := by
-  decide +kernel
-
-private theorem pv_coreFacts_mintSz :
-    pvState.readU64 ((pvAcc 7) + ABI.accDataLenOffset) = 82 := by
-  decide +kernel
-
-private theorem pv_coreFacts_destSz :
-    pvState.readU64 ((pvAcc 3) + ABI.accDataLenOffset) = 165 := by
-  decide +kernel
-
-private theorem pv_coreFacts_vaultOwn :
-    accOwner pvState (pvAcc 8) = splTokenProgId := by
-  decide +kernel
-
-private theorem pv_coreFacts_mintOwn :
-    accOwner pvState (pvAcc 7) = splTokenProgId := by
-  decide +kernel
-
-private theorem pv_coreFacts_destOwn :
-    accOwner pvState (pvAcc 3) = splTokenProgId := by
-  decide +kernel
-
-private theorem pv_coreFacts_mintInit :
-    pvState.mem (AccountView.dataPtr (pvAcc 7) + 45) = 1 := by
-  decide +kernel
-
-private theorem pv_coreFacts_mintDec :
-    pvState.mem (AccountView.dataPtr (pvAcc 7) + 44) = pvState.mem (AccountView.dataPtr (pvAcc 4) +
-    DexOff.decimals) := by
-  decide +kernel
-
-private theorem pv_coreFacts_vaultInit :
-    pvState.mem (AccountView.dataPtr (pvAcc 8) + 108) = 1 := by
-  decide +kernel
-
-private theorem pv_coreFacts_destInit :
-    pvState.mem (AccountView.dataPtr (pvAcc 3) + 108) = 1 := by
-  decide +kernel
-
-private theorem pv_coreFacts_vaultMint :
-    readPubkey pvState (AccountView.dataPtr (pvAcc 8)) = accKey pvState (pvAcc 7) := by
-  decide +kernel
-
-private theorem pv_coreFacts_destMint :
-    readPubkey pvState (AccountView.dataPtr (pvAcc 3)) = accKey pvState (pvAcc 7) := by
-  decide +kernel
-
-private theorem pv_coreFacts_vaultNN :
-    pvState.readU32 (AccountView.dataPtr (pvAcc 8) + 109) = 0 := by
-  decide +kernel
-
-private theorem pv_coreFacts_destNN :
-    pvState.readU32 (AccountView.dataPtr (pvAcc 3) + 109) = 0 := by
-  decide +kernel
-
-private theorem pv_coreFacts_vaultAuth :
-    readPubkey pvState (AccountView.dataPtr (pvAcc 8) + 32) = accKey pvState (pvAcc 8) := by
-  decide +kernel
-
-private theorem pv_coreFacts_noDel :
-    pvState.readU32 (AccountView.dataPtr (pvAcc 8) + 72) ≠ 1 ∨ readPubkey pvState (AccountView.dataPtr (pvAcc 8) +
-    76) ≠ accKey pvState (pvAcc 8) := by
-  decide +kernel
-
-private theorem pv_coreFacts_debit :
-    (1 : UInt64).toNat ≤ (splBalance pvState (pvAcc 8)).toNat := by
-  decide +kernel
-
-private theorem pv_coreFacts_credit :
-    (splBalance pvState (pvAcc 3)).toNat + (1 : UInt64).toNat < 2 ^ 64 := by
-  decide +kernel
-
-private theorem pv_coreFacts_pda :
-    pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (accKey pvState (pvAcc 4)) (pvState.mem (AccountView.dataPtr (pvAcc 4)
-    + DexOff.vaultBump))) (pubkeyToBytes (accKey pvState (pvAcc 10))) = pubkeyToBytes (accKey pvState (pvAcc 8)) := by
-  decide +kernel
-
-private theorem pv_coreFacts_offCurve :
-    ConcreteIsOffCurvePda (accKey pvState (pvAcc 8)) := by
-  decide +kernel
-
-private theorem pv_coreFacts : CoreVaultCpiPremises pvState (pvAcc 10) (pvAcc 4) (pvAcc 5) (pvAcc 6) (pvAcc 3)
-    (pvAcc 7) (pvAcc 8) (pvAcc 9) 1 := by
-  exact {
-    txAlloc := pv_coreFacts_txAlloc
-    mems := pv_coreFacts_mems
-    nodup := pv_coreFacts_nodup
-    lens := pv_coreFacts_lens
-    slotsDisj := pv_coreFacts_slotsDisj
-    dexOwn := pv_coreFacts_dexOwn
-    dexLen := pv_coreFacts_dexLen
-    dexMagic := pv_coreFacts_dexMagic
-    dexMint := pv_coreFacts_dexMint
-    dexVault := pv_coreFacts_dexVault
-    mktOwn := pv_coreFacts_mktOwn
-    mktLen := pv_coreFacts_mktLen
-    mktMagic := pv_coreFacts_mktMagic
-    mktDex := pv_coreFacts_mktDex
-    authEq := pv_coreFacts_authEq
-    amtPos := pv_coreFacts_amtPos
-    capGe := pv_coreFacts_capGe
-    totGe := pv_coreFacts_totGe
-    flat := pv_coreFacts_flat
-    imZero := pv_coreFacts_imZero
-    lockedZero := pv_coreFacts_lockedZero
-    vBalGe := pv_coreFacts_vBalGe
-    tokId := pv_coreFacts_tokId
-    vaultSz := pv_coreFacts_vaultSz
-    mintSz := pv_coreFacts_mintSz
-    destSz := pv_coreFacts_destSz
-    vaultOwn := pv_coreFacts_vaultOwn
-    mintOwn := pv_coreFacts_mintOwn
-    destOwn := pv_coreFacts_destOwn
-    mintInit := pv_coreFacts_mintInit
-    mintDec := pv_coreFacts_mintDec
-    vaultInit := pv_coreFacts_vaultInit
-    destInit := pv_coreFacts_destInit
-    vaultMint := pv_coreFacts_vaultMint
-    destMint := pv_coreFacts_destMint
-    vaultNN := pv_coreFacts_vaultNN
-    destNN := pv_coreFacts_destNN
-    vaultAuth := pv_coreFacts_vaultAuth
-    noDel := pv_coreFacts_noDel
-    debit := pv_coreFacts_debit
-    credit := pv_coreFacts_credit
-    pda := pv_coreFacts_pda
-    offCurve := pv_coreFacts_offCurve
-  }
-
-private theorem ins0_valid : ValidSerializedInput (insState 0) ACC_MEM_LO (fixtureSpecs (insAccounts 0)) 9 := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_, by decide +kernel⟩
-  intro k hk
-  have allSlots : ∀ j : Fin 10, ValidAccSlot (insState 0) (accPtr ACC_MEM_LO (fixtureSpecs (insAccounts 0)) j.val)
-      ((fixtureSpecs (insAccounts 0))[j.val]'(by exact j.isLt)) := by decide +kernel
-  exact allSlots ⟨k, hk⟩
-
-private theorem ins1_valid : ValidSerializedInput (insState 1) ACC_MEM_LO (fixtureSpecs (insAccounts 1)) 9 := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_, by decide +kernel⟩
-  intro k hk
-  have allSlots : ∀ j : Fin 10, ValidAccSlot (insState 1) (accPtr ACC_MEM_LO (fixtureSpecs (insAccounts 1)) j.val)
-      ((fixtureSpecs (insAccounts 1))[j.val]'(by exact j.isLt)) := by decide +kernel
-  exact allSlots ⟨k, hk⟩
-
-private theorem pv_valid : ValidSerializedInput (pvState) ACC_MEM_LO (fixtureSpecs (pvAccounts)) 9 := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_, by decide +kernel⟩
-  intro k hk
-  have allSlots : ∀ j : Fin 11, ValidAccSlot (pvState) (accPtr ACC_MEM_LO (fixtureSpecs (pvAccounts)) j.val)
-      ((fixtureSpecs (pvAccounts))[j.val]'(by exact j.isLt)) := by decide +kernel
-  exact allSlots ⟨k, hk⟩
-
-private theorem ins0_parsed_parse :
-    Input.parseIxOnly ACC_MEM_LO (insState 0) = .ok (10, (insAcc 0 0), (insIx 0), (insPid 0)) (insState 0) := by
-  exact ins0_valid.parseIxOnly_valid
-
-private theorem ins0_parsed_ok :
-    (decide (10 ≥ 10) && decide ((insIx 0).len ≥ 9)) = true := by
-  decide +kernel
-
-private theorem ins0_parsed_c1 :
-    AccountView.nextCursor (insAcc 0 0) (insState 0) = .ok (insAcc 0 1) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed_c2 :
-    AccountView.nextCursor (insAcc 0 1) (insState 0) = .ok (insAcc 0 2) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed_c3 :
-    AccountView.nextCursor (insAcc 0 2) (insState 0) = .ok (insAcc 0 3) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed_c4 :
-    AccountView.nextCursor (insAcc 0 3) (insState 0) = .ok (insAcc 0 4) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed_c5 :
-    AccountView.nextCursor (insAcc 0 4) (insState 0) = .ok (insAcc 0 5) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed_c6 :
-    AccountView.nextCursor (insAcc 0 5) (insState 0) = .ok (insAcc 0 6) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed_c7 :
-    AccountView.nextCursor (insAcc 0 6) (insState 0) = .ok (insAcc 0 7) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed_c8 :
-    AccountView.nextCursor (insAcc 0 7) (insState 0) = .ok (insAcc 0 8) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed_c9 :
-    AccountView.nextCursor (insAcc 0 8) (insState 0) = .ok (insAcc 0 9) (insState 0) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins0_parsed : Parsed10 (insState 0) ACC_MEM_LO 10
-    (insAcc 0 0) (insAcc 0 1) (insAcc 0 2) (insAcc 0 3) (insAcc 0 4)
-    (insAcc 0 5) (insAcc 0 6) (insAcc 0 7) (insAcc 0 8) (insAcc 0 9)
-    (insPid 0) (insIx 0) := by
-  exact {
-    parse := ins0_parsed_parse
-    ok := ins0_parsed_ok
-    c1 := ins0_parsed_c1
-    c2 := ins0_parsed_c2
-    c3 := ins0_parsed_c3
-    c4 := ins0_parsed_c4
-    c5 := ins0_parsed_c5
-    c6 := ins0_parsed_c6
-    c7 := ins0_parsed_c7
-    c8 := ins0_parsed_c8
-    c9 := ins0_parsed_c9
-  }
-
-private theorem ins1_parsed_parse :
-    Input.parseIxOnly ACC_MEM_LO (insState 1) = .ok (10, (insAcc 1 0), (insIx 1), (insPid 1)) (insState 1) := by
-  exact ins1_valid.parseIxOnly_valid
-
-private theorem ins1_parsed_ok :
-    (decide (10 ≥ 10) && decide ((insIx 1).len ≥ 9)) = true := by
-  decide +kernel
-
-private theorem ins1_parsed_c1 :
-    AccountView.nextCursor (insAcc 1 0) (insState 1) = .ok (insAcc 1 1) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed_c2 :
-    AccountView.nextCursor (insAcc 1 1) (insState 1) = .ok (insAcc 1 2) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed_c3 :
-    AccountView.nextCursor (insAcc 1 2) (insState 1) = .ok (insAcc 1 3) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed_c4 :
-    AccountView.nextCursor (insAcc 1 3) (insState 1) = .ok (insAcc 1 4) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed_c5 :
-    AccountView.nextCursor (insAcc 1 4) (insState 1) = .ok (insAcc 1 5) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed_c6 :
-    AccountView.nextCursor (insAcc 1 5) (insState 1) = .ok (insAcc 1 6) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed_c7 :
-    AccountView.nextCursor (insAcc 1 6) (insState 1) = .ok (insAcc 1 7) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed_c8 :
-    AccountView.nextCursor (insAcc 1 7) (insState 1) = .ok (insAcc 1 8) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed_c9 :
-    AccountView.nextCursor (insAcc 1 8) (insState 1) = .ok (insAcc 1 9) (insState 1) := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem ins1_parsed : Parsed10 (insState 1) ACC_MEM_LO 10
-    (insAcc 1 0) (insAcc 1 1) (insAcc 1 2) (insAcc 1 3) (insAcc 1 4)
-    (insAcc 1 5) (insAcc 1 6) (insAcc 1 7) (insAcc 1 8) (insAcc 1 9)
-    (insPid 1) (insIx 1) := by
-  exact {
-    parse := ins1_parsed_parse
-    ok := ins1_parsed_ok
-    c1 := ins1_parsed_c1
-    c2 := ins1_parsed_c2
-    c3 := ins1_parsed_c3
-    c4 := ins1_parsed_c4
-    c5 := ins1_parsed_c5
-    c6 := ins1_parsed_c6
-    c7 := ins1_parsed_c7
-    c8 := ins1_parsed_c8
-    c9 := ins1_parsed_c9
-  }
-
-private theorem ins0_guards_nd :
-    ∀ a ∈ [(insAcc 0 0), (insAcc 0 1), (insAcc 0 2), (insAcc 0 3), (insAcc 0 4), (insAcc 0 5), (insAcc 0 6),
-    (insAcc 0 7), (insAcc 0 8), (insAcc 0 9)], InsuranceModule.requireNonDup a (insState 0) = .ok () (insState 0) := by
-  intro a ha
-  apply (requireNonDup_ok_iff ..).mpr
-  refine ⟨?_, rfl⟩
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
-  rcases ha with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  all_goals decide +kernel
-
-private theorem ins0_guards_poolW :
-    ((insState 0).readU8 ((insAcc 0 0) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins0_guards_recW :
-    ((insState 0).readU8 ((insAcc 0 1) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins0_guards_ownerS :
-    ((insState 0).readU8 ((insAcc 0 2) + ABI.accIsSignerOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins0_guards_poolOwn :
-    readPubkey (insState 0) (AccountView.ownerPtr (insAcc 0 0)) = readPubkey (insState 0) (insPid 0) := by
-  decide +kernel
-
-private theorem ins0_guards_poolLen :
-    InsPoolOff.size ≤ (insState 0).readU64 ((insAcc 0 0) + ABI.accDataLenOffset) := by
-  decide +kernel
-
-private theorem ins0_guards_poolMag :
-    (insState 0).readU32 (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.magic) = MAGIC_INS_POOL := by
-  decide +kernel
-
-private theorem ins0_guards_percKey :
-    readPubkey (insState 0) (AccountView.keyPtr (insAcc 0 9)) = readPubkey (insState 0) (AccountView.dataPtr
-    (insAcc 0 0) + InsPoolOff.percolatorProg) := by
-  decide +kernel
-
-private theorem ins0_guards_dexKey :
-    readPubkey (insState 0) (AccountView.keyPtr (insAcc 0 3)) = readPubkey (insState 0) (AccountView.dataPtr
-    (insAcc 0 0) + InsPoolOff.dex) := by
-  decide +kernel
-
-private theorem ins0_guards_mktKey :
-    readPubkey (insState 0) (AccountView.keyPtr (insAcc 0 4)) = readPubkey (insState 0) (AccountView.dataPtr
-    (insAcc 0 0) + InsPoolOff.market) := by
-  decide +kernel
-
-private theorem ins0_guards_mintKey :
-    readPubkey (insState 0) (AccountView.keyPtr (insAcc 0 6)) = readPubkey (insState 0) (AccountView.dataPtr
-    (insAcc 0 0) + InsPoolOff.quoteMint) := by
-  decide +kernel
-
-private theorem ins0_guards_recOwn :
-    readPubkey (insState 0) (AccountView.ownerPtr (insAcc 0 1)) = readPubkey (insState 0) (insPid 0) := by
-  decide +kernel
-
-private theorem ins0_guards_recLen :
-    (insState 0).readU64 ((insAcc 0 1) + ABI.accDataLenOffset) = InsRecOff.size := by
-  decide +kernel
-
-private theorem ins0_guards_recMag :
-    (insState 0).readU32 (AccountView.dataPtr (insAcc 0 1) + InsRecOff.magic) = MAGIC_INS_RECPT := by
-  decide +kernel
-
-private theorem ins0_guards_recPool :
-    readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 1) + InsRecOff.pool) = readPubkey (insState 0)
-    (AccountView.keyPtr (insAcc 0 0)) := by
-  decide +kernel
-
-private theorem ins0_guards_recOwner :
-    readPubkey (insState 0) (AccountView.dataPtr (insAcc 0 1) + InsRecOff.owner) = readPubkey (insState 0)
-    (AccountView.keyPtr (insAcc 0 2)) := by
-  decide +kernel
-
-private theorem ins0_guards_burnPos :
-    0 < (insState 0).readU64 ((insIx 0).ptr + 1) := by
-  decide +kernel
-
-private theorem ins0_guards_curLeTot :
-    (insState 0).readU64 (AccountView.dataPtr (insAcc 0 1) + InsRecOff.shares) ≤ (insState 0).readU64
-    (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.totalShares) := by
-  decide +kernel
-
-private theorem ins0_guards_burnLeCur :
-    (insState 0).readU64 ((insIx 0).ptr + 1) ≤ (insState 0).readU64 (AccountView.dataPtr (insAcc 0 1) +
-    InsRecOff.shares) := by
-  decide +kernel
-
-private theorem ins0_guards_totPos :
-    0 < (insState 0).readU64 (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.totalShares) := by
-  decide +kernel
-
-private theorem ins0_guards : WdGuards (insState 0)
-    (insAcc 0 0) (insAcc 0 1) (insAcc 0 2) (insAcc 0 3) (insAcc 0 4)
-    (insAcc 0 5) (insAcc 0 6) (insAcc 0 7) (insAcc 0 8) (insAcc 0 9)
-    (insPid 0) (insIx 0) := by
-  exact {
-    nd := ins0_guards_nd
-    poolW := ins0_guards_poolW
-    recW := ins0_guards_recW
-    ownerS := ins0_guards_ownerS
-    poolOwn := ins0_guards_poolOwn
-    poolLen := ins0_guards_poolLen
-    poolMag := ins0_guards_poolMag
-    percKey := ins0_guards_percKey
-    dexKey := ins0_guards_dexKey
-    mktKey := ins0_guards_mktKey
-    mintKey := ins0_guards_mintKey
-    recOwn := ins0_guards_recOwn
-    recLen := ins0_guards_recLen
-    recMag := ins0_guards_recMag
-    recPool := ins0_guards_recPool
-    recOwner := ins0_guards_recOwner
-    burnPos := ins0_guards_burnPos
-    curLeTot := ins0_guards_curLeTot
-    burnLeCur := ins0_guards_burnLeCur
-    totPos := ins0_guards_totPos
-  }
-
-private theorem ins1_guards_nd :
-    ∀ a ∈ [(insAcc 1 0), (insAcc 1 1), (insAcc 1 2), (insAcc 1 3), (insAcc 1 4), (insAcc 1 5), (insAcc 1 6),
-    (insAcc 1 7), (insAcc 1 8), (insAcc 1 9)], InsuranceModule.requireNonDup a (insState 1) = .ok () (insState 1) := by
-  intro a ha
-  apply (requireNonDup_ok_iff ..).mpr
-  refine ⟨?_, rfl⟩
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
-  rcases ha with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  all_goals decide +kernel
-
-private theorem ins1_guards_poolW :
-    ((insState 1).readU8 ((insAcc 1 0) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins1_guards_recW :
-    ((insState 1).readU8 ((insAcc 1 1) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins1_guards_ownerS :
-    ((insState 1).readU8 ((insAcc 1 2) + ABI.accIsSignerOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins1_guards_poolOwn :
-    readPubkey (insState 1) (AccountView.ownerPtr (insAcc 1 0)) = readPubkey (insState 1) (insPid 1) := by
-  decide +kernel
-
-private theorem ins1_guards_poolLen :
-    InsPoolOff.size ≤ (insState 1).readU64 ((insAcc 1 0) + ABI.accDataLenOffset) := by
-  decide +kernel
-
-private theorem ins1_guards_poolMag :
-    (insState 1).readU32 (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.magic) = MAGIC_INS_POOL := by
-  decide +kernel
-
-private theorem ins1_guards_percKey :
-    readPubkey (insState 1) (AccountView.keyPtr (insAcc 1 9)) = readPubkey (insState 1) (AccountView.dataPtr
-    (insAcc 1 0) + InsPoolOff.percolatorProg) := by
-  decide +kernel
-
-private theorem ins1_guards_dexKey :
-    readPubkey (insState 1) (AccountView.keyPtr (insAcc 1 3)) = readPubkey (insState 1) (AccountView.dataPtr
-    (insAcc 1 0) + InsPoolOff.dex) := by
-  decide +kernel
-
-private theorem ins1_guards_mktKey :
-    readPubkey (insState 1) (AccountView.keyPtr (insAcc 1 4)) = readPubkey (insState 1) (AccountView.dataPtr
-    (insAcc 1 0) + InsPoolOff.market) := by
-  decide +kernel
-
-private theorem ins1_guards_mintKey :
-    readPubkey (insState 1) (AccountView.keyPtr (insAcc 1 6)) = readPubkey (insState 1) (AccountView.dataPtr
-    (insAcc 1 0) + InsPoolOff.quoteMint) := by
-  decide +kernel
-
-private theorem ins1_guards_recOwn :
-    readPubkey (insState 1) (AccountView.ownerPtr (insAcc 1 1)) = readPubkey (insState 1) (insPid 1) := by
-  decide +kernel
-
-private theorem ins1_guards_recLen :
-    (insState 1).readU64 ((insAcc 1 1) + ABI.accDataLenOffset) = InsRecOff.size := by
-  decide +kernel
-
-private theorem ins1_guards_recMag :
-    (insState 1).readU32 (AccountView.dataPtr (insAcc 1 1) + InsRecOff.magic) = MAGIC_INS_RECPT := by
-  decide +kernel
-
-private theorem ins1_guards_recPool :
-    readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 1) + InsRecOff.pool) = readPubkey (insState 1)
-    (AccountView.keyPtr (insAcc 1 0)) := by
-  decide +kernel
-
-private theorem ins1_guards_recOwner :
-    readPubkey (insState 1) (AccountView.dataPtr (insAcc 1 1) + InsRecOff.owner) = readPubkey (insState 1)
-    (AccountView.keyPtr (insAcc 1 2)) := by
-  decide +kernel
-
-private theorem ins1_guards_burnPos :
-    0 < (insState 1).readU64 ((insIx 1).ptr + 1) := by
-  decide +kernel
-
-private theorem ins1_guards_curLeTot :
-    (insState 1).readU64 (AccountView.dataPtr (insAcc 1 1) + InsRecOff.shares) ≤ (insState 1).readU64
-    (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.totalShares) := by
-  decide +kernel
-
-private theorem ins1_guards_burnLeCur :
-    (insState 1).readU64 ((insIx 1).ptr + 1) ≤ (insState 1).readU64 (AccountView.dataPtr (insAcc 1 1) +
-    InsRecOff.shares) := by
-  decide +kernel
-
-private theorem ins1_guards_totPos :
-    0 < (insState 1).readU64 (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.totalShares) := by
-  decide +kernel
-
-private theorem ins1_guards : WdGuards (insState 1)
-    (insAcc 1 0) (insAcc 1 1) (insAcc 1 2) (insAcc 1 3) (insAcc 1 4)
-    (insAcc 1 5) (insAcc 1 6) (insAcc 1 7) (insAcc 1 8) (insAcc 1 9)
-    (insPid 1) (insIx 1) := by
-  exact {
-    nd := ins1_guards_nd
-    poolW := ins1_guards_poolW
-    recW := ins1_guards_recW
-    ownerS := ins1_guards_ownerS
-    poolOwn := ins1_guards_poolOwn
-    poolLen := ins1_guards_poolLen
-    poolMag := ins1_guards_poolMag
-    percKey := ins1_guards_percKey
-    dexKey := ins1_guards_dexKey
-    mktKey := ins1_guards_mktKey
-    mintKey := ins1_guards_mintKey
-    recOwn := ins1_guards_recOwn
-    recLen := ins1_guards_recLen
-    recMag := ins1_guards_recMag
-    recPool := ins1_guards_recPool
-    recOwner := ins1_guards_recOwner
-    burnPos := ins1_guards_burnPos
-    curLeTot := ins1_guards_curLeTot
-    burnLeCur := ins1_guards_burnLeCur
-    totPos := ins1_guards_totPos
-  }
-
-private theorem ins0_initial_parsed :
-    Parsed10 (insState 0) ACC_MEM_LO 10 (insAcc 0 0) (insAcc 0 1) (insAcc 0 2) (insAcc 0 3) (insAcc 0 4) (insAcc 0
-    5) (insAcc 0 6) (insAcc 0 7) (insAcc 0 8) (insAcc 0 9) (insPid 0) (insIx 0) := by
-  exact ins0_parsed
-
-private theorem ins0_initial_guards :
-    WdGuards (insState 0) (insAcc 0 0) (insAcc 0 1) (insAcc 0 2) (insAcc 0 3) (insAcc 0 4) (insAcc 0 5) (insAcc 0
-    6) (insAcc 0 7) (insAcc 0 8) (insAcc 0 9) (insPid 0) (insIx 0) := by
-  exact ins0_guards
-
-private theorem ins0_initial_room :
-    StackRoom (insState 0) (96 + 56 + 736 + 1) := by
-  decide +kernel
-
-private theorem ins0_initial_align :
-    (insState 0).stackSp.toNat % 8 = 0 := by
-  decide +kernel
-
-private theorem ins0_initial_receiptMem :
-    inAccMem (AccountView.dataPtr (insAcc 0 1)) 136 := by
-  decide +kernel
-
-private theorem ins0_initial_poolHdr :
-    inAccMem (insAcc 0 0) 88 := by
-  decide +kernel
-
-private theorem ins0_initial_poolMem :
-    inAccMem (AccountView.dataPtr (insAcc 0 0)) 168 := by
-  decide +kernel
-
-private theorem ins0_initial_cooled :
-    (insState 0).readU64 (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.cooldownSlots) > 0 → ((insState 0).readU64
-    (AccountView.dataPtr (insAcc 0 1) + InsRecOff.lastDepositSlot)).toNat + ((insState 0).readU64
-    (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.cooldownSlots)).toNat < 2 ^ 64 ∧ (insState 0).readU64
-    (AccountView.dataPtr (insAcc 0 1) + InsRecOff.lastDepositSlot) + (insState 0).readU64 (AccountView.dataPtr
-    (insAcc 0 0) + InsPoolOff.cooldownSlots) ≤ (insState 0).slot := by
-  intro h
-  have zero : (insState 0).readU64 ((insAcc 0 0).dataPtr + InsPoolOff.cooldownSlots) = 0 := by decide +kernel
-  rw [zero] at h
+private abbrev st0 := insState 0
+private abbrev st1 := insState 1
+private abbrev ac0 := insAcc 0
+private abbrev ac1 := insAcc 1
+private abbrev ix0 := insIx 0
+private abbrev ix1 := insIx 1
+private abbrev pd0 := insPid 0
+private abbrev pd1 := insPid 1
+private abbrev pvs := pvState
+private abbrev pva := pvAccs
+private abbrev pvA := pvAcc
+private abbrev s7_0 := [ac0 3, ac0 4, ac0 0, ac0 5, ac0 6, ac0 7, ac0 8]
+private abbrev s7_1 := [ac1 3, ac1 4, ac1 0, ac1 5, ac1 6, ac1 7, ac1 8]
+private abbrev s6_0 := [ac0 3, ac0 4, ac0 5, ac0 6, ac0 7, ac0 8]
+private abbrev s6_1 := [ac1 3, ac1 4, ac1 5, ac1 6, ac1 7, ac1 8]
+private abbrev s10_0 := [ac0 0, ac0 1, ac0 2, ac0 3, ac0 4, ac0 5, ac0 6, ac0 7, ac0 8, ac0 9]
+private abbrev s10_1 := [ac1 0, ac1 1, ac1 2, ac1 3, ac1 4, ac1 5, ac1 6, ac1 7, ac1 8, ac1 9]
+private abbrev s7p := [pvA 4, pvA 5, pvA 6, pvA 3, pvA 7, pvA 8, pvA 9]
+
+private theorem nc_ok {a b : AccountView} {s : SvmState}
+    (h : b = (if s.readU8 a == ABI.nonDupMarker then
+      a + ((s.readU64 (a + ABI.accDataLenOffset) + ABI.accStrideRoundAdd) &&& ABI.align8Mask) else a + 8)) :
+    AccountView.nextCursor a s = .ok b s := (nextCursor_ok_iff ..).mpr ⟨rfl, h⟩
+private theorem zero_gt_elim {x : UInt64} {P : Prop} (hz : x = 0) (h : x > 0) : P := by
+  rw [hz] at h
   exact (UInt64.not_lt_zero h).elim
+private theorem ins_nd_ok {s : SvmState} {accs : List AccountView}
+    (h : ∀ a ∈ accs, s.readU8 a = ABI.nonDupMarker) :
+    ∀ a ∈ accs, InsuranceModule.requireNonDup a s = .ok () s :=
+  fun a ha => (requireNonDup_ok_iff ..).mpr ⟨h a ha, rfl⟩
+private theorem valid_of_fin {s : SvmState} {specs : List SerializedAccSpec} {n : Nat}
+    (h2 : ACC_MEM_LO.toNat + 8 + totalAccsBytes specs + 8 + (9 : UInt64).toNat + 32 < 2 ^ 64)
+    (h3 : specs.length < 2 ^ 64) (h4 : s.readU64 ACC_MEM_LO = UInt64.ofNat specs.length) (hl : specs.length = n)
+    (h5 : ∀ j : Fin n, ValidAccSlot s (accPtr ACC_MEM_LO specs j.val) (specs[j.val]'(hl.symm ▸ j.isLt)))
+    (h6 : s.readU64 (afterAccsPtr ACC_MEM_LO specs) = 9) :
+    ValidSerializedInput s ACC_MEM_LO specs 9 :=
+  ⟨Nat.le_refl _, h2, h3, h4, fun k hk => h5 ⟨k, hl ▸ hk⟩, h6⟩
 
-private theorem ins0_initial_delayed :
-    (insState 0).readU64 (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.withdrawDelaySlots) > 0 → 0 < (insState
-    0).readU64 (AccountView.dataPtr (insAcc 0 1) + InsRecOff.pendingWithdrawShares) ∧ (insState 0).readU64 ((insIx
-    0).ptr + 1) ≤ (insState 0).readU64 (AccountView.dataPtr (insAcc 0 1) + InsRecOff.pendingWithdrawShares) ∧
-    (insState 0).readU64 (AccountView.dataPtr (insAcc 0 1) + InsRecOff.withdrawUnlockSlot) ≤ (insState 0).slot := by
-  intro h
-  have zero : (insState 0).readU64 ((insAcc 0 0).dataPtr + InsPoolOff.withdrawDelaySlots) = 0 := by decide +kernel
-  rw [zero] at h
-  exact (UInt64.not_lt_zero h).elim
-
-private theorem ins0_initial_mktHdr :
-    inAccMem (insAcc 0 4) 88 := by
-  decide +kernel
-
-private theorem ins0_initial_mktMem :
-    inAccMem (AccountView.dataPtr (insAcc 0 4)) MktOff.size.toNat := by
-  decide +kernel
-
-private theorem ins0_initial_mktPoolDisj :
-    spansDisjoint (insAcc 0 4) (88 + MktOff.size) (insAcc 0 0) (88 + InsPoolOff.size) := by
-  decide +kernel
-
-private theorem ins0_initial_mktOwn :
-    readPubkey (insState 0) (AccountView.ownerPtr (insAcc 0 4)) = readPubkey (insState 0) (insAcc 0 9).keyPtr := by
-  decide +kernel
-
-private theorem ins0_initial_mktLen :
-    MktOff.size ≤ (insState 0).readU64 ((insAcc 0 4) + ABI.accDataLenOffset) := by
-  decide +kernel
-
-private theorem ins0_initial_mktMagic :
-    (insState 0).readU32 (AccountView.dataPtr (insAcc 0 4) + MktOff.magic) = MAGIC_MARKET := by
-  decide +kernel
-
-private theorem ins0_initial_mktId :
-    (insState 0).readU64 (AccountView.dataPtr (insAcc 0 4) + MktOff.marketId) = (insState 0).readU64
-    (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.marketId) := by
-  decide +kernel
-
-private theorem ins0_initial_mktCash :
-    (insState 0).readU64 (AccountView.dataPtr (insAcc 0 4) + poolCashOff 0) = 2000 := by
-  decide +kernel
-
-private theorem ins0_initial_percMem :
-    inAccMem (insAcc 0 9) 88 := by
-  decide +kernel
-
-private theorem ins0_initial_handler :
-    ∃ fallback, (insState 0).cpiHandler = calleeLinkedProgramCpiHandler (accKey (insState 0) (insAcc 0 9))
-    Core.dispatch fallback := by
-  exact ⟨defaultCpiHandler, rfl⟩
-
-private theorem ins0_initial_link :
-    (insState 0).linkedCalleeProgs.contains (pubkeyToBytes (accKey (insState 0) (insAcc 0 9))) = true := by
-  decide +kernel
-
-private theorem ins0_initial_callerLen :
-    (insState 0).callerProgramId.length = 32 := by
-  decide +kernel
-
-private theorem ins0_initial_noBase :
-    (insState 0).cpiBaselineMem = none := by
-  decide +kernel
-
-private theorem ins0_initial_callerSlots :
-    ∀ a ∈ [(insAcc 0 3), (insAcc 0 4), (insAcc 0 0), (insAcc 0 5), (insAcc 0 6), (insAcc 0 7), (insAcc 0 8)],
-    CallerAccount (insState 0) a := by
+private theorem ins0_coreFacts_txAlloc : st0.txDataAllocated ≤ MAX_TX_DATA_ALLOC := by decide +kernel
+private theorem ins0_coreFacts_mems : ∀ a ∈ s7_0, inAccMem a 88 := by
   simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
   decide +kernel
-
-private theorem ins0_initial_wDex :
-    ((insState 0).readU8 ((insAcc 0 3) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins0_initial_wMkt :
-    ((insState 0).readU8 ((insAcc 0 4) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins0_initial_wDest :
-    ((insState 0).readU8 ((insAcc 0 5) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins0_initial_wVault :
-    ((insState 0).readU8 ((insAcc 0 7) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins0_initial_wCallerDex :
-    SplTokenSpecs.accCallerWritable (insState 0) (insAcc 0 3) = true := by
-  decide +kernel
-
-private theorem ins0_initial_wCallerMkt :
-    SplTokenSpecs.accCallerWritable (insState 0) (insAcc 0 4) = true := by
-  decide +kernel
-
-private theorem ins0_initial_wCallerDest :
-    SplTokenSpecs.accCallerWritable (insState 0) (insAcc 0 5) = true := by
-  decide +kernel
-
-private theorem ins0_initial_wCallerVault :
-    SplTokenSpecs.accCallerWritable (insState 0) (insAcc 0 7) = true := by
-  decide +kernel
-
-private theorem ins0_initial_poolPda :
-    pdaDerive (insSeedBytes (poolTag 0) (readPubkey (insState 0) (AccountView.keyPtr (insAcc 0 4))) ((insState
-    0).readU64 (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.cooldownSlots)) ((insState 0).readU64
-    (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.withdrawDelaySlots)) ((insState 0).readU8 (AccountView.dataPtr
-    (insAcc 0 0) + InsPoolOff.bump))) (insState 0).callerProgramId = pubkeyToBytes (accKey (insState 0) (insAcc 0
-    0)) := by
-  decide +kernel
-
-private theorem ins0_initial_poolOffCurve :
-    ConcreteIsOffCurvePda (accKey (insState 0) (insAcc 0 0)) := by
-  decide +kernel
-
-private theorem ins0_initial_recOut :
-    ∀ a ∈ [(insAcc 0 3), (insAcc 0 4), (insAcc 0 0), (insAcc 0 5), (insAcc 0 6), (insAcc 0 7), (insAcc 0 8)],
-    (AccountView.dataPtr (insAcc 0 1)).toNat + 136 ≤ a.toNat ∨ a.dataPtr.toNat + ((insState 0).readU64 (a +
-    ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ (AccountView.dataPtr (insAcc 0 1)).toNat := by
+private theorem ins0_coreFacts_nodup : (s7_0.map (accKey st0)).Nodup := by decide +kernel
+private theorem ins0_coreFacts_lens : ∀ a ∈ s7_0, a.dataPtr.toNat + (st0.readU64 (a + ABI.accDataLenOffset)).toNat +
+    MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64 ∧ st0.readU64 (a + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN := by
   simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
   decide +kernel
-
-private theorem ins0_initial_poolOut :
-    ∀ a ∈ [(insAcc 0 3), (insAcc 0 4), (insAcc 0 5), (insAcc 0 6), (insAcc 0 7), (insAcc 0 8)],
-    (AccountView.dataPtr (insAcc 0 0) + InsPoolOff.totalShares).toNat + 8 ≤ a.toNat ∨ a.dataPtr.toNat + ((insState
-    0).readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ (AccountView.dataPtr
-    (insAcc 0 0) + InsPoolOff.totalShares).toNat := by
+private theorem ins0_coreFacts_slotsDisj : (s7_0).Pairwise fun a b => a.toNat + 88 + (st0.readU64 (a +
+    ABI.accDataLenOffset)).toNat ≤ b.toNat ∨ b.toNat + 88 + (st0.readU64 (b + ABI.accDataLenOffset)).toNat ≤ a.toNat :=
+    by decide +kernel
+private theorem ins0_coreFacts_dexOwn : accOwner st0 (ac0 3) = accKey st0 (ac0 9) := by decide +kernel
+private theorem ins0_coreFacts_dexLen : st0.readU64 ((ac0 3) + ABI.accDataLenOffset) = DexOff.size := by decide +kernel
+private theorem ins0_coreFacts_dexMagic : st0.readU32 ((ac0 3).dataPtr + DexOff.magic) = MAGIC_DEX := by decide +kernel
+private theorem ins0_coreFacts_dexMint : accKey st0 (ac0 6) = readPubkey st0 ((ac0 3).dataPtr + DexOff.quoteMint) := by
+    decide +kernel
+private theorem ins0_coreFacts_dexVault : accKey st0 (ac0 7) = readPubkey st0 ((ac0 3).dataPtr + DexOff.vaultPda) := by
+    decide +kernel
+private theorem ins0_coreFacts_mktOwn : accOwner st0 (ac0 4) = accKey st0 (ac0 9) := by decide +kernel
+private theorem ins0_coreFacts_mktLen : st0.readU64 ((ac0 4) + ABI.accDataLenOffset) = MktOff.size := by decide +kernel
+private theorem ins0_coreFacts_mktMagic : st0.readU32 ((ac0 4).dataPtr + MktOff.magic) = MAGIC_MARKET := by
+  decide +kernel
+private theorem ins0_coreFacts_mktDex : accKey st0 (ac0 3) = readPubkey st0 ((ac0 4).dataPtr + MktOff.dex) := by
+  decide +kernel
+private theorem ins0_coreFacts_authNZ : readPubkey st0 ((ac0 4).dataPtr + poolAuthOff 0) ≠ Pubkey.zero := by
+  decide +kernel
+private theorem ins0_coreFacts_authEq : accKey st0 (ac0 0) = readPubkey st0 ((ac0 4).dataPtr + poolAuthOff 0) := by
+    decide +kernel
+private theorem ins0_coreFacts_amtPos : (1 : UInt64) > 0 := by decide +kernel
+private theorem ins0_coreFacts_cashGe : (1 : UInt64).toNat ≤ (st0.readU64 ((ac0 4).dataPtr + poolCashOff 0)).toNat := by
+    decide +kernel
+private theorem ins0_coreFacts_totGe : (1 : UInt64).toNat ≤ (st0.readU64 ((ac0 3).dataPtr + (if 0 == 0 then
+    DexOff.totalInsurance else DexOff.totalBuffer))).toNat := by decide +kernel
+private theorem ins0_coreFacts_vBalGe : (1 : UInt64).toNat ≤ (st0.readU64 ((ac0 3).dataPtr + DexOff.vaultBalance)).toNat
+    := by decide +kernel
+private theorem ins0_coreFacts_tokId : accKey st0 (ac0 8) = splTokenProgId := by decide +kernel
+private theorem ins0_coreFacts_vaultSz : st0.readU64 ((ac0 7) + ABI.accDataLenOffset) = 165 := by decide +kernel
+private theorem ins0_coreFacts_mintSz : st0.readU64 ((ac0 6) + ABI.accDataLenOffset) = 82 := by decide +kernel
+private theorem ins0_coreFacts_destSz : st0.readU64 ((ac0 5) + ABI.accDataLenOffset) = 165 := by decide +kernel
+private theorem ins0_coreFacts_vaultOwn : accOwner st0 (ac0 7) = splTokenProgId := by decide +kernel
+private theorem ins0_coreFacts_mintOwn : accOwner st0 (ac0 6) = splTokenProgId := by decide +kernel
+private theorem ins0_coreFacts_destOwn : accOwner st0 (ac0 5) = splTokenProgId := by decide +kernel
+private theorem ins0_coreFacts_mintInit : st0.mem ((ac0 6).dataPtr + 45) = 1 := by decide +kernel
+private theorem ins0_coreFacts_mintDec : st0.mem ((ac0 6).dataPtr + 44) = st0.mem ((ac0 3).dataPtr + DexOff.decimals) :=
+    by decide +kernel
+private theorem ins0_coreFacts_vaultInit : st0.mem ((ac0 7).dataPtr + 108) = 1 := by decide +kernel
+private theorem ins0_coreFacts_destInit : st0.mem ((ac0 5).dataPtr + 108) = 1 := by decide +kernel
+private theorem ins0_coreFacts_vaultMint : readPubkey st0 ((ac0 7).dataPtr) = accKey st0 (ac0 6) := by decide +kernel
+private theorem ins0_coreFacts_destMint : readPubkey st0 ((ac0 5).dataPtr) = accKey st0 (ac0 6) := by decide +kernel
+private theorem ins0_coreFacts_vaultNN : st0.readU32 ((ac0 7).dataPtr + 109) = 0 := by decide +kernel
+private theorem ins0_coreFacts_destNN : st0.readU32 ((ac0 5).dataPtr + 109) = 0 := by decide +kernel
+private theorem ins0_coreFacts_vaultAuth : readPubkey st0 ((ac0 7).dataPtr + 32) = accKey st0 (ac0 7) := by
+  decide +kernel
+private theorem ins0_coreFacts_noDel : st0.readU32 ((ac0 7).dataPtr + 72) ≠ 1 ∨ readPubkey st0 ((ac0 7).dataPtr + 76) ≠
+    accKey st0 (ac0 7) := by decide +kernel
+private theorem ins0_coreFacts_debit : (1 : UInt64).toNat ≤ (splBalance st0 (ac0 7)).toNat := by decide +kernel
+private theorem ins0_coreFacts_credit : (splBalance st0 (ac0 5)).toNat + (1 : UInt64).toNat < 2 ^ 64 := by
+  decide +kernel
+private theorem ins0_coreFacts_pda : pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (accKey st0 (ac0 3)) (st0.mem ((ac0
+    3).dataPtr + DexOff.vaultBump))) (pubkeyToBytes (accKey st0 (ac0 9))) = pubkeyToBytes (accKey st0 (ac0 7)) := by
+    decide +kernel
+private theorem ins0_coreFacts_offCurve : ConcreteIsOffCurvePda (accKey st0 (ac0 7)) := by decide +kernel
+private theorem ins0_coreFacts : CorePoolCpiPremises 0 st0 (ac0 9) (ac0 3) (ac0 4) (ac0 0) (ac0 5) (ac0 6) (ac0 7) (ac0
+    8) 1 :=
+  ⟨ins0_coreFacts_txAlloc, ins0_coreFacts_mems, ins0_coreFacts_nodup, ins0_coreFacts_lens, ins0_coreFacts_slotsDisj,
+    ins0_coreFacts_dexOwn, ins0_coreFacts_dexLen, ins0_coreFacts_dexMagic, ins0_coreFacts_dexMint,
+    ins0_coreFacts_dexVault, ins0_coreFacts_mktOwn, ins0_coreFacts_mktLen, ins0_coreFacts_mktMagic,
+    ins0_coreFacts_mktDex, ins0_coreFacts_authNZ, ins0_coreFacts_authEq, ins0_coreFacts_amtPos, ins0_coreFacts_cashGe,
+    ins0_coreFacts_totGe, ins0_coreFacts_vBalGe, ins0_coreFacts_tokId, ins0_coreFacts_vaultSz, ins0_coreFacts_mintSz,
+    ins0_coreFacts_destSz, ins0_coreFacts_vaultOwn, ins0_coreFacts_mintOwn, ins0_coreFacts_destOwn,
+    ins0_coreFacts_mintInit, ins0_coreFacts_mintDec, ins0_coreFacts_vaultInit, ins0_coreFacts_destInit,
+    ins0_coreFacts_vaultMint, ins0_coreFacts_destMint, ins0_coreFacts_vaultNN, ins0_coreFacts_destNN,
+    ins0_coreFacts_vaultAuth, ins0_coreFacts_noDel, ins0_coreFacts_debit, ins0_coreFacts_credit, ins0_coreFacts_pda,
+    ins0_coreFacts_offCurve⟩
+private theorem ins1_coreFacts_txAlloc : st1.txDataAllocated ≤ MAX_TX_DATA_ALLOC := by decide +kernel
+private theorem ins1_coreFacts_mems : ∀ a ∈ s7_1, inAccMem a 88 := by
   simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
   decide +kernel
-
-private theorem ins0_initial_percClear :
-    ((AccountView.dataPtr (insAcc 0 1)).toNat + 136 ≤ (insAcc 0 9).keyPtr.toNat ∨ (insAcc 0 9).keyPtr.toNat + 32 ≤
-    (AccountView.dataPtr (insAcc 0 1)).toNat) ∧ ((AccountView.dataPtr (insAcc 0 0) + InsPoolOff.totalShares).toNat
-    + 8 ≤ (insAcc 0 9).keyPtr.toNat ∨ (insAcc 0 9).keyPtr.toNat + 32 ≤ (AccountView.dataPtr (insAcc 0 0) +
-    InsPoolOff.totalShares).toNat) := by
+private theorem ins1_coreFacts_nodup : (s7_1.map (accKey st1)).Nodup := by decide +kernel
+private theorem ins1_coreFacts_lens : ∀ a ∈ s7_1, a.dataPtr.toNat + (st1.readU64 (a + ABI.accDataLenOffset)).toNat +
+    MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64 ∧ st1.readU64 (a + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN := by
+  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
   decide +kernel
-
-private theorem ins0_initial_coreCpi :
-    ∀ payout : UInt64, payout.toNat = wdPayNat (insState 0) (insIx 0) (AccountView.dataPtr (insAcc 0 0))
-    (AccountView.dataPtr (insAcc 0 1)) 2000 → payout > 0 → CorePoolCpiPremises 0 (insState 0) (insAcc 0 9) (insAcc
-    0 3) (insAcc 0 4) (insAcc 0 0) (insAcc 0 5) (insAcc 0 6) (insAcc 0 7) (insAcc 0 8) payout := by
-  intro payout hp _
-  have value : wdPayNat (insState 0) (insIx 0) (insAcc 0 0).dataPtr
-      (insAcc 0 1).dataPtr 2000 = 1 := by decide +kernel
+private theorem ins1_coreFacts_slotsDisj : (s7_1).Pairwise fun a b => a.toNat + 88 + (st1.readU64 (a +
+    ABI.accDataLenOffset)).toNat ≤ b.toNat ∨ b.toNat + 88 + (st1.readU64 (b + ABI.accDataLenOffset)).toNat ≤ a.toNat :=
+    by decide +kernel
+private theorem ins1_coreFacts_dexOwn : accOwner st1 (ac1 3) = accKey st1 (ac1 9) := by decide +kernel
+private theorem ins1_coreFacts_dexLen : st1.readU64 ((ac1 3) + ABI.accDataLenOffset) = DexOff.size := by decide +kernel
+private theorem ins1_coreFacts_dexMagic : st1.readU32 ((ac1 3).dataPtr + DexOff.magic) = MAGIC_DEX := by decide +kernel
+private theorem ins1_coreFacts_dexMint : accKey st1 (ac1 6) = readPubkey st1 ((ac1 3).dataPtr + DexOff.quoteMint) := by
+    decide +kernel
+private theorem ins1_coreFacts_dexVault : accKey st1 (ac1 7) = readPubkey st1 ((ac1 3).dataPtr + DexOff.vaultPda) := by
+    decide +kernel
+private theorem ins1_coreFacts_mktOwn : accOwner st1 (ac1 4) = accKey st1 (ac1 9) := by decide +kernel
+private theorem ins1_coreFacts_mktLen : st1.readU64 ((ac1 4) + ABI.accDataLenOffset) = MktOff.size := by decide +kernel
+private theorem ins1_coreFacts_mktMagic : st1.readU32 ((ac1 4).dataPtr + MktOff.magic) = MAGIC_MARKET := by
+  decide +kernel
+private theorem ins1_coreFacts_mktDex : accKey st1 (ac1 3) = readPubkey st1 ((ac1 4).dataPtr + MktOff.dex) := by
+  decide +kernel
+private theorem ins1_coreFacts_authNZ : readPubkey st1 ((ac1 4).dataPtr + poolAuthOff 1) ≠ Pubkey.zero := by
+  decide +kernel
+private theorem ins1_coreFacts_authEq : accKey st1 (ac1 0) = readPubkey st1 ((ac1 4).dataPtr + poolAuthOff 1) := by
+    decide +kernel
+private theorem ins1_coreFacts_amtPos : (1 : UInt64) > 0 := by decide +kernel
+private theorem ins1_coreFacts_cashGe : (1 : UInt64).toNat ≤ (st1.readU64 ((ac1 4).dataPtr + poolCashOff 1)).toNat := by
+    decide +kernel
+private theorem ins1_coreFacts_totGe : (1 : UInt64).toNat ≤ (st1.readU64 ((ac1 3).dataPtr + (if 1 == 0 then
+    DexOff.totalInsurance else DexOff.totalBuffer))).toNat := by decide +kernel
+private theorem ins1_coreFacts_vBalGe : (1 : UInt64).toNat ≤ (st1.readU64 ((ac1 3).dataPtr + DexOff.vaultBalance)).toNat
+    := by decide +kernel
+private theorem ins1_coreFacts_tokId : accKey st1 (ac1 8) = splTokenProgId := by decide +kernel
+private theorem ins1_coreFacts_vaultSz : st1.readU64 ((ac1 7) + ABI.accDataLenOffset) = 165 := by decide +kernel
+private theorem ins1_coreFacts_mintSz : st1.readU64 ((ac1 6) + ABI.accDataLenOffset) = 82 := by decide +kernel
+private theorem ins1_coreFacts_destSz : st1.readU64 ((ac1 5) + ABI.accDataLenOffset) = 165 := by decide +kernel
+private theorem ins1_coreFacts_vaultOwn : accOwner st1 (ac1 7) = splTokenProgId := by decide +kernel
+private theorem ins1_coreFacts_mintOwn : accOwner st1 (ac1 6) = splTokenProgId := by decide +kernel
+private theorem ins1_coreFacts_destOwn : accOwner st1 (ac1 5) = splTokenProgId := by decide +kernel
+private theorem ins1_coreFacts_mintInit : st1.mem ((ac1 6).dataPtr + 45) = 1 := by decide +kernel
+private theorem ins1_coreFacts_mintDec : st1.mem ((ac1 6).dataPtr + 44) = st1.mem ((ac1 3).dataPtr + DexOff.decimals) :=
+    by decide +kernel
+private theorem ins1_coreFacts_vaultInit : st1.mem ((ac1 7).dataPtr + 108) = 1 := by decide +kernel
+private theorem ins1_coreFacts_destInit : st1.mem ((ac1 5).dataPtr + 108) = 1 := by decide +kernel
+private theorem ins1_coreFacts_vaultMint : readPubkey st1 ((ac1 7).dataPtr) = accKey st1 (ac1 6) := by decide +kernel
+private theorem ins1_coreFacts_destMint : readPubkey st1 ((ac1 5).dataPtr) = accKey st1 (ac1 6) := by decide +kernel
+private theorem ins1_coreFacts_vaultNN : st1.readU32 ((ac1 7).dataPtr + 109) = 0 := by decide +kernel
+private theorem ins1_coreFacts_destNN : st1.readU32 ((ac1 5).dataPtr + 109) = 0 := by decide +kernel
+private theorem ins1_coreFacts_vaultAuth : readPubkey st1 ((ac1 7).dataPtr + 32) = accKey st1 (ac1 7) := by
+  decide +kernel
+private theorem ins1_coreFacts_noDel : st1.readU32 ((ac1 7).dataPtr + 72) ≠ 1 ∨ readPubkey st1 ((ac1 7).dataPtr + 76) ≠
+    accKey st1 (ac1 7) := by decide +kernel
+private theorem ins1_coreFacts_debit : (1 : UInt64).toNat ≤ (splBalance st1 (ac1 7)).toNat := by decide +kernel
+private theorem ins1_coreFacts_credit : (splBalance st1 (ac1 5)).toNat + (1 : UInt64).toNat < 2 ^ 64 := by
+  decide +kernel
+private theorem ins1_coreFacts_pda : pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (accKey st1 (ac1 3)) (st1.mem ((ac1
+    3).dataPtr + DexOff.vaultBump))) (pubkeyToBytes (accKey st1 (ac1 9))) = pubkeyToBytes (accKey st1 (ac1 7)) := by
+    decide +kernel
+private theorem ins1_coreFacts_offCurve : ConcreteIsOffCurvePda (accKey st1 (ac1 7)) := by decide +kernel
+private theorem ins1_coreFacts : CorePoolCpiPremises 1 st1 (ac1 9) (ac1 3) (ac1 4) (ac1 0) (ac1 5) (ac1 6) (ac1 7) (ac1
+    8) 1 :=
+  ⟨ins1_coreFacts_txAlloc, ins1_coreFacts_mems, ins1_coreFacts_nodup, ins1_coreFacts_lens, ins1_coreFacts_slotsDisj,
+    ins1_coreFacts_dexOwn, ins1_coreFacts_dexLen, ins1_coreFacts_dexMagic, ins1_coreFacts_dexMint,
+    ins1_coreFacts_dexVault, ins1_coreFacts_mktOwn, ins1_coreFacts_mktLen, ins1_coreFacts_mktMagic,
+    ins1_coreFacts_mktDex, ins1_coreFacts_authNZ, ins1_coreFacts_authEq, ins1_coreFacts_amtPos, ins1_coreFacts_cashGe,
+    ins1_coreFacts_totGe, ins1_coreFacts_vBalGe, ins1_coreFacts_tokId, ins1_coreFacts_vaultSz, ins1_coreFacts_mintSz,
+    ins1_coreFacts_destSz, ins1_coreFacts_vaultOwn, ins1_coreFacts_mintOwn, ins1_coreFacts_destOwn,
+    ins1_coreFacts_mintInit, ins1_coreFacts_mintDec, ins1_coreFacts_vaultInit, ins1_coreFacts_destInit,
+    ins1_coreFacts_vaultMint, ins1_coreFacts_destMint, ins1_coreFacts_vaultNN, ins1_coreFacts_destNN,
+    ins1_coreFacts_vaultAuth, ins1_coreFacts_noDel, ins1_coreFacts_debit, ins1_coreFacts_credit, ins1_coreFacts_pda,
+    ins1_coreFacts_offCurve⟩
+private theorem pv_coreFacts_txAlloc : pvs.txDataAllocated ≤ MAX_TX_DATA_ALLOC := by decide +kernel
+private theorem pv_coreFacts_mems : ∀ pva ∈ s7p, inAccMem pva 88 := by
+  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
+  decide +kernel
+private theorem pv_coreFacts_nodup : (s7p.map (accKey pvs)).Nodup := by decide +kernel
+private theorem pv_coreFacts_lens : ∀ pva ∈ s7p, pva.dataPtr.toNat + (pvs.readU64 (pva + ABI.accDataLenOffset)).toNat +
+    MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64 ∧ pvs.readU64 (pva + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN := by
+  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
+  decide +kernel
+private theorem pv_coreFacts_slotsDisj : (s7p).Pairwise fun pva b => pva.toNat + 88 + (pvs.readU64 (pva +
+    ABI.accDataLenOffset)).toNat ≤ b.toNat ∨ b.toNat + 88 + (pvs.readU64 (b + ABI.accDataLenOffset)).toNat ≤ pva.toNat
+    := by decide +kernel
+private theorem pv_coreFacts_dexOwn : accOwner pvs (pvA 4) = accKey pvs (pvA 10) := by decide +kernel
+private theorem pv_coreFacts_dexLen : pvs.readU64 ((pvA 4) + ABI.accDataLenOffset) = DexOff.size := by decide +kernel
+private theorem pv_coreFacts_dexMagic : pvs.readU32 ((pvA 4).dataPtr + DexOff.magic) = MAGIC_DEX := by decide +kernel
+private theorem pv_coreFacts_dexMint : accKey pvs (pvA 7) = readPubkey pvs ((pvA 4).dataPtr + DexOff.quoteMint) := by
+    decide +kernel
+private theorem pv_coreFacts_dexVault : accKey pvs (pvA 8) = readPubkey pvs ((pvA 4).dataPtr + DexOff.vaultPda) := by
+    decide +kernel
+private theorem pv_coreFacts_mktOwn : accOwner pvs (pvA 5) = accKey pvs (pvA 10) := by decide +kernel
+private theorem pv_coreFacts_mktLen : pvs.readU64 ((pvA 5) + ABI.accDataLenOffset) = PflOff.size := by decide +kernel
+private theorem pv_coreFacts_mktMagic : pvs.readU32 ((pvA 5).dataPtr + PflOff.magic) = MAGIC_PORTFOLIO := by
+  decide +kernel
+private theorem pv_coreFacts_mktDex : accKey pvs (pvA 4) = readPubkey pvs ((pvA 5).dataPtr + PflOff.dex) := by
+  decide +kernel
+private theorem pv_coreFacts_authEq : accKey pvs (pvA 6) = readPubkey pvs ((pvA 5).dataPtr + PflOff.owner) := by
+  decide +kernel
+private theorem pv_coreFacts_amtPos : (1 : UInt64) > 0 := by decide +kernel
+private theorem pv_coreFacts_capGe : (1 : UInt64).toNat ≤ (pvs.readU64 ((pvA 5).dataPtr + PflOff.capital)).toNat := by
+    decide +kernel
+private theorem pv_coreFacts_totGe : (1 : UInt64).toNat ≤ (pvs.readU64 ((pvA 4).dataPtr + DexOff.totalCapital)).toNat :=
+    by decide +kernel
+private theorem pv_coreFacts_flat : ∀ j : Fin 8, pvs.mem ((pvA 5).dataPtr + 144 + UInt64.ofNat j.val * 104) = 0 := by
+    decide +kernel
+private theorem pv_coreFacts_imZero : pvs.readU64 ((pvA 5).dataPtr + PflOff.totalIm) = 0 := by decide +kernel
+private theorem pv_coreFacts_lockedZero : pvs.readU64 ((pvA 5).dataPtr + PflOff.totalLockedMm) = 0 := by decide +kernel
+private theorem pv_coreFacts_vBalGe : (1 : UInt64).toNat ≤ (pvs.readU64 ((pvA 4).dataPtr + DexOff.vaultBalance)).toNat
+    := by decide +kernel
+private theorem pv_coreFacts_tokId : accKey pvs (pvA 9) = splTokenProgId := by decide +kernel
+private theorem pv_coreFacts_vaultSz : pvs.readU64 ((pvA 8) + ABI.accDataLenOffset) = 165 := by decide +kernel
+private theorem pv_coreFacts_mintSz : pvs.readU64 ((pvA 7) + ABI.accDataLenOffset) = 82 := by decide +kernel
+private theorem pv_coreFacts_destSz : pvs.readU64 ((pvA 3) + ABI.accDataLenOffset) = 165 := by decide +kernel
+private theorem pv_coreFacts_vaultOwn : accOwner pvs (pvA 8) = splTokenProgId := by decide +kernel
+private theorem pv_coreFacts_mintOwn : accOwner pvs (pvA 7) = splTokenProgId := by decide +kernel
+private theorem pv_coreFacts_destOwn : accOwner pvs (pvA 3) = splTokenProgId := by decide +kernel
+private theorem pv_coreFacts_mintInit : pvs.mem ((pvA 7).dataPtr + 45) = 1 := by decide +kernel
+private theorem pv_coreFacts_mintDec : pvs.mem ((pvA 7).dataPtr + 44) = pvs.mem ((pvA 4).dataPtr + DexOff.decimals) :=
+    by decide +kernel
+private theorem pv_coreFacts_vaultInit : pvs.mem ((pvA 8).dataPtr + 108) = 1 := by decide +kernel
+private theorem pv_coreFacts_destInit : pvs.mem ((pvA 3).dataPtr + 108) = 1 := by decide +kernel
+private theorem pv_coreFacts_vaultMint : readPubkey pvs ((pvA 8).dataPtr) = accKey pvs (pvA 7) := by decide +kernel
+private theorem pv_coreFacts_destMint : readPubkey pvs ((pvA 3).dataPtr) = accKey pvs (pvA 7) := by decide +kernel
+private theorem pv_coreFacts_vaultNN : pvs.readU32 ((pvA 8).dataPtr + 109) = 0 := by decide +kernel
+private theorem pv_coreFacts_destNN : pvs.readU32 ((pvA 3).dataPtr + 109) = 0 := by decide +kernel
+private theorem pv_coreFacts_vaultAuth : readPubkey pvs ((pvA 8).dataPtr + 32) = accKey pvs (pvA 8) := by decide +kernel
+private theorem pv_coreFacts_noDel : pvs.readU32 ((pvA 8).dataPtr + 72) ≠ 1 ∨ readPubkey pvs ((pvA 8).dataPtr + 76) ≠
+    accKey pvs (pvA 8) := by decide +kernel
+private theorem pv_coreFacts_debit : (1 : UInt64).toNat ≤ (splBalance pvs (pvA 8)).toNat := by decide +kernel
+private theorem pv_coreFacts_credit : (splBalance pvs (pvA 3)).toNat + (1 : UInt64).toNat < 2 ^ 64 := by decide +kernel
+private theorem pv_coreFacts_pda : pdaDerive (pda3SeedsBytes TAG_DEX_VAULT (accKey pvs (pvA 4)) (pvs.mem ((pvA
+    4).dataPtr + DexOff.vaultBump))) (pubkeyToBytes (accKey pvs (pvA 10))) = pubkeyToBytes (accKey pvs (pvA 8)) := by
+    decide +kernel
+private theorem pv_coreFacts_offCurve : ConcreteIsOffCurvePda (accKey pvs (pvA 8)) := by decide +kernel
+private theorem pv_coreFacts : CoreVaultCpiPremises pvs (pvA 10) (pvA 4) (pvA 5) (pvA 6) (pvA 3) (pvA 7) (pvA 8) (pvA 9)
+    1 :=
+  ⟨pv_coreFacts_txAlloc, pv_coreFacts_mems, pv_coreFacts_nodup, pv_coreFacts_lens, pv_coreFacts_slotsDisj,
+    pv_coreFacts_dexOwn, pv_coreFacts_dexLen, pv_coreFacts_dexMagic, pv_coreFacts_dexMint, pv_coreFacts_dexVault,
+    pv_coreFacts_mktOwn, pv_coreFacts_mktLen, pv_coreFacts_mktMagic, pv_coreFacts_mktDex, pv_coreFacts_authEq,
+    pv_coreFacts_amtPos, pv_coreFacts_capGe, pv_coreFacts_totGe, pv_coreFacts_flat, pv_coreFacts_imZero,
+    pv_coreFacts_lockedZero, pv_coreFacts_vBalGe, pv_coreFacts_tokId, pv_coreFacts_vaultSz, pv_coreFacts_mintSz,
+    pv_coreFacts_destSz, pv_coreFacts_vaultOwn, pv_coreFacts_mintOwn, pv_coreFacts_destOwn, pv_coreFacts_mintInit,
+    pv_coreFacts_mintDec, pv_coreFacts_vaultInit, pv_coreFacts_destInit, pv_coreFacts_vaultMint, pv_coreFacts_destMint,
+    pv_coreFacts_vaultNN, pv_coreFacts_destNN, pv_coreFacts_vaultAuth, pv_coreFacts_noDel, pv_coreFacts_debit,
+    pv_coreFacts_credit, pv_coreFacts_pda, pv_coreFacts_offCurve⟩
+private theorem ins0_valid : ValidSerializedInput st0 ACC_MEM_LO (fixtureSpecs (insAccounts 0)) 9 :=
+  valid_of_fin (n := 10) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    rfl (by decide +kernel) (by decide +kernel)
+private theorem ins1_valid : ValidSerializedInput st1 ACC_MEM_LO (fixtureSpecs (insAccounts 1)) 9 :=
+  valid_of_fin (n := 10) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    rfl (by decide +kernel) (by decide +kernel)
+private theorem pv_valid : ValidSerializedInput pvs ACC_MEM_LO (fixtureSpecs (pvAccounts)) 9 :=
+  valid_of_fin (n := 11) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    rfl (by decide +kernel) (by decide +kernel)
+private theorem ins0_parsed_parse : Input.parseIxOnly ACC_MEM_LO st0 = .ok (10, (ac0 0), ix0, pd0) st0 :=
+    ins0_valid.parseIxOnly_valid
+private theorem ins0_parsed_ok : (decide (10 ≥ 10) && decide (ix0.len ≥ 9)) = true := by decide +kernel
+private theorem ins0_parsed_c1 : AccountView.nextCursor (ac0 0) st0 = .ok (ac0 1) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed_c2 : AccountView.nextCursor (ac0 1) st0 = .ok (ac0 2) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed_c3 : AccountView.nextCursor (ac0 2) st0 = .ok (ac0 3) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed_c4 : AccountView.nextCursor (ac0 3) st0 = .ok (ac0 4) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed_c5 : AccountView.nextCursor (ac0 4) st0 = .ok (ac0 5) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed_c6 : AccountView.nextCursor (ac0 5) st0 = .ok (ac0 6) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed_c7 : AccountView.nextCursor (ac0 6) st0 = .ok (ac0 7) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed_c8 : AccountView.nextCursor (ac0 7) st0 = .ok (ac0 8) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed_c9 : AccountView.nextCursor (ac0 8) st0 = .ok (ac0 9) st0 := nc_ok (by decide +kernel)
+private theorem ins0_parsed : Parsed10 st0 ACC_MEM_LO 10 (ac0 0) (ac0 1) (ac0 2) (ac0 3) (ac0 4) (ac0 5) (ac0 6) (ac0 7)
+    (ac0 8) (ac0 9) pd0 ix0 :=
+  ⟨ins0_parsed_parse, ins0_parsed_ok, ins0_parsed_c1, ins0_parsed_c2, ins0_parsed_c3, ins0_parsed_c4, ins0_parsed_c5,
+    ins0_parsed_c6, ins0_parsed_c7, ins0_parsed_c8, ins0_parsed_c9⟩
+private theorem ins1_parsed_parse : Input.parseIxOnly ACC_MEM_LO st1 = .ok (10, (ac1 0), ix1, pd1) st1 :=
+    ins1_valid.parseIxOnly_valid
+private theorem ins1_parsed_ok : (decide (10 ≥ 10) && decide (ix1.len ≥ 9)) = true := by decide +kernel
+private theorem ins1_parsed_c1 : AccountView.nextCursor (ac1 0) st1 = .ok (ac1 1) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed_c2 : AccountView.nextCursor (ac1 1) st1 = .ok (ac1 2) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed_c3 : AccountView.nextCursor (ac1 2) st1 = .ok (ac1 3) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed_c4 : AccountView.nextCursor (ac1 3) st1 = .ok (ac1 4) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed_c5 : AccountView.nextCursor (ac1 4) st1 = .ok (ac1 5) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed_c6 : AccountView.nextCursor (ac1 5) st1 = .ok (ac1 6) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed_c7 : AccountView.nextCursor (ac1 6) st1 = .ok (ac1 7) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed_c8 : AccountView.nextCursor (ac1 7) st1 = .ok (ac1 8) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed_c9 : AccountView.nextCursor (ac1 8) st1 = .ok (ac1 9) st1 := nc_ok (by decide +kernel)
+private theorem ins1_parsed : Parsed10 st1 ACC_MEM_LO 10 (ac1 0) (ac1 1) (ac1 2) (ac1 3) (ac1 4) (ac1 5) (ac1 6) (ac1 7)
+    (ac1 8) (ac1 9) pd1 ix1 :=
+  ⟨ins1_parsed_parse, ins1_parsed_ok, ins1_parsed_c1, ins1_parsed_c2, ins1_parsed_c3, ins1_parsed_c4, ins1_parsed_c5,
+    ins1_parsed_c6, ins1_parsed_c7, ins1_parsed_c8, ins1_parsed_c9⟩
+private theorem ins0_guards_nd : ∀ a ∈ s10_0, InsuranceModule.requireNonDup a st0 = .ok () st0 :=
+  ins_nd_ok (by
+    simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
+    decide +kernel)
+private theorem ins0_guards_poolW : (st0.readU8 ((ac0 0) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins0_guards_recW : (st0.readU8 ((ac0 1) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins0_guards_ownerS : (st0.readU8 ((ac0 2) + ABI.accIsSignerOffset) != 0) = true := by decide +kernel
+private theorem ins0_guards_poolOwn : readPubkey st0 ((ac0 0).ownerPtr) = readPubkey st0 pd0 := by decide +kernel
+private theorem ins0_guards_poolLen : InsPoolOff.size ≤ st0.readU64 ((ac0 0) + ABI.accDataLenOffset) := by
+  decide +kernel
+private theorem ins0_guards_poolMag : st0.readU32 ((ac0 0).dataPtr + InsPoolOff.magic) = MAGIC_INS_POOL := by
+  decide +kernel
+private theorem ins0_guards_percKey : readPubkey st0 ((ac0 9).keyPtr) = readPubkey st0 ((ac0 0).dataPtr +
+    InsPoolOff.percolatorProg) := by decide +kernel
+private theorem ins0_guards_dexKey : readPubkey st0 ((ac0 3).keyPtr) = readPubkey st0 ((ac0 0).dataPtr + InsPoolOff.dex)
+    := by decide +kernel
+private theorem ins0_guards_mktKey : readPubkey st0 ((ac0 4).keyPtr) = readPubkey st0 ((ac0 0).dataPtr +
+    InsPoolOff.market) := by decide +kernel
+private theorem ins0_guards_mintKey : readPubkey st0 ((ac0 6).keyPtr) = readPubkey st0 ((ac0 0).dataPtr +
+    InsPoolOff.quoteMint) := by decide +kernel
+private theorem ins0_guards_recOwn : readPubkey st0 ((ac0 1).ownerPtr) = readPubkey st0 pd0 := by decide +kernel
+private theorem ins0_guards_recLen : st0.readU64 ((ac0 1) + ABI.accDataLenOffset) = InsRecOff.size := by decide +kernel
+private theorem ins0_guards_recMag : st0.readU32 ((ac0 1).dataPtr + InsRecOff.magic) = MAGIC_INS_RECPT := by
+  decide +kernel
+private theorem ins0_guards_recPool : readPubkey st0 ((ac0 1).dataPtr + InsRecOff.pool) = readPubkey st0 ((ac0
+    0).keyPtr) := by decide +kernel
+private theorem ins0_guards_recOwner : readPubkey st0 ((ac0 1).dataPtr + InsRecOff.owner) = readPubkey st0 ((ac0
+    2).keyPtr) := by decide +kernel
+private theorem ins0_guards_burnPos : 0 < st0.readU64 (ix0.ptr + 1) := by decide +kernel
+private theorem ins0_guards_curLeTot : st0.readU64 ((ac0 1).dataPtr + InsRecOff.shares) ≤ st0.readU64 ((ac0 0).dataPtr +
+    InsPoolOff.totalShares) := by decide +kernel
+private theorem ins0_guards_burnLeCur : st0.readU64 (ix0.ptr + 1) ≤ st0.readU64 ((ac0 1).dataPtr + InsRecOff.shares) :=
+    by decide +kernel
+private theorem ins0_guards_totPos : 0 < st0.readU64 ((ac0 0).dataPtr + InsPoolOff.totalShares) := by decide +kernel
+private theorem ins0_guards : WdGuards st0 (ac0 0) (ac0 1) (ac0 2) (ac0 3) (ac0 4) (ac0 5) (ac0 6) (ac0 7) (ac0 8) (ac0
+    9) pd0 ix0 :=
+  ⟨ins0_guards_nd, ins0_guards_poolW, ins0_guards_recW, ins0_guards_ownerS, ins0_guards_poolOwn, ins0_guards_poolLen,
+    ins0_guards_poolMag, ins0_guards_percKey, ins0_guards_dexKey, ins0_guards_mktKey, ins0_guards_mintKey,
+    ins0_guards_recOwn, ins0_guards_recLen, ins0_guards_recMag, ins0_guards_recPool, ins0_guards_recOwner,
+    ins0_guards_burnPos, ins0_guards_curLeTot, ins0_guards_burnLeCur, ins0_guards_totPos⟩
+private theorem ins1_guards_nd : ∀ a ∈ s10_1, InsuranceModule.requireNonDup a st1 = .ok () st1 :=
+  ins_nd_ok (by
+    simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
+    decide +kernel)
+private theorem ins1_guards_poolW : (st1.readU8 ((ac1 0) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins1_guards_recW : (st1.readU8 ((ac1 1) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins1_guards_ownerS : (st1.readU8 ((ac1 2) + ABI.accIsSignerOffset) != 0) = true := by decide +kernel
+private theorem ins1_guards_poolOwn : readPubkey st1 ((ac1 0).ownerPtr) = readPubkey st1 pd1 := by decide +kernel
+private theorem ins1_guards_poolLen : InsPoolOff.size ≤ st1.readU64 ((ac1 0) + ABI.accDataLenOffset) := by
+  decide +kernel
+private theorem ins1_guards_poolMag : st1.readU32 ((ac1 0).dataPtr + InsPoolOff.magic) = MAGIC_INS_POOL := by
+  decide +kernel
+private theorem ins1_guards_percKey : readPubkey st1 ((ac1 9).keyPtr) = readPubkey st1 ((ac1 0).dataPtr +
+    InsPoolOff.percolatorProg) := by decide +kernel
+private theorem ins1_guards_dexKey : readPubkey st1 ((ac1 3).keyPtr) = readPubkey st1 ((ac1 0).dataPtr + InsPoolOff.dex)
+    := by decide +kernel
+private theorem ins1_guards_mktKey : readPubkey st1 ((ac1 4).keyPtr) = readPubkey st1 ((ac1 0).dataPtr +
+    InsPoolOff.market) := by decide +kernel
+private theorem ins1_guards_mintKey : readPubkey st1 ((ac1 6).keyPtr) = readPubkey st1 ((ac1 0).dataPtr +
+    InsPoolOff.quoteMint) := by decide +kernel
+private theorem ins1_guards_recOwn : readPubkey st1 ((ac1 1).ownerPtr) = readPubkey st1 pd1 := by decide +kernel
+private theorem ins1_guards_recLen : st1.readU64 ((ac1 1) + ABI.accDataLenOffset) = InsRecOff.size := by decide +kernel
+private theorem ins1_guards_recMag : st1.readU32 ((ac1 1).dataPtr + InsRecOff.magic) = MAGIC_INS_RECPT := by
+  decide +kernel
+private theorem ins1_guards_recPool : readPubkey st1 ((ac1 1).dataPtr + InsRecOff.pool) = readPubkey st1 ((ac1
+    0).keyPtr) := by decide +kernel
+private theorem ins1_guards_recOwner : readPubkey st1 ((ac1 1).dataPtr + InsRecOff.owner) = readPubkey st1 ((ac1
+    2).keyPtr) := by decide +kernel
+private theorem ins1_guards_burnPos : 0 < st1.readU64 (ix1.ptr + 1) := by decide +kernel
+private theorem ins1_guards_curLeTot : st1.readU64 ((ac1 1).dataPtr + InsRecOff.shares) ≤ st1.readU64 ((ac1 0).dataPtr +
+    InsPoolOff.totalShares) := by decide +kernel
+private theorem ins1_guards_burnLeCur : st1.readU64 (ix1.ptr + 1) ≤ st1.readU64 ((ac1 1).dataPtr + InsRecOff.shares) :=
+    by decide +kernel
+private theorem ins1_guards_totPos : 0 < st1.readU64 ((ac1 0).dataPtr + InsPoolOff.totalShares) := by decide +kernel
+private theorem ins1_guards : WdGuards st1 (ac1 0) (ac1 1) (ac1 2) (ac1 3) (ac1 4) (ac1 5) (ac1 6) (ac1 7) (ac1 8) (ac1
+    9) pd1 ix1 :=
+  ⟨ins1_guards_nd, ins1_guards_poolW, ins1_guards_recW, ins1_guards_ownerS, ins1_guards_poolOwn, ins1_guards_poolLen,
+    ins1_guards_poolMag, ins1_guards_percKey, ins1_guards_dexKey, ins1_guards_mktKey, ins1_guards_mintKey,
+    ins1_guards_recOwn, ins1_guards_recLen, ins1_guards_recMag, ins1_guards_recPool, ins1_guards_recOwner,
+    ins1_guards_burnPos, ins1_guards_curLeTot, ins1_guards_burnLeCur, ins1_guards_totPos⟩
+private theorem ins0_initial_parsed : Parsed10 st0 ACC_MEM_LO 10 (ac0 0) (ac0 1) (ac0 2) (ac0 3) (ac0 4) (ac0 5) (ac0 6)
+    (ac0 7) (ac0 8) (ac0 9) pd0 ix0 := ins0_parsed
+private theorem ins0_initial_guards : WdGuards st0 (ac0 0) (ac0 1) (ac0 2) (ac0 3) (ac0 4) (ac0 5) (ac0 6) (ac0 7) (ac0
+    8) (ac0 9) pd0 ix0 := ins0_guards
+private theorem ins0_initial_room : StackRoom st0 (96 + 56 + 736 + 1) := by decide +kernel
+private theorem ins0_initial_align : st0.stackSp.toNat % 8 = 0 := by decide +kernel
+private theorem ins0_initial_receiptMem : inAccMem ((ac0 1).dataPtr) 136 := by decide +kernel
+private theorem ins0_initial_poolHdr : inAccMem (ac0 0) 88 := by decide +kernel
+private theorem ins0_initial_poolMem : inAccMem ((ac0 0).dataPtr) 168 := by decide +kernel
+private theorem ins0_initial_cooled : st0.readU64 ((ac0 0).dataPtr + InsPoolOff.cooldownSlots) > 0 → (st0.readU64 ((ac0
+    1).dataPtr + InsRecOff.lastDepositSlot)).toNat + (st0.readU64 ((ac0 0).dataPtr + InsPoolOff.cooldownSlots)).toNat <
+    2 ^ 64 ∧ st0.readU64 ((ac0 1).dataPtr + InsRecOff.lastDepositSlot) + st0.readU64 ((ac0 0).dataPtr +
+    InsPoolOff.cooldownSlots) ≤ st0.slot := zero_gt_elim (by decide +kernel)
+private theorem ins0_initial_delayed : st0.readU64 ((ac0 0).dataPtr + InsPoolOff.withdrawDelaySlots) > 0 → 0 <
+    st0.readU64 ((ac0 1).dataPtr + InsRecOff.pendingWithdrawShares) ∧ st0.readU64 (ix0.ptr + 1) ≤ st0.readU64 ((ac0
+    1).dataPtr + InsRecOff.pendingWithdrawShares) ∧ st0.readU64 ((ac0 1).dataPtr + InsRecOff.withdrawUnlockSlot) ≤
+    st0.slot := zero_gt_elim (by decide +kernel)
+private theorem ins0_initial_mktHdr : inAccMem (ac0 4) 88 := by decide +kernel
+private theorem ins0_initial_mktMem : inAccMem ((ac0 4).dataPtr) MktOff.size.toNat := by decide +kernel
+private theorem ins0_initial_mktPoolDisj : spansDisjoint (ac0 4) (88 + MktOff.size) (ac0 0) (88 + InsPoolOff.size) := by
+    decide +kernel
+private theorem ins0_initial_mktOwn : readPubkey st0 ((ac0 4).ownerPtr) = readPubkey st0 (ac0 9).keyPtr := by
+  decide +kernel
+private theorem ins0_initial_mktLen : MktOff.size ≤ st0.readU64 ((ac0 4) + ABI.accDataLenOffset) := by decide +kernel
+private theorem ins0_initial_mktMagic : st0.readU32 ((ac0 4).dataPtr + MktOff.magic) = MAGIC_MARKET := by decide +kernel
+private theorem ins0_initial_mktId : st0.readU64 ((ac0 4).dataPtr + MktOff.marketId) = st0.readU64 ((ac0 0).dataPtr +
+    InsPoolOff.marketId) := by decide +kernel
+private theorem ins0_initial_mktCash : st0.readU64 ((ac0 4).dataPtr + poolCashOff 0) = 2000 := by decide +kernel
+private theorem ins0_initial_percMem : inAccMem (ac0 9) 88 := by decide +kernel
+private theorem ins0_initial_handler : ∃ fallback, st0.cpiHandler = calleeLinkedProgramCpiHandler (accKey st0 (ac0 9))
+    Core.dispatch fallback := ⟨defaultCpiHandler, rfl⟩
+private theorem ins0_initial_link : st0.linkedCalleeProgs.contains (pubkeyToBytes (accKey st0 (ac0 9))) = true := by
+    decide +kernel
+private theorem ins0_initial_callerLen : st0.callerProgramId.length = 32 := by decide +kernel
+private theorem ins0_initial_noBase : st0.cpiBaselineMem = none := by decide +kernel
+private theorem ins0_initial_callerSlots : ∀ a ∈ s7_0, CallerAccount st0 a := by
+  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
+  decide +kernel
+private theorem ins0_initial_wDex : (st0.readU8 ((ac0 3) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins0_initial_wMkt : (st0.readU8 ((ac0 4) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins0_initial_wDest : (st0.readU8 ((ac0 5) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins0_initial_wVault : (st0.readU8 ((ac0 7) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins0_initial_wCallerDex : SplTokenSpecs.accCallerWritable st0 (ac0 3) = true := by decide +kernel
+private theorem ins0_initial_wCallerMkt : SplTokenSpecs.accCallerWritable st0 (ac0 4) = true := by decide +kernel
+private theorem ins0_initial_wCallerDest : SplTokenSpecs.accCallerWritable st0 (ac0 5) = true := by decide +kernel
+private theorem ins0_initial_wCallerVault : SplTokenSpecs.accCallerWritable st0 (ac0 7) = true := by decide +kernel
+private theorem ins0_initial_poolPda : pdaDerive (insSeedBytes (poolTag 0) (readPubkey st0 ((ac0 4).keyPtr))
+    (st0.readU64 ((ac0 0).dataPtr + InsPoolOff.cooldownSlots)) (st0.readU64 ((ac0 0).dataPtr +
+    InsPoolOff.withdrawDelaySlots)) (st0.readU8 ((ac0 0).dataPtr + InsPoolOff.bump))) st0.callerProgramId =
+    pubkeyToBytes (accKey st0 (ac0 0)) := by decide +kernel
+private theorem ins0_initial_poolOffCurve : ConcreteIsOffCurvePda (accKey st0 (ac0 0)) := by decide +kernel
+private theorem ins0_initial_recOut : ∀ a ∈ s7_0, ((ac0 1).dataPtr).toNat + 136 ≤ a.toNat ∨ a.dataPtr.toNat +
+    (st0.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ ((ac0 1).dataPtr).toNat := by
+  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
+  decide +kernel
+private theorem ins0_initial_poolOut : ∀ a ∈ s6_0, ((ac0 0).dataPtr + InsPoolOff.totalShares).toNat + 8 ≤ a.toNat ∨
+    a.dataPtr.toNat + (st0.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ ((ac0
+    0).dataPtr + InsPoolOff.totalShares).toNat := by
+  simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
+  decide +kernel
+private theorem ins0_initial_percClear : (((ac0 1).dataPtr).toNat + 136 ≤ (ac0 9).keyPtr.toNat ∨ (ac0 9).keyPtr.toNat +
+    32 ≤ ((ac0 1).dataPtr).toNat) ∧ (((ac0 0).dataPtr + InsPoolOff.totalShares).toNat + 8 ≤ (ac0 9).keyPtr.toNat ∨ (ac0
+    9).keyPtr.toNat + 32 ≤ ((ac0 0).dataPtr + InsPoolOff.totalShares).toNat) := by decide +kernel
+private theorem ins0_initial_coreCpi : ∀ payout : UInt64, payout.toNat = wdPayNat st0 ix0 ((ac0 0).dataPtr) ((ac0
+    1).dataPtr) 2000 → payout > 0 → CorePoolCpiPremises 0 st0 (ac0 9) (ac0 3) (ac0 4) (ac0 0) (ac0 5) (ac0 6) (ac0 7)
+    (ac0 8) payout := fun payout hp _ => by
+  have value : wdPayNat st0 ix0 (ac0 0).dataPtr (ac0 1).dataPtr 2000 = 1 := by decide +kernel
   have eq : payout = 1 := UInt64.toNat_inj.mp (hp.trans value)
   subst payout
   exact ins0_coreFacts
-
-private theorem ins0_initial : EndToEndPoolHyps 0 (insState 0) ACC_MEM_LO 10
-    (insAcc 0 0) (insAcc 0 1) (insAcc 0 2) (insAcc 0 3) (insAcc 0 4) (insAcc 0 5)
-    (insAcc 0 6) (insAcc 0 7) (insAcc 0 8) (insAcc 0 9) (insPid 0) (insIx 0) 2000 := by
-  exact {
-    parsed := ins0_initial_parsed
-    guards := ins0_initial_guards
-    minOk := wdMinOk_legacy _ _ _ _ _ (by decide)
-    room := ins0_initial_room
-    align := ins0_initial_align
-    receiptMem := ins0_initial_receiptMem
-    poolHdr := ins0_initial_poolHdr
-    poolMem := ins0_initial_poolMem
-    cooled := ins0_initial_cooled
-    delayed := ins0_initial_delayed
-    mktHdr := ins0_initial_mktHdr
-    mktMem := ins0_initial_mktMem
-    mktPoolDisj := ins0_initial_mktPoolDisj
-    mktOwn := ins0_initial_mktOwn
-    mktLen := ins0_initial_mktLen
-    mktMagic := ins0_initial_mktMagic
-    mktId := ins0_initial_mktId
-    mktCash := ins0_initial_mktCash
-    percMem := ins0_initial_percMem
-    handler := ins0_initial_handler
-    link := ins0_initial_link
-    callerLen := ins0_initial_callerLen
-    noBase := ins0_initial_noBase
-    callerSlots := ins0_initial_callerSlots
-    wDex := ins0_initial_wDex
-    wMkt := ins0_initial_wMkt
-    wDest := ins0_initial_wDest
-    wVault := ins0_initial_wVault
-    wCallerDex := ins0_initial_wCallerDex
-    wCallerMkt := ins0_initial_wCallerMkt
-    wCallerDest := ins0_initial_wCallerDest
-    wCallerVault := ins0_initial_wCallerVault
-    poolPda := ins0_initial_poolPda
-    poolOffCurve := ins0_initial_poolOffCurve
-    recOut := ins0_initial_recOut
-    poolOut := ins0_initial_poolOut
-    percClear := ins0_initial_percClear
-    coreCpi := ins0_initial_coreCpi
-  }
-
-private theorem ins1_initial_parsed :
-    Parsed10 (insState 1) ACC_MEM_LO 10 (insAcc 1 0) (insAcc 1 1) (insAcc 1 2) (insAcc 1 3) (insAcc 1 4) (insAcc 1
-    5) (insAcc 1 6) (insAcc 1 7) (insAcc 1 8) (insAcc 1 9) (insPid 1) (insIx 1) := by
-  exact ins1_parsed
-
-private theorem ins1_initial_guards :
-    WdGuards (insState 1) (insAcc 1 0) (insAcc 1 1) (insAcc 1 2) (insAcc 1 3) (insAcc 1 4) (insAcc 1 5) (insAcc 1
-    6) (insAcc 1 7) (insAcc 1 8) (insAcc 1 9) (insPid 1) (insIx 1) := by
-  exact ins1_guards
-
-private theorem ins1_initial_room :
-    StackRoom (insState 1) (96 + 56 + 736 + 1) := by
+private theorem ins0_initial : EndToEndPoolHyps 0 st0 ACC_MEM_LO 10 (ac0 0) (ac0 1) (ac0 2) (ac0 3) (ac0 4) (ac0 5) (ac0
+    6) (ac0 7) (ac0 8) (ac0 9) pd0 ix0 2000 :=
+  ⟨ins0_initial_parsed, ins0_initial_guards, wdMinOk_legacy _ _ _ _ _ (by decide), ins0_initial_room,
+    ins0_initial_align, ins0_initial_receiptMem, ins0_initial_poolHdr, ins0_initial_poolMem, ins0_initial_cooled,
+    ins0_initial_delayed, ins0_initial_mktHdr, ins0_initial_mktMem, ins0_initial_mktPoolDisj, ins0_initial_mktOwn,
+    ins0_initial_mktLen, ins0_initial_mktMagic, ins0_initial_mktId, ins0_initial_mktCash, ins0_initial_percMem,
+    ins0_initial_handler, ins0_initial_link, ins0_initial_callerLen, ins0_initial_noBase, ins0_initial_callerSlots,
+    ins0_initial_wDex, ins0_initial_wMkt, ins0_initial_wDest, ins0_initial_wVault, ins0_initial_wCallerDex,
+    ins0_initial_wCallerMkt, ins0_initial_wCallerDest, ins0_initial_wCallerVault, ins0_initial_poolPda,
+    ins0_initial_poolOffCurve, ins0_initial_recOut, ins0_initial_poolOut, ins0_initial_percClear, ins0_initial_coreCpi⟩
+private theorem ins1_initial_parsed : Parsed10 st1 ACC_MEM_LO 10 (ac1 0) (ac1 1) (ac1 2) (ac1 3) (ac1 4) (ac1 5) (ac1 6)
+    (ac1 7) (ac1 8) (ac1 9) pd1 ix1 := ins1_parsed
+private theorem ins1_initial_guards : WdGuards st1 (ac1 0) (ac1 1) (ac1 2) (ac1 3) (ac1 4) (ac1 5) (ac1 6) (ac1 7) (ac1
+    8) (ac1 9) pd1 ix1 := ins1_guards
+private theorem ins1_initial_room : StackRoom st1 (96 + 56 + 736 + 1) := by decide +kernel
+private theorem ins1_initial_align : st1.stackSp.toNat % 8 = 0 := by decide +kernel
+private theorem ins1_initial_receiptMem : inAccMem ((ac1 1).dataPtr) 136 := by decide +kernel
+private theorem ins1_initial_poolHdr : inAccMem (ac1 0) 88 := by decide +kernel
+private theorem ins1_initial_poolMem : inAccMem ((ac1 0).dataPtr) 168 := by decide +kernel
+private theorem ins1_initial_cooled : st1.readU64 ((ac1 0).dataPtr + InsPoolOff.cooldownSlots) > 0 → (st1.readU64 ((ac1
+    1).dataPtr + InsRecOff.lastDepositSlot)).toNat + (st1.readU64 ((ac1 0).dataPtr + InsPoolOff.cooldownSlots)).toNat <
+    2 ^ 64 ∧ st1.readU64 ((ac1 1).dataPtr + InsRecOff.lastDepositSlot) + st1.readU64 ((ac1 0).dataPtr +
+    InsPoolOff.cooldownSlots) ≤ st1.slot := zero_gt_elim (by decide +kernel)
+private theorem ins1_initial_delayed : st1.readU64 ((ac1 0).dataPtr + InsPoolOff.withdrawDelaySlots) > 0 → 0 <
+    st1.readU64 ((ac1 1).dataPtr + InsRecOff.pendingWithdrawShares) ∧ st1.readU64 (ix1.ptr + 1) ≤ st1.readU64 ((ac1
+    1).dataPtr + InsRecOff.pendingWithdrawShares) ∧ st1.readU64 ((ac1 1).dataPtr + InsRecOff.withdrawUnlockSlot) ≤
+    st1.slot := zero_gt_elim (by decide +kernel)
+private theorem ins1_initial_mktHdr : inAccMem (ac1 4) 88 := by decide +kernel
+private theorem ins1_initial_mktMem : inAccMem ((ac1 4).dataPtr) MktOff.size.toNat := by decide +kernel
+private theorem ins1_initial_mktPoolDisj : spansDisjoint (ac1 4) (88 + MktOff.size) (ac1 0) (88 + InsPoolOff.size) := by
+    decide +kernel
+private theorem ins1_initial_mktOwn : readPubkey st1 ((ac1 4).ownerPtr) = readPubkey st1 (ac1 9).keyPtr := by
   decide +kernel
-
-private theorem ins1_initial_align :
-    (insState 1).stackSp.toNat % 8 = 0 := by
-  decide +kernel
-
-private theorem ins1_initial_receiptMem :
-    inAccMem (AccountView.dataPtr (insAcc 1 1)) 136 := by
-  decide +kernel
-
-private theorem ins1_initial_poolHdr :
-    inAccMem (insAcc 1 0) 88 := by
-  decide +kernel
-
-private theorem ins1_initial_poolMem :
-    inAccMem (AccountView.dataPtr (insAcc 1 0)) 168 := by
-  decide +kernel
-
-private theorem ins1_initial_cooled :
-    (insState 1).readU64 (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.cooldownSlots) > 0 → ((insState 1).readU64
-    (AccountView.dataPtr (insAcc 1 1) + InsRecOff.lastDepositSlot)).toNat + ((insState 1).readU64
-    (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.cooldownSlots)).toNat < 2 ^ 64 ∧ (insState 1).readU64
-    (AccountView.dataPtr (insAcc 1 1) + InsRecOff.lastDepositSlot) + (insState 1).readU64 (AccountView.dataPtr
-    (insAcc 1 0) + InsPoolOff.cooldownSlots) ≤ (insState 1).slot := by
-  intro h
-  have zero : (insState 1).readU64 ((insAcc 1 0).dataPtr + InsPoolOff.cooldownSlots) = 0 := by decide +kernel
-  rw [zero] at h
-  exact (UInt64.not_lt_zero h).elim
-
-private theorem ins1_initial_delayed :
-    (insState 1).readU64 (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.withdrawDelaySlots) > 0 → 0 < (insState
-    1).readU64 (AccountView.dataPtr (insAcc 1 1) + InsRecOff.pendingWithdrawShares) ∧ (insState 1).readU64 ((insIx
-    1).ptr + 1) ≤ (insState 1).readU64 (AccountView.dataPtr (insAcc 1 1) + InsRecOff.pendingWithdrawShares) ∧
-    (insState 1).readU64 (AccountView.dataPtr (insAcc 1 1) + InsRecOff.withdrawUnlockSlot) ≤ (insState 1).slot := by
-  intro h
-  have zero : (insState 1).readU64 ((insAcc 1 0).dataPtr + InsPoolOff.withdrawDelaySlots) = 0 := by decide +kernel
-  rw [zero] at h
-  exact (UInt64.not_lt_zero h).elim
-
-private theorem ins1_initial_mktHdr :
-    inAccMem (insAcc 1 4) 88 := by
-  decide +kernel
-
-private theorem ins1_initial_mktMem :
-    inAccMem (AccountView.dataPtr (insAcc 1 4)) MktOff.size.toNat := by
-  decide +kernel
-
-private theorem ins1_initial_mktPoolDisj :
-    spansDisjoint (insAcc 1 4) (88 + MktOff.size) (insAcc 1 0) (88 + InsPoolOff.size) := by
-  decide +kernel
-
-private theorem ins1_initial_mktOwn :
-    readPubkey (insState 1) (AccountView.ownerPtr (insAcc 1 4)) = readPubkey (insState 1) (insAcc 1 9).keyPtr := by
-  decide +kernel
-
-private theorem ins1_initial_mktLen :
-    MktOff.size ≤ (insState 1).readU64 ((insAcc 1 4) + ABI.accDataLenOffset) := by
-  decide +kernel
-
-private theorem ins1_initial_mktMagic :
-    (insState 1).readU32 (AccountView.dataPtr (insAcc 1 4) + MktOff.magic) = MAGIC_MARKET := by
-  decide +kernel
-
-private theorem ins1_initial_mktId :
-    (insState 1).readU64 (AccountView.dataPtr (insAcc 1 4) + MktOff.marketId) = (insState 1).readU64
-    (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.marketId) := by
-  decide +kernel
-
-private theorem ins1_initial_mktCash :
-    (insState 1).readU64 (AccountView.dataPtr (insAcc 1 4) + poolCashOff 1) = 2000 := by
-  decide +kernel
-
-private theorem ins1_initial_percMem :
-    inAccMem (insAcc 1 9) 88 := by
-  decide +kernel
-
-private theorem ins1_initial_handler :
-    ∃ fallback, (insState 1).cpiHandler = calleeLinkedProgramCpiHandler (accKey (insState 1) (insAcc 1 9))
-    Core.dispatch fallback := by
-  exact ⟨defaultCpiHandler, rfl⟩
-
-private theorem ins1_initial_link :
-    (insState 1).linkedCalleeProgs.contains (pubkeyToBytes (accKey (insState 1) (insAcc 1 9))) = true := by
-  decide +kernel
-
-private theorem ins1_initial_callerLen :
-    (insState 1).callerProgramId.length = 32 := by
-  decide +kernel
-
-private theorem ins1_initial_noBase :
-    (insState 1).cpiBaselineMem = none := by
-  decide +kernel
-
-private theorem ins1_initial_callerSlots :
-    ∀ a ∈ [(insAcc 1 3), (insAcc 1 4), (insAcc 1 0), (insAcc 1 5), (insAcc 1 6), (insAcc 1 7), (insAcc 1 8)],
-    CallerAccount (insState 1) a := by
+private theorem ins1_initial_mktLen : MktOff.size ≤ st1.readU64 ((ac1 4) + ABI.accDataLenOffset) := by decide +kernel
+private theorem ins1_initial_mktMagic : st1.readU32 ((ac1 4).dataPtr + MktOff.magic) = MAGIC_MARKET := by decide +kernel
+private theorem ins1_initial_mktId : st1.readU64 ((ac1 4).dataPtr + MktOff.marketId) = st1.readU64 ((ac1 0).dataPtr +
+    InsPoolOff.marketId) := by decide +kernel
+private theorem ins1_initial_mktCash : st1.readU64 ((ac1 4).dataPtr + poolCashOff 1) = 2000 := by decide +kernel
+private theorem ins1_initial_percMem : inAccMem (ac1 9) 88 := by decide +kernel
+private theorem ins1_initial_handler : ∃ fallback, st1.cpiHandler = calleeLinkedProgramCpiHandler (accKey st1 (ac1 9))
+    Core.dispatch fallback := ⟨defaultCpiHandler, rfl⟩
+private theorem ins1_initial_link : st1.linkedCalleeProgs.contains (pubkeyToBytes (accKey st1 (ac1 9))) = true := by
+    decide +kernel
+private theorem ins1_initial_callerLen : st1.callerProgramId.length = 32 := by decide +kernel
+private theorem ins1_initial_noBase : st1.cpiBaselineMem = none := by decide +kernel
+private theorem ins1_initial_callerSlots : ∀ a ∈ s7_1, CallerAccount st1 a := by
   simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
   decide +kernel
-
-private theorem ins1_initial_wDex :
-    ((insState 1).readU8 ((insAcc 1 3) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins1_initial_wMkt :
-    ((insState 1).readU8 ((insAcc 1 4) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins1_initial_wDest :
-    ((insState 1).readU8 ((insAcc 1 5) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins1_initial_wVault :
-    ((insState 1).readU8 ((insAcc 1 7) + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem ins1_initial_wCallerDex :
-    SplTokenSpecs.accCallerWritable (insState 1) (insAcc 1 3) = true := by
-  decide +kernel
-
-private theorem ins1_initial_wCallerMkt :
-    SplTokenSpecs.accCallerWritable (insState 1) (insAcc 1 4) = true := by
-  decide +kernel
-
-private theorem ins1_initial_wCallerDest :
-    SplTokenSpecs.accCallerWritable (insState 1) (insAcc 1 5) = true := by
-  decide +kernel
-
-private theorem ins1_initial_wCallerVault :
-    SplTokenSpecs.accCallerWritable (insState 1) (insAcc 1 7) = true := by
-  decide +kernel
-
-private theorem ins1_initial_poolPda :
-    pdaDerive (insSeedBytes (poolTag 1) (readPubkey (insState 1) (AccountView.keyPtr (insAcc 1 4))) ((insState
-    1).readU64 (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.cooldownSlots)) ((insState 1).readU64
-    (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.withdrawDelaySlots)) ((insState 1).readU8 (AccountView.dataPtr
-    (insAcc 1 0) + InsPoolOff.bump))) (insState 1).callerProgramId = pubkeyToBytes (accKey (insState 1) (insAcc 1
-    0)) := by
-  decide +kernel
-
-private theorem ins1_initial_poolOffCurve :
-    ConcreteIsOffCurvePda (accKey (insState 1) (insAcc 1 0)) := by
-  decide +kernel
-
-private theorem ins1_initial_recOut :
-    ∀ a ∈ [(insAcc 1 3), (insAcc 1 4), (insAcc 1 0), (insAcc 1 5), (insAcc 1 6), (insAcc 1 7), (insAcc 1 8)],
-    (AccountView.dataPtr (insAcc 1 1)).toNat + 136 ≤ a.toNat ∨ a.dataPtr.toNat + ((insState 1).readU64 (a +
-    ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ (AccountView.dataPtr (insAcc 1 1)).toNat := by
+private theorem ins1_initial_wDex : (st1.readU8 ((ac1 3) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins1_initial_wMkt : (st1.readU8 ((ac1 4) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins1_initial_wDest : (st1.readU8 ((ac1 5) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins1_initial_wVault : (st1.readU8 ((ac1 7) + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem ins1_initial_wCallerDex : SplTokenSpecs.accCallerWritable st1 (ac1 3) = true := by decide +kernel
+private theorem ins1_initial_wCallerMkt : SplTokenSpecs.accCallerWritable st1 (ac1 4) = true := by decide +kernel
+private theorem ins1_initial_wCallerDest : SplTokenSpecs.accCallerWritable st1 (ac1 5) = true := by decide +kernel
+private theorem ins1_initial_wCallerVault : SplTokenSpecs.accCallerWritable st1 (ac1 7) = true := by decide +kernel
+private theorem ins1_initial_poolPda : pdaDerive (insSeedBytes (poolTag 1) (readPubkey st1 ((ac1 4).keyPtr))
+    (st1.readU64 ((ac1 0).dataPtr + InsPoolOff.cooldownSlots)) (st1.readU64 ((ac1 0).dataPtr +
+    InsPoolOff.withdrawDelaySlots)) (st1.readU8 ((ac1 0).dataPtr + InsPoolOff.bump))) st1.callerProgramId =
+    pubkeyToBytes (accKey st1 (ac1 0)) := by decide +kernel
+private theorem ins1_initial_poolOffCurve : ConcreteIsOffCurvePda (accKey st1 (ac1 0)) := by decide +kernel
+private theorem ins1_initial_recOut : ∀ a ∈ s7_1, ((ac1 1).dataPtr).toNat + 136 ≤ a.toNat ∨ a.dataPtr.toNat +
+    (st1.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ ((ac1 1).dataPtr).toNat := by
   simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
   decide +kernel
-
-private theorem ins1_initial_poolOut :
-    ∀ a ∈ [(insAcc 1 3), (insAcc 1 4), (insAcc 1 5), (insAcc 1 6), (insAcc 1 7), (insAcc 1 8)],
-    (AccountView.dataPtr (insAcc 1 0) + InsPoolOff.totalShares).toNat + 8 ≤ a.toNat ∨ a.dataPtr.toNat + ((insState
-    1).readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ (AccountView.dataPtr
-    (insAcc 1 0) + InsPoolOff.totalShares).toNat := by
+private theorem ins1_initial_poolOut : ∀ a ∈ s6_1, ((ac1 0).dataPtr + InsPoolOff.totalShares).toNat + 8 ≤ a.toNat ∨
+    a.dataPtr.toNat + (st1.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ ((ac1
+    0).dataPtr + InsPoolOff.totalShares).toNat := by
   simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
   decide +kernel
-
-private theorem ins1_initial_percClear :
-    ((AccountView.dataPtr (insAcc 1 1)).toNat + 136 ≤ (insAcc 1 9).keyPtr.toNat ∨ (insAcc 1 9).keyPtr.toNat + 32 ≤
-    (AccountView.dataPtr (insAcc 1 1)).toNat) ∧ ((AccountView.dataPtr (insAcc 1 0) + InsPoolOff.totalShares).toNat
-    + 8 ≤ (insAcc 1 9).keyPtr.toNat ∨ (insAcc 1 9).keyPtr.toNat + 32 ≤ (AccountView.dataPtr (insAcc 1 0) +
-    InsPoolOff.totalShares).toNat) := by
-  decide +kernel
-
-private theorem ins1_initial_coreCpi :
-    ∀ payout : UInt64, payout.toNat = wdPayNat (insState 1) (insIx 1) (AccountView.dataPtr (insAcc 1 0))
-    (AccountView.dataPtr (insAcc 1 1)) 2000 → payout > 0 → CorePoolCpiPremises 1 (insState 1) (insAcc 1 9) (insAcc
-    1 3) (insAcc 1 4) (insAcc 1 0) (insAcc 1 5) (insAcc 1 6) (insAcc 1 7) (insAcc 1 8) payout := by
-  intro payout hp _
-  have value : wdPayNat (insState 1) (insIx 1) (insAcc 1 0).dataPtr
-      (insAcc 1 1).dataPtr 2000 = 1 := by decide +kernel
+private theorem ins1_initial_percClear : (((ac1 1).dataPtr).toNat + 136 ≤ (ac1 9).keyPtr.toNat ∨ (ac1 9).keyPtr.toNat +
+    32 ≤ ((ac1 1).dataPtr).toNat) ∧ (((ac1 0).dataPtr + InsPoolOff.totalShares).toNat + 8 ≤ (ac1 9).keyPtr.toNat ∨ (ac1
+    9).keyPtr.toNat + 32 ≤ ((ac1 0).dataPtr + InsPoolOff.totalShares).toNat) := by decide +kernel
+private theorem ins1_initial_coreCpi : ∀ payout : UInt64, payout.toNat = wdPayNat st1 ix1 ((ac1 0).dataPtr) ((ac1
+    1).dataPtr) 2000 → payout > 0 → CorePoolCpiPremises 1 st1 (ac1 9) (ac1 3) (ac1 4) (ac1 0) (ac1 5) (ac1 6) (ac1 7)
+    (ac1 8) payout := fun payout hp _ => by
+  have value : wdPayNat st1 ix1 (ac1 0).dataPtr (ac1 1).dataPtr 2000 = 1 := by decide +kernel
   have eq : payout = 1 := UInt64.toNat_inj.mp (hp.trans value)
   subst payout
   exact ins1_coreFacts
-
-private theorem ins1_initial : EndToEndPoolHyps 1 (insState 1) ACC_MEM_LO 10
-    (insAcc 1 0) (insAcc 1 1) (insAcc 1 2) (insAcc 1 3) (insAcc 1 4) (insAcc 1 5)
-    (insAcc 1 6) (insAcc 1 7) (insAcc 1 8) (insAcc 1 9) (insPid 1) (insIx 1) 2000 := by
-  exact {
-    parsed := ins1_initial_parsed
-    guards := ins1_initial_guards
-    minOk := wdMinOk_legacy _ _ _ _ _ (by decide)
-    room := ins1_initial_room
-    align := ins1_initial_align
-    receiptMem := ins1_initial_receiptMem
-    poolHdr := ins1_initial_poolHdr
-    poolMem := ins1_initial_poolMem
-    cooled := ins1_initial_cooled
-    delayed := ins1_initial_delayed
-    mktHdr := ins1_initial_mktHdr
-    mktMem := ins1_initial_mktMem
-    mktPoolDisj := ins1_initial_mktPoolDisj
-    mktOwn := ins1_initial_mktOwn
-    mktLen := ins1_initial_mktLen
-    mktMagic := ins1_initial_mktMagic
-    mktId := ins1_initial_mktId
-    mktCash := ins1_initial_mktCash
-    percMem := ins1_initial_percMem
-    handler := ins1_initial_handler
-    link := ins1_initial_link
-    callerLen := ins1_initial_callerLen
-    noBase := ins1_initial_noBase
-    callerSlots := ins1_initial_callerSlots
-    wDex := ins1_initial_wDex
-    wMkt := ins1_initial_wMkt
-    wDest := ins1_initial_wDest
-    wVault := ins1_initial_wVault
-    wCallerDex := ins1_initial_wCallerDex
-    wCallerMkt := ins1_initial_wCallerMkt
-    wCallerDest := ins1_initial_wCallerDest
-    wCallerVault := ins1_initial_wCallerVault
-    poolPda := ins1_initial_poolPda
-    poolOffCurve := ins1_initial_poolOffCurve
-    recOut := ins1_initial_recOut
-    poolOut := ins1_initial_poolOut
-    percClear := ins1_initial_percClear
-    coreCpi := ins1_initial_coreCpi
-  }
-
-private theorem pv_hdr_hp :
-    Input.parseIxOnly ACC_MEM_LO pvState = .ok (11, pvAccs.vault, pvIx, pvPid) pvState := by
-  exact pv_valid.parseIxOnly_valid
-
-private theorem pv_hdr_c1 :
-    AccountView.nextCursor pvAccs.vault pvState = .ok pvAccs.receipt pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c2 :
-    AccountView.nextCursor pvAccs.receipt pvState = .ok pvAccs.owner pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c3 :
-    AccountView.nextCursor pvAccs.owner pvState = .ok pvAccs.destTok pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c4 :
-    AccountView.nextCursor pvAccs.destTok pvState = .ok pvAccs.dex pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c5 :
-    AccountView.nextCursor pvAccs.dex pvState = .ok pvAccs.vaultPfl pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c6 :
-    AccountView.nextCursor pvAccs.vaultPfl pvState = .ok pvAccs.vaultAuthPda pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c7 :
-    AccountView.nextCursor pvAccs.vaultAuthPda pvState = .ok pvAccs.mint pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c8 :
-    AccountView.nextCursor pvAccs.mint pvState = .ok pvAccs.dexVault pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c9 :
-    AccountView.nextCursor pvAccs.dexVault pvState = .ok pvAccs.tokProg pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_c10 :
-    AccountView.nextCursor pvAccs.tokProg pvState = .ok pvAccs.percProg pvState := by
-  apply (nextCursor_ok_iff ..).mpr
-  exact ⟨rfl, by decide +kernel⟩
-
-private theorem pv_hdr_g0 :
-    (decide (11 ≥ 11) && decide (pvIx.len ≥ 9)) = true := by
+private theorem ins1_initial : EndToEndPoolHyps 1 st1 ACC_MEM_LO 10 (ac1 0) (ac1 1) (ac1 2) (ac1 3) (ac1 4) (ac1 5) (ac1
+    6) (ac1 7) (ac1 8) (ac1 9) pd1 ix1 2000 :=
+  ⟨ins1_initial_parsed, ins1_initial_guards, wdMinOk_legacy _ _ _ _ _ (by decide), ins1_initial_room,
+    ins1_initial_align, ins1_initial_receiptMem, ins1_initial_poolHdr, ins1_initial_poolMem, ins1_initial_cooled,
+    ins1_initial_delayed, ins1_initial_mktHdr, ins1_initial_mktMem, ins1_initial_mktPoolDisj, ins1_initial_mktOwn,
+    ins1_initial_mktLen, ins1_initial_mktMagic, ins1_initial_mktId, ins1_initial_mktCash, ins1_initial_percMem,
+    ins1_initial_handler, ins1_initial_link, ins1_initial_callerLen, ins1_initial_noBase, ins1_initial_callerSlots,
+    ins1_initial_wDex, ins1_initial_wMkt, ins1_initial_wDest, ins1_initial_wVault, ins1_initial_wCallerDex,
+    ins1_initial_wCallerMkt, ins1_initial_wCallerDest, ins1_initial_wCallerVault, ins1_initial_poolPda,
+    ins1_initial_poolOffCurve, ins1_initial_recOut, ins1_initial_poolOut, ins1_initial_percClear, ins1_initial_coreCpi⟩
+private theorem pv_hdr_hp : Input.parseIxOnly ACC_MEM_LO pvs = .ok (11, pva.vault, pvIx, pvPid) pvs :=
+    pv_valid.parseIxOnly_valid
+private theorem pv_hdr_c1 : AccountView.nextCursor pva.vault pvs = .ok pva.receipt pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_c2 : AccountView.nextCursor pva.receipt pvs = .ok pva.owner pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_c3 : AccountView.nextCursor pva.owner pvs = .ok pva.destTok pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_c4 : AccountView.nextCursor pva.destTok pvs = .ok pva.dex pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_c5 : AccountView.nextCursor pva.dex pvs = .ok pva.vaultPfl pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_c6 : AccountView.nextCursor pva.vaultPfl pvs = .ok pva.vaultAuthPda pvs :=
+  nc_ok (by decide +kernel)
+private theorem pv_hdr_c7 : AccountView.nextCursor pva.vaultAuthPda pvs = .ok pva.mint pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_c8 : AccountView.nextCursor pva.mint pvs = .ok pva.dexVault pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_c9 : AccountView.nextCursor pva.dexVault pvs = .ok pva.tokProg pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_c10 : AccountView.nextCursor pva.tokProg pvs = .ok pva.percProg pvs := nc_ok (by decide +kernel)
+private theorem pv_hdr_g0 : (decide (11 ≥ 11) && decide (pvIx.len ≥ 9)) = true := by decide +kernel
+private theorem pv_hdr_g1 : (pvs.readU8 pva.vault == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g2 : (pvs.readU8 pva.receipt == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g3 : (pvs.readU8 pva.owner == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g4 : (pvs.readU8 pva.destTok == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g5 : (pvs.readU8 pva.dex == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g6 : (pvs.readU8 pva.vaultPfl == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g7 : (pvs.readU8 pva.vaultAuthPda == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g8 : (pvs.readU8 pva.mint == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g9 : (pvs.readU8 pva.dexVault == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g10 : (pvs.readU8 pva.tokProg == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g11 : (pvs.readU8 pva.percProg == ABI.nonDupMarker) = true := by decide +kernel
+private theorem pv_hdr_g12 : (pvs.readU8 (pva.owner + ABI.accIsSignerOffset) != 0) = true := by decide +kernel
+private theorem pv_hdr_g13 : (pvs.readU8 (pva.vault + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem pv_hdr_g14 : (pvs.readU8 (pva.receipt + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem pv_hdr_g15 : (pvs.readU8 (pva.owner + ABI.accIsWritableOffset) != 0) = true := by decide +kernel
+private theorem pv_hdr_g16 : (!decide (readPubkey pvs pva.receipt.keyPtr = readPubkey pvs pva.owner.keyPtr)) = true :=
+    by decide +kernel
+private theorem pv_hdr_g17 : decide (readPubkey pvs pva.vault.ownerPtr = readPubkey pvs pvPid) = true := by
   decide +kernel
-
-private theorem pv_hdr_g1 :
-    (pvState.readU8 pvAccs.vault == ABI.nonDupMarker) = true := by
+private theorem pv_hdr_g18 : (pvs.readU64 (pva.vault + ABI.accDataLenOffset) == PvOff.size) = true := by decide +kernel
+private theorem pv_hdr_g19 : (pvs.readU32 (pva.vault.dataPtr + PvOff.magic) == MAGIC_PVAULT) = true := by decide +kernel
+private theorem pv_hdr_g20 : decide (readPubkey pvs pva.percProg.keyPtr = readPubkey pvs (pva.vault.dataPtr +
+    PvOff.percProg)) = true := by decide +kernel
+private theorem pv_hdr_g21 : decide (readPubkey pvs pva.dex.keyPtr = readPubkey pvs (pva.vault.dataPtr + PvOff.dex)) =
+    true := by decide +kernel
+private theorem pv_hdr_g22 : (pvs.readU64 (pva.tokProg.keyPtr + 0) == SPL_TOK_W0 && pvs.readU64 (pva.tokProg.keyPtr + 8)
+    == SPL_TOK_W1 && pvs.readU64 (pva.tokProg.keyPtr + 16) == SPL_TOK_W2 && pvs.readU64 (pva.tokProg.keyPtr + 24) ==
+    SPL_TOK_W3) = true := by decide +kernel
+private theorem pv_hdr_g23 : decide (readPubkey pvs pva.receipt.ownerPtr = readPubkey pvs pvPid) = true := by
   decide +kernel
-
-private theorem pv_hdr_g2 :
-    (pvState.readU8 pvAccs.receipt == ABI.nonDupMarker) = true := by
+private theorem pv_hdr_g24 : (pvs.readU64 (pva.receipt + ABI.accDataLenOffset) == PvRecOff.size) = true := by
   decide +kernel
-
-private theorem pv_hdr_g3 :
-    (pvState.readU8 pvAccs.owner == ABI.nonDupMarker) = true := by
+private theorem pv_hdr_g25 : (pvs.readU32 (pva.receipt.dataPtr + PvRecOff.magic) == MAGIC_PVREC) = true := by
   decide +kernel
-
-private theorem pv_hdr_g4 :
-    (pvState.readU8 pvAccs.destTok == ABI.nonDupMarker) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g5 :
-    (pvState.readU8 pvAccs.dex == ABI.nonDupMarker) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g6 :
-    (pvState.readU8 pvAccs.vaultPfl == ABI.nonDupMarker) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g7 :
-    (pvState.readU8 pvAccs.vaultAuthPda == ABI.nonDupMarker) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g8 :
-    (pvState.readU8 pvAccs.mint == ABI.nonDupMarker) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g9 :
-    (pvState.readU8 pvAccs.dexVault == ABI.nonDupMarker) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g10 :
-    (pvState.readU8 pvAccs.tokProg == ABI.nonDupMarker) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g11 :
-    (pvState.readU8 pvAccs.percProg == ABI.nonDupMarker) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g12 :
-    (pvState.readU8 (pvAccs.owner + ABI.accIsSignerOffset) != 0) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g13 :
-    (pvState.readU8 (pvAccs.vault + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g14 :
-    (pvState.readU8 (pvAccs.receipt + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g15 :
-    (pvState.readU8 (pvAccs.owner + ABI.accIsWritableOffset) != 0) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g16 :
-    (!decide (readPubkey pvState pvAccs.receipt.keyPtr = readPubkey pvState pvAccs.owner.keyPtr)) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g17 :
-    decide (readPubkey pvState pvAccs.vault.ownerPtr = readPubkey pvState pvPid) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g18 :
-    (pvState.readU64 (pvAccs.vault + ABI.accDataLenOffset) == PvOff.size) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g19 :
-    (pvState.readU32 (pvAccs.vault.dataPtr + PvOff.magic) == MAGIC_PVAULT) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g20 :
-    decide (readPubkey pvState pvAccs.percProg.keyPtr = readPubkey pvState (pvAccs.vault.dataPtr +
-    PvOff.percProg)) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g21 :
-    decide (readPubkey pvState pvAccs.dex.keyPtr = readPubkey pvState (pvAccs.vault.dataPtr +
-    PvOff.dex)) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g22 :
-    (pvState.readU64 (pvAccs.tokProg.keyPtr + 0) == SPL_TOK_W0 && pvState.readU64 (pvAccs.tokProg.keyPtr + 8)
-    == SPL_TOK_W1 && pvState.readU64 (pvAccs.tokProg.keyPtr + 16) == SPL_TOK_W2 && pvState.readU64
-    (pvAccs.tokProg.keyPtr + 24) == SPL_TOK_W3) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g23 :
-    decide (readPubkey pvState pvAccs.receipt.ownerPtr = readPubkey pvState pvPid) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g24 :
-    (pvState.readU64 (pvAccs.receipt + ABI.accDataLenOffset) == PvRecOff.size) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g25 :
-    (pvState.readU32 (pvAccs.receipt.dataPtr + PvRecOff.magic) == MAGIC_PVREC) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g26 :
-    decide (readPubkey pvState (pvAccs.receipt.dataPtr + PvRecOff.vault) = readPubkey pvState
-    pvAccs.vault.keyPtr) = true := by
-  decide +kernel
-
-private theorem pv_hdr_g27 :
-    decide (readPubkey pvState (pvAccs.receipt.dataPtr + PvRecOff.owner) = readPubkey pvState pvAccs.owner.keyPtr)
-    = true := by
-  decide +kernel
-
-private theorem pv_hdr : Hdr ACC_MEM_LO pvAccs pvIx pvPid pvState := by
-  exact {
-    hp := pv_hdr_hp
-    c1 := pv_hdr_c1
-    c2 := pv_hdr_c2
-    c3 := pv_hdr_c3
-    c4 := pv_hdr_c4
-    c5 := pv_hdr_c5
-    c6 := pv_hdr_c6
-    c7 := pv_hdr_c7
-    c8 := pv_hdr_c8
-    c9 := pv_hdr_c9
-    c10 := pv_hdr_c10
-    g0 := pv_hdr_g0
-    g1 := pv_hdr_g1
-    g2 := pv_hdr_g2
-    g3 := pv_hdr_g3
-    g4 := pv_hdr_g4
-    g5 := pv_hdr_g5
-    g6 := pv_hdr_g6
-    g7 := pv_hdr_g7
-    g8 := pv_hdr_g8
-    g9 := pv_hdr_g9
-    g10 := pv_hdr_g10
-    g11 := pv_hdr_g11
-    g12 := pv_hdr_g12
-    g13 := pv_hdr_g13
-    g14 := pv_hdr_g14
-    g15 := pv_hdr_g15
-    g16 := pv_hdr_g16
-    g17 := pv_hdr_g17
-    g18 := pv_hdr_g18
-    g19 := pv_hdr_g19
-    g20 := pv_hdr_g20
-    g21 := pv_hdr_g21
-    g22 := pv_hdr_g22
-    g23 := pv_hdr_g23
-    g24 := pv_hdr_g24
-    g25 := pv_hdr_g25
-    g26 := pv_hdr_g26
-    g27 := pv_hdr_g27
-  }
-
-private theorem pv_lay : Lay pvAccs pvIx := by
-  refine {
-    mI := by
-      decide +kernel
-    mV := by
-      decide +kernel
-    mR := by
-      decide +kernel
-    mHr := by
-      decide +kernel
-    mHo := by
-      decide +kernel
-    mP := by
-      decide +kernel
-    mHp := by
-      decide +kernel
-    mHg := by
-      decide +kernel
-    d1 := by
-      decide +kernel
-    dRP := by
-      decide +kernel
-    dOP := by
-      decide +kernel
-    dVR := by
-      decide +kernel
-    dVO := by
-      decide +kernel
-    dVP := by
-      decide +kernel
-    dIV := by
-      decide +kernel
-    dVHp := by
-      decide +kernel
-    dVHg := by
-      decide +kernel
-  }
-
-private theorem pv_nav : NavHyp pvAccs pvIx pvState.slot pvState := by
-  refine {
-    fitU := by
-      decide +kernel
-    lock := by
-      decide +kernel
-    pre := by
-      decide +kernel
-    pend := by
-      decide +kernel
-  }
-
-private theorem pv_burn : B1Hyp pvAccs pvIx (capOf pvAccs pvState) pvState := by
-  refine {
-    hb := by
-      decide +kernel
-    hdel := by
-      decide +kernel
-    fitL := by
-      intro _
-      decide +kernel
-    fit := by
-      decide +kernel
-  }
-
-private theorem pv_fresh : FreshHyp pvAccs pvState := by
-  refine {
-    k1 := by
-      decide +kernel
-    k2 := by
-      decide +kernel
-    k3 := by
-      decide +kernel
-    k4 := by
-      decide +kernel
-    flat := by
-      decide +kernel
-    inact := by
-      intro j hj
-      have fin : ∀ k : Fin 8, pvState.readU8 (pvAccs.vaultPfl.dataPtr + PflOff.headerSize +
+private theorem pv_hdr_g26 : decide (readPubkey pvs (pva.receipt.dataPtr + PvRecOff.vault) = readPubkey pvs
+    pva.vault.keyPtr) = true := by decide +kernel
+private theorem pv_hdr_g27 : decide (readPubkey pvs (pva.receipt.dataPtr + PvRecOff.owner) = readPubkey pvs
+    pva.owner.keyPtr) = true := by decide +kernel
+private theorem pv_hdr : Hdr ACC_MEM_LO pva pvIx pvPid pvs :=
+  ⟨pv_hdr_hp, pv_hdr_c1, pv_hdr_c2, pv_hdr_c3, pv_hdr_c4, pv_hdr_c5, pv_hdr_c6, pv_hdr_c7, pv_hdr_c8, pv_hdr_c9,
+    pv_hdr_c10, pv_hdr_g0, pv_hdr_g1, pv_hdr_g2, pv_hdr_g3, pv_hdr_g4, pv_hdr_g5, pv_hdr_g6, pv_hdr_g7, pv_hdr_g8,
+    pv_hdr_g9, pv_hdr_g10, pv_hdr_g11, pv_hdr_g12, pv_hdr_g13, pv_hdr_g14, pv_hdr_g15, pv_hdr_g16, pv_hdr_g17,
+    pv_hdr_g18, pv_hdr_g19, pv_hdr_g20, pv_hdr_g21, pv_hdr_g22, pv_hdr_g23, pv_hdr_g24, pv_hdr_g25, pv_hdr_g26,
+    pv_hdr_g27⟩
+private theorem pv_lay : Lay pva pvIx :=
+  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel⟩
+private theorem pv_nav : NavHyp pva pvIx pvs.slot pvs :=
+  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+private theorem pv_burn : B1Hyp pva pvIx (capOf pva pvs) pvs :=
+  ⟨by decide +kernel, by decide +kernel, fun _ => by decide +kernel, by decide +kernel⟩
+private theorem pv_fresh : FreshHyp pva pvs :=
+  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    fun j hj => by
+      have fin : ∀ k : Fin 8, pvs.readU8 (pva.vaultPfl.dataPtr + PflOff.headerSize +
           UInt64.ofNat k.val * PflOff.legStride + LegOff.active) = 0 := by decide +kernel
-      simpa only [UInt64.ofNat_toNat] using fin ⟨j.toNat, hj⟩
-  }
+      simpa only [UInt64.ofNat_toNat] using fin ⟨j.toNat, hj⟩⟩
 private theorem avoids_wall {a : Accs} {p len : UInt64}
     (r : spansDisjoint p len a.receipt 240) (o : spansDisjoint p len a.owner 88)
     (t : spansDisjoint p len (a.vault.dataPtr + PvOff.totalShares) 8)
     (q : spansDisjoint p len (a.vault.dataPtr + PvOff.totalPendingShares) 8) :
-    CpiBufAuto.Avoids p len (Wall a) := by
-  intro x hx hw
+    CpiBufAuto.Avoids p len (Wall a) := fun x hx hw => by
   rcases hw with ((hr | ho) | ht) | hq
   · exact not_inSpan_of_spansDisjoint r hr hx
   · exact not_inSpan_of_spansDisjoint o ho hx
   · exact not_inSpan_of_spansDisjoint t ht hx
   · exact not_inSpan_of_spansDisjoint q hq hx
-
-private theorem pv_clear : CoreClear pvAccs := by
-  have sep : ∀ v ∈ Seven pvAccs ++ [pvAccs.percProg],
-      inAccMem v 1064 ∧ spansDisjoint v 1064 pvAccs.receipt 240 ∧
-      spansDisjoint v 1064 pvAccs.owner 88 ∧
-      spansDisjoint v 1064 (pvAccs.vault.dataPtr + PvOff.totalShares) 8 ∧
-      spansDisjoint v 1064 (pvAccs.vault.dataPtr + PvOff.totalPendingShares) 8 := by
-    simp only [Seven, List.forall_mem_append, List.forall_mem_cons,
-      List.mem_nil_iff, false_implies, implies_true, and_true]
+private theorem pv_clear : CoreClear pva := by
+  have sep : ∀ v ∈ Seven pva ++ [pva.percProg],
+      inAccMem v 1064 ∧ spansDisjoint v 1064 pva.receipt 240 ∧ spansDisjoint v 1064 pva.owner 88 ∧
+      spansDisjoint v 1064 (pva.vault.dataPtr + PvOff.totalShares) 8 ∧
+      spansDisjoint v 1064 (pva.vault.dataPtr + PvOff.totalPendingShares) 8 := by
+    simp only [Seven, List.forall_mem_append, List.forall_mem_cons, List.mem_nil_iff, false_implies,
+      implies_true, and_true]
     decide +kernel
   intro v hv
   obtain ⟨mem, r, o, t, q⟩ := sep v hv
   exact ⟨mem, avoids_wall r o t q⟩
-
-private theorem pv_balances : BalHyps pvAccs := by
-  refine ⟨by decide +kernel, by decide +kernel, ?_, ?_⟩
-  all_goals apply avoids_wall
-  all_goals decide +kernel
-
-private theorem pv_payment : PayHyps pvAccs pvIx pvState := by
+private theorem pv_balances : BalHyps pva :=
+  ⟨by decide +kernel, by decide +kernel,
+    avoids_wall (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    avoids_wall (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+private theorem pv_payment : PayHyps pva pvIx pvs := by
   refine {
     mem := by
-      simp only [Hdrs, Seven, List.forall_mem_append, List.forall_mem_cons,
-        List.mem_nil_iff, false_implies, implies_true, and_true]
+      simp only [Hdrs, Seven, List.forall_mem_append, List.forall_mem_cons, List.mem_nil_iff,
+        false_implies, implies_true, and_true]
       decide +kernel
     slots := by
       simp only [Seven, List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
       decide +kernel
-    mems := ?_
+    mems := ⟨pv_coreFacts.nodup, by decide +kernel, by decide +kernel, by decide +kernel,
+      by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
     callerLen := by decide +kernel
     noBase := rfl
     avW := ?_
     avF := ?_
   }
-  · refine {
-      nodup := pv_coreFacts.nodup
-      wDex := by decide +kernel
-      wPfl := by decide +kernel
-      wDest := by decide +kernel
-      wDexV := by decide +kernel
-      pdaEq := by decide +kernel
-      offCurve := by decide +kernel
-      link := by decide +kernel
-      geom := ?_
-    }
-    refine ⟨?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  · refine ⟨?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
     all_goals
       simp only [List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
       decide +kernel
-  · have sep : ∀ v ∈ Hdrs pvAccs,
-        spansDisjoint v 88 pvAccs.receipt 240 ∧ spansDisjoint v 88 pvAccs.owner 88 ∧
-        spansDisjoint v 88 (pvAccs.vault.dataPtr + PvOff.totalShares) 8 ∧
-        spansDisjoint v 88 (pvAccs.vault.dataPtr + PvOff.totalPendingShares) 8 := by
-      simp only [Hdrs, Seven, List.forall_mem_append, List.forall_mem_cons,
-        List.mem_nil_iff, false_implies, implies_true, and_true]
+  · have sep : ∀ v ∈ Hdrs pva,
+        spansDisjoint v 88 pva.receipt 240 ∧ spansDisjoint v 88 pva.owner 88 ∧
+        spansDisjoint v 88 (pva.vault.dataPtr + PvOff.totalShares) 8 ∧
+        spansDisjoint v 88 (pva.vault.dataPtr + PvOff.totalPendingShares) 8 := by
+      simp only [Hdrs, Seven, List.forall_mem_append, List.forall_mem_cons, List.mem_nil_iff,
+        false_implies, implies_true, and_true]
       decide +kernel
     intro v hv
     obtain ⟨r, o, t, q⟩ := sep v hv
     exact avoids_wall r o t q
-  · have sep : ∀ v ∈ Seven pvAccs,
-        pvAccs.receipt.toNat + 240 ≤ v.toNat ∧ pvAccs.owner.toNat + 88 ≤ v.toNat ∧
-        pvAccs.vault.dataPtr.toNat + PvOff.size.toNat ≤ v.toNat := by
+  · have sep : ∀ v ∈ Seven pva,
+        pva.receipt.toNat + 240 ≤ v.toNat ∧ pva.owner.toNat + 88 ≤ v.toNat ∧
+        pva.vault.dataPtr.toNat + PvOff.size.toNat ≤ v.toNat := by
       simp only [Seven, List.forall_mem_cons, List.mem_nil_iff, false_implies, implies_true, and_true]
       decide +kernel
-    intro x hx
-    obtain ⟨v, hv, lo, _⟩ := hx
+    intro x ⟨v, hv, lo, _⟩
     obtain ⟨r, o, t⟩ := sep v hv
-    refine ⟨?_, ?_, ?_⟩
-    · intro h
-      have upper : x.toNat < pvAccs.receipt.toNat + 240 := h.2
-      omega
-    · intro h
-      have upper : x.toNat < pvAccs.owner.toNat + 88 := h.2
-      omega
-    · intro h
-      have upper : x.toNat < pvAccs.vault.dataPtr.toNat + PvOff.size.toNat := h.2
-      omega
+    exact ⟨fun h => by
+        have upper : x.toNat < pva.receipt.toNat + 240 := h.2
+        omega,
+      fun h => by
+        have upper : x.toNat < pva.owner.toNat + 88 := h.2
+        omega,
+      fun h => by
+        have upper : x.toNat < pva.vault.dataPtr.toNat + PvOff.size.toNat := h.2
+        omega⟩
+private theorem pv_wire : VaultInput ACC_MEM_LO pva pvIx pvPid pvs :=
+  ⟨fixtureSpecs pvAccounts, pv_valid, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+private theorem pv_checks : VaultHeaderChecks pva pvIx pvPid pvs :=
+  ⟨pv_hdr.g0, pv_hdr.g1, pv_hdr.g2, pv_hdr.g3, pv_hdr.g4, pv_hdr.g5, pv_hdr.g6, pv_hdr.g7, pv_hdr.g8,
+    pv_hdr.g9, pv_hdr.g10, pv_hdr.g11, pv_hdr.g12, pv_hdr.g13, pv_hdr.g14, pv_hdr.g15, pv_hdr.g16,
+    pv_hdr.g17, pv_hdr.g18, pv_hdr.g19, pv_hdr.g20, pv_hdr.g21, pv_hdr.g22, pv_hdr.g23, pv_hdr.g24,
+    pv_hdr.g25, pv_hdr.g26, pv_hdr.g27⟩
+private theorem pv_initial : EndToEndVaultHyps ACC_MEM_LO pva pvIx pvPid pvs :=
+  ⟨pv_wire, pv_checks, by decide +kernel, by decide +kernel, pv_lay, pv_nav, pv_fresh, pv_burn,
+    pv_balances, pv_payment, pv_clear, ⟨defaultCpiHandler, rfl⟩, fun _ => by
+      have pay : payoutOf pva pvIx pvs = 1 := by decide +kernel
+      rw [pay]
+      exact pv_coreFacts⟩
 
-private theorem pv_wire : VaultInput ACC_MEM_LO pvAccs pvIx pvPid pvState := by
-  exact ⟨fixtureSpecs pvAccounts, pv_valid, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-private theorem pv_checks : VaultHeaderChecks pvAccs pvIx pvPid pvState := by
-  exact ⟨pv_hdr.g0, pv_hdr.g1, pv_hdr.g2, pv_hdr.g3, pv_hdr.g4, pv_hdr.g5,
-    pv_hdr.g6, pv_hdr.g7, pv_hdr.g8, pv_hdr.g9, pv_hdr.g10, pv_hdr.g11,
-    pv_hdr.g12, pv_hdr.g13, pv_hdr.g14, pv_hdr.g15, pv_hdr.g16, pv_hdr.g17,
-    pv_hdr.g18, pv_hdr.g19, pv_hdr.g20, pv_hdr.g21, pv_hdr.g22, pv_hdr.g23,
-    pv_hdr.g24, pv_hdr.g25, pv_hdr.g26, pv_hdr.g27⟩
-
-private theorem pv_initial : EndToEndVaultHyps ACC_MEM_LO pvAccs pvIx pvPid pvState := by
-  refine {
-    wire := pv_wire
-    checks := pv_checks
-    room := by decide +kernel
-    align := by decide +kernel
-    lay := pv_lay
-    nav := pv_nav
-    fresh := pv_fresh
-    burn := pv_burn
-    balances := pv_balances
-    payment := pv_payment
-    clear := pv_clear
-    handler := ⟨defaultCpiHandler, rfl⟩
-    core := ?_
-  }
-  intro _
-  have pay : payoutOf pvAccs pvIx pvState = 1 := by decide +kernel
-  rw [pay]
-  exact pv_coreFacts
-
-private theorem ins0_witness : ∃ v,
-    InsuranceModule.dispatch ACC_MEM_LO (insState 0) = .ok () v ∧
-    splBalance v (insAcc 0 5) = 101 ∧ splBalance v (insAcc 0 7) = 1999 ∧
-    v.readU64 ((insAcc 0 0).dataPtr + InsPoolOff.totalShares) = 1999 ∧
-    v.readU64 ((insAcc 0 1).dataPtr + InsRecOff.shares) = 99 := by
-  obtain ⟨v, run, ps, rs, pay⟩ := handleWithdraw_end_to_end ins0_initial (by decide +kernel)
-  have value : wdPayNat (insState 0) (insIx 0) (insAcc 0 0).dataPtr
-      (insAcc 0 1).dataPtr 2000 = 1 := by decide +kernel
+private theorem ins_witness_of {k : UInt8}
+    (hInit : EndToEndPoolHyps k (insState k) ACC_MEM_LO 10 (insAcc k 0) (insAcc k 1) (insAcc k 2)
+      (insAcc k 3) (insAcc k 4) (insAcc k 5) (insAcc k 6) (insAcc k 7) (insAcc k 8) (insAcc k 9)
+      (insPid k) (insIx k) 2000)
+    (hKind : (insState k).readU8 ((insAcc k 0).dataPtr + InsPoolOff.poolKind) = k)
+    (hVal : wdPayNat (insState k) (insIx k) (insAcc k 0).dataPtr (insAcc k 1).dataPtr 2000 = 1)
+    (hOp : (2 : UInt8) = (insState k).readU8 ((insIx k).ptr + 0))
+    (hDb : splBalance (insState k) (insAcc k 5) + 1 = 101)
+    (hVb : splBalance (insState k) (insAcc k 7) - 1 = 1999)
+    (hPs : (insState k).readU64 ((insAcc k 0).dataPtr + InsPoolOff.totalShares) -
+      (insState k).readU64 ((insIx k).ptr + 1) = 1999)
+    (hRs : (insState k).readU64 ((insAcc k 1).dataPtr + InsRecOff.shares) -
+      (insState k).readU64 ((insIx k).ptr + 1) = 99) :
+    ∃ v, InsuranceModule.dispatch ACC_MEM_LO (insState k) = .ok () v ∧
+      splBalance v (insAcc k 5) = 101 ∧ splBalance v (insAcc k 7) = 1999 ∧
+      v.readU64 ((insAcc k 0).dataPtr + InsPoolOff.totalShares) = 1999 ∧
+      v.readU64 ((insAcc k 1).dataPtr + InsRecOff.shares) = 99 := by
+  obtain ⟨v, run, hps, hrs, pay⟩ := handleWithdraw_end_to_end hInit hKind
   obtain ⟨amount, amountEq, db, vb, _⟩ := pay (by
-    rw [value]
+    rw [hVal]
     decide)
-  have amountOne : amount = 1 := UInt64.toNat_inj.mp (amountEq.trans value)
+  have eq : amount = 1 := UInt64.toNat_inj.mp (amountEq.trans hVal)
   subst amount
-  refine ⟨v, ?_, ?_, ?_, ?_, ?_⟩
-  · unfold InsuranceModule.dispatch
-    rw [bind_run ins0_parsed.parse]
-    refine bind_step (guard (by decide : decide ((insIx 0).len ≥ 1) = true)) ?_
-    refine bind_step ((loadU8_ok_iff (insIx 0).ptr 0 2 (insState 0) (insState 0)).mpr ⟨?_, rfl⟩) ?_
-    · change (2 : UInt8) = (insState 0).readU8 ((insIx 0).ptr + 0)
-      decide +kernel
-    · change InsuranceModule.handleWithdraw ACC_MEM_LO (insState 0) = .ok () v
-      exact run
-  · rw [db]
-    decide +kernel
-  · rw [vb]
-    decide +kernel
-  · rw [ps]
-    decide +kernel
-  · rw [rs]
-    decide +kernel
+  refine ⟨v, ?_, db.trans hDb, vb.trans hVb, hps.trans hPs, hrs.trans hRs⟩
+  unfold InsuranceModule.dispatch
+  rw [bind_run hInit.parsed.parse]
+  refine bind_step (guard (by decide : decide ((9 : UInt64) ≥ 1) = true)) ?_
+  refine bind_step ((loadU8_ok_iff (insIx k).ptr 0 2 (insState k) (insState k)).mpr ⟨hOp, rfl⟩) ?_
+  exact run
 
-private theorem ins1_witness : ∃ v,
-    InsuranceModule.dispatch ACC_MEM_LO (insState 1) = .ok () v ∧
-    splBalance v (insAcc 1 5) = 101 ∧ splBalance v (insAcc 1 7) = 1999 ∧
-    v.readU64 ((insAcc 1 0).dataPtr + InsPoolOff.totalShares) = 1999 ∧
-    v.readU64 ((insAcc 1 1).dataPtr + InsRecOff.shares) = 99 := by
-  obtain ⟨v, run, ps, rs, pay⟩ := handleWithdraw_end_to_end ins1_initial (by decide +kernel)
-  have value : wdPayNat (insState 1) (insIx 1) (insAcc 1 0).dataPtr
-      (insAcc 1 1).dataPtr 2000 = 1 := by decide +kernel
-  obtain ⟨amount, amountEq, db, vb, _⟩ := pay (by
-    rw [value]
-    decide)
-  have amountOne : amount = 1 := UInt64.toNat_inj.mp (amountEq.trans value)
-  subst amount
-  refine ⟨v, ?_, ?_, ?_, ?_, ?_⟩
-  · unfold InsuranceModule.dispatch
-    rw [bind_run ins1_parsed.parse]
-    refine bind_step (guard (by decide : decide ((insIx 1).len ≥ 1) = true)) ?_
-    refine bind_step ((loadU8_ok_iff (insIx 1).ptr 0 2 (insState 1) (insState 1)).mpr ⟨?_, rfl⟩) ?_
-    · change (2 : UInt8) = (insState 1).readU8 ((insIx 1).ptr + 0)
-      decide +kernel
-    · change InsuranceModule.handleWithdraw ACC_MEM_LO (insState 1) = .ok () v
-      exact run
-  · rw [db]
-    decide +kernel
-  · rw [vb]
-    decide +kernel
-  · rw [ps]
-    decide +kernel
-  · rw [rs]
-    decide +kernel
+private theorem ins0_witness : ∃ v, InsuranceModule.dispatch ACC_MEM_LO st0 = .ok () v ∧
+    splBalance v (ac0 5) = 101 ∧ splBalance v (ac0 7) = 1999 ∧
+    v.readU64 ((ac0 0).dataPtr + InsPoolOff.totalShares) = 1999 ∧
+    v.readU64 ((ac0 1).dataPtr + InsRecOff.shares) = 99 :=
+  ins_witness_of ins0_initial (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+private theorem ins1_witness : ∃ v, InsuranceModule.dispatch ACC_MEM_LO st1 = .ok () v ∧
+    splBalance v (ac1 5) = 101 ∧ splBalance v (ac1 7) = 1999 ∧
+    v.readU64 ((ac1 0).dataPtr + InsPoolOff.totalShares) = 1999 ∧
+    v.readU64 ((ac1 1).dataPtr + InsRecOff.shares) = 99 :=
+  ins_witness_of ins1_initial (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- Permanent positive-payout regressions: insurance and buffer each pay exactly one token,
     through module dispatch, the public end-to-end theorem, linked Core, and real SPL. -/

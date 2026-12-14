@@ -87,7 +87,7 @@ The build script defines **13 ELF targets: Core, ten companions and two test fix
 
 **Worst case:** A bug in `percolator_vault.so` can lose or lock pooled capital across vaults governed by this program ID or misallocate their shares. Runtime ownership and PDA signing strictly isolate it from unrelated traders' Core portfolios, independent insurance pools, governance escrow and incentives mint authority; the implemented handler checks also bind each vault to its own PDA portfolio. Its own Core deposits also depend on Core.
 
-**Proof boundary:** [Vault authority binding](Percolator/Verify/TypedCompanionSuite.lean#L723) · [Pinned AMM portfolio](Percolator/Verify/TypedVaultAmmRewards.lean#L358) · [Fee account has no delegate/close authority](Percolator/Verify/TypedVaultAmmRewards.lean#L370) · [Compiled share/pending ledger](Percolator/Verify/TypedShareLedgerVaultTrace.lean#L2305) · [Linked Core withdrawal](Percolator/Verify/TypedVaultCpiDischarge.lean#L1634). These last two results retain their deployment/CPI and state premises.
+**Proof boundary:** [Vault authority binding](Percolator/Verify/TypedCompanionSuite.lean#L723) · [Pinned AMM portfolio](Percolator/Verify/TypedVaultAmmRewards.lean#L358) · [Fee account has no delegate/close authority](Percolator/Verify/TypedVaultAmmRewards.lean#L370) · [Compiled share/pending ledger](Percolator/Verify/TypedShareLedgerVaultTrace.lean#L2305) · [Linked Core withdrawal](Percolator/Verify/TypedVaultCpiDischarge.lean#L968). These last two results retain their deployment/CPI and state premises.
 
 ### 8. Insurance and buffer pools — `insurance_module.so`
 
@@ -235,7 +235,7 @@ The build script defines **13 ELF targets: Core, ten companions and two test fix
 
 **Limits:** The first 1,000 shares remain locked; pre-existing value can add unallocated shares. Deposits stop during wind-down or excessive fronting. Set minimum shares to limit rounding loss. Exiting with advances outstanding forfeits your portion of those advances. Deposit cooldowns remain even with zero queue delay; delayed exits cap upside while retaining downside. Resolution can write off outstanding fronting.
 
-**Proofs:** [Deposit floor](Percolator/Verify/TypedInsuranceSpecs.lean#L959) · [Slippage bound](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L76) · [Payment formula](Percolator/Verify/TypedInsuranceSpecs.lean#L1412) · [Linked Core execution (#101)](Percolator/Verify/TypedCoreCpiDischarge.lean#L3929) · [Full payment witness](Percolator/Verify/TypedVaultCpiDischarge.lean#L3866) · [Loss-aware interleavings (#107)](Percolator/Verify/TypedCorePoolNavComplete.lean#L1771).
+**Proofs:** [Deposit floor](Percolator/Verify/TypedInsuranceSpecs.lean#L959) · [Slippage bound](Percolator/Verify/TypedInsSlippageAndNoSat.lean#L76) · [Payment formula](Percolator/Verify/TypedInsuranceSpecs.lean#L1412) · [Linked Core execution (#101)](Percolator/Verify/TypedCoreCpiDischarge.lean#L3929) · [Full payment witness](Percolator/Verify/TypedVaultCpiDischarge.lean#L1919) · [Loss-aware interleavings (#107)](Percolator/Verify/TypedCorePoolNavComplete.lean#L1771).
 
 ### 13. Can I share collateral across markets?
 
@@ -267,7 +267,7 @@ The build script defines **13 ELF targets: Core, ten companions and two test fix
 
 **Limits:** Half-equity headroom from a 10% state is shared among all LPs and assumes unchanged margin. Cash, losses, minimum locked shares, cooldowns, feed alignment and delayed caps still matter. A delayed witness paying one token from a particular open-leg fixture does not prove every vault can exit in every state.
 
-**Proofs:** [Post-deposit NAV](Percolator/Verify/TypedVaultDepositNavPost.lean#L1715) · [Open deposit witness (#108)](Percolator/Verify/TypedVaultDepositWitnessFinal.lean#L1164) · [Entry cap](Percolator/Verify/TypedOracleAmmSpecs.lean#L97) · [Exit cap](Percolator/Verify/TypedCompanionSuite.lean#L948) · [Flat payment (#101)](Percolator/Verify/TypedVaultCpiDischarge.lean#L1634) · [Withdrawal prices (#113)](Percolator/Verify/TypedVaultWithdrawSpotSafety.lean#L246) · [Delayed open-leg dispatcher payment (#114/#115)](Percolator/Verify/TypedVaultOpenDelayedFinal.lean#L1467).
+**Proofs:** [Post-deposit NAV](Percolator/Verify/TypedVaultDepositNavPost.lean#L1715) · [Open deposit witness (#108)](Percolator/Verify/TypedVaultDepositWitnessFinal.lean#L1164) · [Entry cap](Percolator/Verify/TypedOracleAmmSpecs.lean#L97) · [Exit cap](Percolator/Verify/TypedCompanionSuite.lean#L948) · [Flat payment (#101)](Percolator/Verify/TypedVaultCpiDischarge.lean#L968) · [Withdrawal prices (#113)](Percolator/Verify/TypedVaultWithdrawSpotSafety.lean#L246) · [Delayed open-leg dispatcher payment (#114/#115)](Percolator/Verify/TypedVaultOpenDelayedFinal.lean#L1467).
 
 ### 15b. Can a market maker reduce inventory during an exit?
 
@@ -332,7 +332,7 @@ The newly closed user-story obligations #100–#104, #106, #108, #112 and #114/#
 | Work item | Verified result and practical boundary |
 |---|---|
 | #100 | [Genesis accounting sums](Percolator/Verify/TypedMarketSumsTrace.lean#L136) and [full flat exit](Percolator/Verify/TypedGenesisFlatExit.lean#L95) remove the old endpoint-sums gap for covered histories. |
-| #101 | [Insurance Core discharge](Percolator/Verify/TypedCoreCpiDischarge.lean#L3929), [vault/Core composition](Percolator/Verify/TypedVaultCpiDischarge.lean#L1634) and [payment witness](Percolator/Verify/TypedVaultCpiDischarge.lean#L3884) retain concrete wire, balance and deployment conditions. |
+| #101 | [Insurance Core discharge](Percolator/Verify/TypedCoreCpiDischarge.lean#L3929), [vault/Core composition](Percolator/Verify/TypedVaultCpiDischarge.lean#L968) and [payment witness](Percolator/Verify/TypedVaultCpiDischarge.lean#L1937) retain concrete wire, balance and deployment conditions. |
 | #102 | [Mixed wind-down exit](Percolator/Verify/TypedWindDownLosingComplete.lean#L413) and [all-claimant sequence](Percolator/Verify/TypedWindDownMulti.lean#L452) cover their specified settlement/claim states. |
 | #103 | [Multi-leg liquidation completeness](Percolator/Verify/TypedLiqMultiLegComplete.lean#L1574) requires synced coherent portfolios and supplied per-leg resources. |
 | #104 | [Off-mark matcher/Core reducing execution](Percolator/Verify/TypedReduceOnlyOffMark.lean#L3472) retains explicit price, inventory and paying-side admission conditions. |
