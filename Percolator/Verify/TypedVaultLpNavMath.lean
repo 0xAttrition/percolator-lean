@@ -46,6 +46,25 @@ theorem navPerShare_nonDecreasing_of_deposit {amount shBefore eqBefore minted : 
     NavPerShareNonDecreasing eqBefore (eqBefore + amount) shBefore (shBefore + minted) :=
   (TypedVaultDepositNoDilution.deposit_pool_bounds amount shBefore eqBefore minted hS hE hm).2.1
 
+/-- Floor-minted vault deposit never dilutes incumbent realized NAV per share, including when
+`loadFreshPvNav` uses `navDep ≥ eqBefore` (higher mark-inclusive deposit NAV mints fewer shares). -/
+theorem navPerShare_nonDecreasing_of_deposit_ge {amount shBefore eqBefore navDep minted : Nat}
+    (hLe : eqBefore ≤ navDep) (hm : minted = amount * shBefore / navDep) :
+    NavPerShareNonDecreasing eqBefore (eqBefore + amount) shBefore (shBefore + minted) := by
+  unfold NavPerShareNonDecreasing
+  have hMul : minted * navDep ≤ amount * shBefore := by
+    rw [hm]
+    exact Nat.div_mul_le_self (amount * shBefore) navDep
+  have hEq : minted * eqBefore ≤ amount * shBefore :=
+    Nat.le_trans (Nat.mul_le_mul_left minted hLe) hMul
+  have hL : (shBefore + minted) * eqBefore = shBefore * eqBefore + minted * eqBefore :=
+    Nat.add_mul shBefore minted eqBefore
+  have hR : shBefore * (eqBefore + amount) = shBefore * eqBefore + shBefore * amount :=
+    Nat.mul_add shBefore eqBefore amount
+  have hComm : shBefore * amount = amount * shBefore := Nat.mul_comm shBefore amount
+  rw [hL, hR, hComm]
+  omega
+
 /-- Pro-rata floor withdrawal never dilutes remaining LPs' realized NAV per share. -/
 theorem navPerShare_nonDecreasing_of_withdraw {eqBefore shBefore burn payout : Nat}
     (hBurn : burn ≤ shBefore) (hPay : payout ≤ eqBefore)
@@ -61,6 +80,15 @@ theorem navPerShare_nonDecreasing_of_withdraw {eqBefore shBefore burn payout : N
   have hSubR : shBefore * payout ≤ shBefore * eqBefore := Nat.mul_le_mul_left shBefore hPay
   rw [hL, hR, hComm]
   omega
+
+/-- Pro-rata floor withdrawal priced against `cap ≤ eqBefore` (including `payout = 0` or mark-capped
+withdrawal NAV) never dilutes remaining LPs' realized NAV per share. -/
+theorem navPerShare_nonDecreasing_of_withdraw_le {eqBefore cap shBefore burn payout : Nat}
+    (hCapLe : cap ≤ eqBefore) (hBurn : burn ≤ shBefore) (hPay : payout ≤ cap)
+    (hProRata : payout * shBefore ≤ burn * cap) :
+    NavPerShareNonDecreasing eqBefore (eqBefore - payout) shBefore (shBefore - burn) :=
+  navPerShare_nonDecreasing_of_withdraw hBurn (Nat.le_trans hPay hCapLe)
+    (Nat.le_trans hProRata (Nat.mul_le_mul_left burn hCapLe))
 
 /-- Compiled `pvPubkeyIsZero` returning `true` implies the 32-byte key equals `Pubkey.zero`. -/
 theorem pvPubkeyIsZero_true_eq {p : Ptr} {s t : SvmState}
@@ -129,7 +157,9 @@ theorem queued_payout_le_live {rData : Ptr} {delay burnSh livePayout curSlot pay
 
 #print axioms navPerShare_nonDecreasing_trans
 #print axioms navPerShare_nonDecreasing_of_deposit
+#print axioms navPerShare_nonDecreasing_of_deposit_ge
 #print axioms navPerShare_nonDecreasing_of_withdraw
+#print axioms navPerShare_nonDecreasing_of_withdraw_le
 #print axioms pvPubkeyIsZero_true_eq
 #print axioms exit_gate_compiled_spec
 #print axioms queued_payout_le_live

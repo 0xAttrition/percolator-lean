@@ -1,13 +1,6 @@
 import Percolator.Verify.TypedVaultLpHistory
 
-/-!
-Non-vacuity witnesses for the Issue #131 Vault-LP multi-program non-interference theorem suite.
-
-Instantiates concrete, reachable states (using `concreteTypedWorld`, distinct concrete program and
-account pubkeys, live `OpenPortfolioAt` and `ProtectedVaultReceipt` byte buffers, non-trivial
-multi-step `VaultLpHistory`, realized deposit/withdraw NAV-per-share non-dilution, and active AMM
-takeover exclusion) using purely kernel-checked proofs.
--/
+/-! Concrete 3-account `AccountDb` non-vacuity witness for Issue #131 (`vault_lp_history_rule_bounded_ni`). -/
 
 set_option autoImplicit false
 
@@ -17,7 +10,7 @@ open LeanSVM LeanSVM.Verify Percolator Percolator.PercolatorVault Percolator.Ora
 open Percolator.Verify.TypedChainComposition Percolator.Verify.TypedCoreOwnerScopedNi
 open Percolator.Verify.TypedOpenOwnerScopedNi Percolator.Verify.TypedShareLedgerTrace
 open Percolator.Verify.TypedShareLedgerVault Percolator.Verify.TypedVaultLpNavMath
-open Percolator.Verify.TypedVaultLpOracleAmmBound Percolator.Verify.TypedVaultLpReceiptNi
+open Percolator.Verify.TypedVaultLpReceiptNi Percolator.Verify.TypedVaultLpDelta
 open Percolator.Verify.TypedVaultLpStep Percolator.Verify.TypedVaultLpHistory
 
 /-- Concrete deployment pubkeys distinct from Core, SPL Token, and Token-2022. -/
@@ -44,8 +37,7 @@ def sampleVaultLpConfig : VaultLpConfig where
 private def memToBytes (n : Nat) (m : Ptr → UInt8) : ByteArray :=
   ByteArray.mk (Array.ofFn (fun i : Fin n => m (UInt64.ofNat i.val)))
 
-private theorem memToBytes_size (n : Nat) (m : Ptr → UInt8) :
-    (memToBytes n m).size = n := by
+private theorem memToBytes_size (n : Nat) (m : Ptr → UInt8) : (memToBytes n m).size = n := by
   simp only [memToBytes, ByteArray.size, Array.size_ofFn]
 
 private theorem byteArrayRead_memToBytes {n i : Nat} {m : Ptr → UInt8} (h : i < n) :
@@ -68,8 +60,7 @@ private theorem byteArrayReadU32_memToBytes {n off : Nat} {s : SvmState} (h : of
 private theorem byteArrayReadU64_memToBytes {n off : Nat} {s : SvmState} (h : off + 8 ≤ n) :
     byteArrayReadU64 (memToBytes n s.mem) off = s.readU64 (UInt64.ofNat off) := by
   unfold byteArrayReadU64 SvmState.readU64
-  rw [byteArrayReadU32_memToBytes (by omega), byteArrayReadU32_memToBytes (by omega),
-    UInt64.ofNat_add]
+  rw [byteArrayReadU32_memToBytes (by omega), byteArrayReadU32_memToBytes (by omega), UInt64.ofNat_add]
   rfl
 
 private theorem byteArrayReadPubkey_memToBytes {n off : Nat} {s : SvmState} (h : off + 32 ≤ n) :
@@ -86,55 +77,66 @@ private def samplePflState : SvmState :=
   let s2 := writePubkey s1 PflOff.owner sampleVaultAuthPda
   s2.writeU64 PflOff.capital 1000000
 
+private def sampleVaultState : SvmState :=
+  (SvmState.empty.writeU32 PvOff.magic MAGIC_PVAULT).writeU64 PvOff.totalShares 1000000
+
 private def sampleRecState : SvmState :=
   let s0 := SvmState.empty.writeU32 PvRecOff.magic MAGIC_PVREC
   let s1 := writePubkey s0 PvRecOff.vault sampleVaultKey
   let s2 := writePubkey s1 PvRecOff.owner sampleOtherLpOwner
-  let s3 := s2.writeU64 PvRecOff.shares 400000
-  s3.writeU64 PvRecOff.pendingWithdrawShares 50000
+  (s2.writeU64 PvRecOff.shares 400000).writeU64 PvRecOff.pendingWithdrawShares 50000
 
-private def sampleLpPflAcct : ChainAcct where
-  key := sampleLpPflKey
-  owner := concreteTypedWorld.progId
-  lamports := 1000000
-  data := memToBytes portfolioLayout.totalSize.toNat samplePflState.mem
+private def sampleLpPflAcct : ChainAcct :=
+  ⟨sampleLpPflKey, concreteTypedWorld.progId, 1000000,
+    memToBytes portfolioLayout.totalSize.toNat samplePflState.mem, false⟩
 
-private def sampleOtherRecAcct : ChainAcct where
-  key := sampleOtherRecKey
-  owner := sampleVaultProgId
-  lamports := 500000
-  data := memToBytes PvRecOff.size.toNat sampleRecState.mem
+private def sampleVaultAcct : ChainAcct :=
+  ⟨sampleVaultKey, sampleVaultProgId, 2000000,
+    memToBytes PvOff.size.toNat sampleVaultState.mem, false⟩
 
-private def twoAcctDb (slot : UInt64) (a1 a2 : ChainAcct)
-    (hk1 : a1.key = sampleLpPflKey) (hk2 : a2.key = sampleOtherRecKey) : AccountDb where
+private def sampleOtherRecAcct : ChainAcct :=
+  ⟨sampleOtherRecKey, sampleVaultProgId, 500000,
+    memToBytes PvRecOff.size.toNat sampleRecState.mem, false⟩
+
+private def threeAcctDb (slot : UInt64) (a1 a2 a3 : ChainAcct)
+    (hk1 : a1.key = sampleLpPflKey) (hk2 : a2.key = sampleVaultKey)
+    (hk3 : a3.key = sampleOtherRecKey) : AccountDb where
   slot := slot
-  accts := fun k => if k = sampleLpPflKey then some a1 else if k = sampleOtherRecKey then some a2 else none
+  accts := fun k =>
+    if k = sampleLpPflKey then some a1
+    else if k = sampleVaultKey then some a2
+    else if k = sampleOtherRecKey then some a3
+    else none
   keysConsistent := by
     intro k a h
     by_cases h1 : k = sampleLpPflKey
-    · simp only [h1, ↓reduceIte] at h
+    · subst h1
+      simp only [↓reduceIte] at h
       cases Option.some.inj h
-      exact hk1.trans h1.symm
-    · by_cases h2 : k = sampleOtherRecKey
-      · simp only [h2, ↓reduceIte] at h
+      exact hk1
+    · by_cases h2 : k = sampleVaultKey
+      · subst h2
+        simp only [h1, ↓reduceIte] at h
         cases Option.some.inj h
-        exact hk2.trans h2.symm
-      · simp only [h1, h2, ↓reduceIte] at h
-        cases h
+        exact hk2
+      · by_cases h3 : k = sampleOtherRecKey
+        · subst h3
+          simp only [h1, h2, ↓reduceIte] at h
+          cases Option.some.inj h
+          exact hk3
+        · simp only [h1, h2, h3, ↓reduceIte] at h
+          cases h
 
-private def sampleDb0 : AccountDb :=
-  twoAcctDb 10 sampleLpPflAcct sampleOtherRecAcct rfl rfl
-
+private def sampleDb0 : AccountDb := threeAcctDb 10 sampleLpPflAcct sampleVaultAcct sampleOtherRecAcct rfl rfl rfl
 private def sampleDb1 : AccountDb := { sampleDb0 with slot := 11 }
-
 private def sampleDb2 : AccountDb :=
-  twoAcctDb 12 { sampleLpPflAcct with lamports := 1000777 }
-    { sampleOtherRecAcct with lamports := 500555 } rfl rfl
+  threeAcctDb 12 { sampleLpPflAcct with lamports := 1000777 }
+    { sampleVaultAcct with lamports := 2000111 } { sampleOtherRecAcct with lamports := 500555 } rfl rfl rfl
 
 private theorem sample_pfl_open :
     OpenPortfolioAt sampleVaultLpConfig.w.progId sampleVaultLpConfig.w.dexKey
       sampleVaultLpConfig.vaultAuthPda sampleDb0 sampleVaultLpConfig.lpPflKey := by
-  refine ⟨sampleLpPflAcct, by simp only [sampleDb0, twoAcctDb, sampleVaultLpConfig, ↓reduceIte],
+  refine ⟨sampleLpPflAcct, by simp only [sampleDb0, threeAcctDb, sampleVaultLpConfig, ↓reduceIte],
     ⟨rfl, memToBytes_size .., ?_⟩, ?_, ?_⟩
   · change byteArrayReadU32 (memToBytes portfolioLayout.totalSize.toNat samplePflState.mem)
       PflOff.magic.toNat = MAGIC_PORTFOLIO
@@ -149,12 +151,31 @@ private theorem sample_pfl_open :
     rw [byteArrayReadPubkey_memToBytes (by decide)]
     decide
 
+private theorem sample_vault_live :
+    VaultLiveAt sampleVaultLpConfig.vaultProgId sampleVaultLpConfig.vaultKey sampleDb0 ∧
+    vaultTotalShares sampleDb0 sampleVaultLpConfig.vaultKey = 1000000 := by
+  have hNe : sampleVaultKey ≠ sampleLpPflKey := by decide
+  have hLk : sampleDb0.accts sampleVaultKey = some sampleVaultAcct := by
+    simp only [sampleDb0, threeAcctDb, hNe, ↓reduceIte]
+  have hTot : vaultTotalShares sampleDb0 sampleVaultKey = 1000000 := by
+    unfold vaultTotalShares Chain.acctOrEmpty
+    rw [hLk]
+    change (byteArrayReadU64 (memToBytes PvOff.size.toNat sampleVaultState.mem)
+      PvOff.totalShares.toNat).toNat = 1000000
+    rw [byteArrayReadU64_memToBytes (by decide)]
+    decide
+  refine ⟨⟨⟨sampleVaultAcct, hLk, rfl, memToBytes_size .., ?_⟩, hTot.symm ▸ (by decide)⟩, hTot⟩
+  change byteArrayReadU32 (memToBytes PvOff.size.toNat sampleVaultState.mem) 0 = MAGIC_PVAULT
+  rw [byteArrayReadU32_memToBytes (by decide)]
+  decide
+
 private theorem sample_rec_protected :
     ProtectedVaultReceipt sampleVaultLpConfig.vaultProgId sampleVaultLpConfig.vaultKey
       sampleOtherRecKey sampleOtherLpOwner sampleDb0 := by
-  have hNe : sampleOtherRecKey ≠ sampleLpPflKey := by decide
+  have hNe1 : sampleOtherRecKey ≠ sampleLpPflKey := by decide
+  have hNe2 : sampleOtherRecKey ≠ sampleVaultKey := by decide
   have hLk : sampleDb0.accts sampleOtherRecKey = some sampleOtherRecAcct := by
-    simp only [sampleDb0, twoAcctDb, hNe, ↓reduceIte]
+    simp only [sampleDb0, threeAcctDb, hNe1, hNe2, ↓reduceIte]
   have hRecSz : PvRecOff.owner.toNat + 32 ≤ sampleOtherRecAcct.data.size := by
     rw [show sampleOtherRecAcct.data.size = PvRecOff.size.toNat from memToBytes_size ..]
     decide
@@ -180,48 +201,57 @@ private theorem sample_ext_step :
   · intro k a hLk _
     by_cases h1 : k = sampleLpPflKey
     · subst h1
-      simp only [sampleDb1, sampleDb0, twoAcctDb, ↓reduceIte, Option.some.injEq] at hLk
-      subst hLk
-      exact ⟨1000777, by decide, by simp only [sampleDb2, twoAcctDb, ↓reduceIte]⟩
-    · by_cases h2 : k = sampleOtherRecKey
+      simp only [sampleDb1, sampleDb0, threeAcctDb, ↓reduceIte] at hLk
+      cases Option.some.inj hLk
+      exact ⟨1000777, by decide, by simp only [sampleDb2, threeAcctDb, ↓reduceIte]⟩
+    · by_cases h2 : k = sampleVaultKey
       · subst h2
-        simp only [sampleDb1, sampleDb0, twoAcctDb, h1, ↓reduceIte, Option.some.injEq] at hLk
-        subst hLk
-        exact ⟨500555, by decide, by simp only [sampleDb2, twoAcctDb, h1, ↓reduceIte]⟩
-      · simp only [sampleDb1, sampleDb0, twoAcctDb, h1, h2, ↓reduceIte] at hLk
-        cases hLk
+        simp only [sampleDb1, sampleDb0, threeAcctDb, h1, ↓reduceIte] at hLk
+        cases Option.some.inj hLk
+        exact ⟨2000111, by decide, by simp only [sampleDb2, threeAcctDb, h1, ↓reduceIte]⟩
+      · by_cases h3 : k = sampleOtherRecKey
+        · subst h3
+          simp only [sampleDb1, sampleDb0, threeAcctDb, h1, h2, ↓reduceIte] at hLk
+          cases Option.some.inj hLk
+          exact ⟨500555, by decide, by simp only [sampleDb2, threeAcctDb, h1, h2, ↓reduceIte]⟩
+        · simp only [sampleDb1, sampleDb0, threeAcctDb, h1, h2, h3, ↓reduceIte] at hLk
+          cases hLk
   · intro targetProg k a' _ hPre hPost hOwn
-    by_cases h1 : k = sampleLpPflKey
-    · subst h1
-      simp only [sampleDb2, twoAcctDb, ↓reduceIte, Option.some.injEq] at hPost
-      subst hPost
-      rcases hPre with hNone | ⟨a, ha, haNe⟩
-      · simp only [sampleDb1, sampleDb0, twoAcctDb, ↓reduceIte] at hNone
-        cases hNone
-      · simp only [sampleDb1, sampleDb0, twoAcctDb, ↓reduceIte, Option.some.injEq] at ha
-        subst ha
-        exact absurd hOwn haNe
-    · by_cases h2 : k = sampleOtherRecKey
-      · subst h2
-        simp only [sampleDb2, twoAcctDb, h1, ↓reduceIte, Option.some.injEq] at hPost
-        subst hPost
-        rcases hPre with hNone | ⟨a, ha, haNe⟩
-        · simp only [sampleDb1, sampleDb0, twoAcctDb, h1, ↓reduceIte] at hNone
-          cases hNone
-        · simp only [sampleDb1, sampleDb0, twoAcctDb, h1, ↓reduceIte, Option.some.injEq] at ha
-          subst ha
-          exact absurd hOwn haNe
-      · simp only [sampleDb2, twoAcctDb, h1, h2, ↓reduceIte] at hPost
-        cases hPost
+    have hSameOwn : ∃ a, sampleDb1.accts k = some a ∧ a.owner = a'.owner := by
+      by_cases h1 : k = sampleLpPflKey
+      · subst h1
+        simp only [sampleDb2, threeAcctDb, ↓reduceIte] at hPost
+        cases Option.some.inj hPost
+        exact ⟨sampleLpPflAcct, by simp only [sampleDb1, sampleDb0, threeAcctDb, ↓reduceIte], rfl⟩
+      · by_cases h2 : k = sampleVaultKey
+        · subst h2
+          simp only [sampleDb2, threeAcctDb, h1, ↓reduceIte] at hPost
+          cases Option.some.inj hPost
+          exact ⟨sampleVaultAcct, by simp only [sampleDb1, sampleDb0, threeAcctDb, h1, ↓reduceIte], rfl⟩
+        · by_cases h3 : k = sampleOtherRecKey
+          · subst h3
+            simp only [sampleDb2, threeAcctDb, h1, h2, ↓reduceIte] at hPost
+            cases Option.some.inj hPost
+            exact ⟨sampleOtherRecAcct,
+              by simp only [sampleDb1, sampleDb0, threeAcctDb, h1, h2, ↓reduceIte], rfl⟩
+          · simp only [sampleDb2, threeAcctDb, h1, h2, h3, ↓reduceIte] at hPost
+            cases hPost
+    obtain ⟨a, ha, hAOwn⟩ := hSameOwn
+    rcases hPre with hN | ⟨a0, ha0, hNe⟩
+    · rw [ha] at hN
+      cases hN
+    · cases Option.some.inj (ha.symm.trans ha0)
+      exact absurd (hAOwn.trans hOwn) hNe
 
-/-- Non-vacuity witness #1: instantiates headline `vault_lp_history_rule_bounded_ni` on a concrete
-multi-step `VaultLpHistory` (`tick` + `externalTx`), proving preserved `OpenPortfolioAt`,
-`VaultLpPortfolioTrace`, `ProtectedVaultReceipt`, `vaultSharesOf = 400000`, `vaultPendingOf = 50000`. -/
+/-- Concrete 3-account `VaultLpHistory` (`tick` + `externalTx`) instantiating headline
+`vault_lp_history_rule_bounded_ni` with live `OpenPortfolioAt`, live `VaultLiveAt`
+(`vaultTotalShares = 1000000`), and `ProtectedVaultReceipt` (`shares = 400000`, `pending = 50000`). -/
 theorem sample_vault_lp_history_nonvacuous :
     (∃ postPfl, sampleDb2.accts sampleVaultLpConfig.lpPflKey = some postPfl ∧
       OpenPortfolioAt sampleVaultLpConfig.w.progId sampleVaultLpConfig.w.dexKey
         sampleVaultLpConfig.vaultAuthPda sampleDb2 sampleVaultLpConfig.lpPflKey ∧
       VaultLpPortfolioTrace sampleVaultLpConfig sampleDb0 sampleLpPflAcct sampleDb2 postPfl) ∧
+    VaultLiveAt sampleVaultLpConfig.vaultProgId sampleVaultLpConfig.vaultKey sampleDb2 ∧
     (∃ postRec, sampleDb2.accts sampleOtherRecKey = some postRec ∧
       ProtectedVaultReceipt sampleVaultLpConfig.vaultProgId sampleVaultLpConfig.vaultKey
         sampleOtherRecKey sampleOtherLpOwner sampleDb2 ∧
@@ -231,13 +261,15 @@ theorem sample_vault_lp_history_nonvacuous :
       sampleDb0 sampleDb2 :=
     .snoc (.snoc (.refl sampleDb0) (.tick (c' := sampleDb1) (by decide) rfl))
       (.externalTx sampleExtProgId (by decide) (by decide) _ _ _ sample_ext_step)
-  have hNe : sampleOtherRecKey ≠ sampleLpPflKey := by decide
+  have hNe1 : sampleOtherRecKey ≠ sampleLpPflKey := by decide
+  have hNe2 : sampleOtherRecKey ≠ sampleVaultKey := by decide
   have hPfl0 : sampleDb0.accts sampleVaultLpConfig.lpPflKey = some sampleLpPflAcct := by
-    simp only [sampleDb0, twoAcctDb, sampleVaultLpConfig, ↓reduceIte]
+    simp only [sampleDb0, threeAcctDb, sampleVaultLpConfig, ↓reduceIte]
   have hRec0 : sampleDb0.accts sampleOtherRecKey = some sampleOtherRecAcct := by
-    simp only [sampleDb0, twoAcctDb, hNe, ↓reduceIte]
-  obtain ⟨hPflOut, ⟨postRec, hR2, _, _, hRec2, hSh2, hPend2⟩⟩ :=
-    vault_lp_history_rule_bounded_ni hHist sample_pfl_open hPfl0 sample_rec_protected hRec0
+    simp only [sampleDb0, threeAcctDb, hNe1, hNe2, ↓reduceIte]
+  obtain ⟨hPflOut, hLive2, ⟨postRec, hR2, _, _, hRec2, hSh2, hPend2⟩⟩ :=
+    vault_lp_history_rule_bounded_ni hHist sample_pfl_open hPfl0 sample_vault_live.1
+      sample_rec_protected hRec0
   have hSh0 : vaultSharesOf sampleDb0 sampleOtherRecKey = 400000 := by
     unfold vaultSharesOf Chain.acctOrEmpty
     rw [hRec0]
@@ -252,31 +284,9 @@ theorem sample_vault_lp_history_nonvacuous :
       PvRecOff.pendingWithdrawShares.toNat).toNat = 50000
     rw [byteArrayReadU64_memToBytes (by decide)]
     decide
-  exact ⟨hPflOut, postRec, hR2, hRec2, hSh2.trans hSh0, hPend2.trans hPend0⟩
-
-/-- Non-vacuity witness #2: concrete deposit (`+250k`) followed by pro-rata withdraw (`-200k`)
-satisfies `NavPerShareNonDecreasing` at each step and transitively. -/
-theorem sample_deposit_withdraw_nav_nondilutive :
-    NavPerShareNonDecreasing 1000000 1250000 1000000 1250000 ∧
-    NavPerShareNonDecreasing 1250000 1050000 1250000 1050000 ∧
-    NavPerShareNonDecreasing 1000000 1050000 1000000 1050000 := by
-  have hDep := navPerShare_nonDecreasing_of_deposit
-    (amount := 250000) (shBefore := 1000000) (eqBefore := 1000000) (minted := 250000)
-    (by decide) (by decide) (by decide)
-  have hWdr := navPerShare_nonDecreasing_of_withdraw
-    (eqBefore := 1250000) (shBefore := 1250000) (burn := 200000) (payout := 200000)
-    (by decide) (by decide) (by decide)
-  exact ⟨hDep, hWdr, navPerShare_nonDecreasing_trans (by decide) hDep hWdr⟩
-
-/-- Non-vacuity witness #3: concrete active AMM state (`paused = 0`) where compiled
-`handleVaultTakeoverLiquidate` is unconditionally excluded by `vault_lp_amm_takeover_excluded`. -/
-theorem sample_amm_vault_takeover_excluded_nonvacuous (input : Ptr) (t : SvmState) :
-    handleVaultTakeoverLiquidate input { SvmState.empty with stackSp := STACK_MEM_HI } ≠ .ok () t :=
-  vault_lp_amm_takeover_excluded (by decide) (by decide) (fun _ _ => rfl)
+  exact ⟨hPflOut, hLive2, postRec, hR2, hRec2, hSh2.trans hSh0, hPend2.trans hPend0⟩
 
 #print axioms sample_vault_lp_history_nonvacuous
-#print axioms sample_deposit_withdraw_nav_nondilutive
-#print axioms sample_amm_vault_takeover_excluded_nonvacuous
 
 end Percolator.Verify.TypedVaultLpNonVacuity
 

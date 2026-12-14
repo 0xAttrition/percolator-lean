@@ -328,6 +328,10 @@ import Percolator.Verify.TypedVaultLpReceiptNi
 import Percolator.Verify.TypedVaultLpStep
 import Percolator.Verify.TypedVaultLpHistory
 import Percolator.Verify.TypedVaultLpNonVacuity
+import Percolator.Verify.TypedVaultLpVaultLink
+import Percolator.Verify.TypedVaultLpDelta
+import Percolator.Verify.TypedVaultLpStepProof
+import Percolator.Verify.TypedVaultLpCompiledWitness
 import Percolator.Verify.TypedWindDownZeroPnlSweep
 import Percolator.Verify.TypedWindDownZeroPnlResolve
 import Percolator.Verify.TypedWindDownDrainPnlMath

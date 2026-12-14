@@ -224,36 +224,28 @@ theorem external_step_preserves_vault_and_receipt
   obtain ⟨lam', hLamLe, hPost⟩ := hExt.ownerRule otherRecKey a hLk (rOwn.symm ▸ hNe.symm)
   obtain ⟨hRec', hSh, hPend⟩ := hRec.of_lamportCreditOnly hLk hPost ⟨rfl, rfl, hLamLe⟩
   exact ⟨hInv', { a with lamports := lam' }, hPost, ⟨rfl, rfl, hLamLe⟩, hRec', hSh, hPend⟩
-theorem core_foreign_frame_preserves_receipt_and_vault_totals
-    {vaultProgId vaultKey otherRecKey lpOwner : Pubkey} {c c' : Chain} {keys : List Pubkey}
-    {dead : Nat} {a : ChainAcct}
-    (hInv : VaultShareLedgerInv vaultProgId vaultKey keys dead c)
-    (hRec : ProtectedVaultReceipt vaultProgId vaultKey otherRecKey lpOwner c)
-    (hLk : c.accts otherRecKey = some a)
-    (hFrame : ∀ fk fa, c.accts fk = some fa → fa.owner = vaultProgId →
-      ∃ fa', c'.accts fk = some fa' ∧ fa'.owner = fa.owner ∧ fa'.data = fa.data)
-    (hAssigned : ∀ fk fa', c'.accts fk = some fa' → fa'.owner = vaultProgId →
-      (∃ fa, c.accts fk = some fa ∧ fa.owner = vaultProgId ∧ 0 < fa.data.size) ∨
-        byteArrayReadU32 fa'.data 0 = 0) :
-    VaultShareLedgerInv vaultProgId vaultKey keys dead c' ∧
-    vaultTotalShares c' vaultKey = vaultTotalShares c vaultKey ∧
-    vaultTotalPendingShares c' vaultKey = vaultTotalPendingShares c vaultKey ∧
-    (∃ a', c'.accts otherRecKey = some a' ∧ a'.owner = a.owner ∧ a'.data = a.data ∧
-      ProtectedVaultReceipt vaultProgId vaultKey otherRecKey lpOwner c' ∧
-      vaultSharesOf c' otherRecKey = vaultSharesOf c otherRecKey ∧
-      vaultPendingOf c' otherRecKey = vaultPendingOf c otherRecKey) := by
-  have hInv' := vault_ledger_of_external_frame (fun k fa hk ho _ => hFrame k fa hk ho) hAssigned hInv
-  obtain ⟨va, hva, vOwn, _, _⟩ := hInv.vaultLive
-  obtain ⟨va', hva', _, vData⟩ := hFrame vaultKey va hva vOwn
-  have hVDEq : (c'.acctOrEmpty vaultKey).data = (c.acctOrEmpty vaultKey).data := by
-    rw [acctOrEmpty_eq_of_lookup hva, acctOrEmpty_eq_of_lookup hva', vData]
-  obtain ⟨r, hr, rOwn, _⟩ := hRec.1
-  cases Option.some.inj (hr.symm.trans hLk)
-  obtain ⟨a', ha', hOwn', hData'⟩ := hFrame otherRecKey a hLk rOwn
-  obtain ⟨hRec', hSh, hPend⟩ := hRec.of_owner_data_eq hLk ha' hOwn' hData'
-  exact ⟨hInv', congrArg (fun d => (byteArrayReadU64 d PvOff.totalShares.toNat).toNat) hVDEq,
-    congrArg (fun d => (byteArrayReadU64 d PvOff.totalPendingShares.toNat).toNat) hVDEq,
-    a', ha', hOwn', hData', hRec', hSh, hPend⟩
+/-- Live initialized `PercolatorVault` state account with strictly positive committed `totalShares`. -/
+def VaultLiveAt (vaultProgId vaultKey : Pubkey) (c : Chain) : Prop :=
+  isLiveVault vaultProgId c vaultKey ∧ 0 < vaultTotalShares c vaultKey
+
+theorem vaultTotalShares_eq_of_data_eq {vaultKey : Pubkey} {c c' : Chain} {va va' : ChainAcct}
+    (hPre : c.accts vaultKey = some va) (hPost : c'.accts vaultKey = some va')
+    (hData : va'.data = va.data) :
+    vaultTotalShares c' vaultKey = vaultTotalShares c vaultKey := by
+  have hD : (c'.acctOrEmpty vaultKey).data = (c.acctOrEmpty vaultKey).data := by
+    rw [acctOrEmpty_eq_of_lookup hPre, acctOrEmpty_eq_of_lookup hPost, hData]
+  exact congrArg (fun d => (byteArrayReadU64 d PvOff.totalShares.toNat).toNat) hD
+
+theorem VaultLiveAt.of_owner_data_eq {vaultProgId vaultKey : Pubkey} {c c' : Chain}
+    {va va' : ChainAcct} (h : VaultLiveAt vaultProgId vaultKey c)
+    (hPre : c.accts vaultKey = some va) (hPost : c'.accts vaultKey = some va')
+    (hOwn : va'.owner = va.owner) (hData : va'.data = va.data) :
+    VaultLiveAt vaultProgId vaultKey c' ∧
+    vaultTotalShares c' vaultKey = vaultTotalShares c vaultKey := by
+  obtain ⟨⟨v, hv, vOwn, vSz, vMag⟩, hPos⟩ := h
+  cases Option.some.inj (hv.symm.trans hPre)
+  have hTot := vaultTotalShares_eq_of_data_eq hPre hPost hData
+  exact ⟨⟨⟨va', hPost, hOwn.trans vOwn, hData ▸ vSz, hData ▸ vMag⟩, hTot.symm ▸ hPos⟩, hTot⟩
 theorem vault_compiled_step_preserves_ledger_and_readonly_receipt
     {vaultProgId vaultKey otherRecKey lpOwner : Pubkey} {c : Chain}
     {metas : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {hCpi : VerifyCpiHandler}
@@ -288,7 +280,8 @@ theorem vault_compiled_step_preserves_ledger_and_readonly_receipt
 #print axioms vault_slot1_receipt_requires_owner_signer
 #print axioms pv_cancel_withdraw_preserves_other_receipt
 #print axioms external_step_preserves_vault_and_receipt
-#print axioms core_foreign_frame_preserves_receipt_and_vault_totals
+#print axioms vaultTotalShares_eq_of_data_eq
+#print axioms VaultLiveAt.of_owner_data_eq
 #print axioms vault_compiled_step_preserves_ledger_and_readonly_receipt
 
 end Percolator.Verify.TypedVaultLpReceiptNi

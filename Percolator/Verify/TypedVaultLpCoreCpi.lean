@@ -32,7 +32,8 @@ theorem core_withdrawCollateral_signed_delta {w : TypedWorld} {c : AccountDb}
     (hTok : ∀ b : TxSlotBundle c metas signers ix w.progId 7, b.key 6 = splTokenProgId)
     (run : handleWithdrawCollateral ACC_MEM_LO (serializeTx c metas signers ix w.progId) = .ok () post) :
     ∃ after, (commitTx c metas signers post).accts pKey = some after ∧
-      (after = pre ∨ NegativeCollateralDelta pre after (byteArrayReadU64 ix 1)) ∧
+      (((¬ ∀ b : TxSlotBundle c metas signers ix w.progId 7, pKey = b.key 1) ∧ after = pre) ∨
+        NegativeCollateralDelta pre after (byteArrayReadU64 ix 1)) ∧
       OpenPortfolioAt w.progId w.dexKey ownerKey (commitTx c metas signers post) pKey ∧
       ∀ (foreignProg fk : Pubkey) (fa : ChainAcct),
         foreignProg ≠ w.progId → foreignProg ≠ splTokenProgId →
@@ -104,7 +105,7 @@ theorem core_withdrawCollateral_signed_delta {w : TypedWorld} {c : AccountDb}
         have hRead : b.acct 3 = pre := by simp only [TxSlotBundle.acct, Chain.acctOrEmpty, ← hEq, lookup]
         exact (by decide : (165 : Nat) ≠ portfolioLayout.totalSize.toNat)
           ((hSpl.dstSize.symm.trans (congrArg (fun x => x.data.size) hRead)).trans live.2.1)
-    exact ⟨pre, hClean, Or.inl rfl, ⟨pre, hClean, live, hDex, hOwnP⟩, hForeign⟩
+    exact ⟨pre, hClean, Or.inl ⟨fun h => hHit (h b), rfl⟩, ⟨pre, hClean, live, hDex, hOwnP⟩, hForeign⟩
 
 /-- Compiled `handleSetPortfolioMatcher` (INCLUDING `ownerKey ∈ signers`!) produces either stutter
 or exact `MatcherBindDelta`, preserving `OpenPortfolioAt` and every foreign-owned account. -/
