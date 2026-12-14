@@ -2,14 +2,16 @@ import Percolator.Verify.TypedOpenOwnerScopedHistory
 import Percolator.Verify.TypedOracleAmmSpecs
 import Percolator.Verify.TypedReduceOnlyOffMark
 import Percolator.Verify.TypedOp23OracleAmmDispatch
+import Percolator.Verify.TypedVaultLpOracleAmmWriteback
 
 /-!
-LP-side fill price bounds via compiled `OracleAmmMatcher` and Core Op 23 (Issue #131).
+LP-side fill price bounds via compiled `OracleAmmMatcher` and Core Op 23 (Issue #131, Astra 6.3
+Finding #5).
 
-Unifies Core's `AuthorizedMatcherBand` (`limitPrice = 0` mark-clamped path) and explicit-limit
-wide-close `MatcherLimitRule` (`limitPrice ≠ 0` path) with compiled `OracleAmmMatcher` quote
-bounds (`oracleAmm_match_bounds_and_return_header`, `oracleAmmQuoteBody_reducing_within_core_guard`,
-and `dispatch_oracleAmm_reducing_adl_exists`).
+Eliminates any assumed `hAgree` bridge: uses `oracleMatcherCpi_writeback32` to derive the executed
+compiled `handleOracleAmmQuote` post-state `tQuote` AND its 32-byte `sysInvokeSignedC` writeback
+into `settlePre`, unified with Core's `AuthorizedMatcherBand` (`limitPrice = 0` mark-clamped path),
+explicit-limit `MatcherLimitRule`, and compiled `OracleAmmMatcher` quote bounds.
 -/
 
 set_option autoImplicit false
@@ -24,6 +26,8 @@ open Percolator.Verify.TypedReduceOnlyOffMark Percolator.Verify.TypedOp23OracleA
 open Percolator.Verify.TypedOp23OracleAmmQuote Percolator.Verify.TypedCompanionSuite
 open Percolator.Verify.TypedReduceOnlyAdmission Percolator.Verify.TypedReduceOnlyForward
 open Percolator.Verify.TypedReduceOnlyForwardPrefix Percolator.Verify.TypedReduceOnlyForwardStep
+open Percolator.Verify.TypedReduceOnlyMultiLegDispatch
+open Percolator.Verify.TypedVaultLpOracleAmmWriteback
 
 /-- Exact unification of `TypedOpenOwnerScopedNi.priceDistance` and
 `TypedReduceOnlyOffMark.absDiffNat`. -/
@@ -96,31 +100,6 @@ theorem concreteMatcherFillRules_characterization {c : AccountDb} {metas : List 
       exact UInt64.lt_iff_toNat_lt.mpr (Nat.lt_of_lt_of_le (by decide) hLo)⟩
   exact ⟨settlePre, ctx, k, hkIx, hLo, hHi, hC16, hC24, hLoop, hLeg0, hChar⟩
 
-private theorem resp32_readU32 {dCore dQuote : Ptr} {sC tM : SvmState}
-    (h : ∀ off : UInt64, off.toNat < 32 → sC.readU8 (dCore + off) = tM.readU8 (dQuote + off))
-    (off : UInt64) (hOff : off.toNat + 4 ≤ 32) :
-    sC.readU32 (dCore + off) = tM.readU32 (dQuote + off) := by
-  have byte (i : UInt64) (hi : i.toNat < 4) : sC.mem (dCore + off + i) = tM.mem (dQuote + off + i) := by
-    have hSum : (off + i).toNat < 32 := by
-      rw [u64_add_toNat_noWrap (by omega)]
-      omega
-    simpa only [SvmState.readU8, u64_add_assoc] using h (off + i) hSum
-  have h0 := byte 0 (by decide)
-  simp only [u64_add_0] at h0
-  simp only [SvmState.readU32, h0, byte 1 (by decide), byte 2 (by decide), byte 3 (by decide)]
-
-private theorem resp32_readU64 {dCore dQuote : Ptr} {sC tM : SvmState}
-    (h : ∀ off : UInt64, off.toNat < 32 → sC.readU8 (dCore + off) = tM.readU8 (dQuote + off))
-    (off : UInt64) (hOff : off.toNat + 8 ≤ 32) :
-    sC.readU64 (dCore + off) = tM.readU64 (dQuote + off) := by
-  have h4 : (4 : UInt64).toNat = 4 := rfl
-  have hLo := resp32_readU32 h off (by omega)
-  have hHi := resp32_readU32 h (off + 4) (by
-    rw [u64_add_toNat_noWrap (by omega), h4]
-    omega)
-  unfold SvmState.readU64
-  rw [hLo, u64_add_assoc, u64_add_assoc, hHi]
-
 /-- Pinned compiled `OracleAmmMatcher.handleOracleAmmQuote` postcondition for an LP portfolio key:
 magic, status, sequence echo, fill cap `fillQty ≤ maxQty`, LP portfolio binding, and pinned live
 oracle feed validation (`feedAccount` and `feedOwner`). -/
@@ -165,85 +144,109 @@ theorem oracleAmm_pinned_quote_bound {input : Ptr} {sQuote tQuote : SvmState} {l
   refine ⟨ctx, feedAcc, lpPfl, ix, progId, d, reqSeq, maxQty,
     hParse, hD, hSeq, hMax, hMag, hLpEq.symm.trans (hLpKey _ _ _ _ _ hParse), hPost⟩
 
-/-- Composed LP-side Core Op 23 + compiled `OracleAmmMatcher.handleOracleAmmQuote` bound with
-exact CPI writeback linkage (`bC.key 5`, `bC.key 3 = pKey`, `ctx + 16 = bC.dataPtr 5`,
-`ctx + 24 = k`), proving Core's settled leg-0 price and quantity equal the compiled
-`OracleAmmMatcher` quote, and exposing BOTH zero-limit mark clamp and explicit-limit wide-close. -/
+/-- Composed LP-side Core Op 23 + compiled `OracleAmmMatcher.handleOracleAmmQuote` bound via REAL
+`sysInvokeSignedC` CPI execution (`oracleAmmCpiHandler`) and derived 32-byte writeback into
+`settlePre` — ZERO assumed `hAgree`! -/
 theorem composed_oracleAmm_core_lp_fill_rules {w : TypedWorld} {c : AccountDb}
     {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
-    {ownerKey pKey : Pubkey} {pre : ChainAcct} {post : SvmState} {cpi : VerifyCpiHandler}
-    {ammInput : Ptr} {sQuote tQuote : SvmState}
+    {ownerKey pKey : Pubkey} {pre : ChainAcct} {post : SvmState}
+    {ammInput : Ptr} {sSeed : SvmState}
     (portfolio : OpenPortfolioAt w.progId w.dexKey ownerKey c pKey)
     (lookup : c.accts pKey = some pre) (absent : ownerKey ∉ signers)
-    (bounds : AgaveTxBounds c metas signers ix) (policy : CpiPolicyAgave w.progId cpi)
+    (bounds : AgaveTxBounds c metas signers ix)
+    (policy : CpiPolicyAgave w.progId (oracleAmmCpiHandler ammInput sSeed))
     (b : TxSlotBundle c metas signers ix w.progId 6) (target : pKey = b.key 3)
+    (hLen5Max : ((mkCanonBundle (progId := w.progId) bounds b.hLen).acct 5).data.size ≤
+      MAX_ACCOUNT_DATA_LEN.toNat)
     (coreRun : handleTradeWithMatcher ACC_MEM_LO
-      (serializeTxWithCpi c metas signers ix w.progId cpi) = .ok () post)
-    (ammRun : handleOracleAmmQuote ammInput sQuote = .ok () tQuote)
-    (hAgree : ∀ (settlePre : SvmState) (ctx : Ptr)
+      (serializeTxWithCpi c metas signers ix w.progId
+        (oracleAmmCpiHandler ammInput sSeed)) = .ok () post)
+    (hAmmCtx : ∀ (sM : SvmState) (f : MatcherFront)
         (ctxAcc feedAcc lpPfl : AccountView) (ix' : LeanSVM.ByteSlice) (progId : Ptr),
-      settlePre.readU64 (ctx + 16) = (mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 5 →
-      settleMatcherOffersLoop
-        ((mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 0)
-        ((mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 1)
-        ((mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 3) ctx 0 settlePre = .ok () post →
-      Input.parseStrict3 ammInput PErr.aliasedAccounts sQuote =
-        .ok (ctxAcc, feedAcc, lpPfl, ix', progId) sQuote →
+      matcherFront ACC_MEM_LO
+        (serializeTxWithCpi c metas signers ix w.progId
+          (oracleAmmCpiHandler ammInput sSeed)) = .ok f sM →
+      Input.parseStrict3 ammInput PErr.aliasedAccounts { sSeed with mem := sM.mem } =
+        .ok (ctxAcc, feedAcc, lpPfl, ix', progId) { sSeed with mem := sM.mem } →
+      ctxAcc.dataPtr = (mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 5 ∧
       SpanValid ctxAcc.dataPtr AmmOff.size ∧
-      readPubkey sQuote (AccountView.keyPtr ctxAcc) =
+      readPubkey { sSeed with mem := sM.mem } (AccountView.keyPtr ctxAcc) =
         (mkCanonBundle (progId := w.progId) bounds b.hLen).key 5 ∧
-      readPubkey sQuote (AccountView.keyPtr lpPfl) = pKey ∧
-      ∀ off : UInt64, off.toNat < 32 →
-        settlePre.readU8 ((mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 5 + off) =
-          tQuote.readU8 (ctxAcc.dataPtr + off)) :
+      readPubkey { sSeed with mem := sM.mem } (AccountView.keyPtr lpPfl) = pKey) :
     let bC := mkCanonBundle (progId := w.progId) bounds b.hLen
     (pflOf pre).matcherCtx ≠ Pubkey.zero ∧
-    OracleAmmPinnedQuoteBound ammInput sQuote tQuote pKey ∧
-    ∃ (settlePre : SvmState) (ctx : Ptr) (k : UInt64) (ctxAcc : AccountView) (reqSeq maxQty : UInt64),
-      k = (TxBuilderAuto.byteArrayReadU8 ix 1).toUInt64 ∧ 1 ≤ k.toNat ∧ k.toNat ≤ 8 ∧
-      settlePre.readU64 (ctx + 16) = bC.dataPtr 5 ∧ settlePre.readU64 (ctx + 24) = k ∧
-      readPubkey sQuote (AccountView.keyPtr ctxAcc) = bC.key 5 ∧
+    ConcreteMatcherFillRules bC post ∧
+    ∃ (f : MatcherFront) (sM sC settlePre tQuote : SvmState) (ctxAcc : AccountView)
+      (reqSeq maxQty : UInt64),
+      matcherFront ACC_MEM_LO
+        (serializeTxWithCpi c metas signers ix w.progId
+          (oracleAmmCpiHandler ammInput sSeed)) = .ok f sM ∧
+      sysInvokeSignedC f.wire.1 f.wire.2.1 f.wire.2.2 0 0 sM = .ok 0 sC ∧
+      handleOracleAmmQuote ammInput { sSeed with mem := sM.mem } = .ok () tQuote ∧
+      matcherBackSetup f sC = .ok () settlePre ∧
+      settleMatcherOffersLoop (bC.dataPtr 0) (bC.dataPtr 1) (bC.dataPtr 3) f.ctxBuf 0 settlePre =
+        .ok () post ∧
+      OracleAmmPinnedQuoteBound ammInput { sSeed with mem := sM.mem } tQuote pKey ∧
+      f.k = (TxBuilderAuto.byteArrayReadU8 ix 1).toUInt64 ∧ 1 ≤ f.k.toNat ∧ f.k.toNat ≤ 8 ∧
+      settlePre.readU64 (f.ctxBuf + 16) = bC.dataPtr 5 ∧ settlePre.readU64 (f.ctxBuf + 24) = f.k ∧
+      ctxAcc.dataPtr = bC.dataPtr 5 ∧
+      readPubkey { sSeed with mem := sM.mem } (AccountView.keyPtr ctxAcc) = bC.key 5 ∧
+      (∀ off : UInt64, off.toNat < 32 →
+        settlePre.readU8 (bC.dataPtr 5 + off) = tQuote.readU8 (ctxAcc.dataPtr + off)) ∧
       settlePre.readU32 (bC.dataPtr 5 + AmmOff.magic) = MAGIC_MRET ∧
       settlePre.readU32 (bC.dataPtr 5 + AmmOff.status) = 0 ∧
       settlePre.readU64 (bC.dataPtr 5 + AmmOff.seq) = reqSeq ∧
-      matcherPrice settlePre ctx 0 = tQuote.readU64 (ctxAcc.dataPtr + AmmOff.quotesBase) ∧
-      settlePre.readU64 (settlePre.readU64 (ctx + 16) + 16 + 8) =
+      matcherPrice settlePre f.ctxBuf 0 = tQuote.readU64 (ctxAcc.dataPtr + AmmOff.quotesBase) ∧
+      settlePre.readU64 (settlePre.readU64 (f.ctxBuf + 16) + 16 + 8) =
         tQuote.readU64 (ctxAcc.dataPtr + AmmOff.quotesBase + 8) ∧
       (tQuote.readU64 (ctxAcc.dataPtr + AmmOff.quotesBase + 8)).toNat ≤ maxQty.toNat ∧
-      settleMatcherOffersLoop (bC.dataPtr 0) (bC.dataPtr 1) (bC.dataPtr 3) ctx 0 settlePre = .ok () post ∧
-      LpFillLimitCharacterization settlePre ctx 0
-        (Market.read settlePre (AccountView.dataPtr (settlePre.readU64 (settlePre.readU64 (ctx + 8) + 0 * 8)))) ∧
+      MatcherLimitRule settlePre f.ctxBuf 0 ∧
       ∀ (i : UInt64) (s : SvmState),
-        MatcherLoopVisit (bC.dataPtr 0) (bC.dataPtr 1) (bC.dataPtr 3) ctx settlePre i s →
-        i < MAX_LEGS ∧ i < s.readU64 (ctx + 24) →
-        LpFillLimitCharacterization s ctx i
-          (Market.read s (AccountView.dataPtr (s.readU64 (s.readU64 (ctx + 8) + i * 8)))) := by
+        MatcherLoopVisit (bC.dataPtr 0) (bC.dataPtr 1) (bC.dataPtr 3) f.ctxBuf settlePre i s →
+        i < MAX_LEGS ∧ i < s.readU64 (f.ctxBuf + 24) →
+        MatcherLimitRule s f.ctxBuf i := by
   obtain ⟨hEnabled, hRules⟩ :=
     open_owner_scoped_step_matcher_rules portfolio lookup absent bounds policy b target coreRun
-  obtain ⟨settlePre, ctx, k, hkIx, hLo, hHi, hC16, hC24, hLoop, hLeg0, hEach⟩ :=
-    concreteMatcherFillRules_characterization hRules
-  have hPinned := oracleAmm_pinned_quote_bound ammRun (fun ctxA feedA lpA ixA pA hP =>
-    (hAgree settlePre ctx ctxA feedA lpA ixA pA hC16 hLoop hP).2.2.1)
+  obtain ⟨f, sM, sC, settlePre, tQuote, hFront, hSys, hAmmRun, hBack, hLoop,
+    hFk, hKLo, hKHi, hC16, hC24, hWrite32⟩ :=
+    oracleMatcherCpi_writeback32 bounds b.hLen hLen5Max coreRun
+  have hPinned := oracleAmm_pinned_quote_bound hAmmRun (fun ctxA feedA lpA ixA pA hP =>
+    (hAmmCtx sM f ctxA feedA lpA ixA pA hFront hP).2.2.2)
   obtain ⟨ctxAcc, feedAcc, lpPfl, ix', progId, d, reqSeq, maxQty,
     hParse, hD, _, _, _, _, hSpanTail⟩ := id hPinned
-  obtain ⟨hSpan, hCtxKey, _, hResp⟩ := hAgree settlePre ctx ctxAcc feedAcc lpPfl ix' progId hC16 hLoop hParse
+  obtain ⟨hPtrEq, hSpan, hCtxKey, _⟩ := hAmmCtx sM f ctxAcc feedAcc lpPfl ix' progId hFront hParse
   obtain ⟨hMag, hStat, hSeq, hQtyLe, _⟩ := hSpanTail (hD.symm ▸ hSpan)
+  have hResp : ∀ off : UInt64, off.toNat < 32 →
+      settlePre.readU8 ((mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 5 + off) =
+        tQuote.readU8 (ctxAcc.dataPtr + off) := fun off hOff =>
+    hPtrEq.symm ▸ hWrite32 off hOff
   have hMagC := (resp32_readU32 hResp AmmOff.magic (by decide)).trans (hD ▸ hMag)
   have hStatC := (resp32_readU32 hResp AmmOff.status (by decide)).trans (hD ▸ hStat)
   have hSeqC := (resp32_readU64 hResp AmmOff.seq (by decide)).trans (hD ▸ hSeq)
-  have hPxC : matcherPrice settlePre ctx 0 = tQuote.readU64 (ctxAcc.dataPtr + AmmOff.quotesBase) := by
+  have hPxC : matcherPrice settlePre f.ctxBuf 0 = tQuote.readU64 (ctxAcc.dataPtr + AmmOff.quotesBase) := by
     unfold matcherPrice
     rw [hC16]
     simpa only [AmmOff.quotesBase, UInt64.zero_mul, u64_add_0] using
       resp32_readU64 hResp 16 (by decide)
-  have hQtyC : settlePre.readU64 (settlePre.readU64 (ctx + 16) + 16 + 8) =
+  have hQtyC : settlePre.readU64 (settlePre.readU64 (f.ctxBuf + 16) + 16 + 8) =
       tQuote.readU64 (ctxAcc.dataPtr + AmmOff.quotesBase + 8) := by
     rw [hC16]
     have h24 : (16 : UInt64) + 8 = 24 := rfl
     simpa only [AmmOff.quotesBase, u64_add_assoc, h24] using resp32_readU64 hResp 24 (by decide)
-  exact ⟨hEnabled, hPinned, settlePre, ctx, k, ctxAcc, reqSeq, maxQty,
-    hkIx, hLo, hHi, hC16, hC24, hCtxKey, hMagC, hStatC, hSeqC, hPxC, hQtyC,
-    UInt64.le_iff_toNat_le.mp (hD ▸ hQtyLe), hLoop, hLeg0, hEach⟩
+  have hLimAll : ∀ (i : UInt64) (s : SvmState),
+      MatcherLoopVisit ((mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 0)
+        ((mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 1)
+        ((mkCanonBundle (progId := w.progId) bounds b.hLen).dataPtr 3) f.ctxBuf settlePre i s →
+      i < MAX_LEGS ∧ i < s.readU64 (f.ctxBuf + 24) → MatcherLimitRule s f.ctxBuf i := fun i s hV hG =>
+    matcher_fill_actual_limit (matcherLoopVisit_run hLoop hV) hG
+  have hLim0 : MatcherLimitRule settlePre f.ctxBuf 0 :=
+    hLimAll 0 settlePre .start ⟨by decide, by
+      rw [hC24]
+      exact UInt64.lt_iff_toNat_lt.mpr (Nat.lt_of_lt_of_le (by decide) hKLo)⟩
+  exact ⟨hEnabled, hRules, f, sM, sC, settlePre, tQuote, ctxAcc, reqSeq, maxQty,
+    hFront, hSys, hAmmRun, hBack, hLoop, hPinned, hFk, hKLo, hKHi, hC16, hC24,
+    hPtrEq, hCtxKey, hResp, hMagC, hStatC, hSeqC, hPxC, hQtyC,
+    UInt64.le_iff_toNat_le.mp (hD ▸ hQtyLe), hLim0, hLimAll⟩
 
 /-- Compiled `OracleAmmMatcher.oracleAmmQuoteBody` reducing fill obeys Core's exact mark-divergence
 band `priceDistance px markP ≤ markP * (imBps - mmBps) / BPS_DEN` unconditionally in `mode = 4`
@@ -257,15 +260,13 @@ theorem oracleAmm_reducing_fill_price_band {d sPtr fData : Ptr} {feedAcc : Accou
     (hMdLt : coreMaxSlipNat markP.toNat imBps.toNat mmBps.toNat < markP.toNat)
     (hMode1 : mode = 1 →
       let buying := isBuyingB mode takerIsLong
-      let pad := UInt64.ofNat (confPadNat feedC
-        (s.readU64 (d + AmmOff.confMultBps)))
+      let pad := UInt64.ofNat (confPadNat feedC (s.readU64 (d + AmmOff.confMultBps)))
       let ammInv := s.readU64 (fData + PflOff.headerSize + k * PflOff.legStride + LegOff.rawBasis)
       let maxInv := s.readU64 (sPtr + AmmSlotOff.maxInvQty)
       let maxSkew := s.readU64 (d + AmmOff.maxSkewBps)
       let redSp := s.readU64 (d + AmmOff.reduceSpreadBps)
       let effInv := if ammInv < maxInv then ammInv else maxInv
-      let rs := UInt64.ofNat (floorMulDiv effInv.toNat maxSkew.toNat
-        maxInv.toNat)
+      let rs := UInt64.ofNat (floorMulDiv effInv.toNat maxSkew.toNat maxInv.toNat)
       let refP := redRef buying markP feedP pad
       let skew := redSkew isRamping rs maxSkew
       absDiffNat (reducingRawValue buying refP skew redSp).toNat
